@@ -25,6 +25,9 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
     /// <summary>Runs before an append is delegated, to simulate a stalled sink.</summary>
     public Action<string>? BeforeAppendAllText { get; init; }
 
+    /// <summary>Runs after an append completes, to synchronize sink completion.</summary>
+    public Action<string>? AfterAppendAllText { get; init; }
+
     public bool FileExists(string path)
     {
         Calls.Add($"exists:{path}");
@@ -74,6 +77,7 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
         BeforeAppendAllText?.Invoke(path);
         Calls.Add($"append:{path}");
         _inner.AppendAllText(path, contents, encoding);
+        AfterAppendAllText?.Invoke(path);
     }
 
     public byte[] ReadAllBytes(string path)
