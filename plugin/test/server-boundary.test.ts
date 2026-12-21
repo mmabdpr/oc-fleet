@@ -4,9 +4,10 @@
 // injected engine/session/storage ports) to prove query tools mutate neither the
 // board, sessions, nor host storage and command tools reach their command path:
 // the engine's command dispatch or, for the host-session model tools, owned
-// plugin ports. Engine-internal query effects (for example the quota cache
-// that `fleet_quota` asks the engine to write) are not observable through the
-// plugin's ports and are therefore outside this contract.
+// plugin ports. Quota probing is a command: it refreshes and writes the engine
+// quota cache and structured diagnostics, so `fleet_quota` is classified with
+// the command tools while cached quota reads flow through `fleet_status`, which
+// remains a query.
 import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
@@ -29,12 +30,13 @@ const RPC_KINDS = {
 } as const satisfies Record<keyof typeof FleetRpc.methods, "query" | "command" | "bridge">
 
 // Tools that only read. The query contract asserted here is "no board, session,
-// or host-storage mutation"; the quota cache that `fleet_quota` makes the engine
-// write is engine-internal and not observable through the plugin's ports.
-// `fleet_tick` is a read despite its name: the tool asks the engine for a tick
-// decision through `loop_preflight`; the tick command itself is the `tick` RPC.
-// `fleet_models` reads the host loop session and the persisted model marker
-// through owned plugin ports, never through the engine dispatcher.
+// or host-storage mutation". `fleet_tick` is a read despite its name: the tool
+// asks the engine for a tick decision through `loop_preflight`; the tick
+// command itself is the `tick` RPC. `fleet_models` reads the host loop session
+// and the persisted model marker through owned plugin ports, never through the
+// engine dispatcher. `fleet_quota` is a command because probing refreshes the
+// engine quota cache and emits diagnostics; cached quota reads happen through
+// `fleet_status`.
 const QUERY_TOOLS = [
     "fleet_board",
     "fleet_status",
@@ -54,7 +56,6 @@ const QUERY_TOOLS = [
     "fleet_attachments",
     "fleet_open_attachment",
     "fleet_doctor",
-    "fleet_quota",
     "fleet_stats",
     "fleet_export",
 ] as const
@@ -69,6 +70,7 @@ const COMMAND_TOOLS = [
     "fleet_resume",
     "fleet_model_recover",
     "fleet_add",
+    "fleet_quota",
     "fleet_claim_next",
     "fleet_claim",
     "fleet_checkpoint",
@@ -129,7 +131,6 @@ const ENGINE_QUERY_METHODS = new Set<string>([
     "open_attachment",
     "postmortem_show",
     "postmortems",
-    "quota",
     "rule_show",
     "rules",
     "rules_review_status",
@@ -168,6 +169,7 @@ const ENGINE_COMMAND_METHODS = new Set<string>([
     "postmortem_add",
     "postmortem_close",
     "postmortem_update",
+    "quota",
     "recover",
     "refine",
     "remove_attachment",

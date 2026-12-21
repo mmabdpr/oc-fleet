@@ -213,9 +213,16 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         var missingModels = FleetQuota.Probe(_root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
         Assert.Equal(2, missingModels.Smart.Count);
         Assert.All(missingModels.Smart, item => Assert.Equal("unknown", item.Status));
-        Assert.Equal(
-            "smart reviewers are unknown or unavailable; fallback may be used",
-            missingModels.Reason);
+        Assert.False(missingModels.ProbeOk);
+        Assert.Equal("quota probe output has no models", missingModels.ProbeError);
+        Assert.Equal("quota probe output has no models", missingModels.Reason);
+        Assert.Contains(
+            missingModels.ConfigErrors,
+            item => item.Contains("quota_status_keys.primary", StringComparison.Ordinal)
+                && item.Contains("emitted models: none", StringComparison.Ordinal));
+        Assert.Contains(
+            missingModels.ConfigErrors,
+            item => item.Contains("quota_status_keys.secondary", StringComparison.Ordinal));
     }
 
     [Fact]
