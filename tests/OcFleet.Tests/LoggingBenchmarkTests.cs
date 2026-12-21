@@ -1,8 +1,15 @@
 using System.Diagnostics;
 using OcFleet.Core.Logging;
+using OcFleet.Diagnostics;
 using Xunit.Abstractions;
 
 namespace OcFleet.Tests;
+
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class LoggingBenchmarkSuite
+{
+    public const string Name = "LoggingBenchmarks";
+}
 
 /// <summary>
 /// Performance benchmarks for the logging hot path. Design budgets are
@@ -13,6 +20,7 @@ namespace OcFleet.Tests;
 /// use a wider CI-safe ceiling by default while printing the measured values for
 /// the dedicated performance runner.
 /// </summary>
+[Collection(LoggingBenchmarkSuite.Name)]
 [Trait("Category", "Benchmark")]
 public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
 {
@@ -246,5 +254,163 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
             accepted / stopwatch.Elapsed.TotalSeconds >= 2_000,
             $"sustained throughput was {accepted / stopwatch.Elapsed.TotalSeconds:F0} records/s");
         output.WriteLine($"sustained: {accepted / stopwatch.Elapsed.TotalSeconds:F0} records/s");
+    }
+
+    // Test kind: performance benchmark (not a behavioral unit test). Producer
+    // CPU is sampled from Process.TotalProcessorTime across every thread so the
+    // measurement includes pump and queue work, and retained managed memory is
+    // sampled after drain so a growing pipeline or sink retention shows up.
+    [Fact]
+    public async Task ProducerCpuAndDrainedManagedMemoryStayWithinBudgets()
+    {
+        // Arrange
+        const int recordCount = 20_000;
+        const int chunk = 100;
+        await using var pipeline = LoggingPipelineTests.CreatePipeline(
+            new NullLogSink(),
+            LoggingPipelineTests.Options());
+        var spec = LoggingPipelineTests.FlushSpec();
+        var context = LoggingFixtures.Context();
+        for (var warmup = 0; warmup < 1_000; warmup++)
+        {
+            pipeline.TryEmit(spec, context);
+        }
+
+        await pipeline.FlushAsync();
+        var statsBefore = pipeline.Stats();
+        CollectGarbage();
+        var retainedBefore = GC.GetTotalMemory(forceFullCollection: true);
+        var process = Process.GetCurrentProcess();
+        var processorBefore = process.TotalProcessorTime;
+        var accepted = 0;
+
+        // Act
+        for (var offset = 0; offset < recordCount; offset += chunk)
+        {
+            for (var index = 0; index < chunk; index++)
+            {
+                if (pipeline.TryEmit(spec, context) == LogAdmission.Accepted)
+                {
+                    accepted++;
+                }
+            }
+
+            await pipeline.FlushAsync();
+        }
+
+        var processor = process.TotalProcessorTime - processorBefore;
+        CollectGarbage();
+        var retained = GC.GetTotalMemory(forceFullCollection: true) - retainedBefore;
+        var stats = pipeline.Stats();
+
+        // Assert
+        Assert.True(accepted > 0);
+        Assert.Equal(recordCount, accepted + (stats.Dropped - statsBefore.Dropped));
+        Assert.Equal(accepted, stats.Accepted - statsBefore.Accepted);
+        Assert.Equal(0, stats.Filtered - statsBefore.Filtered);
+        Assert.Equal(0, stats.Drops.TotalFiltered - statsBefore.Drops.TotalFiltered);
+        Assert.Equal(statsBefore.SinkFailures, stats.SinkFailures);
+        Assert.Equal(0, stats.Queue.Count);
+        Assert.Equal(0, stats.Queue.Bytes);
+        var cpuPerRecord = processor.TotalMicroseconds / accepted;
+        var cpuBudget = Strict ? 250 : 5_000;
+        var retainedBudget = Strict ? 512 * 1024 : 8 * 1024 * 1024;
+        output.WriteLine(
+            $"producer cpu: {cpuPerRecord:F2} us/record over {accepted} accepted, " +
+            $"retained {retained} bytes, strict={Strict}");
+        Assert.True(
+            cpuPerRecord <= cpuBudget,
+            $"producer CPU was {cpuPerRecord:F2} us/record; strict={Strict}, budget={cpuBudget} us");
+        Assert.True(
+            retained <= retainedBudget,
+            $"pipeline retained {retained} bytes after drain; strict={Strict}, budget={retainedBudget}");
+    }
+
+    // Test kind: performance benchmark (not a behavioral unit test). With the
+    // sink stalled, a producer burst must stay inside the record and byte queue
+    // limits and retain a bounded managed heap instead of growing with attempts.
+    [Fact]
+    public async Task StalledSinkKeepsQueueAndRetainedManagedMemoryBounded()
+    {
+        // Arrange
+        const int attempts = 4_000;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sink = new TestLogSink { AppendGate = gate };
+        await using var pipeline = LoggingPipelineTests.CreatePipeline(
+            sink,
+            LoggingPipelineTests.Options(drainTimeout: TimeSpan.FromSeconds(2)));
+        var spec = LoggingPipelineTests.FlushSpec();
+        var context = LoggingFixtures.Context();
+        CollectGarbage();
+        var retainedBefore = GC.GetTotalMemory(forceFullCollection: true);
+        var accepted = 0;
+        var dropped = 0;
+        LogPipelineStats stats;
+        long retained;
+        try
+        {
+            // Act
+            for (var index = 0; index < attempts; index++)
+            {
+                var admission = pipeline.TryEmit(spec, context);
+                if (admission == LogAdmission.Accepted)
+                {
+                    accepted++;
+                }
+                else if (admission == LogAdmission.Dropped)
+                {
+                    dropped++;
+                }
+            }
+
+            stats = pipeline.Stats();
+            CollectGarbage();
+            retained = GC.GetTotalMemory(forceFullCollection: true) - retainedBefore;
+        }
+        finally
+        {
+            gate.TrySetResult();
+            await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        }
+
+        // Assert
+        Assert.True(accepted > 0);
+        Assert.Equal(attempts, accepted + dropped);
+        Assert.Equal(accepted, stats.Accepted);
+        Assert.Equal(dropped, stats.Dropped);
+        Assert.Equal(0, stats.SinkFailures);
+        Assert.True(
+            stats.Queue.Count <= LogLimits.ProducerQueueRecords,
+            $"queued records {stats.Queue.Count} exceeded {LogLimits.ProducerQueueRecords}");
+        Assert.True(
+            stats.Queue.Bytes <= LogLimits.ProducerQueueBytes,
+            $"queued bytes {stats.Queue.Bytes} exceeded {LogLimits.ProducerQueueBytes}");
+        Assert.Equal(
+            stats.Queue.Count,
+            stats.Queue.NormalCount + stats.Queue.ReservedCount);
+        Assert.Equal((long)accepted, stats.Queue.Accepted);
+        Assert.Equal(
+            (long)dropped,
+            stats.Queue.FullDrops + stats.Queue.ContentionDrops);
+        var retainedBudget = Strict ? 2 * 1024 * 1024 : 16 * 1024 * 1024;
+        output.WriteLine(
+            $"stalled queue: accepted={accepted}, dropped={dropped}, " +
+            $"count={stats.Queue.Count}, bytes={stats.Queue.Bytes}, " +
+            $"retained={retained}, strict={Strict}");
+        Assert.True(
+            retained <= retainedBudget,
+            $"stalled pipeline retained {retained} bytes; strict={Strict}, budget={retainedBudget}");
+    }
+
+    private static bool Strict => string.Equals(
+        Environment.GetEnvironmentVariable("OC_FLEET_STRICT_PERF"),
+        "1",
+        StringComparison.Ordinal);
+
+    private static void CollectGarbage()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
     }
 }
