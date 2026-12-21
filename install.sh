@@ -343,7 +343,14 @@ cat > "$release_dir/RELEASE.json" <<EOF
   "version": "$version"
 }
 EOF
-tar -czf "$release_archive" -C "$release_root" "oc-fleet-$version"
+# Disable macOS AppleDouble metadata and, when supported by the local tar,
+# extended attribute packing so release archives stay portable.
+export COPYFILE_DISABLE=1
+if tar --no-xattrs -cf /dev/null --files-from /dev/null 2>/dev/null; then
+  tar --no-xattrs -czf "$release_archive" -C "$release_root" "oc-fleet-$version"
+else
+  tar -czf "$release_archive" -C "$release_root" "oc-fleet-$version"
+fi
 cp "$release_archive" "$installed_release_archive"
 
 echo "installing the OpenCode plugin…"
