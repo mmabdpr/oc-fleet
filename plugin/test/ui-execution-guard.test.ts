@@ -198,9 +198,9 @@ test("the browser composition root refuses an unverified vm marker before resolv
     assert.equal(resolved, false)
 })
 
-test("the terminal composition root refuses an unverified ci marker before spawning a process", async () => {
+test("the terminal composition root refuses a hosted CI marker before spawning a process", async () => {
     // Arrange
-    const guard = createUiExecutionGuard({ [UI_ISOLATION_ENV]: "ci" }, unverifiedIsolation("channel is missing"))
+    const guard = createUiExecutionGuard({ [UI_ISOLATION_ENV]: "ci" }, verifiedIsolation())
     let spawned = false
 
     // Act
@@ -216,7 +216,7 @@ test("the terminal composition root refuses an unverified ci marker before spawn
     )
 
     // Assert
-    await assert.rejects(launch, HostUiIsolationUnverifiedError)
+    await assert.rejects(launch, HostUiExecutionError)
     assert.equal(spawned, false)
 })
 

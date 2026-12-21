@@ -424,6 +424,28 @@ class ManifestTests(unittest.TestCase):
             self.assertEqual(len(checksum_lines), 2)
             self.assertTrue(all(line.split("  ")[0] == line.split("  ")[0].lower() for line in checksum_lines))
 
+    def test_main_verify_is_headless_and_never_consults_guard(self) -> None:
+        # Arrange
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = pathlib.Path(temp_name)
+            self._write_fake_output(root)
+            stdout = io.StringIO()
+
+            def forbidden(_surface: str) -> None:
+                raise AssertionError("manifest verification must not launch or consult the guard")
+
+            with unittest.mock.patch.object(
+                board_package, "require_isolated_launch", forbidden
+            ), contextlib.redirect_stdout(stdout):
+                # Act
+                exit_code = board_package.main(
+                    ["--verify", "--version", "1.2.3", "--output-dir", str(root)]
+                )
+
+        # Assert
+        self.assertEqual(exit_code, 0)
+        self.assertIn("Package manifest verified", stdout.getvalue())
+
     def test_verify_rejects_tampered_archive(self) -> None:
         # Arrange
         with tempfile.TemporaryDirectory() as temp_name:

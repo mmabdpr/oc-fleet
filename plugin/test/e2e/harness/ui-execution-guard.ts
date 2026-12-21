@@ -7,9 +7,9 @@
  * launch composition roots require both an explicit isolation marker and a
  * verified live isolation channel before they resolve or spawn anything. The
  * disposable VM runner starts a root-owned channel inside the guest and sets
- * `OC_FLEET_UI_ISOLATION=vm`; the disposable CI runner starts the same channel
- * and sets `OC_FLEET_UI_ISOLATION=ci`. Every other environment fails with a
- * clear error instead of launching a host UI process.
+ * `OC_FLEET_UI_ISOLATION=vm`; hosted CI markers are not accepted as a
+ * fallback. Every other environment fails with a clear error instead of
+ * launching a host UI process.
  */
 
 import { unixIsolationChannel } from "./isolation-channel.ts"

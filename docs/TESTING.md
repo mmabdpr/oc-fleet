@@ -689,7 +689,10 @@ bundle records its upstream revision and regeneration command in
 
 Coverage boundary: `npm run test:coverage` merges the Vitest V8 report and the
 `node:test` c8 report, then enforces 100% statements, branches, functions, and
-lines for every file in the merged report and for the total. Both runners are
+lines for every file in the merged report and for the total.
+`npm run test:coverage:headless` validates the same merge and thresholds over
+the headless-only JSX selection for host and CI gates; the full real-UI
+selection remains VM-only. Both runners are
 restricted to the hand-written product roots `plugin/src` and `plugin/gui` (the
 source roots listed in `plugin/scripts/coverage-merge.mjs`): the Vitest command
 passes the same two roots as explicit `--coverage.include` patterns and the c8
@@ -759,6 +762,7 @@ npm run lint:boundaries
 npm run format:check
 npm run test
 npm run test:jsx:headless
+npm run test:coverage:headless
 npm run test:guard:coverage
 npm run test:harness:coverage
 npm run test:logging:coverage
@@ -790,8 +794,8 @@ inject fake processes or fixtures. It excludes only the suites that launch a
 real browser or real TUI (`desktop-interaction`, `desktop-workflow`,
 `gui-presentation-regression`, `tui-interaction`, `tui-workflow`, and
 `visual-regression`). The complete `npm run test:jsx` selection includes those
-real UI suites and must run through the isolated VM runner or the disposable CI
-environment.
+real UI suites and must run only through the selected-VM isolated runner; there
+is no hosted fallback.
 
 The isolated VM runner's Python fixtures and the board app's fail-closed
 isolation guard have their own enforced branch coverage gate at the repository
@@ -817,18 +821,18 @@ fails below 100% on statements or branches for both measured sets. Python's
 tool measures; the TypeScript guard and harness gates enforce all four
 (statements, branches, functions, lines).
 
-The headless plugin gate list above is host-safe. The real UI gates
-(`test:e2e`, `test:jsx`, `test:visual`, and `test:coverage`, which includes the
-Vitest suite) launch a browser, a PTY-backed terminal UI, or both, so they are
-VM-only or disposable-CI gates and must not run against the host desktop. The harness launch composition roots require both an isolation marker
-(`OC_FLEET_UI_ISOLATION=vm` or `ci`) and a live runner-owned isolation channel;
-a marker, environment variable, or self-issued proof file alone is refused, and
-the guard fails with `HostUiExecutionError` or
-`HostUiIsolationUnverifiedError` asynchronously before resolving any executable
-or spawning anything. Run those gates only through the selected-VM isolated runner
-described below (or in the disposable CI environment). The plugin CI job starts
-the same root-owned channel on its GitHub-hosted runner and runs the suites; it
-also runs the runner's headless fixtures with enforced branch coverage.
+The headless plugin gate list above is host-safe and is the complete plugin CI
+and release path. The real UI gates (`test:e2e`, `test:jsx`, `test:visual`, and
+`test:coverage`, which includes the Vitest suite) launch a browser, a
+PTY-backed terminal UI, or both, so they are VM-only gates and must not run
+against the host desktop. The harness launch composition roots require the
+single isolation marker `OC_FLEET_UI_ISOLATION=vm` and a live runner-owned
+isolation channel; a marker, environment variable, or self-issued proof file
+alone is refused, and hosted CI markers are not accepted as a fallback. The
+guard fails with `HostUiExecutionError` or `HostUiIsolationUnverifiedError`
+asynchronously before resolving any executable or spawning anything. Run those
+gates only through the selected-VM isolated runner described below. CI and
+release workflows run only headless gates and never launch real UI.
 
 ## Isolated VM runner for real UI and end-to-end tests
 
@@ -872,19 +876,25 @@ messages, test fixtures, or logs committed to the repository. The file is
 resolved to the main checkout even when the runner is launched from a linked
 git worktree, using the worktree's git directory and common git directory.
 
-`OC_FLEET_VM_TARGETS` may name an alternate local policy file for automation:
-a relative value is resolved against the main checkout and an absolute value
-is used as-is. It changes only which local file is read; schema and target
-validation are never bypassed. `OC_FLEET_VM_DRIVER` may be unset or
-`parallels`, and `OC_FLEET_VM_BASE` must be unset. `--driver` accepts only
-`parallels` (or omission); `--base`, `auto`, QEMU driver settings, SSH keys,
-and legacy QEMU options are rejected before any policy, audit, or VM work.
+The main checkout's `.fleet/vm-targets.json` is the sole assignment authority.
+`OC_FLEET_VM_TARGETS` path overrides are rejected before policy load, locking,
+audit preparation, or driver construction. VM names must be normal non-empty
+names without leading dashes, whitespace, control characters, or base-template
+markers, and the exact three-name inventory plus one selected member is
+re-read before every guard dispatch; drift from the snapshot bound by the
+composition root latches the guard and blocks all further VM commands.
+`OC_FLEET_VM_DRIVER` may be unset or `parallels`, and `OC_FLEET_VM_BASE` must
+be unset. `--driver` accepts only `parallels` (or omission); `--base`, `auto`,
+QEMU driver settings, SSH keys, and legacy QEMU options are rejected before
+any policy, audit, or VM work.
 
 Every operation fails closed before invoking `prlctl` when:
 
-- the policy is missing, unreadable, invalid UTF-8, invalid JSON, has missing
-  or extra keys, uses a driver other than `parallels`, does not list exactly
-  three distinct non-empty allowed names, or selects a name outside `allowed`;
+- the policy path is overridden through the environment, the policy is missing,
+  unreadable, invalid UTF-8, invalid JSON, has missing or extra keys, uses a
+  driver other than `parallels`, contains option-like/whitespace/control or
+  template names, does not list exactly three distinct non-empty allowed names,
+  or selects a name outside `allowed`;
 - the requested target is not the selected VM, even if it is another allowed
   assigned VM;
 - an operation is a clone, create, delete, rename, global probe, base-template
@@ -977,27 +987,40 @@ follow, append-only, and `0600` permissions. Existing files are never
 truncated or reused. If the directory or file cannot be prepared, or if writing
 or syncing a record fails, the run fails closed and stops.
 
-Every VM operation writes two complete JSON records:
+Every VM operation, including read-only status probes, writes two complete
+JSON records:
 
 - `intent` is written and synced synchronously **before** dispatch. It contains
   the UTC timestamp, run id, sequence `intent_id`, selected VM name, operation,
   host argv, guest argv when applicable, timeout, and pre-dispatch power state.
   If this record cannot be written, `prlctl` is never invoked.
-- `outcome` is written and synced after dispatch, including failures and
-  timeouts. It contains the UTC timestamp, run id, matching `intent_id`,
-  selected VM name, operation, host and guest argv, exit code, duration in
-  milliseconds, timeout flag, error message when any, pre- and post-power
-  states, and the full captured stdout and stderr. Safe UTF-8 streams without
-  NUL bytes are stored as `stdout`/`stderr` text; binary or otherwise unsafe
-  streams are stored in full as `stdout_base64`/`stderr_base64`.
+- `outcome` is written and synced after dispatch, including failures, timeouts,
+  and interrupted dispatch (including `BaseException` before re-raising). It
+  contains the UTC timestamp, run id, matching `intent_id`, selected VM name,
+  operation, host and guest argv, exit code, duration in milliseconds, timeout
+  flag, error message when any, pre- and post-power states, and safe captured
+  stdout and stderr. Credential-bearing argv, error text, and text streams are
+  redacted before persistence. Safe UTF-8 text without NUL bytes is stored as
+  `stdout`/`stderr` (redacted as needed); opaque streams with invalid UTF-8 or
+  NUL bytes are withheld rather than logged, including no base64 copy, with
+  `stdout_withheld`/`stderr_withheld`, byte counts in
+  `stdout_bytes`/`stderr_bytes`, redaction flags in
+  `stdout_redacted`/`stderr_redacted`, and null base64 fields. Evidence files
+  use the same redaction/withheld policy.
 
-State probes are audited as ordinary `query` operations without recursive
-logging. An unrecognized or malformed state is recorded explicitly as
-`"unknown"` and never treated as healthy. Failures and timeouts include their
-exit code (`124` for a timeout), partial captured streams, and error detail.
-If writing the outcome fails after dispatch, there may be a dispatched command
-with only an `intent` record: the runner stops, reports the unmatched
-`intent_id`, and exits nonzero.
+Preparing the log creates missing local directories privately and fsyncs each
+new directory entry, the containing directory, and the new private audit file
+before any dispatch is allowed; each appended record is synced. State probes
+use the separate read-only query port and are audited at the transport
+boundary without changing the mutation guard's shared power state; mutation
+dispatch rejects query operations. An unrecognized or malformed state is
+recorded explicitly as `"unknown"` and never treated as healthy. Failures and
+timeouts include their exit code (`124` for a timeout), safe partial captured
+streams, and error detail. If writing an intent fails, the guard latches and
+no VM command is dispatched. If writing an outcome fails after dispatch, there
+may be a dispatched command with only an `intent` record: the guard latches,
+the runner stops collection and teardown, flags the unmatched `intent_id` for
+recovery, and exits nonzero.
 
 Inspect the latest log and find unmatched intents with any JSON-lines tool:
 
@@ -1011,17 +1034,21 @@ grep -c '"event":"outcome"' .fleet/logs/ui-vm/<run-id>.jsonl
 For recovery, do not edit, truncate, or delete the log. Pair each outcome with
 its `intent_id`; an `intent` without a matching `outcome` means the selected
 VM command may have been dispatched but its result could not be persisted. A
-sink failure or unmatched intent exits before continuing; inspect the selected
-VM's power state with a new guarded `--check` query, check evidence and guest
-files as needed, and only then rerun. Preserve the original log as local
-diagnostic history. If a run was started with `--keep`, teardown did not
-restore power; inspect the VM and restore it before a subsequent run.
+sink failure latches the guard for that run and no further VM commands,
+collection, or teardown are attempted; inspect the selected VM's power state
+with a new guarded `--check` run, check evidence/guest state through guarded
+runs only, and then rerun. Preserve the original log as local diagnostic
+history. A run started with `--keep` still revokes guest attestation on suite
+exit; it leaves only VM power for inspection and never preserves a live guest
+channel. Use a later guarded run or the operator's normal VM controls to
+restore power before a subsequent run.
 
 ### Suites, evidence, and power restoration
 
 - `--suite e2e` (default) runs `npm run test:e2e`.
 - `--suite visual` runs `npm run test:visual`.
-- `--suite coverage` runs `npm run test:coverage` (includes the real UI suites).
+- `--suite coverage` runs `npm run test:coverage` (includes the real UI suites);
+  host/CI gates use the headless-only `npm run test:coverage:headless`.
 - `--suite all` runs e2e then coverage.
 - `--suite board` runs the native board app launch check, measurement, and
   packaged smoke launch in the selected VM. It skips the plugin dependency
@@ -1036,19 +1063,25 @@ restore power; inspect the VM and restore it before a subsequent run.
   cannot be published fails the run even when the suite itself passed, while
   teardown still completes. The guest runs with `OC_FLEET_E2E_KEEP_ARTIFACTS=1`
   so click-through evidence survives a successful run.
-- The runner queries the selected VM's initial power state before hardening.
-  `running`, `stopped`, and `suspended` are accepted; an unknown state fails
-  before mutation. Start resumes a suspended VM or starts a stopped VM, and is
-  a no-op when already running. On teardown the runner queries the current
-  state with a guarded probe and restores the initial state (for example,
-  suspends a VM that started stopped and is now running, or stops it if it is
-  now suspended and was initially stopped). Unknown states or restore failures
-  fail teardown and are recorded in the audit log.
-- `--keep` intentionally skips teardown and leaves the selected VM in its
-  post-run state for inspection; use the VM's normal controls or a later run to
-  inspect it, and remember that the next run treats the then-current power
+- The runner queries the selected VM's initial power state through the
+  read-only audited query port before hardening. `running`, `stopped`, and
+  `suspended` are accepted; `paused`, unknown, or malformed states fail before
+  mutation. Start resumes a suspended VM or starts a stopped VM, and is a
+  no-op when already running. On teardown the runner queries the current state
+  with a guarded probe, restores the initial state, and verifies the restored
+  state with an audited query. Restoring an initially stopped VM that is
+  currently suspended uses the exact guarded `prlctl stop <selected-vm>
+  --drop-state` transition; that flag is accepted only from suspended state on
+  the selected VM. Unknown, paused, or mismatched restored states fail teardown
+  and are recorded in the audit log.
+- `--keep` skips VM power teardown and leaves the selected VM in its post-run
+  power state for inspection, but the runner still revokes the guest
+  attestation channel with audited cleanup on suite exit; there is no direct
+  guest shell or kept-channel fallback. Use a later guarded runner invocation
+  (for example `--check`) or the operator's normal VM controls to inspect or
+  restore power, and remember that the next run treats the then-current power
   state as its initial state.
-- Reviewed visual baseline updates run only inside the selected VM:
+- Reviewed visual baseline updates run only inside the selected VM through:
   `python3 scripts/run_ui_tests_vm.py --update-baselines --review-note "..."`.
   On success the reviewed baselines are copied back to the worktree; on failure
   they are not.
@@ -1064,11 +1097,13 @@ are subject to the same selected-VM-only rule as the browser and terminal
 suites.
 
 Each path begins with `apps/board-prototype/scripts/isolation_guard.py`, which
-mirrors the plugin guard: it accepts only the `vm` or `ci` marker, requires the
-kernel to report a virtualized machine, requires an absolute channel path whose
-root-owned Unix socket lives in a directory the non-root user cannot write, and
-performs a live nonce handshake that must match the run id and the physical
-repository containing the working directory. A host invocation exits nonzero
+mirrors the plugin guard: it accepts only live `vm` guest attestation, rejects
+hosted CI markers, requires the kernel to report a virtualized machine,
+requires an absolute channel path whose root-owned Unix socket lives in a
+directory the non-root user cannot write, and performs a live nonce handshake
+that must match the run id and the physical repository containing the working
+directory. `package.py --verify` validates the manifest and checksums without
+launching a window or consulting a VM. A host invocation exits nonzero
 (the guard itself returns status 3; the packaged smoke path reports status 1
 through its packaging error) and prints the isolation reason plus the runner
 command before any build, fixture seed, publish, measurement sample, or window
@@ -1142,22 +1177,25 @@ run lock, and subprocess command runner. It covers:
   branches for every declared runner module and the board isolation guard.
 
 No real UI interaction, end-to-end, screenshot, or native-window test may run
-on the host desktop. Run them only inside the selected assigned VM through the
-runner (or in the disposable CI isolation environment described below). A
-development host without Parallels or a prepared selected VM can still run all
-headless and offline gates; do not claim a real VM UI run unless the guarded
-runner actually ran the suite in the selected VM and produced its evidence and
-audit log.
+on the host desktop, and there is no hosted CI fallback. Run them only inside
+the selected assigned VM through the runner. A development host without
+Parallels or a prepared selected VM can still run all headless and offline
+gates; do not claim a real VM UI run unless the guarded runner actually ran the
+suite in the selected VM and produced its evidence and audit log.
 
 The runner sets `OC_FLEET_UI_ISOLATION=vm`, `OC_FLEET_UI_ISOLATION_RUN`, and
 `OC_FLEET_UI_ISOLATION_CHANNEL` inside the guest, and starts the root-owned
 channel on `/var/run/oc-fleet-ui-isolation/attest.sock` before any suite runs.
-The guard accepts the marker only when the operating system reports a
-virtualized kernel (on macOS `kern.hv_vmm_present`, on Linux the DMI vendor,
-hypervisor type, or the CPU hypervisor flag), the channel socket is owned by
-root in a directory the non-root test user cannot write, the channel answers a
-fresh random nonce, the run id matches, and the test process runs inside the
-repository the channel names. Paths are compared in their physical canonical
+On every suite exit the runner revokes the guest attestation with an audited
+root cleanup command that stops the agent and removes its socket, ready file,
+and pid file; this cleanup runs even with `--keep`. The guard accepts only the
+`vm` marker and requires the operating system to report a virtualized kernel
+(on macOS `kern.hv_vmm_present`, on Linux the DMI vendor, hypervisor type, or
+the CPU hypervisor flag), the channel socket owned by root in a directory the
+non-root test user cannot write, a fresh random nonce answered by the channel,
+a matching run id, and the test process running inside the repository the
+channel names. Native board guard and plugin guard both reject hosted CI
+markers and have no hosted fallback. Paths are compared in their physical canonical
 form, so a macOS `/tmp` -> `/private/tmp` alias does not make a valid guest
 directory look foreign. A virtualized workstation with a self-issued marker and
 hand-written proof file fails the channel check. Deliberate root-level forgery
@@ -1174,20 +1212,19 @@ checks through `apps/board-prototype/scripts/isolation_guard.py`; the runner's
 board suite supplies the same guest environment, so no separate VM mechanism or
 host fallback exists.
 
-CI equivalence: the plugin CI and release jobs run
-`scripts/start_ci_isolation_channel.sh`, which starts the same isolation agent
-as root on the GitHub-hosted disposable runner and exports
-`OC_FLEET_UI_ISOLATION_CHANNEL`. The guard still verifies the provider facts
-(`GITHUB_ACTIONS`, `RUNNER_ENVIRONMENT=github-hosted`, the run id, and
-`GITHUB_WORKSPACE`) as defense in depth, but the live root-owned channel is the
-binding. The jobs then run `npm run test:jsx` and `npm run test:coverage`, so
-the same real UI suites execute in an ephemeral machine, and they run the
-runner's headless fixtures with enforced 100% line and branch coverage plus
-`npm run test:guard:coverage` for the guard, channel, agent, probe, and runtime
-modules and `npm run test:harness:coverage` for the remaining hand-written
-harness modules: the browser and terminal launch composition roots, visual
-analyzers and baselines, board fixtures, design tokens, input, screen, sync,
-and PTY adapters.
+Hosted CI and release workflows are headless only. They never set a UI
+isolation marker, never start a hosted isolation channel, never run real UI
+suites, and never contact a VM or guest; they run typecheck, lint, boundaries,
+formatting, plugin unit and headless JSX tests, `test:coverage:headless`
+(covering production modules and the logging boundary), `test:guard:coverage`,
+`test:harness:coverage`, the offline VM-runner and native-guard coverage gate,
+headless board packaging and manifest verification (`package.py --verify`),
+and the GUI bundle build. The
+native guard and plugin guard accept live guest attestation from the selected
+assigned VM only. Package smoke launch also requires that live attestation and
+runs only through the selected-VM board suite; manifest verification alone is
+headless. Rollback disables the runner; no hosted or host-UI fallback is
+provided.
 
 ## End-to-end click-through UI workflow suite
 
@@ -1310,31 +1347,23 @@ From the repository root, run the suite through the selected-VM isolated runner:
 python3 scripts/run_ui_tests_vm.py --suite e2e
 ```
 
-The runner validates local selected-VM policy, acquires the per-VM run lock,
-prepares its durable audit log, hardens and verifies the selected assigned VM,
-runs `npm ci`, executes `npm run test:e2e` with `OC_FLEET_UI_ISOLATION=vm`,
-copies evidence to `artifacts/ui-vm/<run-id>/`, and restores the VM's initial
-power state. To run one surface while
-iterating, start the runner with `--keep` and use the guest shell; the following
-commands are guest-only because they launch a browser or terminal UI:
-
-```sh
-npx vitest run test/e2e/desktop-workflow.test.tsx
-npx vitest run test/e2e/tui-workflow.test.tsx
-```
-
-The plugin CI gate runs the same files through `npm run test:jsx` and
-`npm run test:coverage` (both include `test/e2e`) on a disposable hosted runner
-with `OC_FLEET_UI_ISOLATION=ci` plus the root-owned isolation channel started
-by `scripts/start_ci_isolation_channel.sh`, alongside
-`npm run typecheck`,
+The runner validates local selected-VM policy, binds the lock and driver to
+the same policy snapshot, prepares its durable audit log, hardens and verifies
+the selected assigned VM, runs `npm ci`, executes `npm run test:e2e` with
+`OC_FLEET_UI_ISOLATION=vm`, copies evidence to `artifacts/ui-vm/<run-id>/`,
+revokes guest attestation via audited cleanup, and restores the VM's initial
+power state. Rerun the selected workflow suite through the runner (for example
+`python3 scripts/run_ui_tests_vm.py --suite e2e` or `--suite all`); do not
+start a direct Vite/Vitest UI command in a kept guest or on the host. The
+plugin CI and release gates are headless only and run `npm run test:jsx:headless`
+and `npm run test:coverage:headless` plus `npm run typecheck`,
 `npm run lint`, `npm run lint:boundaries`, `npm run format:check`,
-`npm run test`, `npm run test:guard:coverage`,
-`npm run test:harness:coverage`, `scripts/check_ui_vm_coverage.sh`, and
-`npm run build:gui`. Desktop workflows require Chrome or
-Chromium (or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest; TUI
-workflows skip on platforms where `supportsRealTerminalHost` is false, while
-the harness contract and collaboration tests still run. Workflow tests are
+`npm run test`, `npm run test:guard:coverage`, `npm run test:harness:coverage`,
+`scripts/check_ui_vm_coverage.sh`, and `npm run build:gui`; they never run real
+workflow tests. Desktop workflows require Chrome or Chromium (or
+`OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest; TUI workflows skip on
+platforms where `supportsRealTerminalHost` is false, while the harness contract
+and collaboration tests still run. Workflow tests are
 classified as true external-boundary integration tests; their deterministic
 fixture ports and contract cases back the assertions without mocking unowned
 host APIs.
@@ -1716,13 +1745,14 @@ python3 scripts/run_ui_tests_vm.py --suite visual
 ```
 
 The runner executes the gate inside the guest with
-`OC_FLEET_UI_ISOLATION=vm` and the root-owned run channel; the same tests run as
-part of `--suite e2e`, `--suite all`, and the CI job's
-`npm run test:jsx`/`npm run test:coverage` with `OC_FLEET_UI_ISOLATION=ci` and
-the CI isolation channel. The Desktop GUI scenarios require a Chrome or
-Chromium executable (or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest;
-the TUI scenarios require macOS or Linux via `supportsRealTerminalHost` and
-skip on unsupported platforms while the analyzer unit/contract tests still run.
+`OC_FLEET_UI_ISOLATION=vm` and the root-owned run channel; the same real visual
+tests run only through guarded VM suites such as `--suite visual`,
+`--suite e2e`, `--suite all`, or `--suite coverage`. CI and release workflows
+run headless gates only and never authorize real UI. The Desktop GUI scenarios
+require a Chrome or Chromium executable (or
+`OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest; the TUI scenarios
+require macOS or Linux via `supportsRealTerminalHost` and skip on unsupported
+platforms while the analyzer unit/contract tests still run.
 
 When a layout, design, or visual change is intentional, update and review the
 baselines from the repository root with an explicit review note:
@@ -1747,19 +1777,14 @@ the review note and SHA-256 hashes for every baseline file. If any deterministic
 layout assertion or test fails, the command exits nonzero; fix the regression
 first and do not commit baselines from a failing run.
 
-Inside a kept guest (for example after `--keep`), direct invocation is also
-possible in a POSIX shell, but it must provide both update variables explicitly:
-
-```sh
-VISUAL_UPDATE=1 VISUAL_REVIEW_NOTE="Reviewed refreshed screenshots and tokens" npx vitest run test/e2e/visual-regression.test.tsx
-```
-
-The visual test module requires a valid `VISUAL_REVIEW_NOTE` whenever
-`VISUAL_UPDATE=1` and fails rather than overwriting baselines without one. A
-normal visual run deletes both `VISUAL_UPDATE` and `VISUAL_REVIEW_NOTE`, so
-stale shell values cannot overwrite baselines, and its manifest test fails if
-any baseline file was changed, removed, or added without a matching reviewed
-`review.json`.
+There is no direct invocation path in a kept guest: `--keep` still revokes the
+guest attestation channel on suite exit, and all real visual/baseline commands
+must go through the guarded audited runner. The visual test module requires a
+valid `VISUAL_REVIEW_NOTE` whenever `VISUAL_UPDATE=1` and fails rather than
+overwriting baselines without one. A normal visual run deletes both
+`VISUAL_UPDATE` and `VISUAL_REVIEW_NOTE`, so stale shell values cannot
+overwrite baselines, and its manifest test fails if any baseline file was
+changed, removed, or added without a matching reviewed `review.json`.
 
 Update mode is allowed only for reviewed intentional changes. Before
 committing, inspect the refreshed PNG and SVG screenshots and the

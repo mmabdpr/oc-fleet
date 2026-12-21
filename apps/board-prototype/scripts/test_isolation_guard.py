@@ -728,7 +728,7 @@ class VerificationPolicyTests(unittest.TestCase):
         # Assert
         self.assertIn("not running inside the attested repository", problem or "")
 
-    def test_ci_without_provider_facts_is_refused(self) -> None:
+    def test_a_ci_marker_is_refused_without_live_vm_attestation(self) -> None:
         # Act
         problem = guard.verification_problem(
             "ci",
@@ -739,15 +739,15 @@ class VerificationPolicyTests(unittest.TestCase):
         )
 
         # Assert
-        self.assertIn("not a GitHub-hosted disposable runner", problem or "")
+        self.assertIn("marker is missing or unknown", problem or "")
 
-    def test_ci_with_a_mismatched_run_id_is_refused(self) -> None:
+    def test_a_github_hosted_environment_cannot_authorize_a_ci_marker(self) -> None:
         # Arrange
         env = self.env(
             CI="true",
             GITHUB_ACTIONS="true",
             RUNNER_ENVIRONMENT="github-hosted",
-            GITHUB_RUN_ID="different",
+            GITHUB_RUN_ID="run-1",
             GITHUB_WORKSPACE=str(self.repo),
         )
 
@@ -757,44 +757,7 @@ class VerificationPolicyTests(unittest.TestCase):
         )
 
         # Assert
-        self.assertIn("does not match the GitHub run id", problem or "")
-
-    def test_ci_without_a_workspace_is_refused(self) -> None:
-        # Arrange
-        env = self.env(
-            CI="true",
-            GITHUB_ACTIONS="true",
-            RUNNER_ENVIRONMENT="github-hosted",
-            GITHUB_RUN_ID="run-1",
-        )
-
-        # Act
-        problem = guard.verification_problem(
-            "ci", env, str(self.repo), "hypervisor", self.echo(run="run-1", repo=str(self.repo))
-        )
-
-        # Assert
-        self.assertIn("does not match GITHUB_WORKSPACE", problem or "")
-
-    def test_ci_with_a_different_workspace_is_refused(self) -> None:
-        # Arrange
-        other = pathlib.Path(self._temp.name, "other")
-        other.mkdir()
-        env = self.env(
-            CI="true",
-            GITHUB_ACTIONS="true",
-            RUNNER_ENVIRONMENT="github-hosted",
-            GITHUB_RUN_ID="run-1",
-            GITHUB_WORKSPACE=str(other),
-        )
-
-        # Act
-        problem = guard.verification_problem(
-            "ci", env, str(self.repo), "hypervisor", self.echo(run="run-1", repo=str(self.repo))
-        )
-
-        # Assert
-        self.assertIn("does not match GITHUB_WORKSPACE", problem or "")
+        self.assertIn("marker is missing or unknown", problem or "")
 
     def test_a_verified_vm_runtime_is_accepted(self) -> None:
         # Act
@@ -804,24 +767,6 @@ class VerificationPolicyTests(unittest.TestCase):
             str(self.repo),
             "hypervisor",
             self.echo(run="run-1", repo=str(self.repo)),
-        )
-
-        # Assert
-        self.assertIsNone(problem)
-
-    def test_a_verified_github_hosted_runtime_is_accepted(self) -> None:
-        # Arrange
-        env = self.env(
-            CI="true",
-            GITHUB_ACTIONS="true",
-            RUNNER_ENVIRONMENT="github-hosted",
-            GITHUB_RUN_ID="run-1",
-            GITHUB_WORKSPACE=str(self.repo),
-        )
-
-        # Act
-        problem = guard.verification_problem(
-            "ci", env, str(self.repo), "hypervisor", self.echo(run="run-1", repo=str(self.repo))
         )
 
         # Assert

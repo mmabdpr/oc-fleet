@@ -9,11 +9,12 @@ root-owned isolation channel attests the current run and repository with a
 fresh nonce. A host invocation, a missing marker, or a self-issued marker on a
 persistent workstation is refused before any UI process is spawned.
 
-The guard mirrors the plugin's TypeScript runtime isolation guard. The VM
-runner starts the root-owned channel agent inside the guest and exports the
-marker, channel path, and run id, so the same runner covers both kinds of real
-UI test. The operating-system facts and the channel transport are injected at
-the command-line composition root and unit-tested through the owned ports.
+The guard mirrors the plugin's TypeScript runtime isolation guard and accepts
+only the verified VM runner runtime with live guest attestation. Hosted CI
+markers are not accepted as a fallback. The VM runner starts the root-owned
+channel agent inside the guest and exports the marker, channel path, and run
+id. The operating-system facts and the channel transport are injected at the
+command-line composition root and unit-tested through the owned ports.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from typing import Callable, Mapping, Protocol, Sequence, TextIO
 MARKER_ENV = "OC_FLEET_UI_ISOLATION"
 CHANNEL_ENV = "OC_FLEET_UI_ISOLATION_CHANNEL"
 RUN_ENV = "OC_FLEET_UI_ISOLATION_RUN"
-MARKERS = ("vm", "ci")
+MARKERS = ("vm",)
 EXIT_REFUSED = 3
 COMMAND_TIMEOUT_SECONDS = 5.0
 SOCKET_TIMEOUT_SECONDS = 5.0
@@ -283,18 +284,6 @@ def verification_problem(
         return "the isolation channel does not name an absolute repository"
     if not is_inside(cwd, repo):
         return "the test process is not running inside the attested repository"
-    if marker == "ci":
-        if (
-            env.get("CI") != "true"
-            or env.get("GITHUB_ACTIONS") != "true"
-            or env.get("RUNNER_ENVIRONMENT") != "github-hosted"
-        ):
-            return "the runtime is not a GitHub-hosted disposable runner"
-        if env.get("GITHUB_RUN_ID") != run:
-            return "the isolation channel does not match the GitHub run id"
-        workspace = env.get("GITHUB_WORKSPACE")
-        if not workspace or canonical_path(workspace) != canonical_path(repo):
-            return "the isolation channel does not match GITHUB_WORKSPACE"
     return None
 
 
