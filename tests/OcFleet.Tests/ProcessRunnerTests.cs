@@ -89,46 +89,44 @@ public sealed class ProcessRunnerTests
         Assert.Equal([250, 250], session.WaitCalls);
     }
 
-    // Test kind: contract test for the process adapter's bounded pipe drain
-    // returning partial output while a pipe remains open.
+    // Test kind: contract test for the process adapter's bounded pipe drain.
+    // Incomplete capture is fail-closed for shared callers, preserves partial
+    // output, and terminates both readers even when EOF never arrives.
     [Fact]
     public void RunBoundsPipeDrainAndReturnsPartialOutput()
     {
         // Arrange
-        var stream = new StallingStream("partial");
-        var session = new FakeProcessSession(stream, exitResults: [true]);
+        var stdout = new StallingStream("partial");
+        var stderr = new StallingStream("stalled-error");
+        var session = new FakeProcessSession(stdout, stderr, exitCode: 0, exitResults: [true]);
         var starter = new FakeProcessStarter(_ => session);
-        using var leakGuard = new Timer(
-            _ => stream.Release(),
-            null,
-            TimeSpan.FromSeconds(3),
-            Timeout.InfiniteTimeSpan);
 
-        try
-        {
-            // Act
-            var stopwatch = Stopwatch.StartNew();
-            var result = ProcessRunner.Run("tool", [], "/work", 1_000, null, 1_000, starter);
-            stopwatch.Stop();
+        // Act
+        var stopwatch = Stopwatch.StartNew();
+        var result = ProcessRunner.Run("tool", [], "/work", 1_000, null, 1_000, starter);
+        stopwatch.Stop();
 
-            // Assert
-            Assert.Equal("partial", result.StdOut);
-            Assert.Equal(0, result.ExitCode);
-            Assert.False(result.TimedOut);
-            Assert.True(
-                stopwatch.Elapsed < TimeSpan.FromSeconds(2),
-                $"drain exceeded its bound: {stopwatch.Elapsed}");
-        }
-        finally
-        {
-            stream.Release();
-        }
+        // Assert
+        Assert.Equal("partial", result.StdOut);
+        Assert.Equal("stalled-error", result.StdErr);
+        Assert.Equal(-1, result.ExitCode);
+        Assert.False(result.TimedOut);
+        Assert.True(result.OutputIncomplete);
+        Assert.True(stdout.Disposed);
+        Assert.True(stderr.Disposed);
+        Assert.Equal(0, stdout.ActiveReads);
+        Assert.Equal(0, stderr.ActiveReads);
+        Assert.Equal(stdout.Reads, stdout.CompletedReads);
+        Assert.Equal(stderr.Reads, stderr.CompletedReads);
+        Assert.True(
+            stopwatch.Elapsed < TimeSpan.FromSeconds(2),
+            $"drain exceeded its bound: {stopwatch.Elapsed}");
     }
 
     // Test kind: contract test for the process adapter preserving partial
-    // output when a pipe read fails during cleanup.
+    // output while reporting incomplete capture when a pipe read fails.
     [Fact]
-    public void RunRetainsCapturedOutputWhenAPipeReadFails()
+    public void RunReturnsIncompleteOutputWhenAPipeReadFails()
     {
         // Arrange
         var stream = new FailingReadStream("partial");
@@ -140,8 +138,9 @@ public sealed class ProcessRunnerTests
 
         // Assert
         Assert.Equal("partial", result.StdOut);
-        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(-1, result.ExitCode);
         Assert.False(result.TimedOut);
+        Assert.True(result.OutputIncomplete);
     }
 
     [Fact]
@@ -467,36 +466,44 @@ public sealed class ProcessRunnerTests
     private sealed class StallingStream(string prefix) : Stream
     {
         private readonly byte[] _prefix = Encoding.UTF8.GetBytes(prefix);
-        private readonly TaskCompletionSource<int> _stalled =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _released = new(false);
         private int _offset;
+        private int _reads;
+        private int _completedReads;
+        private int _activeReads;
+        private int _disposed;
 
-        public void Release() => _stalled.TrySetResult(0);
+        public bool Disposed => Volatile.Read(ref _disposed) == 1;
 
-        public override async ValueTask<int> ReadAsync(
-            Memory<byte> buffer,
-            CancellationToken cancellationToken = default)
+        public int Reads => Volatile.Read(ref _reads);
+
+        public int CompletedReads => Volatile.Read(ref _completedReads);
+
+        public int ActiveReads => Volatile.Read(ref _activeReads);
+
+        public override int Read(byte[] buffer, int offset, int count)
         {
             if (_offset < _prefix.Length)
             {
-                var count = Math.Min(buffer.Length, _prefix.Length - _offset);
-                _prefix.AsMemory(_offset, count).CopyTo(buffer);
-                _offset += count;
-                return count;
+                var prefixCount = Math.Min(count, _prefix.Length - _offset);
+                _prefix.AsMemory(_offset, prefixCount).CopyTo(buffer.AsMemory(offset, prefixCount));
+                _offset += prefixCount;
+                return prefixCount;
             }
 
-            return await _stalled.Task.ConfigureAwait(false);
+            Interlocked.Increment(ref _reads);
+            Interlocked.Increment(ref _activeReads);
+            try
+            {
+                _released.Wait();
+                return 0;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeReads);
+                Interlocked.Increment(ref _completedReads);
+            }
         }
-
-        public override Task<int> ReadAsync(
-            byte[] buffer,
-            int offset,
-            int count,
-            CancellationToken cancellationToken) =>
-            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
 
         public override bool CanRead => true;
 
@@ -521,6 +528,17 @@ public sealed class ProcessRunnerTests
         public override void SetLength(long value) => throw new NotSupportedException();
 
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Volatile.Write(ref _disposed, 1);
+                _released.Set();
+            }
+
+            base.Dispose(disposing);
+        }
     }
 
     private sealed class FailingReadStream(string prefix) : Stream

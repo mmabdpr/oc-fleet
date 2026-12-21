@@ -145,14 +145,18 @@ public sealed class QuotaProbeProcessSource(IProcessRunner processes) : IQuotaPr
         var report = ParseReport(result.StdOut);
         var error = result.TimedOut
             ? "quota probe timed out"
-            : result.ExitCode != 0
-                ? $"quota probe exited {result.ExitCode}"
-                : report is null
-                    ? "quota probe returned no JSON"
-                    : report.Models.Count == 0
-                        ? "quota probe output has no models"
-                        : null;
-        var transient = result.TimedOut || (report is not null && HasTransientError(report));
+            : result.OutputIncomplete
+                ? "quota probe output was incomplete"
+                : result.ExitCode != 0
+                    ? $"quota probe exited {result.ExitCode}"
+                    : report is null
+                        ? "quota probe returned no JSON"
+                        : report.Models.Count == 0
+                            ? "quota probe output has no models"
+                            : null;
+        var transient = result.TimedOut
+                        || result.OutputIncomplete
+                        || (report is not null && HasTransientError(report));
         return new QuotaProbeExecution(report, error, transient);
     }
 
@@ -372,13 +376,36 @@ public sealed class FleetQuotaProbeCommand(
         return plan;
     }
 
+    // A retry is authoritative for every status it reports, but a partial
+    // report must not discard per-model diagnostics captured by the first
+    // attempt. Merge missing first-attempt model evidence into the retry.
     private static QuotaProbeExecution SelectFinalAttempt(
         QuotaProbeExecution first,
-        QuotaProbeExecution retry) =>
-        first.Report is { Models.Count: > 0 }
-        && (retry.Report is null || retry.Report.Models.Count == 0)
-            ? first
-            : retry;
+        QuotaProbeExecution retry)
+    {
+        if (retry.Report is null || retry.Report.Models.Count == 0)
+        {
+            return first.Report is { Models.Count: > 0 } ? first : retry;
+        }
+
+        if (first.Report is null || first.Report.Models.Count == 0)
+        {
+            return retry;
+        }
+
+        var models = new Dictionary<string, QuotaProbeModelSnapshot>(
+            retry.Report.Models,
+            StringComparer.Ordinal);
+        foreach (var (key, snapshot) in first.Report.Models)
+        {
+            models.TryAdd(key, snapshot);
+        }
+
+        return retry with
+        {
+            Report = new QuotaProbeReport(models, retry.Report.Errors),
+        };
+    }
 }
 
 /// <summary>

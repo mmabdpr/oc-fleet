@@ -439,6 +439,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly IFleetFileSystem _fileSystem;
     private readonly Func<string, IEngineBackupPort>? _backupPorts;
     private readonly Func<string, IEngineImportPort>? _importPorts;
+    private readonly IMonotonicClock? _monotonic;
 
     public FleetEngineFactory(
         IEnginePaths paths,
@@ -452,7 +453,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IDeliveryProcess deliveryProcess,
         IGit boardGit,
         IGitProbe boardGitProbe,
-        IFleetFileSystem fileSystem)
+        IFleetFileSystem fileSystem,
+        IMonotonicClock? monotonic = null)
         : this(
             paths,
             git,
@@ -467,7 +469,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
             boardGit,
             boardGitProbe,
             processRunner,
-            fileSystem)
+            fileSystem,
+            monotonic: monotonic)
     {
     }
 
@@ -487,7 +490,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IProcessRunner processRunner,
         IFleetFileSystem fileSystem,
         Func<string, IEngineBackupPort>? backupPorts = null,
-        Func<string, IEngineImportPort>? importPorts = null)
+        Func<string, IEngineImportPort>? importPorts = null,
+        IMonotonicClock? monotonic = null)
     {
         _paths = paths;
         _git = git;
@@ -505,6 +509,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         _fileSystem = fileSystem;
         _backupPorts = backupPorts;
         _importPorts = importPorts;
+        _monotonic = monotonic;
     }
 
     public IEngine Create(string root)
@@ -514,7 +519,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         var quotaPort = new FleetQuotaPort(
             new FleetQuotaProbeCommand(
                 _clock,
-                new SystemMonotonicClock(),
+                _monotonic ?? new SystemMonotonicClock(),
                 quotaConfigs,
                 new QuotaProbeProcessSource(_processRunner),
                 quotaCache,

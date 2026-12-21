@@ -4,7 +4,12 @@ using System.Text;
 
 namespace OcFleet.Core;
 
-public readonly record struct ProcessResult(int ExitCode, string StdOut, string StdErr, bool TimedOut = false)
+public readonly record struct ProcessResult(
+    int ExitCode,
+    string StdOut,
+    string StdErr,
+    bool TimedOut = false,
+    bool OutputIncomplete = false)
 {
     public string Combined => string.IsNullOrWhiteSpace(StdErr) ? StdOut : StdOut + "\n" + StdErr;
 }
@@ -68,6 +73,9 @@ public static class ProcessRunner
 {
     internal const int CleanupWaitMilliseconds = 250;
     internal const int DrainWaitMilliseconds = 750;
+    internal const int ReaderCancelWaitMilliseconds = 250;
+    private const int CompleteDrainWaitMilliseconds =
+        DrainWaitMilliseconds - ReaderCancelWaitMilliseconds;
 
     public static ProcessResult Run(
         string fileName,
@@ -106,6 +114,8 @@ public static class ProcessRunner
 
             var stdout = new CappedOutputCapture(process.Output, maxOutputChars);
             var stderr = new CappedOutputCapture(process.Error, maxOutputChars);
+            using var stdoutDisposal = stdout;
+            using var stderrDisposal = stderr;
             var exited = process.WaitForExit(timeoutMilliseconds);
             if (!exited)
             {
@@ -119,12 +129,19 @@ public static class ProcessRunner
                 }
 
                 process.WaitForExit(CleanupWaitMilliseconds);
-                var (timedOutStdOut, timedOutStdErr) = Drain(stdout, stderr);
-                return new ProcessResult(-1, timedOutStdOut, timedOutStdErr, true);
+                var timedOutDrain = Drain(stdout, stderr);
+                return new ProcessResult(
+                    -1,
+                    timedOutDrain.StdOut,
+                    timedOutDrain.StdErr,
+                    TimedOut: true,
+                    OutputIncomplete: timedOutDrain.Incomplete);
             }
 
-            var (stdOut, stdErr) = Drain(stdout, stderr);
-            return new ProcessResult(process.ExitCode, stdOut, stdErr);
+            var completedDrain = Drain(stdout, stderr);
+            return completedDrain.Incomplete
+                ? new ProcessResult(-1, completedDrain.StdOut, completedDrain.StdErr, OutputIncomplete: true)
+                : new ProcessResult(process.ExitCode, completedDrain.StdOut, completedDrain.StdErr);
         }
         catch (Exception exception) when (exception is not FleetException)
         {
@@ -164,19 +181,33 @@ public static class ProcessRunner
         return startInfo;
     }
 
-    private static (string StdOut, string StdErr) Drain(
+    private static (string StdOut, string StdErr, bool Incomplete) Drain(
         CappedOutputCapture stdout,
         CappedOutputCapture stderr)
     {
         var started = Stopwatch.GetTimestamp();
-        stdout.Join(DrainWaitMilliseconds);
+        var stdoutJoined = stdout.Join(CompleteDrainWaitMilliseconds);
         var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        var remaining = (int)Math.Max(0, DrainWaitMilliseconds - elapsed);
-        stderr.Join(remaining);
-        return (stdout.Snapshot(), stderr.Snapshot());
+        var remaining = (int)Math.Max(0, CompleteDrainWaitMilliseconds - elapsed);
+        var stderrJoined = stderr.Join(remaining);
+        var incomplete = !stdoutJoined || !stderrJoined || !stdout.Completed || !stderr.Completed;
+        if (incomplete)
+        {
+            stdout.Cancel();
+            stderr.Cancel();
+            var cancelWait = (int)Math.Max(
+                0,
+                DrainWaitMilliseconds - Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            var cancelStarted = Stopwatch.GetTimestamp();
+            stdout.Join(cancelWait);
+            var cancelElapsed = Stopwatch.GetElapsedTime(cancelStarted).TotalMilliseconds;
+            stderr.Join((int)Math.Max(0, cancelWait - cancelElapsed));
+        }
+
+        return (stdout.Snapshot(), stderr.Snapshot(), incomplete);
     }
 
-    private sealed class CappedOutputCapture
+    private sealed class CappedOutputCapture : IDisposable
     {
         private const string TruncatedSuffix = "\n… output truncated";
         private readonly StreamReader _reader;
@@ -185,6 +216,8 @@ public static class ProcessRunner
         private readonly object _gate = new();
         private readonly Thread _thread;
         private bool _truncated;
+        private bool _completed;
+        private int _closed;
 
         public CappedOutputCapture(StreamReader reader, int maxChars)
         {
@@ -198,7 +231,28 @@ public static class ProcessRunner
             _thread.Start();
         }
 
+        public bool Completed
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _completed;
+                }
+            }
+        }
+
         public bool Join(int milliseconds) => _thread.Join(milliseconds);
+
+        public void Cancel()
+        {
+            if (Interlocked.Exchange(ref _closed, 1) == 0)
+            {
+                _reader.Dispose();
+            }
+        }
+
+        public void Dispose() => Cancel();
 
         public string Snapshot()
         {
@@ -219,6 +273,11 @@ public static class ProcessRunner
                     var read = _reader.Read(buffer, 0, buffer.Length);
                     if (read == 0)
                     {
+                        lock (_gate)
+                        {
+                            _completed = true;
+                        }
+
                         break;
                     }
 

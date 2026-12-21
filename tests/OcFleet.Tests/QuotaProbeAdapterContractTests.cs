@@ -46,6 +46,34 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         Assert.Equal("ok", result.Report.Models["secondary"].Status);
     }
 
+    // Test kind: contract test for the external probe process adapter's
+    // incomplete-capture translation with partial JSON output.
+    [Fact]
+    public void IncompleteProbeProcessPreservesPartialModelDiagnosticsAsTransient()
+    {
+        // Arrange
+        const string partial =
+            """{"models":{"primary":{"status":"unknown","error":"claude_timeout","warnings":["slow window"]},"secondary":{"status":"ok"}}}""";
+        var runner = new RecordingProcessRunner(
+            new ProcessResult(-1, partial, string.Empty, OutputIncomplete: true));
+        var source = new QuotaProbeProcessSource(runner);
+
+        // Act
+        var result = source.Execute(_root, ["mock-probe", "--json"], 30_000);
+
+        // Assert
+        var call = Assert.Single(runner.RunCalls);
+        Assert.Equal(30_000, call.TimeoutMilliseconds);
+        Assert.NotNull(result.Report);
+        Assert.Equal("quota probe output was incomplete", result.Error);
+        Assert.True(result.TransientFailure);
+        var primary = result.Report!.Models["primary"];
+        Assert.Equal("unknown", primary.Status);
+        Assert.Equal("claude_timeout", primary.Error);
+        Assert.Equal(["slow window"], primary.Warnings);
+        Assert.Equal("ok", result.Report.Models["secondary"].Status);
+    }
+
     // Test kind: contract test for the external probe JSON adapter.
     [Fact]
     public void NonObjectRootJsonIsReportedAsAnEmptyProbeOutput()

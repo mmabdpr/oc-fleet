@@ -420,19 +420,32 @@ direct retry; the retry timeout is capped to the remaining monotonic budget, and
 wall-clock jumps cannot extend or exhaust that budget. The monotonic deadline
 starts before configuration and cache reads so slow setup also comes out of the
 shared budget. Nontransient failures are not retried, and if the retry produces
-no parsable report the first report's diagnostics are retained. `probe_attempts`
-records whether one or two attempts were made. The configured probe
-executable/script is user-owned and outside Fleet ownership: Fleet invokes it
-through the owned process port and does not edit its timeout constants or probe
-policy. Operators who own the script control its per-command timeout and overall
-deadline; Fleet bounds its own retry around that contract.
+no parsable report or only a partial model map, the first report's model
+diagnostics are retained for every mapped reviewer the retry did not report.
+Fields the retry does report replace the first attempt's values, so a healthy
+retry remains healthy while an omitted mapped reviewer keeps its exact first
+error and warnings. `probe_attempts` records whether one or two attempts were
+made. The configured probe executable/script is user-owned and outside Fleet
+ownership: Fleet invokes it through the owned process port and does not edit
+its timeout constants or probe policy. Operators who own the script control its
+per-command timeout and overall deadline; Fleet bounds its own retry around
+that contract.
 
 The owned process adapter also bounds cleanup and pipe drain after a timeout or
 exit so a stuck child process or inherited pipe cannot stall the serial engine
 tool loop past the quota deadline. Kill cleanup waits at most 250 milliseconds
-for process exit and pipe drain waits at most 750 milliseconds, returning any
-partial stdout/stderr that was already captured; stream read failures during
-cleanup keep the captured output and never propagate out of the adapter. The
+for process exit and pipe drain waits at most 750 milliseconds. Each pipe
+reader is owned by the adapter: cancellation is requested and both readers are
+closed within the drain budget, terminating reader threads even when the pipe
+never reaches EOF. Incomplete capture is fail-closed for shared process
+callers: the result reports a nonzero exit code with `OutputIncomplete` set
+instead of looking like a clean success, while preserving any partial
+stdout/stderr that was already captured. Stream read failures during cleanup
+keep the captured output and never propagate out of the adapter. The quota
+probe adapter explicitly consumes that partial output, parses its partial JSON,
+and reports an incomplete non-timeout capture as the transient
+`quota probe output was incomplete` error; a timed-out capture reports
+`quota probe timed out` while retaining the partial model diagnostics. The
 combination of the 43-second attempt budget and 1 second of worst-case cleanup
 leaves at least 1 second of the 45-second deadline for the reply.
 

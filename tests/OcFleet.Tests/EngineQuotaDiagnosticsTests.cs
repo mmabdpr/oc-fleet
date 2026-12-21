@@ -270,17 +270,21 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
             ProbeOk = true,
         };
         var path = LogPath();
+        log.Record(_root, new QuotaProbeDiagnostics(plan, 1));
+        if (!entered.Wait(TimeSpan.FromSeconds(5)))
+        {
+            throw new TimeoutException("background diagnostic write did not start");
+        }
+
+        var releaseTask = Task.Run(async () =>
+        {
+            await Task.Delay(50);
+            release.Set();
+        });
 
         try
         {
             // Act
-            log.Record(_root, new QuotaProbeDiagnostics(plan, 1));
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
-            var releaseTask = Task.Run(async () =>
-            {
-                await Task.Delay(50);
-                release.Set();
-            });
             log.Flush();
 
             // Assert
@@ -293,27 +297,38 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
         }
     }
 
-    // Test kind: state-based unit test of Flush with no queued work and of
-    // swallowing a failure while preparing the diagnostic entry.
+    // Test kind: state-based unit test of Flush with no queued work.
     [Fact]
-    public void FlushWithoutQueuedWorkSucceedsAndRecordSwallowsPreparationFailures()
+    public void FlushWithoutQueuedWorkSucceeds()
     {
         // Arrange
         var log = new EngineQuotaDiagnosticsLog(new RecordingFileSystem());
+
+        // Act
+        var exception = Record.Exception(log.Flush);
+
+        // Assert
+        Assert.Null(exception);
+    }
+
+    // Test kind: state-based unit test of Record swallowing a failure while
+    // preparing the diagnostic entry.
+    [Fact]
+    public void RecordSwallowsPreparationFailures()
+    {
+        // Arrange
+        var files = new RecordingFileSystem();
+        var log = new EngineQuotaDiagnosticsLog(files);
         var diagnostics = new QuotaProbeDiagnostics(
             new QuotaPlan { GeneratedAt = "2026-12-08T00:00:00Z" },
             1);
 
         // Act
-        var exception = Record.Exception(
-            (Action)(() =>
-            {
-                log.Record(null!, diagnostics);
-                log.Flush();
-            }));
+        var exception = Record.Exception(() => log.Record(null!, diagnostics));
 
         // Assert
         Assert.Null(exception);
+        Assert.Empty(files.Calls);
     }
 
     public void Dispose()
