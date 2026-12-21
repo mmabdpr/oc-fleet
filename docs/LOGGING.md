@@ -426,14 +426,16 @@ if the retry produces no parsable report or only a partial model map, the first
 report's model diagnostics are retained for every mapped reviewer the retry did
 not report. Fields the retry does report replace the first attempt's values, so
 a healthy retry remains healthy while an omitted mapped reviewer keeps its
-exact first error and warnings. A retry entry with no usable status or error
-(for example an empty object, null value, or a bare `unknown` status without an
-error) is treated as unreported, so it cannot erase the first attempt's
-diagnostics or healthy status. `probe_attempts` records whether zero, one, or
-two attempts were made. The configured probe executable/script is
-user-owned and outside Fleet ownership: Fleet invokes it through the owned
-process port and does not edit
-its timeout constants or probe policy. Operators who own the script control its
+exact first error and warnings. A retry entry that neither resolves the model
+(healthy or exhausted status or a replacement error code) nor supplies
+replacement evidence (for example an empty object, null value, a bare `unknown`
+or status-only `error` without an error code) is treated as inconclusive, so it
+cannot erase the first attempt's diagnostics, warnings, or healthy status. A
+warning-only first snapshot also survives an empty retry entry. `probe_attempts`
+records whether zero, one, or two attempts were made. The configured probe
+executable/script is user-owned and outside Fleet ownership: Fleet invokes it
+through the owned process port and does not edit its timeout constants or probe
+policy. Operators who own the script control its
 per-command timeout and overall deadline; Fleet bounds its own retry around
 that contract.
 
@@ -444,13 +446,17 @@ both tree termination and the wait for process exit: tree termination runs on
 a bounded task, a stalled termination is not awaited past the budget and the
 owned process session is disposed only after that task finishes, and a failed
 termination is swallowed so the timeout result and partial output are
-preserved. Pipe drain waits at most 750 milliseconds. Each pipe reader is owned
-by the adapter and reads with the drain cancellation token: cancellation is
-requested and both reader tasks are joined within the remaining drain budget,
-even when the pipe never reaches EOF and its writer stays open.
-`OutputCaptureStopped` reports whether both reader tasks were confirmed
-terminated within that bound. Incomplete capture is fail-closed for shared
-process callers: the result reports a nonzero exit code with `OutputIncomplete`
+preserved. Pipe drain waits at most 750 milliseconds. Each Unix pipe reader is
+owned by the system process adapter and wraps the inherited pipe descriptor in
+a poll-based cancellable stream instead of a blocking stream read. Disposing a
+blocking process reader cannot interrupt a pending read while an inherited
+descendant keeps the write end open; polling with a short wait and checking the
+drain cancellation token lets both reader tasks be joined within the remaining
+drain budget even when the pipe never reaches EOF and its writer stays open.
+Windows retains the platform process readers. `OutputCaptureStopped` reports
+whether both reader tasks were confirmed terminated within that bound.
+Incomplete capture is fail-closed for shared process callers: the result
+reports a nonzero exit code with `OutputIncomplete`
 set instead of looking like a clean success, while preserving any partial
 stdout/stderr that was already captured. Stream read failures during cleanup
 keep the captured output and never propagate out of the adapter. The quota
@@ -476,10 +482,16 @@ raw probe stdout, stderr, command lines, prompts, and secrets are never logged.
 The engine host owns a bounded shutdown drain (2 seconds) for the quota
 diagnostics writer in its finally path after the input stream reaches EOF, so
 an accepted `quota_probe` entry queued immediately before shutdown is flushed
-before the host returns. The drain waits only for the already-bounded queue and
+before the host returns. The plugin's normal stop and engine replacement close
+the child's stdin instead of sending an immediate termination signal, which
+delivers that EOF and lets the host drain before exiting; a bounded grace timer
+(5 seconds) still sends a forced termination signal if the child does not exit
+within the grace period. The drain waits only for the already-bounded queue and
 never blocks enqueue; if the sink is still stalled at the drain bound, shutdown
-continues without failing the host. The CLI's
-compatibility quota wrapper uses the default no-op diagnostics sink, so
+continues without failing the host. The plugin transport deadline remains 600
+seconds, well above the 45-second probe budget and 2-second host drain, so a
+quota reply and its flushed diagnostics fit inside one client tool call. The
+CLI's compatibility quota wrapper uses the default no-op diagnostics sink, so
 structured `quota_probe` log entries are emitted by the engine composition
 root. The plugin no longer mirrors `fleet_quota` results into a legacy
 `tool_end` loading entry; the engine remains the owner of the `quota_probe`
