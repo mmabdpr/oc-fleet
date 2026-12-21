@@ -214,6 +214,158 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
     // Test kind: collaboration test between the probe command and its owned
     // probe, cache, and diagnostics ports.
     [Fact]
+    public void RetryWithEmptyModelReportRetainsTheFirstTransientModelDiagnostics()
+    {
+        // Arrange
+        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
+        var probe = new FakeQuotaProbeSource(
+            QuotaProbeTestData.TransientTimeoutExecution(),
+            QuotaProbeTestData.NoModelsExecution());
+        var cacheWriter = new FakeQuotaPlanCacheWriter();
+        var diagnostics = new FakeQuotaDiagnosticsLog();
+        var command = new FleetQuotaProbeCommand(
+            clock,
+            configs,
+            probe,
+            new FakeQuotaPlanCacheReader(null),
+            cacheWriter,
+            diagnostics);
+
+        // Act
+        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+
+        // Assert
+        Assert.Equal([45_000, 45_000], probe.Timeouts);
+        Assert.Equal(2, probe.Commands.Count);
+        Assert.Equal(2, plan.ProbeAttempts);
+        Assert.True(plan.ProbeOk);
+        Assert.Null(plan.ProbeError);
+        Assert.Contains("claude_timeout", plan.Reason, StringComparison.Ordinal);
+        var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
+        Assert.Equal("unknown", primary.Status);
+        Assert.Equal("claude_timeout", primary.Error);
+        Assert.Equal(["slow window"], primary.Warnings);
+        Assert.Equal(["secondary"], plan.Healthy.Select(item => item.Family));
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(plan, FleetJson.Options));
+        var primaryJson = FindChoice(json.RootElement.GetProperty("smart"), "primary");
+        Assert.Equal("claude_timeout", primaryJson.GetProperty("error").GetString());
+        Assert.Equal("slow window", Assert.Single(primaryJson.GetProperty("warnings").EnumerateArray()).GetString());
+        var written = Assert.Single(cacheWriter.Written);
+        Assert.Same(plan, written);
+        var writtenJson = JsonSerializer.Serialize(written, FleetJson.Options);
+        Assert.Contains("claude_timeout", writtenJson, StringComparison.Ordinal);
+        Assert.Contains("slow window", writtenJson, StringComparison.Ordinal);
+        var entry = Assert.Single(diagnostics.Entries);
+        Assert.Same(plan, entry.Plan);
+        Assert.Equal(2, entry.Attempts);
+        var loggedPrimary = Assert.Single(entry.Plan.Smart, item => item.Family == "primary");
+        Assert.Equal("claude_timeout", loggedPrimary.Error);
+        Assert.Equal(["slow window"], loggedPrimary.Warnings);
+    }
+
+    // Test kind: collaboration test between the probe command and its owned
+    // probe, cache, and diagnostics ports.
+    [Fact]
+    public void RetryHealthyReportReplacesAnEmptyFirstReport()
+    {
+        // Arrange
+        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
+        var emptyFirst = new QuotaProbeExecution(
+            QuotaProbeTestData.Report(),
+            "quota probe output has no models",
+            true);
+        var probe = new FakeQuotaProbeSource(emptyFirst, QuotaProbeTestData.HealthyExecution());
+        var cacheWriter = new FakeQuotaPlanCacheWriter();
+        var diagnostics = new FakeQuotaDiagnosticsLog();
+        var command = new FleetQuotaProbeCommand(
+            clock,
+            configs,
+            probe,
+            new FakeQuotaPlanCacheReader(null),
+            cacheWriter,
+            diagnostics);
+
+        // Act
+        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+
+        // Assert
+        Assert.Equal([45_000, 45_000], probe.Timeouts);
+        Assert.Equal(2, plan.ProbeAttempts);
+        Assert.True(plan.ProbeOk);
+        Assert.Null(plan.ProbeError);
+        Assert.Equal(["primary", "secondary"], plan.Healthy.Select(item => item.Family));
+        Assert.Null(plan.Reason);
+        Assert.Same(plan, Assert.Single(cacheWriter.Written));
+        var entry = Assert.Single(diagnostics.Entries);
+        Assert.Same(plan, entry.Plan);
+        Assert.Equal(2, entry.Attempts);
+    }
+
+    // Test kind: state-based unit test of planner status mapping, error and
+    // warning propagation, ranking, and selection order.
+    [Fact]
+    public void PlannerRanksUnknownTimeoutAfterHealthyModelAndPreservesItsDiagnostics()
+    {
+        // Arrange
+        var report = QuotaProbeTestData.Report(
+            ("primary", new QuotaProbeModelSnapshot("unknown", "claude_timeout", ["slow window"])),
+            ("secondary", new QuotaProbeModelSnapshot("ok", null, [])));
+
+        // Act
+        var plan = QuotaPlanBuilder.BuildPlan(
+            QuotaProbeTestData.ConfiguredConfig(),
+            TestClocks.Fixed("2026-12-08T00:00:00Z"),
+            report,
+            null,
+            2);
+
+        // Assert
+        Assert.True(plan.ProbeOk);
+        Assert.Null(plan.ProbeError);
+        Assert.False(plan.Degraded);
+        Assert.Equal(["secondary", "primary"], plan.Smart.Select(item => item.Family));
+        Assert.Equal([0, 1], plan.Smart.Select(item => item.Rank));
+        var primary = plan.Smart.Single(item => item.Family == "primary");
+        Assert.Equal("unknown", primary.Status);
+        Assert.Equal("claude_timeout", primary.Error);
+        Assert.Equal(["slow window"], primary.Warnings);
+        Assert.Equal("primary: claude_timeout", plan.Reason);
+        Assert.Equal(["secondary"], plan.Healthy.Select(item => item.Family));
+        Assert.Equal(2, plan.ProbeAttempts);
+    }
+
+    // Test kind: state-based unit test of planner selection with an exhausted
+    // role and fallback pick ordering.
+    [Fact]
+    public void PlannerSkipsExhaustedSecondaryAndFallbackRemainsSelectableWhenHealthyRoleIsShort()
+    {
+        // Arrange
+        var report = QuotaProbeTestData.Report(
+            ("primary", new QuotaProbeModelSnapshot("ok", null, [])),
+            ("secondary", new QuotaProbeModelSnapshot("exhausted", null, [])));
+        var plan = QuotaPlanBuilder.BuildPlan(
+            QuotaProbeTestData.ConfiguredConfig(),
+            TestClocks.Fixed("2026-12-08T00:00:00Z"),
+            report,
+            null,
+            1);
+
+        // Act
+        var selected = FleetQuota.PickReviewers(plan, 2);
+
+        // Assert
+        Assert.Equal(["primary"], plan.Smart.Select(item => item.Family));
+        Assert.Equal(["primary"], plan.Healthy.Select(item => item.Family));
+        Assert.Equal(["primary", "fallback"], selected.Select(item => item.Family));
+        Assert.Equal(1, plan.ProbeAttempts);
+        Assert.Null(plan.Reason);
+    }
+
+    // Test kind: collaboration test between the probe command and its owned
+    // probe, cache, and diagnostics ports.
+    [Fact]
     public void NonTransientModelFailureDoesNotRetryAndExposesItsExactCode()
     {
         // Arrange
