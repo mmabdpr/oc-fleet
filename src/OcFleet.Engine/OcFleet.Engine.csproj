@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../OcFleet.Core/OcFleet.Core.csproj" />
+    <ProjectReference Include="../OcFleet.Diagnostics/OcFleet.Diagnostics.csproj" />
   </ItemGroup>
 
 </Project>

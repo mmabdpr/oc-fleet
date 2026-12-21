@@ -142,6 +142,153 @@
           ]
         }
       ]
+    },
+    {
+      "code": "engine.host.start",
+      "default_level": "info",
+      "subsystem": "logging",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "protocol",
+          "kind": "number",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      ]
+    },
+    {
+      "code": "engine.host.stop",
+      "default_level": "info",
+      "subsystem": "logging",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "protocol",
+          "kind": "number",
+          "minimum": 1,
+          "maximum": 1000
+        },
+        {
+          "name": "uptime_ms",
+          "kind": "number",
+          "minimum": 0
+        }
+      ]
+    },
+    {
+      "code": "engine.command.dispatch",
+      "default_level": "info",
+      "subsystem": "method",
+      "allowed_errors": [
+        "invalid_request",
+        "invalid_params",
+        "unknown_method",
+        "fleet_error",
+        "internal_error"
+      ],
+      "outcomes": [
+        "ok",
+        "denied",
+        "error",
+        "timeout",
+        "cancelled",
+        "degraded"
+      ],
+      "fields": [
+        {
+          "name": "method",
+          "kind": "token"
+        }
+      ]
+    },
+    {
+      "code": "engine.query.dispatch",
+      "default_level": "debug",
+      "subsystem": "method",
+      "allowed_errors": [
+        "invalid_request",
+        "invalid_params",
+        "unknown_method",
+        "fleet_error",
+        "internal_error"
+      ],
+      "outcomes": [
+        "ok",
+        "denied",
+        "error",
+        "timeout",
+        "cancelled",
+        "degraded"
+      ],
+      "fields": [
+        {
+          "name": "method",
+          "kind": "token"
+        }
+      ]
+    },
+    {
+      "code": "engine.user.action",
+      "default_level": "info",
+      "subsystem": "method",
+      "allowed_errors": [],
+      "outcomes": [
+        "ok",
+        "denied",
+        "error",
+        "timeout",
+        "cancelled",
+        "degraded"
+      ],
+      "fields": [
+        {
+          "name": "method",
+          "kind": "token"
+        }
+      ]
+    },
+    {
+      "code": "engine.request.rejected",
+      "default_level": "warn",
+      "subsystem": "method",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "method",
+          "kind": "token"
+        },
+        {
+          "name": "reason",
+          "kind": "text",
+          "allowed_values": [
+            "invalid_request",
+            "invalid_params",
+            "unknown_method",
+            "engine_error"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "engine.logging.fallback",
+      "default_level": "warn",
+      "subsystem": "logging",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "reason",
+          "kind": "text",
+          "allowed_values": [
+            "store_busy",
+            "store_unavailable"
+          ]
+        }
+      ]
     }
   ]
 }

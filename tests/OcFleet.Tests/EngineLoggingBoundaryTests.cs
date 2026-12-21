@@ -1,0 +1,104 @@
+using OcFleet.Diagnostics.LogStorage;
+using OcFleet.Engine;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// True external-boundary tests for the engine logging composition root. They
+/// exercise only the real user-local store directory, the OS single-writer
+/// lock, and real file-system failures; readback and event semantics stay in
+/// the unit, collaboration, and contract suites.
+/// </summary>
+public sealed class EngineLoggingBoundaryTests
+{
+    // Test kind: true external-boundary integration test (real directory, real
+    // lock file). Opening the engine composition root creates and locks the
+    // approved JSONL store layout.
+    [Fact]
+    public async Task OpenCreatesAndLocksTheJsonlStore()
+    {
+        // Arrange
+        var root = Directory.CreateTempSubdirectory("oc-fleet-engine-logging-").FullName;
+        var layout = new LogStoreLayout(root);
+
+        // Act
+        var backend = EngineLoggingComposition.Open(layout);
+
+        try
+        {
+            // Assert
+            Assert.Null(backend.FallbackReason);
+            Assert.NotNull(backend.Store);
+            Assert.True(Directory.Exists(layout.SegmentsDirectory));
+            Assert.True(File.Exists(layout.LockPath));
+        }
+        finally
+        {
+            await backend.Pipeline.DisposeAsync();
+            backend.Store?.Dispose();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Test kind: true external-boundary integration test (real OS file lock).
+    // A second engine host on the same store falls back instead of failing.
+    [Fact]
+    public async Task OpenFallsBackWhenAnotherWriterHoldsTheStoreLock()
+    {
+        // Arrange
+        var root = Directory.CreateTempSubdirectory("oc-fleet-engine-logging-").FullName;
+        var layout = new LogStoreLayout(root);
+        var first = EngineLoggingComposition.Open(layout);
+
+        try
+        {
+            // Act
+            var second = EngineLoggingComposition.Open(layout);
+
+            try
+            {
+                // Assert
+                Assert.Equal("store_busy", second.FallbackReason);
+                Assert.Null(second.Store);
+            }
+            finally
+            {
+                await second.Pipeline.DisposeAsync();
+            }
+        }
+        finally
+        {
+            await first.Pipeline.DisposeAsync();
+            first.Store?.Dispose();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Test kind: true external-boundary integration test (real file-system
+    // failure). A root path that is a regular file cannot host the store, so
+    // the composition root reports the unavailable fallback.
+    [Fact]
+    public async Task OpenFallsBackWhenTheStoreRootIsAFile()
+    {
+        // Arrange
+        var parent = Directory.CreateTempSubdirectory("oc-fleet-engine-logging-").FullName;
+        var root = Path.Combine(parent, "not-a-directory");
+        await File.WriteAllTextAsync(root, "occupied");
+        var layout = new LogStoreLayout(root);
+
+        // Act
+        var backend = EngineLoggingComposition.Open(layout);
+
+        try
+        {
+            // Assert
+            Assert.Equal("store_unavailable", backend.FallbackReason);
+            Assert.Null(backend.Store);
+        }
+        finally
+        {
+            await backend.Pipeline.DisposeAsync();
+            Directory.Delete(parent, recursive: true);
+        }
+    }
+}

@@ -71,7 +71,39 @@ owned `ILogWrite` port; a handler is not a logging producer, and handing it a
 logging port would let it emit outside its own command or query path. The
 collector ports `ILogSink` and `ILogQueue` remain owner-only as well. The
 architecture guardrail rejects any handler that depends on a logging port and
-pins `LogPipeline` and `NullLogSink` to the separate logging-producer rule.
+pins `LogPipeline`, `NullLogSink`, `JsonlSegmentSink`, and `EngineLog` to the
+separate logging-producer rule.
+
+#### Engine host composition root
+
+The engine host is the observation point for engine requests. `EngineHost`
+takes an engine-owned `IEngineLogging` facade, not `ILogWrite`, `ILogSink`,
+`ILogQueue`, or `ILogMaintenance`; the runtime behind the facade owns the one
+pipeline and the JSONL store and is built by `Composition.CreateHost`. The
+`EngineLog` adapter is the logging producer: it converts host lifecycle,
+dispatch outcome, rejection, fallback, and drop accounting into cataloged
+`LogEventSpec` records through `ILogWrite`.
+
+The guardrail classifies `IEngineLog` as a logging write port. A query or
+command handler that takes `IEngineLog` is rejected exactly like one that takes
+`ILogWrite`, and the engine host composition root is checked separately: it may
+take `IEngineLogging` but never a terminal logging port (`ILogWrite`, `ILogSink`,
+`ILogMaintenance`, `ILogQueue`, `ILogSegmentReader`, `ILogQuery`, or
+`IEngineLog`). `EngineLog` is pinned as a logging producer, so it can reach only
+owned logging ports and the ambient clock.
+
+`EngineHost` reads requests and dispatches them, then labels each call as a
+query or command and writes only the outcome. The generic `tool` wrapper is
+labeled by its `params.name` (`fleet_*`) target, so wrapped commands still take
+the command observation and wrapped reads stay queries; the wrapper token is
+never used to hide a mutation. Each request gets its own correlation context,
+and drop totals are reported after each request and at shutdown. The host never
+passes the logging facade into the engine graph, so no handler can emit during a
+query or mutate state to log. The `OcFleet.Engine` project keeps its reference
+to `OcFleet.Core` and adds one approved reference to `OcFleet.Diagnostics` for
+the composition root; `OcFleet.Cli` and `OcFleet.Daemon` remain Core-only, and
+the entry-point guardrail discovers every executable project and rejects the
+diagnostics reference from any project other than the approved engine root.
 
 `ILogQuery` is a separate read-only port that returns immutable `LogPage`
 records. It may not emit, start the collector, create or migrate storage, write
