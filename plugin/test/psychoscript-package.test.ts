@@ -392,7 +392,22 @@ test("install.sh packages and installs the Psychoscript GUI release", (t) => {
     assert.equal(existsSync(join(releasePlugin, "gui", "plugin.toml")), true)
     assert.equal(existsSync(join(releasePlugin, "gui", "init.js")), true)
     assert.equal(existsSync(join(releasePlugin, "boundary-manifest.json")), true)
-    assert.equal(existsSync(join(releaseRoot, `oc-fleet-${fixture.version}.tar.gz`)), true)
+    const releaseArchive = join(releaseRoot, `oc-fleet-${fixture.version}.tar.gz`)
+    assert.equal(existsSync(releaseArchive), true)
+    const listing = spawnSync("tar", ["-tzf", releaseArchive], { encoding: "utf8" })
+    assert.equal(listing.status, 0, listing.stderr)
+    const archiveEntries = listing.stdout.split(/\r?\n/).filter((entry) => entry.length > 0)
+    const archivePrefix = `oc-fleet-${fixture.version}/`
+    for (const required of ["RELEASE.json", "plugin/", "engine/", "agents/"]) {
+        assert.ok(
+            archiveEntries.includes(`${archivePrefix}${required}`),
+            `release archive is missing ${required}: ${listing.stdout}`,
+        )
+    }
+    const unexpectedMetadata = archiveEntries.filter((entry) =>
+        entry.split("/").some((part) => part.startsWith("._") || /xattr/i.test(part)),
+    )
+    assert.deepEqual(unexpectedMetadata, [])
 })
 
 test("install.sh rejects a package missing the boundary manifest", (t) => {
