@@ -67,15 +67,10 @@ public sealed class FileLogSegmentReader : ILogSegmentReader
             return null;
         }
 
-        try
-        {
-            return JsonlSegmentMeta.TryParse(File.ReadAllText(path), segment.FileName);
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
+        // A missing or disappearing sidecar is a seal-race signal that the
+        // query retries. Permission, sharing, and other I/O failures propagate
+        // so the query reports Unavailable instead of skipping published data.
+        return JsonlSegmentMeta.TryParse(File.ReadAllText(path), segment.FileName);
     }
 
     public LogPositionState? ReadState(LogStoreDescriptor store)
@@ -83,17 +78,9 @@ public sealed class FileLogSegmentReader : ILogSegmentReader
         ArgumentNullException.ThrowIfNull(store);
         var retired = File.Exists(layout.RetiredPath);
         string? json = null;
-        try
+        if (File.Exists(layout.PositionsStatePath))
         {
-            if (File.Exists(layout.PositionsStatePath))
-            {
-                json = File.ReadAllText(layout.PositionsStatePath);
-            }
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
-        {
-            return retired ? new LogPositionState(0, 0, string.Empty, Retired: true) : null;
+            json = File.ReadAllText(layout.PositionsStatePath);
         }
 
         if (json is null)

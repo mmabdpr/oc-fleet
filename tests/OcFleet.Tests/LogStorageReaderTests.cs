@@ -6,8 +6,8 @@ namespace OcFleet.Tests;
 
 /// <summary>
 /// State-based unit tests for the read-only segment adapter, its lease stream,
-/// and the query cursor's durable-run arithmetic. True filesystem boundary
-/// behavior is covered by the boundary suite.
+/// and the query cursor's durable-run arithmetic, plus true external-boundary
+/// permission tests and seal-window collaboration tests.
 /// </summary>
 public sealed class LogStorageReaderTests
 {
@@ -51,7 +51,7 @@ public sealed class LogStorageReaderTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void ReaderTreatsCorruptOrUnreadableMetadataAsAbsent()
+    public void ReaderTreatsCorruptMetadataAsAbsent()
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
@@ -158,9 +158,11 @@ public sealed class LogStorageReaderTests
         }
     }
 
-    // Test kind: state-based unit test.
+    // Test kind: true external-boundary integration test. A permission failure
+    // reading positions.state surfaces as an explicit error instead of an
+    // absent store.
     [Fact]
-    public void ReaderStateMapsAnUnreadableFileToAbsentOrRetired()
+    public void ReaderStateThrowsWhenTheStateFileIsUnreadable()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -179,14 +181,49 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var state = reader.ReadState(new LogStoreDescriptor(root));
-            File.WriteAllText(layout.RetiredPath, "retired");
-            var retired = reader.ReadState(new LogStoreDescriptor(root));
+            var failure = Record.Exception(
+                () => reader.ReadState(new LogStoreDescriptor(root)));
 
             // Assert
-            Assert.Null(state);
-            Assert.NotNull(retired);
-            Assert.True(retired.Retired);
+            Assert.IsType<UnauthorizedAccessException>(failure);
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                layout.PositionsStatePath,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: true external-boundary integration test. A retired marker
+    // cannot mask an unreadable positions.state as a synthetic retired state.
+    [Fact]
+    public void ReaderStateThrowsWhenTheStateFileIsUnreadableAndRetired()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // POSIX sharing and mode-bit semantics do not exist on Windows;
+            // the platform-neutral path and lock tests cover that host.
+            return;
+        }
+
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var layout = new LogStoreLayout(root);
+        Directory.CreateDirectory(root);
+        File.WriteAllText(layout.PositionsStatePath, "{}");
+        File.WriteAllText(layout.RetiredPath, "retired");
+        File.SetUnixFileMode(layout.PositionsStatePath, UnixFileMode.None);
+        var reader = new FileLogSegmentReader(layout, new LogStoreLeases());
+        try
+        {
+            // Act
+            var failure = Record.Exception(
+                () => reader.ReadState(new LogStoreDescriptor(root)));
+
+            // Assert
+            Assert.IsType<UnauthorizedAccessException>(failure);
         }
         finally
         {
@@ -504,9 +541,10 @@ public sealed class LogStorageReaderTests
         Assert.Empty(page.Records);
     }
 
-    // Test kind: true external-boundary integration test.
+    // Test kind: true external-boundary integration test. A permission failure
+    // reading a sidecar is an I/O error, not an absent sidecar.
     [Fact]
-    public void UnreadableMetadataIsTreatedAsAbsent()
+    public void UnreadableSidecarThrowsUnauthorizedAccess()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -526,10 +564,11 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var meta = reader.ReadMeta(new LogSegmentInfo("a.ndjson", Sealed: true));
+            var failure = Record.Exception(
+                () => reader.ReadMeta(new LogSegmentInfo("a.ndjson", Sealed: true)));
 
             // Assert
-            Assert.Null(meta);
+            Assert.IsType<UnauthorizedAccessException>(failure);
         }
         finally
         {
@@ -680,7 +719,7 @@ public sealed class LogStorageSealWindowQueryTests
 
         // Assert
         Assert.Equal(LogPageStatus.Busy, page.Status);
-        Assert.True(reader.ListCalls >= 4);
+        Assert.Equal(4, reader.ListCalls);
     }
 
     private sealed class WindowReader : ILogSegmentReader

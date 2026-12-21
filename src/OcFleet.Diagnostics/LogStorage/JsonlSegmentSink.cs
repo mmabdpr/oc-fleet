@@ -235,6 +235,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         var prepared = new List<PreparedRecord>(records.Length);
         var provisional = new Dictionary<string, long>(dedupeHighWater, StringComparer.Ordinal);
         var identities = new HashSet<string>(active.Keys, StringComparer.Ordinal);
+        var committed = new HashSet<string>(StringComparer.Ordinal);
         long incomingBytes = 0;
         foreach (var record in records)
         {
@@ -263,6 +264,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             }
 
             provisional[stamped.Instance] = stamped.Sequence;
+            committed.Add(stamped.Instance);
             prepared.Add(new PreparedRecord(stamped, line));
             incomingBytes += line.Length + 1;
         }
@@ -308,9 +310,12 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             throw;
         }
 
-        foreach (var identity in provisional)
+        foreach (var identity in committed)
         {
-            AdvanceHighWater(identity.Key, identity.Value);
+            // EnsureCapacity may have pruned an instance whose last proof was
+            // just deleted. Only advance identities with records committed by
+            // this batch instead of restoring stale provisional entries.
+            AdvanceHighWater(identity, provisional[identity]);
         }
     }
 
