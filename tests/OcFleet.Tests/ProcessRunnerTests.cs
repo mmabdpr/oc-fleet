@@ -9,7 +9,6 @@ public sealed class ProcessRunnerTests
 {
     private static readonly string[] Arguments = ["a", "b"];
     private static readonly int[] SuccessWaitCalls = [5_000];
-    private static readonly int[] TimeoutWaitCalls = [250, 250];
     private static readonly string[] Sample = ["a.cs"];
     private static readonly string[] ListPathsArguments = ["-C", "/repo", "ls-files", "-z"];
     private static readonly string[] ReadmeSample = ["README.md"];
@@ -62,7 +61,9 @@ public sealed class ProcessRunnerTests
         Assert.Equal("out", result.StdOut);
         Assert.Equal("err", result.StdErr);
         Assert.True(session.Killed);
-        Assert.Equal(TimeoutWaitCalls, session.WaitCalls);
+        Assert.Equal(2, session.WaitCalls.Count);
+        Assert.Equal(250, session.WaitCalls[0]);
+        Assert.InRange(session.WaitCalls[1], 0, 250);
     }
 
     // Test kind: contract test for the process adapter's bounded cleanup when
@@ -87,7 +88,129 @@ public sealed class ProcessRunnerTests
         Assert.Equal("partial", result.StdOut);
         Assert.Equal("err", result.StdErr);
         Assert.True(session.Killed);
-        Assert.Equal([250, 250], session.WaitCalls);
+        Assert.Equal(2, session.WaitCalls.Count);
+        Assert.Equal(250, session.WaitCalls[0]);
+        Assert.InRange(session.WaitCalls[1], 0, 250);
+    }
+
+    // Test kind: contract test for the process adapter's bounded cleanup when
+    // tree termination stalls. The timeout result must return within the
+    // cleanup plus drain bound, preserve partial output, and defer disposing
+    // the owned process session until the stalled termination finishes.
+    [Fact]
+    public void RunTimeoutBoundsStalledTreeTerminationAndPreservesPartialOutput()
+    {
+        // Arrange
+        using var killEntered = new ManualResetEventSlim();
+        using var killRelease = new ManualResetEventSlim();
+        using var disposed = new ManualResetEventSlim();
+        var stdout = new StallingStream("partial");
+        var stderr = new StallingStream("stalled-error");
+        var session = new FakeProcessSession(stdout, stderr, exitCode: 0, exitResults: [false])
+        {
+            KillEntered = killEntered,
+            KillRelease = killRelease,
+            DisposedSignal = disposed,
+        };
+        var starter = new FakeProcessStarter(_ => session);
+
+        // Act
+        var stopwatch = Stopwatch.StartNew();
+        var result = ProcessRunner.Run("tool", [], "/work", 250, null, 1_000, starter);
+        stopwatch.Stop();
+        var disposedBeforeRelease = session.Disposed;
+        killRelease.Set();
+        var terminationDisposed = disposed.Wait(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.True(result.TimedOut);
+        Assert.Equal(-1, result.ExitCode);
+        Assert.Equal("partial", result.StdOut);
+        Assert.Equal("stalled-error", result.StdErr);
+        Assert.True(result.OutputIncomplete);
+        Assert.True(result.OutputCaptureStopped);
+        Assert.True(killEntered.IsSet);
+        Assert.True(session.Killed);
+        Assert.Equal([250], session.WaitCalls);
+        Assert.False(disposedBeforeRelease);
+        Assert.True(terminationDisposed, "stalled termination completion was not disposed");
+        Assert.True(
+            stopwatch.Elapsed < TimeSpan.FromSeconds(2),
+            $"stalled termination exceeded its bound: {stopwatch.Elapsed}");
+    }
+
+    // Test kind: contract test for the process adapter preserving the timeout
+    // and partial output when tree termination itself fails.
+    [Fact]
+    public void RunTimeoutPreservesPartialOutputWhenTreeTerminationFails()
+    {
+        // Arrange
+        var session = new FakeProcessSession(
+            Encoding.UTF8.GetBytes("partial"),
+            "err",
+            exitCode: 0,
+            exitResults: [false])
+        {
+            KillFailure = new IOException("tree termination denied"),
+        };
+        var starter = new FakeProcessStarter(_ => session);
+
+        // Act
+        var result = ProcessRunner.Run("tool", [], "/work", 250, null, 1_000, starter);
+
+        // Assert
+        Assert.True(result.TimedOut);
+        Assert.Equal(-1, result.ExitCode);
+        Assert.Equal("partial", result.StdOut);
+        Assert.Equal("err", result.StdErr);
+        Assert.False(result.OutputIncomplete);
+        Assert.True(result.OutputCaptureStopped);
+        Assert.True(session.Killed);
+        Assert.Equal(2, session.WaitCalls.Count);
+        Assert.Equal(250, session.WaitCalls[0]);
+        Assert.InRange(session.WaitCalls[1], 0, 250);
+        Assert.True(session.Disposed);
+    }
+
+    // Test kind: contract test for the process adapter confirming that both
+    // owned captures stopped within the drain bound. An uncooperative reader
+    // that ignores cancellation leaves the result marked incomplete and not
+    // stopped, while preserving the partial output already captured.
+    [Fact]
+    public async Task RunReportsUnconfirmedCaptureShutdownWhenAReaderCannotBeCancelled()
+    {
+        // Arrange
+        using var reading = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var completed = new ManualResetEventSlim();
+        var stdout = new UncancellableStream("partial", reading, release, completed);
+        var stderr = new MemoryStream(Encoding.UTF8.GetBytes("err"));
+        var session = new FakeProcessSession(stdout, stderr, exitCode: 0, exitResults: [true]);
+        var starter = new FakeProcessStarter(_ => session);
+        var stopwatch = Stopwatch.StartNew();
+        var runTask = Task.Run(
+            () => ProcessRunner.Run("tool", [], "/work", 1_000, null, 1_000, starter));
+        var readingStarted = reading.Wait(TimeSpan.FromSeconds(5));
+
+        // Act
+        var result = await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+        stopwatch.Stop();
+        release.Set();
+        var readCompleted = completed.Wait(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.True(readingStarted, "stalled reader did not start");
+        Assert.True(readCompleted, "uncooperative reader did not finish after release");
+        Assert.Equal("partial", result.StdOut);
+        Assert.Equal("err", result.StdErr);
+        Assert.Equal(-1, result.ExitCode);
+        Assert.False(result.TimedOut);
+        Assert.True(result.OutputIncomplete);
+        Assert.False(result.OutputCaptureStopped);
+        Assert.True(stdout.Disposed);
+        Assert.True(
+            stopwatch.Elapsed < TimeSpan.FromSeconds(3),
+            $"capture shutdown exceeded its bound: {stopwatch.Elapsed}");
     }
 
     // Test kind: contract test for the process adapter's bounded pipe drain.
@@ -119,6 +242,7 @@ public sealed class ProcessRunnerTests
         Assert.Equal(0, stderr.ActiveReads);
         Assert.Equal(stdout.Reads, stdout.CompletedReads);
         Assert.Equal(stderr.Reads, stderr.CompletedReads);
+        Assert.True(result.OutputCaptureStopped);
         Assert.True(
             stopwatch.Elapsed < TimeSpan.FromSeconds(2),
             $"drain exceeded its bound: {stopwatch.Elapsed}");
@@ -170,6 +294,7 @@ public sealed class ProcessRunnerTests
         Assert.Equal(0, stderr.ActiveReads);
         Assert.Equal(stdout.Reads, stdout.CompletedReads);
         Assert.Equal(stderr.Reads, stderr.CompletedReads);
+        Assert.True(result.OutputCaptureStopped);
         Assert.True(
             stopwatch.Elapsed < TimeSpan.FromSeconds(2),
             $"drain exceeded its bound: {stopwatch.Elapsed}");
@@ -701,6 +826,81 @@ public sealed class ProcessRunnerTests
         }
     }
 
+    private sealed class UncancellableStream(
+        string prefix,
+        ManualResetEventSlim reading,
+        ManualResetEventSlim release,
+        ManualResetEventSlim completed) : Stream
+    {
+        private readonly byte[] _prefix = Encoding.UTF8.GetBytes(prefix);
+        private int _offset;
+        private int _disposed;
+
+        public bool Disposed => Volatile.Read(ref _disposed) == 1;
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            if (_offset < _prefix.Length)
+            {
+                var count = Math.Min(buffer.Length, _prefix.Length - _offset);
+                _prefix.AsMemory(_offset, count).CopyTo(buffer);
+                _offset += count;
+                return count;
+            }
+
+            reading.Set();
+            await Task.Run(() => release.Wait(), CancellationToken.None).ConfigureAwait(false);
+            completed.Set();
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Volatile.Write(ref _disposed, 1);
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
     private sealed class FailingReadStream(string prefix) : Stream
     {
         private readonly byte[] _prefix = Encoding.UTF8.GetBytes(prefix);
@@ -783,6 +983,14 @@ public sealed class ProcessRunnerTests
 
         public bool KillThrows { get; init; }
 
+        public Exception? KillFailure { get; init; }
+
+        public ManualResetEventSlim? KillEntered { get; init; }
+
+        public ManualResetEventSlim? KillRelease { get; init; }
+
+        public ManualResetEventSlim? DisposedSignal { get; init; }
+
         public bool Killed { get; private set; }
 
         public bool Disposed { get; private set; }
@@ -814,13 +1022,24 @@ public sealed class ProcessRunnerTests
         public void Kill()
         {
             Killed = true;
+            KillEntered?.Set();
+            KillRelease?.Wait();
+            if (KillFailure is not null)
+            {
+                throw KillFailure;
+            }
+
             if (KillThrows)
             {
                 throw new InvalidOperationException("already exited");
             }
         }
 
-        public void Dispose() => Disposed = true;
+        public void Dispose()
+        {
+            Disposed = true;
+            DisposedSignal?.Set();
+        }
     }
 
     private sealed class TempGitRepo : IDisposable

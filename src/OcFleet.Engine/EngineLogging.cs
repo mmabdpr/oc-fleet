@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -486,12 +487,21 @@ internal sealed class EngineLog : IEngineLog
 }
 
 /// <summary>
+/// Bounded host-owned shutdown drain for the quota diagnostics writer.
+/// </summary>
+internal interface IQuotaDiagnosticsDrain
+{
+    bool Drain(int timeoutMilliseconds);
+}
+
+/// <summary>
 /// Structured quota-probe diagnostics adapter over the owned filesystem port.
 /// Emits one bounded JSONL entry per probe command so per-model error codes
 /// and warnings survive outside the plan without exposing raw probe output.
 /// Query paths never receive this write adapter.
 /// </summary>
-internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuotaDiagnosticsLog
+internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files)
+    : IQuotaDiagnosticsLog, IQuotaDiagnosticsDrain
 {
     internal const int MaxPendingEntries = 64;
     private const long MaxLogBytes = 5 * 1024 * 1024;
@@ -568,14 +578,39 @@ internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuota
         }
     }
 
-    internal void Flush()
+    public bool Drain(int timeoutMilliseconds) =>
+        WaitForPending(timeoutMilliseconds, null);
+
+    internal void Flush() => WaitForPending(Timeout.Infinite, null);
+
+    internal void FlushWithObserver(Action onWait) =>
+        WaitForPending(Timeout.Infinite, onWait);
+
+    private bool WaitForPending(int timeoutMilliseconds, Action? onWait)
     {
+        var started = Stopwatch.GetTimestamp();
         lock (gate)
         {
             while (pending.Count > 0 || draining)
             {
-                Monitor.Wait(gate);
+                onWait?.Invoke();
+                if (timeoutMilliseconds == Timeout.Infinite)
+                {
+                    Monitor.Wait(gate);
+                    continue;
+                }
+
+                var remaining = timeoutMilliseconds
+                                - (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                if (remaining <= 0)
+                {
+                    return false;
+                }
+
+                Monitor.Wait(gate, remaining);
             }
+
+            return true;
         }
     }
 

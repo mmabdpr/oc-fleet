@@ -29,6 +29,8 @@ internal sealed class EngineHost(
     IEngineFactory engines,
     IEngineLogging logging)
 {
+    internal const int QuotaDiagnosticsShutdownDrainMilliseconds = 2_000;
+
     private static readonly JsonSerializerOptions JsonOptions = new(FleetJson.Options)
     {
         WriteIndented = false,
@@ -204,6 +206,11 @@ internal sealed class EngineHost(
         }
         finally
         {
+            if (engines is IQuotaDiagnosticsDrain quotaDiagnostics)
+            {
+                quotaDiagnostics.Drain(QuotaDiagnosticsShutdownDrainMilliseconds);
+            }
+
             await logging.StopAsync(
                     FleetEngine.EngineProtocol,
                     Stopwatch.GetElapsedTime(started))
@@ -421,7 +428,7 @@ internal interface IEngine
 /// Builds the engine graph for one root. Root-scoped adapters are created
 /// here so the engine only depends on narrow ports.
 /// </summary>
-internal sealed class FleetEngineFactory : IEngineFactory
+internal sealed class FleetEngineFactory : IEngineFactory, IQuotaDiagnosticsDrain
 {
     private readonly IEnginePaths _paths;
     private readonly IEngineGitPort _git;
@@ -440,6 +447,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly Func<string, IEngineBackupPort>? _backupPorts;
     private readonly Func<string, IEngineImportPort>? _importPorts;
     private readonly IMonotonicClock? _monotonic;
+    private readonly EngineQuotaDiagnosticsLog _quotaDiagnostics;
 
     public FleetEngineFactory(
         IEnginePaths paths,
@@ -454,7 +462,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IGit boardGit,
         IGitProbe boardGitProbe,
         IFleetFileSystem fileSystem,
-        IMonotonicClock? monotonic = null)
+        IMonotonicClock? monotonic = null,
+        EngineQuotaDiagnosticsLog? quotaDiagnostics = null)
         : this(
             paths,
             git,
@@ -470,7 +479,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
             boardGitProbe,
             processRunner,
             fileSystem,
-            monotonic: monotonic)
+            monotonic: monotonic,
+            quotaDiagnostics: quotaDiagnostics)
     {
     }
 
@@ -491,7 +501,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IFleetFileSystem fileSystem,
         Func<string, IEngineBackupPort>? backupPorts = null,
         Func<string, IEngineImportPort>? importPorts = null,
-        IMonotonicClock? monotonic = null)
+        IMonotonicClock? monotonic = null,
+        EngineQuotaDiagnosticsLog? quotaDiagnostics = null)
     {
         _paths = paths;
         _git = git;
@@ -510,7 +521,11 @@ internal sealed class FleetEngineFactory : IEngineFactory
         _backupPorts = backupPorts;
         _importPorts = importPorts;
         _monotonic = monotonic;
+        _quotaDiagnostics = quotaDiagnostics ?? new EngineQuotaDiagnosticsLog(fileSystem);
     }
+
+    public bool Drain(int timeoutMilliseconds) =>
+        _quotaDiagnostics.Drain(timeoutMilliseconds);
 
     public IEngine Create(string root)
     {
@@ -524,7 +539,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new QuotaProbeProcessSource(_processRunner),
                 quotaCache,
                 quotaCache,
-                new EngineQuotaDiagnosticsLog(_fileSystem)),
+                _quotaDiagnostics),
             new FleetQuotaQuery(_clock, quotaConfigs, quotaCache));
         return new FleetEngine(
             root,

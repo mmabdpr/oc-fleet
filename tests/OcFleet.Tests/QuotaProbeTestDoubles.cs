@@ -100,9 +100,12 @@ internal sealed class FakeQuotaPlanCacheReader(QuotaPlan? plan) : IQuotaPlanCach
 {
     public List<string> Reads { get; } = [];
 
+    public Action<string>? OnRead { get; init; }
+
     public QuotaPlan? Read(string root)
     {
         Reads.Add(root);
+        OnRead?.Invoke(root);
         return plan;
     }
 }

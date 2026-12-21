@@ -348,24 +348,34 @@ public sealed class FleetQuotaProbeCommand(
         }
         else
         {
-            attempts = 1;
             var elapsedBeforeProbe = (monotonic.Elapsed - started).TotalMilliseconds;
-            var firstTimeout = (int)Math.Max(
-                1,
-                Math.Min(
-                    FirstAttemptTimeoutMilliseconds,
-                    AttemptBudgetMilliseconds - elapsedBeforeProbe));
-            var first = probe.Execute(root, command, firstTimeout);
-            final = first;
-            if (first.TransientFailure)
+            if (elapsedBeforeProbe >= AttemptBudgetMilliseconds)
             {
-                var elapsedMilliseconds = (monotonic.Elapsed - started).TotalMilliseconds;
-                if (elapsedMilliseconds < AttemptBudgetMilliseconds)
+                final = new QuotaProbeExecution(
+                    null,
+                    "quota probe budget exhausted before launch",
+                    false);
+            }
+            else
+            {
+                attempts = 1;
+                var firstTimeout = (int)Math.Max(
+                    1,
+                    Math.Min(
+                        FirstAttemptTimeoutMilliseconds,
+                        AttemptBudgetMilliseconds - elapsedBeforeProbe));
+                var first = probe.Execute(root, command, firstTimeout);
+                final = first;
+                if (first.TransientFailure)
                 {
-                    var remaining = (int)Math.Max(1, AttemptBudgetMilliseconds - elapsedMilliseconds);
-                    var retry = probe.Execute(root, command, remaining);
-                    attempts = 2;
-                    final = SelectFinalAttempt(first, retry);
+                    var elapsedMilliseconds = (monotonic.Elapsed - started).TotalMilliseconds;
+                    if (elapsedMilliseconds < AttemptBudgetMilliseconds)
+                    {
+                        var remaining = (int)Math.Max(1, AttemptBudgetMilliseconds - elapsedMilliseconds);
+                        var retry = probe.Execute(root, command, remaining);
+                        attempts = 2;
+                        final = SelectFinalAttempt(first, retry);
+                    }
                 }
             }
         }
@@ -412,7 +422,9 @@ public sealed class FleetQuotaProbeCommand(
     }
 
     private static bool HasUsableModelEvidence(QuotaProbeModelSnapshot snapshot) =>
-        !string.IsNullOrWhiteSpace(snapshot.Status) || !string.IsNullOrWhiteSpace(snapshot.Error);
+        !string.IsNullOrWhiteSpace(snapshot.Error)
+        || (!string.IsNullOrWhiteSpace(snapshot.Status)
+            && !string.Equals(snapshot.Status.Trim(), "unknown", StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>

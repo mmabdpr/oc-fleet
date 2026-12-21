@@ -9,7 +9,8 @@ public readonly record struct ProcessResult(
     string StdOut,
     string StdErr,
     bool TimedOut = false,
-    bool OutputIncomplete = false)
+    bool OutputIncomplete = false,
+    bool OutputCaptureStopped = true)
 {
     public string Combined => string.IsNullOrWhiteSpace(StdErr) ? StdOut : StdOut + "\n" + StdErr;
 }
@@ -103,10 +104,11 @@ public static class ProcessRunner
         IProcessStarter starter)
     {
         var startInfo = CreateStartInfo(fileName, arguments, workingDirectory, environment);
-
+        IProcessSession? process = null;
+        Task? pendingTermination = null;
         try
         {
-            using var process = starter.Create(startInfo);
+            process = starter.Create(startInfo);
             if (!process.Start())
             {
                 throw new FleetException($"cannot start {fileName}", "process_failed");
@@ -119,34 +121,82 @@ public static class ProcessRunner
             var exited = process.WaitForExit(timeoutMilliseconds);
             if (!exited)
             {
-                try
-                {
-                    process.Kill();
-                }
-                catch (InvalidOperationException)
-                {
-                    // The process exited between the timeout check and the kill.
-                }
-
-                process.WaitForExit(CleanupWaitMilliseconds);
+                pendingTermination = TerminateTimedOutProcess(process);
                 var timedOutDrain = Drain(stdout, stderr);
                 return new ProcessResult(
                     -1,
                     timedOutDrain.StdOut,
                     timedOutDrain.StdErr,
                     TimedOut: true,
-                    OutputIncomplete: timedOutDrain.Incomplete);
+                    OutputIncomplete: timedOutDrain.Incomplete,
+                    OutputCaptureStopped: timedOutDrain.CaptureStopped);
             }
 
             var completedDrain = Drain(stdout, stderr);
             return completedDrain.Incomplete
-                ? new ProcessResult(-1, completedDrain.StdOut, completedDrain.StdErr, OutputIncomplete: true)
+                ? new ProcessResult(
+                    -1,
+                    completedDrain.StdOut,
+                    completedDrain.StdErr,
+                    OutputIncomplete: true,
+                    OutputCaptureStopped: completedDrain.CaptureStopped)
                 : new ProcessResult(process.ExitCode, completedDrain.StdOut, completedDrain.StdErr);
         }
         catch (Exception exception) when (exception is not FleetException)
         {
             throw new FleetException($"cannot run {fileName}: {exception.Message}", "process_failed");
         }
+        finally
+        {
+            if (process is not null)
+            {
+                ReleaseProcess(process, pendingTermination);
+            }
+        }
+    }
+
+    private static Task TerminateTimedOutProcess(IProcessSession process)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var termination = Task.Run(process.Kill);
+        try
+        {
+            if (!termination.Wait(CleanupWaitMilliseconds))
+            {
+                return termination;
+            }
+        }
+        catch (AggregateException exception) when (exception.InnerException is not OutOfMemoryException)
+        {
+            // Termination failure must not replace the timeout or discard
+            // partial output that was already captured.
+            _ = exception;
+        }
+
+        var elapsed = (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        var remaining = Math.Max(0, CleanupWaitMilliseconds - elapsed);
+        process.WaitForExit(remaining);
+        return Task.CompletedTask;
+    }
+
+    private static void ReleaseProcess(IProcessSession process, Task? pendingTermination)
+    {
+        if (pendingTermination is null)
+        {
+            process.Dispose();
+            return;
+        }
+
+        _ = pendingTermination.ContinueWith(
+            static (task, state) =>
+            {
+                _ = task.Exception;
+                ((IProcessSession)state!).Dispose();
+            },
+            process,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     private static ProcessStartInfo CreateStartInfo(
@@ -181,7 +231,7 @@ public static class ProcessRunner
         return startInfo;
     }
 
-    private static (string StdOut, string StdErr, bool Incomplete) Drain(
+    private static (string StdOut, string StdErr, bool Incomplete, bool CaptureStopped) Drain(
         CappedOutputCapture stdout,
         CappedOutputCapture stderr)
     {
@@ -193,7 +243,7 @@ public static class ProcessRunner
         var completedDrain = stdoutJoined && stderrJoined && stdout.Completed && stderr.Completed;
         if (completedDrain)
         {
-            return (stdout.Snapshot(), stderr.Snapshot(), false);
+            return (stdout.Snapshot(), stderr.Snapshot(), false, true);
         }
 
         stdout.Cancel();
@@ -205,9 +255,8 @@ public static class ProcessRunner
         var stdoutTerminated = stdout.Join(cancelWait);
         var cancelElapsed = Stopwatch.GetElapsedTime(cancelStarted).TotalMilliseconds;
         var stderrTerminated = stderr.Join((int)Math.Max(0, cancelWait - cancelElapsed));
-        var readersTerminated = stdoutTerminated & stderrTerminated;
-        var incomplete = !completedDrain | !readersTerminated;
-        return (stdout.Snapshot(), stderr.Snapshot(), incomplete);
+        var captureStopped = stdoutTerminated && stderrTerminated;
+        return (stdout.Snapshot(), stderr.Snapshot(), true, captureStopped);
     }
 
     private sealed class CappedOutputCapture : IDisposable

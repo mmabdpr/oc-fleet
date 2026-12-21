@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using OcFleet.Core;
 using OcFleet.Engine;
@@ -823,12 +824,13 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
         Assert.Equal(1, entry.Attempts);
     }
 
-    // Test kind: collaboration test dispatching the quota tool through the
-    // real engine route with deterministic owned fakes for a stalled first
-    // attempt followed by a healthy direct probe, verifying the serialized
-    // reply, cache, and diagnostics log within the tool deadline.
+    // Test kind: collaboration test driving the real engine host and its
+    // tool route with owned console, process, and monotonic-clock fakes for a
+    // stalled first attempt followed by a healthy direct probe. The complete
+    // flushed reply, cache, and diagnostics must arrive within the tool
+    // deadline.
     [Fact]
-    public void ColdQuotaToolRouteReturnsHealthyPrimaryWithinDeadlineAndPreservesCacheAndDiagnostics()
+    public async Task ColdQuotaToolRouteReturnsHealthyPrimaryWithinDeadlineAndPreservesCacheAndDiagnostics()
     {
         // Arrange
         var root = Path.Combine(Path.GetTempPath(), $"fleet-quota-tool-{Guid.NewGuid():N}");
@@ -848,37 +850,58 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
                     StalledCleanupMilliseconds: 750),
                 new ScriptedProcessRun(
                     new ProcessResult(0, HealthyReportJson, string.Empty)));
-            var engine = CreateQuotaToolEngine(root, runner, monotonic);
-            using var parameters = JsonDocument.Parse(
-                """{"name":"fleet_quota","input":{"refresh":true,"for_review":1}}""");
+            var (host, console, drain) = CreateQuotaToolHost(root, runner, monotonic);
+            var output = console.Output;
             var started = Stopwatch.StartNew();
 
             // Act
-            var result = engine.Dispatch("tool", parameters.RootElement);
-            var replyJson = SerializeToolReply(result);
+            var exitCode = await host.RunAsync([]);
             started.Stop();
 
             // Assert
+            Assert.Equal(0, exitCode);
+            Assert.Empty(console.Errors);
+            Assert.Equal(
+                [EngineHost.QuotaDiagnosticsShutdownDrainMilliseconds],
+                drain.Calls);
+            Assert.Equal("drain", console.Events[^1]);
+            Assert.Contains("flush", console.Events.Take(console.Events.Count - 1));
             Assert.True(
                 started.Elapsed < TimeSpan.FromSeconds(5),
-                $"serialized reply exceeded deadline: {started.Elapsed}");
+                $"flushed host reply exceeded deadline: {started.Elapsed}");
             Assert.True(
                 monotonic.Elapsed <= TimeSpan.FromMilliseconds(FleetQuotaProbeCommand.TotalProbeBudgetMilliseconds),
-                $"serialized reply crossed the quota deadline: {monotonic.Elapsed}");
+                $"flushed host reply crossed the quota deadline: {monotonic.Elapsed}");
+            Assert.True(output.FlushCount > 0);
+            Assert.Equal(output.WrittenLength, output.FlushedLength);
+            Assert.True(
+                output.FlushedAt <= TimeSpan.FromMilliseconds(FleetQuotaProbeCommand.TotalProbeBudgetMilliseconds),
+                $"reply flush crossed the quota deadline: {output.FlushedAt}");
+            Assert.EndsWith("\n", output.Text, StringComparison.Ordinal);
+            using (var reply = JsonDocument.Parse(output.Text))
+            {
+                Assert.Equal("tool-1", reply.RootElement.GetProperty("id").GetString());
+                var content = reply.RootElement
+                    .GetProperty("result")
+                    .GetProperty("content")
+                    .GetString();
+                Assert.NotNull(content);
+                using var plan = JsonDocument.Parse(content);
+                Assert.True(plan.RootElement.GetProperty("probe_ok").GetBoolean());
+                Assert.Equal(2, plan.RootElement.GetProperty("probe_attempts").GetInt32());
+                Assert.Equal(
+                    ["primary", "secondary"],
+                    plan.RootElement.GetProperty("healthy")
+                        .EnumerateArray()
+                        .Select(item => item.GetProperty("family").GetString()));
+                var selected = Assert.Single(
+                    plan.RootElement.GetProperty("selected").EnumerateArray());
+                Assert.Equal("primary", selected.GetProperty("family").GetString());
+                Assert.Equal("ok", selected.GetProperty("status").GetString());
+            }
+
             Assert.Equal([30_000, 12_250], runner.Timeouts);
             Assert.Equal(["mock-probe", "mock-probe"], runner.FileNames);
-            using var plan = ParseSerializedToolContent(replyJson);
-            Assert.True(plan.RootElement.GetProperty("probe_ok").GetBoolean());
-            Assert.Equal(2, plan.RootElement.GetProperty("probe_attempts").GetInt32());
-            Assert.Equal(
-                ["primary", "secondary"],
-                plan.RootElement.GetProperty("healthy")
-                    .EnumerateArray()
-                    .Select(item => item.GetProperty("family").GetString()));
-            var selected = Assert.Single(
-                plan.RootElement.GetProperty("selected").EnumerateArray());
-            Assert.Equal("primary", selected.GetProperty("family").GetString());
-            Assert.Equal("ok", selected.GetProperty("status").GetString());
 
             var cachePath = Path.Combine(root, ".fleet", "cache", "quota.json");
             Assert.True(File.Exists(cachePath));
@@ -891,7 +914,7 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
                     .EnumerateArray()
                     .Select(item => item.GetProperty("family").GetString()));
 
-            using var diagnostic = ParseDiagnosticLogEntry(root);
+            using var diagnostic = ReadDiagnosticLogEntry(root);
             Assert.True(diagnostic.RootElement.GetProperty("probe_ok").GetBoolean());
             Assert.Equal(2, diagnostic.RootElement.GetProperty("attempts").GetInt32());
         }
@@ -901,12 +924,13 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
         }
     }
 
-    // Test kind: collaboration test dispatching the quota tool through the
-    // real engine route when both attempts stall at their deadlines with
-    // partial timeout diagnostics, proving the tool returns timely with the
-    // exact primary error and preserves cache and diagnostics.
+    // Test kind: collaboration test driving the real engine host and tool
+    // route with owned console, process, and monotonic-clock fakes when both
+    // attempts stall at their deadlines with partial timeout diagnostics. The
+    // flushed reply must arrive timely with the exact primary error and
+    // preserve cache and diagnostics.
     [Fact]
-    public void ColdQuotaToolRouteSurfacesTransientPrimaryTimeoutWithinDeadlineAndPreservesDiagnostics()
+    public async Task ColdQuotaToolRouteSurfacesTransientPrimaryTimeoutWithinDeadlineAndPreservesDiagnostics()
     {
         // Arrange
         var root = Path.Combine(Path.GetTempPath(), $"fleet-quota-tool-{Guid.NewGuid():N}");
@@ -924,39 +948,62 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
                 monotonic,
                 new ScriptedProcessRun(timedOut, StalledCleanupMilliseconds: 750),
                 new ScriptedProcessRun(timedOut, StalledCleanupMilliseconds: 750));
-            var engine = CreateQuotaToolEngine(root, runner, monotonic);
-            using var parameters = JsonDocument.Parse(
-                """{"name":"fleet_quota","input":{"refresh":true,"for_review":1}}""");
+            var (host, console, drain) = CreateQuotaToolHost(root, runner, monotonic);
+            var output = console.Output;
             var started = Stopwatch.StartNew();
 
             // Act
-            var result = engine.Dispatch("tool", parameters.RootElement);
-            var replyJson = SerializeToolReply(result);
+            var exitCode = await host.RunAsync([]);
             started.Stop();
 
             // Assert
+            Assert.Equal(0, exitCode);
+            Assert.Empty(console.Errors);
+            Assert.Equal(
+                [EngineHost.QuotaDiagnosticsShutdownDrainMilliseconds],
+                drain.Calls);
+            Assert.Equal("drain", console.Events[^1]);
+            Assert.Contains("flush", console.Events.Take(console.Events.Count - 1));
             Assert.True(
                 started.Elapsed < TimeSpan.FromSeconds(5),
-                $"serialized reply exceeded deadline: {started.Elapsed}");
+                $"flushed host reply exceeded deadline: {started.Elapsed}");
             Assert.True(
                 monotonic.Elapsed <= TimeSpan.FromMilliseconds(FleetQuotaProbeCommand.TotalProbeBudgetMilliseconds),
-                $"serialized reply crossed the quota deadline: {monotonic.Elapsed}");
+                $"flushed host reply crossed the quota deadline: {monotonic.Elapsed}");
+            Assert.True(output.FlushCount > 0);
+            Assert.Equal(output.WrittenLength, output.FlushedLength);
+            Assert.True(
+                output.FlushedAt <= TimeSpan.FromMilliseconds(FleetQuotaProbeCommand.TotalProbeBudgetMilliseconds),
+                $"reply flush crossed the quota deadline: {output.FlushedAt}");
+            Assert.EndsWith("\n", output.Text, StringComparison.Ordinal);
+            using (var reply = JsonDocument.Parse(output.Text))
+            {
+                Assert.Equal("tool-1", reply.RootElement.GetProperty("id").GetString());
+                var content = reply.RootElement
+                    .GetProperty("result")
+                    .GetProperty("content")
+                    .GetString();
+                Assert.NotNull(content);
+                using var plan = JsonDocument.Parse(content);
+                Assert.False(plan.RootElement.GetProperty("probe_ok").GetBoolean());
+                Assert.Equal(
+                    "quota probe timed out",
+                    plan.RootElement.GetProperty("probe_error").GetString());
+                Assert.Equal(2, plan.RootElement.GetProperty("probe_attempts").GetInt32());
+                var primary = FindChoice(plan.RootElement.GetProperty("smart"), "primary");
+                Assert.Equal("unknown", primary.GetProperty("status").GetString());
+                Assert.Equal("claude_timeout", primary.GetProperty("error").GetString());
+                Assert.Equal(
+                    "slow window",
+                    Assert.Single(primary.GetProperty("warnings").EnumerateArray()).GetString());
+                var selected = Assert.Single(
+                    plan.RootElement.GetProperty("selected").EnumerateArray());
+                Assert.Equal("secondary", selected.GetProperty("family").GetString());
+                Assert.Equal("ok", selected.GetProperty("status").GetString());
+            }
+
             Assert.Equal([30_000, 12_250], runner.Timeouts);
             Assert.Equal(["mock-probe", "mock-probe"], runner.FileNames);
-            using var plan = ParseSerializedToolContent(replyJson);
-            Assert.False(plan.RootElement.GetProperty("probe_ok").GetBoolean());
-            Assert.Equal("quota probe timed out", plan.RootElement.GetProperty("probe_error").GetString());
-            Assert.Equal(2, plan.RootElement.GetProperty("probe_attempts").GetInt32());
-            var primary = FindChoice(plan.RootElement.GetProperty("smart"), "primary");
-            Assert.Equal("unknown", primary.GetProperty("status").GetString());
-            Assert.Equal("claude_timeout", primary.GetProperty("error").GetString());
-            Assert.Equal(
-                "slow window",
-                Assert.Single(primary.GetProperty("warnings").EnumerateArray()).GetString());
-            var selected = Assert.Single(
-                plan.RootElement.GetProperty("selected").EnumerateArray());
-            Assert.Equal("secondary", selected.GetProperty("family").GetString());
-            Assert.Equal("ok", selected.GetProperty("status").GetString());
 
             var cachePath = Path.Combine(root, ".fleet", "cache", "quota.json");
             Assert.True(File.Exists(cachePath));
@@ -971,9 +1018,11 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
                     .GetProperty("error")
                     .GetString());
 
-            using var diagnostic = ParseDiagnosticLogEntry(root);
+            using var diagnostic = ReadDiagnosticLogEntry(root);
             Assert.False(diagnostic.RootElement.GetProperty("probe_ok").GetBoolean());
-            Assert.Equal("quota probe timed out", diagnostic.RootElement.GetProperty("probe_error").GetString());
+            Assert.Equal(
+                "quota probe timed out",
+                diagnostic.RootElement.GetProperty("probe_error").GetString());
             Assert.Equal(2, diagnostic.RootElement.GetProperty("attempts").GetInt32());
             var loggedPrimary = Assert.Single(
                 diagnostic.RootElement.GetProperty("models").EnumerateArray(),
@@ -1117,6 +1166,50 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
     }
 
     // Test kind: collaboration test between the probe command and the injected
+    // configuration/cache readers and monotonic deadline when setup consumes
+    // the shared attempt budget before any process can be launched.
+    [Fact]
+    public void ExhaustedSetupBudgetSkipsLaunchingTheProbe()
+    {
+        // Arrange
+        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        var monotonic = new TestMonotonicClock();
+        var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig())
+        {
+            OnLoad = _ => monotonic.Advance(TimeSpan.FromSeconds(20)),
+        };
+        var cacheReader = new FakeQuotaPlanCacheReader(null)
+        {
+            OnRead = _ => monotonic.Advance(TimeSpan.FromMilliseconds(24_500)),
+        };
+        var probe = new FakeQuotaProbeSource(QuotaProbeTestData.HealthyExecution());
+        var cacheWriter = new FakeQuotaPlanCacheWriter();
+        var diagnostics = new FakeQuotaDiagnosticsLog();
+        var command = new FleetQuotaProbeCommand(
+            clock,
+            monotonic,
+            configs,
+            probe,
+            cacheReader,
+            cacheWriter,
+            diagnostics);
+
+        // Act
+        var plan = command.Execute(QuotaProbeTestData.Root);
+
+        // Assert
+        Assert.Empty(probe.Timeouts);
+        Assert.Empty(probe.Commands);
+        Assert.Equal(0, plan.ProbeAttempts);
+        Assert.False(plan.ProbeOk);
+        Assert.Equal("quota probe budget exhausted before launch", plan.ProbeError);
+        Assert.Same(plan, Assert.Single(cacheWriter.Written));
+        var entry = Assert.Single(diagnostics.Entries);
+        Assert.Same(plan, entry.Plan);
+        Assert.Equal(0, entry.Attempts);
+    }
+
+    // Test kind: collaboration test between the probe command and the injected
     // configuration reader and monotonic deadline.
     [Fact]
     public void SlowConfigurationLoadShortensTheFirstAttemptWithinOneDeadline()
@@ -1157,18 +1250,25 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
     private const string HealthyReportJson =
         """{"models":{"primary":{"status":"ok"},"secondary":{"status":"ok"}}}""";
 
-    private static IEngine CreateQuotaToolEngine(
+    private const string QuotaToolRequestLine =
+        """{"id":"tool-1","method":"tool","params":{"name":"fleet_quota","input":{"refresh":true,"for_review":1}}}""";
+
+    private static (EngineHost Host, HostConsole Console, RecordingFactory Drain) CreateQuotaToolHost(
         string root,
         IProcessRunner runner,
         IMonotonicClock monotonic)
     {
+        var diagnostics = new EngineQuotaDiagnosticsLog(TestFiles.FileSystem);
+        var console = new HostConsole(QuotaToolRequestLine, monotonic);
         var git = new SystemGitProbe();
         var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        var paths = new HostPaths(root);
+        var environment = new HostEnvironment(root);
         var factory = new FleetEngineFactory(
-            new FleetRootPaths(TestFiles.FileSystem),
+            paths,
             new FleetGitRunner(git),
             new SystemEngineProcesses(runner),
-            new SystemEngineEnvironment(),
+            environment,
             new FleetCapacityProbe(git, TestFiles.FileSystem, clock),
             new FleetConfigLoader(TestFiles.FileSystem),
             clock,
@@ -1177,42 +1277,176 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
             git,
             git,
             TestFiles.FileSystem,
-            monotonic);
-        return factory.Create(root);
+            monotonic: monotonic,
+            quotaDiagnostics: diagnostics);
+        var recordingFactory = new RecordingFactory(factory, console.Events);
+        var host = new EngineHost(
+            console,
+            environment,
+            paths,
+            recordingFactory,
+            new NullEngineLogging());
+        return (host, console, recordingFactory);
     }
 
-    private static string SerializeToolReply(object result) =>
-        JsonSerializer.Serialize(result, FleetJson.Options);
-
-    private static JsonDocument ParseSerializedToolContent(string replyJson)
-    {
-        using var outer = JsonDocument.Parse(replyJson);
-        var content = outer.RootElement.GetProperty("content").GetString()
-            ?? throw new InvalidOperationException("tool content was null");
-        return JsonDocument.Parse(content);
-    }
-
-    private static JsonDocument ParseDiagnosticLogEntry(string root)
+    private static JsonDocument ReadDiagnosticLogEntry(string root)
     {
         var path = Path.Combine(root, ".fleet", "logs", "loading.jsonl");
-        var started = Stopwatch.StartNew();
-        while (started.Elapsed < TimeSpan.FromSeconds(5))
-        {
-            if (File.Exists(path))
-            {
-                foreach (var line in File.ReadAllLines(path))
-                {
-                    if (line.Contains("\"event\":\"quota_probe\"", StringComparison.Ordinal))
-                    {
-                        return JsonDocument.Parse(line);
-                    }
-                }
-            }
+        Assert.True(File.Exists(path), "quota diagnostic log was not present after the host exited");
+        var line = Assert.Single(
+            File.ReadAllLines(path),
+            item => item.Contains("\"event\":\"quota_probe\"", StringComparison.Ordinal));
+        return JsonDocument.Parse(line);
+    }
 
-            Thread.Sleep(20);
+    private sealed class RecordingFactory(
+        FleetEngineFactory inner,
+        List<string> events) : IEngineFactory, IQuotaDiagnosticsDrain
+    {
+        public List<int> Calls { get; } = [];
+
+        public IEngine Create(string root) => inner.Create(root);
+
+        public bool Drain(int timeoutMilliseconds)
+        {
+            Calls.Add(timeoutMilliseconds);
+            events.Add("drain");
+            return inner.Drain(timeoutMilliseconds);
+        }
+    }
+
+    private sealed class HostConsole : IEngineConsole
+    {
+        private string? _line;
+        private readonly IMonotonicClock _monotonic;
+
+        public HostConsole(string requestLine, IMonotonicClock monotonic)
+        {
+            _line = requestLine;
+            _monotonic = monotonic;
         }
 
-        throw new TimeoutException("quota diagnostic log entry was not written");
+        public List<string> Events { get; } = [];
+
+        public TrackingOutput Output => field ??= new(_monotonic, Events);
+
+        public List<string> Errors { get; } = [];
+
+        public string? ReadLine()
+        {
+            var line = _line;
+            _line = null;
+            return line;
+        }
+
+        public Stream OpenOutput() => Output;
+
+        public void WriteErrorLine(string text) => Errors.Add(text);
+    }
+
+    private sealed class HostEnvironment(string root) : IEngineEnvironment
+    {
+        public string CurrentDirectory => root;
+
+        public int ProcessId => 4242;
+
+        public bool IsWindows => false;
+    }
+
+    private sealed class HostPaths(string root) : IEnginePaths
+    {
+        public string Resolve(string path) => string.IsNullOrEmpty(path) ? root : path;
+
+        public bool HasBoard(string path) => false;
+
+        public bool FileExists(string path) => File.Exists(path);
+
+        public string PausePath(string path) => Path.Combine(path, ".fleet", "pause");
+
+        public string BoardPath(string path) => Path.Combine(path, ".fleet", "board.sqlite3");
+    }
+
+    private sealed class TrackingOutput(IMonotonicClock monotonic, List<string> events) : Stream
+    {
+        private readonly MemoryStream _inner = new();
+
+        public int FlushCount { get; private set; }
+
+        public int FlushedLength { get; private set; }
+
+        public TimeSpan FlushedAt { get; private set; }
+
+        public int WrittenLength => (int)_inner.Length;
+
+        public string Text => Encoding.UTF8.GetString(_inner.ToArray());
+
+        public override bool CanRead => false;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => _inner.Length;
+
+        public override long Position
+        {
+            get => _inner.Position;
+            set => _inner.Position = value;
+        }
+
+        public override void Flush()
+        {
+            _inner.Flush();
+            RecordFlush();
+        }
+
+        public override async Task FlushAsync(CancellationToken cancellationToken)
+        {
+            await _inner.FlushAsync(cancellationToken).ConfigureAwait(false);
+            RecordFlush();
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) =>
+            _inner.Write(buffer, offset, count);
+
+        public override void Write(ReadOnlySpan<byte> buffer) => _inner.Write(buffer);
+
+        public override ValueTask WriteAsync(
+            ReadOnlyMemory<byte> buffer,
+            CancellationToken cancellationToken = default) =>
+            _inner.WriteAsync(buffer, cancellationToken);
+
+        public override Task WriteAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken) =>
+            _inner.WriteAsync(buffer, offset, count, cancellationToken);
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        private void RecordFlush()
+        {
+            FlushCount++;
+            FlushedLength = (int)_inner.Length;
+            FlushedAt = monotonic.Elapsed;
+            events.Add("flush");
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
     }
 
     private sealed record ScriptedProcessRun(
