@@ -74,7 +74,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
         Assert.Equal("oc-fleet-quota", call.FileName);
         Assert.Equal(["--json"], call.Arguments);
         Assert.Equal(_root, call.WorkingDirectory);
-        Assert.Equal(45_000, call.TimeoutMilliseconds);
+        Assert.Equal(30_000, call.TimeoutMilliseconds);
     }
 
     [Fact]

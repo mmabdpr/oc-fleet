@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -486,26 +487,40 @@ internal sealed class EngineLog : IEngineLog
 }
 
 /// <summary>
+/// Bounded host-owned shutdown drain for the quota diagnostics writer.
+/// </summary>
+internal interface IQuotaDiagnosticsDrain
+{
+    bool Drain(int timeoutMilliseconds);
+}
+
+/// <summary>
 /// Structured quota-probe diagnostics adapter over the owned filesystem port.
 /// Emits one bounded JSONL entry per probe command so per-model error codes
 /// and warnings survive outside the plan without exposing raw probe output.
 /// Query paths never receive this write adapter.
 /// </summary>
-internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuotaDiagnosticsLog
+internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files)
+    : IQuotaDiagnosticsLog, IQuotaDiagnosticsDrain
 {
+    internal const int MaxPendingEntries = 64;
     private const long MaxLogBytes = 5 * 1024 * 1024;
     private static readonly JsonSerializerOptions LineJson = new(FleetJson.Options)
     {
         WriteIndented = false,
     };
     private readonly FleetRedactor redactor = new();
+    private readonly object gate = new();
+    private readonly Queue<(string Target, string Line)> pending = new();
+    private bool draining;
 
     public void Record(string root, QuotaProbeDiagnostics diagnostics)
     {
+        string target;
+        string line;
         try
         {
-            var target = Path.Combine(root, FleetRoot.FleetDir, "logs", "loading.jsonl");
-            files.CreateDirectory(Path.GetDirectoryName(target)!);
+            target = Path.Combine(root, FleetRoot.FleetDir, "logs", "loading.jsonl");
             var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["ts"] = diagnostics.Plan.GeneratedAt,
@@ -532,7 +547,105 @@ internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuota
                     })
                     .ToArray(),
             };
-            var line = JsonSerializer.Serialize(entry, LineJson) + files.NewLine;
+            line = JsonSerializer.Serialize(entry, LineJson) + files.NewLine;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Diagnostics must never fail the quota probe or board operation.
+            _ = exception;
+            return;
+        }
+
+        var startWorker = false;
+        lock (gate)
+        {
+            if (pending.Count >= MaxPendingEntries)
+            {
+                return;
+            }
+
+            pending.Enqueue((target, line));
+            if (!draining)
+            {
+                draining = true;
+                startWorker = true;
+            }
+        }
+
+        if (startWorker)
+        {
+            var worker = new Thread(Drain)
+            {
+                IsBackground = true,
+                Name = "oc-fleet-quota-diagnostics",
+            };
+            worker.Start();
+        }
+    }
+
+    public bool Drain(int timeoutMilliseconds) =>
+        WaitForPending(timeoutMilliseconds, null);
+
+    internal void Flush() => WaitForPending(Timeout.Infinite, null);
+
+    internal void FlushWithObserver(Action onWait) =>
+        WaitForPending(Timeout.Infinite, onWait);
+
+    private bool WaitForPending(int timeoutMilliseconds, Action? onWait)
+    {
+        var started = Stopwatch.GetTimestamp();
+        lock (gate)
+        {
+            while (pending.Count > 0 || draining)
+            {
+                onWait?.Invoke();
+                if (timeoutMilliseconds == Timeout.Infinite)
+                {
+                    Monitor.Wait(gate);
+                    continue;
+                }
+
+                var remaining = timeoutMilliseconds
+                                - (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                if (remaining <= 0)
+                {
+                    return false;
+                }
+
+                Monitor.Wait(gate, remaining);
+            }
+
+            return true;
+        }
+    }
+
+    private void Drain()
+    {
+        while (true)
+        {
+            string target;
+            string line;
+            lock (gate)
+            {
+                if (pending.Count == 0)
+                {
+                    draining = false;
+                    Monitor.PulseAll(gate);
+                    return;
+                }
+
+                (target, line) = pending.Dequeue();
+            }
+
+            WriteLine(target, line);
+        }
+    }
+
+    private void WriteLine(string target, string line)
+    {
+        try
+        {
+            files.CreateDirectory(Path.GetDirectoryName(target)!);
             if (files.FileExists(target) && files.GetFileLength(target) + line.Length > MaxLogBytes)
             {
                 var rotated = target + ".1";

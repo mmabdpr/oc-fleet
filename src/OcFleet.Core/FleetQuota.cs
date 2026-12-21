@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 
 namespace OcFleet.Core;
@@ -50,6 +51,20 @@ public interface IQuotaPlanCacheWriter
 public interface IQuotaDiagnosticsLog
 {
     void Record(string root, QuotaProbeDiagnostics diagnostics);
+}
+
+/// <summary>Monotonic elapsed-time port used for shared probe deadlines.</summary>
+public interface IMonotonicClock
+{
+    TimeSpan Elapsed { get; }
+}
+
+/// <summary>System monotonic clock adapter backed by <see cref="Stopwatch"/>.</summary>
+public sealed class SystemMonotonicClock : IMonotonicClock
+{
+    private readonly long _origin = Stopwatch.GetTimestamp();
+
+    public TimeSpan Elapsed => Stopwatch.GetElapsedTime(_origin);
 }
 
 /// <summary>Configuration adapter over the owned filesystem port.</summary>
@@ -130,14 +145,18 @@ public sealed class QuotaProbeProcessSource(IProcessRunner processes) : IQuotaPr
         var report = ParseReport(result.StdOut);
         var error = result.TimedOut
             ? "quota probe timed out"
-            : result.ExitCode != 0
-                ? $"quota probe exited {result.ExitCode}"
-                : report is null
-                    ? "quota probe returned no JSON"
-                    : report.Models.Count == 0
-                        ? "quota probe output has no models"
-                        : null;
-        var transient = result.TimedOut || (report is not null && HasTransientError(report));
+            : result.OutputIncomplete
+                ? "quota probe output was incomplete"
+                : result.ExitCode != 0
+                    ? $"quota probe exited {result.ExitCode}"
+                    : report is null
+                        ? "quota probe returned no JSON"
+                        : report.Models.Count == 0
+                            ? "quota probe output has no models"
+                            : null;
+        var transient = result.TimedOut
+                        || result.OutputIncomplete
+                        || (report is not null && HasTransientError(report));
         return new QuotaProbeExecution(report, error, transient);
     }
 
@@ -281,11 +300,13 @@ public sealed class QuotaProbeProcessSource(IProcessRunner processes) : IQuotaPr
 
 /// <summary>
 /// Quota probe command: refreshes or reads a fresh cache, performs at most one
-/// bounded transient retry within the shared process budget, persists the plan
-/// through the cache write port, and records diagnostics through the log port.
+/// bounded transient retry within the shared monotonic process budget, persists
+/// the plan through the cache write port, and records diagnostics through the
+/// log port.
 /// </summary>
 public sealed class FleetQuotaProbeCommand(
     IClock clock,
+    IMonotonicClock monotonic,
     IQuotaConfigReader configs,
     IQuotaProbeSource probe,
     IQuotaPlanCacheReader cacheReader,
@@ -293,9 +314,13 @@ public sealed class FleetQuotaProbeCommand(
     IQuotaDiagnosticsLog diagnostics)
 {
     public const int TotalProbeBudgetMilliseconds = 45_000;
+    public const int ReplyHeadroomMilliseconds = 2_000;
+    public const int AttemptBudgetMilliseconds = TotalProbeBudgetMilliseconds - ReplyHeadroomMilliseconds;
+    public const int FirstAttemptTimeoutMilliseconds = 30_000;
 
     public QuotaPlan Execute(string root, bool refresh = false, int? maxAgeSeconds = null)
     {
+        var started = monotonic.Elapsed;
         var config = configs.Load(root);
         if (!config.ReviewModels.IsConfigured)
         {
@@ -323,19 +348,34 @@ public sealed class FleetQuotaProbeCommand(
         }
         else
         {
-            attempts = 1;
-            var started = clock.UtcNow;
-            var first = probe.Execute(root, command, TotalProbeBudgetMilliseconds);
-            final = first;
-            if (first.TransientFailure)
+            var elapsedBeforeProbe = (monotonic.Elapsed - started).TotalMilliseconds;
+            if (elapsedBeforeProbe >= AttemptBudgetMilliseconds)
             {
-                var elapsedMilliseconds = (clock.UtcNow - started).TotalMilliseconds;
-                if (elapsedMilliseconds < TotalProbeBudgetMilliseconds)
+                final = new QuotaProbeExecution(
+                    null,
+                    "quota probe budget exhausted before launch",
+                    false);
+            }
+            else
+            {
+                attempts = 1;
+                var firstTimeout = (int)Math.Max(
+                    1,
+                    Math.Min(
+                        FirstAttemptTimeoutMilliseconds,
+                        AttemptBudgetMilliseconds - elapsedBeforeProbe));
+                var first = probe.Execute(root, command, firstTimeout);
+                final = first;
+                if (first.TransientFailure)
                 {
-                    var remaining = (int)Math.Max(1, TotalProbeBudgetMilliseconds - elapsedMilliseconds);
-                    var retry = probe.Execute(root, command, remaining);
-                    attempts = 2;
-                    final = SelectFinalAttempt(first, retry);
+                    var elapsedMilliseconds = (monotonic.Elapsed - started).TotalMilliseconds;
+                    if (elapsedMilliseconds < AttemptBudgetMilliseconds)
+                    {
+                        var remaining = (int)Math.Max(1, AttemptBudgetMilliseconds - elapsedMilliseconds);
+                        var retry = probe.Execute(root, command, remaining);
+                        attempts = 2;
+                        final = SelectFinalAttempt(first, retry);
+                    }
                 }
             }
         }
@@ -346,13 +386,55 @@ public sealed class FleetQuotaProbeCommand(
         return plan;
     }
 
+    // A retry is authoritative for every model that resolves to a healthy or
+    // exhausted status or supplies a replacement error. A status-only error or
+    // empty retry entry is inconclusive and must not discard the first attempt's
+    // exact timeout, warnings, or healthy status.
     private static QuotaProbeExecution SelectFinalAttempt(
         QuotaProbeExecution first,
-        QuotaProbeExecution retry) =>
-        first.Report is { Models.Count: > 0 }
-        && (retry.Report is null || retry.Report.Models.Count == 0)
-            ? first
-            : retry;
+        QuotaProbeExecution retry)
+    {
+        if (retry.Report is null || retry.Report.Models.Count == 0)
+        {
+            return first.Report is { Models.Count: > 0 } ? first : retry;
+        }
+
+        if (first.Report is null || first.Report.Models.Count == 0)
+        {
+            return retry;
+        }
+
+        var models = new Dictionary<string, QuotaProbeModelSnapshot>(
+            retry.Report.Models,
+            StringComparer.Ordinal);
+        foreach (var (key, snapshot) in first.Report.Models)
+        {
+            if (!models.TryGetValue(key, out var retrySnapshot)
+                || ShouldRetainFirstAttempt(snapshot, retrySnapshot))
+            {
+                models[key] = snapshot;
+            }
+        }
+
+        return retry with
+        {
+            Report = new QuotaProbeReport(models, retry.Report.Errors),
+        };
+    }
+
+    private static bool ShouldRetainFirstAttempt(
+        QuotaProbeModelSnapshot first,
+        QuotaProbeModelSnapshot retry) =>
+        !HasResolvingModelEvidence(retry) && HasAnyModelEvidence(first);
+
+    private static bool HasResolvingModelEvidence(QuotaProbeModelSnapshot snapshot) =>
+        !string.IsNullOrWhiteSpace(snapshot.Error)
+        || QuotaPlanBuilder.IsResolvingStatus(snapshot.Status);
+
+    private static bool HasAnyModelEvidence(QuotaProbeModelSnapshot snapshot) =>
+        !string.IsNullOrWhiteSpace(snapshot.Status)
+        || !string.IsNullOrWhiteSpace(snapshot.Error)
+        || snapshot.Warnings.Count > 0;
 }
 
 /// <summary>
@@ -526,11 +608,15 @@ internal static class QuotaPlanBuilder
         return degraded ? "smart reviewers are unknown or unavailable; fallback may be used" : null;
     }
 
+    // Retry merging and plan ranking must interpret raw status values the same
+    // way; only these exact statuses resolve a model to healthy or exhausted.
+    internal static bool IsResolvingStatus(string? status) =>
+        status is "ok" or "low" or "exhausted";
+
     private static int StatusRank(string? status) => status switch
     {
-        "ok" or "low" => 0,
-        "unknown" or "error" or "stale" or null => 1,
         "exhausted" => 2,
+        _ when IsResolvingStatus(status) => 0,
         _ => 1,
     };
 }
@@ -559,6 +645,7 @@ public static class FleetQuota
         var configs = new FleetQuotaConfigReader(files);
         var command = new FleetQuotaProbeCommand(
             clock,
+            new SystemMonotonicClock(),
             configs,
             new QuotaProbeProcessSource(processes),
             cache,

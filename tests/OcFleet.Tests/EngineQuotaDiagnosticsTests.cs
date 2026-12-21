@@ -21,7 +21,8 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
     public void RecordWritesSanitizedStructuredJsonLineThroughOwnedFileSystem()
     {
         // Arrange
-        var files = new RecordingFileSystem();
+        using var written = new ManualResetEventSlim();
+        var files = new RecordingFileSystem { AfterAppendAllText = _ => written.Set() };
         var path = LogPath();
         var plan = new QuotaPlan
         {
@@ -59,6 +60,7 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
         log.Record(_root, new QuotaProbeDiagnostics(plan, 2));
 
         // Assert
+        Assert.True(written.Wait(TimeSpan.FromSeconds(5)), "background diagnostic write did not complete");
         Assert.Contains($"create-directory:{Path.GetDirectoryName(path)!}", files.Calls);
         Assert.Contains($"append:{path}", files.Calls);
         var line = Assert.Single(File.ReadAllLines(path));
@@ -96,7 +98,8 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
     public void RecordAppendsToAnExistingSmallLogWithoutRotating()
     {
         // Arrange
-        var files = new RecordingFileSystem();
+        using var written = new ManualResetEventSlim();
+        var files = new RecordingFileSystem { AfterAppendAllText = _ => written.Set() };
         var path = LogPath();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "existing\n");
@@ -111,6 +114,7 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
         log.Record(_root, new QuotaProbeDiagnostics(plan, 1));
 
         // Assert
+        Assert.True(written.Wait(TimeSpan.FromSeconds(5)), "background diagnostic write did not complete");
         var lines = File.ReadAllLines(path);
         Assert.Equal(2, lines.Length);
         Assert.Equal("existing", lines[0]);
@@ -125,7 +129,8 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
     public void RecordRotatesAnOversizedLogBeforeAppending()
     {
         // Arrange
-        var files = new RecordingFileSystem();
+        using var written = new ManualResetEventSlim();
+        var files = new RecordingFileSystem { AfterAppendAllText = _ => written.Set() };
         var path = LogPath();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, new string('x', 5 * 1024 * 1024));
@@ -140,6 +145,7 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
         log.Record(_root, new QuotaProbeDiagnostics(plan, 1));
 
         // Assert
+        Assert.True(written.Wait(TimeSpan.FromSeconds(5)), "background diagnostic write did not complete");
         Assert.True(File.Exists(path + ".1"));
         Assert.Equal(5 * 1024 * 1024, new FileInfo(path + ".1").Length);
         var line = Assert.Single(File.ReadAllLines(path));
@@ -152,7 +158,7 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
     // Test kind: contract test proving diagnostics failures cannot fail the
     // probe; the real filesystem rejects a directory under a file blocker.
     [Fact]
-    public void RecordSwallowsFilesystemFailures()
+    public async Task RecordSwallowsFilesystemFailures()
     {
         // Arrange
         File.WriteAllText(Path.Combine(_root, FleetRoot.FleetDir), "blocker");
@@ -165,10 +171,385 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
 
         // Act
         var exception = Record.Exception(
-            (Action)(() => log.Record(_root, new QuotaProbeDiagnostics(plan, 1))));
+            () => log.Record(_root, new QuotaProbeDiagnostics(plan, 1)));
 
         // Assert
         Assert.Null(exception);
+        await Task.Run(log.Flush).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    // Test kind: collaboration test proving diagnostic enqueue is nonblocking
+    // when the owned filesystem sink stalls.
+    [Fact]
+    public async Task RecordReturnsWithoutBlockingWhileTheWriterIsStalled()
+    {
+        // Arrange
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var written = new ManualResetEventSlim();
+        var files = new RecordingFileSystem
+        {
+            BeforeAppendAllText = _ =>
+            {
+                entered.Set();
+                release.Wait();
+            },
+            AfterAppendAllText = _ => written.Set(),
+        };
+        var log = new EngineQuotaDiagnosticsLog(files);
+        var plan = new QuotaPlan
+        {
+            GeneratedAt = "2026-12-08T00:00:00Z",
+            ProbeOk = true,
+        };
+        var path = LogPath();
+        Task? recordTask = null;
+
+        try
+        {
+            // Act
+            recordTask = Task.Run(() => log.Record(_root, new QuotaProbeDiagnostics(plan, 1)));
+            var enteredWhileRecording = entered.Wait(TimeSpan.FromSeconds(5));
+            await recordTask.WaitAsync(TimeSpan.FromSeconds(5));
+            var blockedWhenRecordReturned = !release.IsSet && !written.IsSet;
+            release.Set();
+            var writeCompleted = written.Wait(TimeSpan.FromSeconds(5));
+
+            // Assert
+            Assert.True(enteredWhileRecording, "background diagnostic write did not start");
+            Assert.True(blockedWhenRecordReturned);
+            Assert.True(writeCompleted, "background diagnostic write did not complete");
+            var line = Assert.Single(File.ReadAllLines(path));
+            Assert.Contains("\"attempts\":1", line, StringComparison.Ordinal);
+        }
+        finally
+        {
+            release.Set();
+            if (recordTask is not null)
+            {
+                await recordTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+    }
+
+    // Test kind: collaboration test proving diagnostic enqueue is nonblocking
+    // and bounded while the owned filesystem sink stalls, preserving FIFO
+    // order for accepted entries and dropping overflow.
+    [Fact]
+    public async Task RecordDropsOverflowWhileTheSinkIsStalledAndPreservesQueuedOrder()
+    {
+        // Arrange
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        const int submittedAfterFirst = EngineQuotaDiagnosticsLog.MaxPendingEntries + 1;
+        const int expectedLines = 1 + EngineQuotaDiagnosticsLog.MaxPendingEntries;
+        var files = new RecordingFileSystem
+        {
+            BeforeAppendAllText = _ =>
+            {
+                entered.Set();
+                release.Wait();
+            },
+        };
+        var log = new EngineQuotaDiagnosticsLog(files);
+        var plan = new QuotaPlan
+        {
+            GeneratedAt = "2026-12-08T00:00:00Z",
+            ProbeOk = true,
+        };
+        var path = LogPath();
+        log.Record(_root, new QuotaProbeDiagnostics(plan, 1));
+        if (!entered.Wait(TimeSpan.FromSeconds(5)))
+        {
+            throw new TimeoutException("background diagnostic write did not start");
+        }
+
+        Task? enqueueTask = null;
+        try
+        {
+            // Act
+            enqueueTask = Task.Run(() =>
+            {
+                for (var index = 0; index < submittedAfterFirst; index++)
+                {
+                    log.Record(_root, new QuotaProbeDiagnostics(plan, index + 2));
+                }
+            });
+            await enqueueTask.WaitAsync(TimeSpan.FromSeconds(5));
+            release.Set();
+            var fullyDrained = log.Drain(5_000);
+
+            // Assert
+            Assert.True(fullyDrained, "queued diagnostics did not fully drain");
+            var lines = File.ReadAllLines(path);
+            Assert.Equal(expectedLines, lines.Length);
+            var submitted = 1 + submittedAfterFirst;
+            Assert.Equal(1, submitted - lines.Length);
+            var attempts = new List<int>();
+            foreach (var line in lines)
+            {
+                using var document = JsonDocument.Parse(line);
+                attempts.Add(document.RootElement.GetProperty("attempts").GetInt32());
+            }
+
+            Assert.Equal(Enumerable.Range(1, expectedLines), attempts);
+        }
+        finally
+        {
+            release.Set();
+            if (enqueueTask is not null)
+            {
+                await enqueueTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+    }
+
+    // Test kind: collaboration test proving Flush stays pending for a queued
+    // entry and an in-flight background write until the sink completes.
+    [Fact]
+    public async Task FlushWaitsForTheInFlightBackgroundWrite()
+    {
+        // Arrange
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var written = new ManualResetEventSlim();
+        var files = new RecordingFileSystem
+        {
+            BeforeAppendAllText = _ =>
+            {
+                entered.Set();
+                release.Wait();
+            },
+            AfterAppendAllText = _ => written.Set(),
+        };
+        var log = new EngineQuotaDiagnosticsLog(files);
+        var plan = new QuotaPlan
+        {
+            GeneratedAt = "2026-12-08T00:00:00Z",
+            ProbeOk = true,
+        };
+        var path = LogPath();
+        log.Record(_root, new QuotaProbeDiagnostics(plan, 1));
+        if (!entered.Wait(TimeSpan.FromSeconds(5)))
+        {
+            throw new TimeoutException("background diagnostic write did not start");
+        }
+
+        log.Record(_root, new QuotaProbeDiagnostics(plan, 2));
+        using var flushWaiting = new ManualResetEventSlim();
+        Task? flushTask = null;
+        try
+        {
+            // Act
+            flushTask = Task.Run(() => log.FlushWithObserver(() => flushWaiting.Set()));
+            var enteredFlush = flushWaiting.Wait(TimeSpan.FromSeconds(5));
+            var returnedWhileBlocked = await CompletesWithin(flushTask, 150);
+            var pendingWasBlocked = !release.IsSet && !written.IsSet;
+            release.Set();
+            await flushTask.WaitAsync(TimeSpan.FromSeconds(5));
+            var flushCompleted = flushTask.IsCompleted;
+            var writeCompleted = written.Wait(TimeSpan.FromSeconds(5));
+
+            // Assert
+            Assert.True(enteredFlush, "Flush did not enter its wait");
+            Assert.False(returnedWhileBlocked);
+            Assert.True(pendingWasBlocked);
+            Assert.True(flushCompleted);
+            Assert.True(writeCompleted, "background diagnostic write did not complete");
+            var lines = File.ReadAllLines(path);
+            Assert.Equal(2, lines.Length);
+            Assert.Contains("\"attempts\":1", lines[0], StringComparison.Ordinal);
+            Assert.Contains("\"attempts\":2", lines[1], StringComparison.Ordinal);
+        }
+        finally
+        {
+            release.Set();
+            if (flushTask is not null)
+            {
+                await flushTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+    }
+
+    // Test kind: collaboration test proving Flush waits for an in-flight
+    // background write even when no queued entries remain.
+    [Fact]
+    public async Task FlushWaitsForTheInFlightBackgroundWriteWithoutQueuedEntries()
+    {
+        // Arrange
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var written = new ManualResetEventSlim();
+        var files = new RecordingFileSystem
+        {
+            BeforeAppendAllText = _ =>
+            {
+                entered.Set();
+                release.Wait();
+            },
+            AfterAppendAllText = _ => written.Set(),
+        };
+        var log = new EngineQuotaDiagnosticsLog(files);
+        var plan = new QuotaPlan
+        {
+            GeneratedAt = "2026-12-08T00:00:00Z",
+            ProbeOk = true,
+        };
+        var path = LogPath();
+        log.Record(_root, new QuotaProbeDiagnostics(plan, 1));
+        if (!entered.Wait(TimeSpan.FromSeconds(5)))
+        {
+            throw new TimeoutException("background diagnostic write did not start");
+        }
+
+        using var flushWaiting = new ManualResetEventSlim();
+        Task? flushTask = null;
+        try
+        {
+            // Act
+            flushTask = Task.Run(() => log.FlushWithObserver(() => flushWaiting.Set()));
+            var enteredFlush = flushWaiting.Wait(TimeSpan.FromSeconds(5));
+            var returnedWhileBlocked = await CompletesWithin(flushTask, 150);
+            var pendingWasBlocked = !written.IsSet;
+            release.Set();
+            await flushTask.WaitAsync(TimeSpan.FromSeconds(5));
+            var flushCompleted = flushTask.IsCompleted;
+            var writeCompleted = written.Wait(TimeSpan.FromSeconds(5));
+
+            // Assert
+            Assert.True(enteredFlush, "Flush did not enter its wait");
+            Assert.False(returnedWhileBlocked);
+            Assert.True(pendingWasBlocked);
+            Assert.True(flushCompleted);
+            Assert.True(writeCompleted, "background diagnostic write did not complete");
+            var line = Assert.Single(File.ReadAllLines(path));
+            Assert.Contains("\"attempts\":1", line, StringComparison.Ordinal);
+        }
+        finally
+        {
+            release.Set();
+            if (flushTask is not null)
+            {
+                await flushTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+    }
+
+    // Test kind: collaboration test proving the host-owned drain is bounded
+    // while the sink remains stalled.
+    [Fact]
+    public void DrainReturnsFalseWhileTheSinkIsStalled()
+    {
+        // Arrange
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var files = new RecordingFileSystem
+        {
+            BeforeAppendAllText = _ =>
+            {
+                entered.Set();
+                release.Wait();
+            },
+        };
+        var log = new EngineQuotaDiagnosticsLog(files);
+        var plan = new QuotaPlan
+        {
+            GeneratedAt = "2026-12-08T00:00:00Z",
+            ProbeOk = true,
+        };
+        log.Record(_root, new QuotaProbeDiagnostics(plan, 1));
+        if (!entered.Wait(TimeSpan.FromSeconds(5)))
+        {
+            throw new TimeoutException("background diagnostic write did not start");
+        }
+
+        try
+        {
+            // Act
+            var drainedWhileStalled = log.Drain(50);
+
+            // Assert
+            Assert.False(drainedWhileStalled);
+        }
+        finally
+        {
+            release.Set();
+            log.Flush();
+        }
+    }
+
+    // Test kind: collaboration test proving the host-owned drain writes every
+    // accepted entry once the stalled sink is released.
+    [Fact]
+    public void DrainCompletesAfterTheStalledSinkIsReleased()
+    {
+        // Arrange
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var files = new RecordingFileSystem
+        {
+            BeforeAppendAllText = _ =>
+            {
+                entered.Set();
+                release.Wait();
+            },
+        };
+        var log = new EngineQuotaDiagnosticsLog(files);
+        var plan = new QuotaPlan
+        {
+            GeneratedAt = "2026-12-08T00:00:00Z",
+            ProbeOk = true,
+        };
+        var path = LogPath();
+        log.Record(_root, new QuotaProbeDiagnostics(plan, 1));
+        if (!entered.Wait(TimeSpan.FromSeconds(5)))
+        {
+            throw new TimeoutException("background diagnostic write did not start");
+        }
+
+        release.Set();
+
+        // Act
+        var drained = log.Drain(5_000);
+
+        // Assert
+        Assert.True(drained);
+        var line = Assert.Single(File.ReadAllLines(path));
+        Assert.Contains("\"attempts\":1", line, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test of Flush with no queued work.
+    [Fact]
+    public void FlushWithoutQueuedWorkSucceeds()
+    {
+        // Arrange
+        var log = new EngineQuotaDiagnosticsLog(new RecordingFileSystem());
+
+        // Act
+        var exception = Record.Exception(log.Flush);
+
+        // Assert
+        Assert.Null(exception);
+    }
+
+    // Test kind: state-based unit test of Record swallowing a failure while
+    // preparing the diagnostic entry.
+    [Fact]
+    public void RecordSwallowsPreparationFailures()
+    {
+        // Arrange
+        var files = new RecordingFileSystem();
+        var log = new EngineQuotaDiagnosticsLog(files);
+        var diagnostics = new QuotaProbeDiagnostics(
+            new QuotaPlan { GeneratedAt = "2026-12-08T00:00:00Z" },
+            1);
+
+        // Act
+        var exception = Record.Exception(() => log.Record(null!, diagnostics));
+
+        // Assert
+        Assert.Null(exception);
+        Assert.Empty(files.Calls);
     }
 
     public void Dispose()
@@ -176,6 +557,19 @@ public sealed class EngineQuotaDiagnosticsTests : IDisposable
         if (Directory.Exists(_root))
         {
             Directory.Delete(_root, recursive: true);
+        }
+    }
+
+    private static async Task<bool> CompletesWithin(Task task, int milliseconds)
+    {
+        try
+        {
+            await task.WaitAsync(TimeSpan.FromMilliseconds(milliseconds));
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
         }
     }
 
