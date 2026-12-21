@@ -1,4 +1,5 @@
 import { Rpc } from "@opencode/plugin/rpc"
+import { LOG_ATTR_PROPERTIES, LOG_EVENT_CODES, LOG_LEVELS, LOG_OUTCOMES } from "./log-catalog.generated.ts"
 
 const rootOnly = {
     type: "object",
@@ -12,6 +13,51 @@ const anyObject = {
     type: "object",
     properties: {},
     additionalProperties: true,
+} as const
+
+const logRecordSchema = {
+    type: "object",
+    properties: {
+        event: { type: "string", enum: [...LOG_EVENT_CODES] },
+        level: { type: "string", enum: [...LOG_LEVELS] },
+        outcome: { type: "string", enum: [...LOG_OUTCOMES] },
+        dur_us: { type: "integer", minimum: 0 },
+        corr: { type: "string", pattern: "^(?!0{32})[0-9a-f]{32}$" },
+        span: { type: "string", pattern: "^(?!0{16})[0-9a-f]{16}$" },
+        parent: { type: "string", pattern: "^(?!0{16})[0-9a-f]{16}$" },
+        task: { type: "string", pattern: "^[A-Za-z0-9._-]{1,32}$" },
+        session: { type: "string", pattern: "^[A-Za-z0-9._:-]{1,64}$" },
+        attrs: {
+            type: "object",
+            properties: LOG_ATTR_PROPERTIES,
+            additionalProperties: false,
+        },
+    },
+    required: ["event", "attrs"],
+    additionalProperties: false,
+} as const
+
+const logBatchInput = {
+    type: "object",
+    properties: {
+        root: { type: "string" },
+        records: {
+            type: "array",
+            maxItems: 64,
+            items: logRecordSchema,
+        },
+    },
+    required: ["root", "records"],
+    additionalProperties: false,
+} as const
+
+const logBatchOutput = {
+    type: "object",
+    properties: {
+        accepted: { type: "integer", minimum: 0, maximum: 64 },
+    },
+    required: ["accepted"],
+    additionalProperties: false,
 } as const
 
 export const FleetRpc = Rpc.define({
@@ -85,6 +131,14 @@ export const FleetRpc = Rpc.define({
                 required: ["result"],
                 additionalProperties: false,
             },
+        },
+        gui_log: {
+            input: logBatchInput,
+            output: logBatchOutput,
+        },
+        tui_log: {
+            input: logBatchInput,
+            output: logBatchOutput,
         },
         tick: {
             input: {

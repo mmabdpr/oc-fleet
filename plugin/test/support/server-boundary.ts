@@ -2,11 +2,14 @@ import assert from "node:assert/strict"
 import { setupFleetServer } from "../../src/server.ts"
 import type {
     FleetEnginePort,
+    FleetPluginLog,
     FleetServerDeps,
     FleetServerHost,
     FleetServerRpcHandlers,
     MaintenanceLease,
 } from "../../src/server.ts"
+import { validatePluginLogRecord } from "../../src/plugin-log.ts"
+import type { PluginLogOrigin } from "../../src/plugin-log.ts"
 import type { SessionModel } from "../../src/ports.ts"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../../src/engine.ts"
 import { LOOP_AGENT, LOOP_TITLE } from "../../src/loop-session.ts"
@@ -130,6 +133,7 @@ export function createHarness(options: HarnessOptions = {}) {
     }
     const engineCalls: Array<{ method: string; params: Record<string, unknown>; root: string | undefined }> = []
     const engineRoots: string[] = []
+    const pluginRecords: Array<{ origin: PluginLogOrigin; record: unknown }> = []
     const engineHandlers = new Map<string, EngineHandler>([
         [
             "loop_ticker",
@@ -345,6 +349,14 @@ export function createHarness(options: HarnessOptions = {}) {
                   }
     }
 
+    const pluginLog: FleetPluginLog = {
+        enqueue: (origin, record) => {
+            if (validatePluginLogRecord(record) === null) return false
+            pluginRecords.push({ origin, record })
+            return true
+        },
+    }
+
     const deps: FleetServerDeps = {
         engine: (projectRoot) => {
             engineRoots.push(projectRoot)
@@ -353,6 +365,7 @@ export function createHarness(options: HarnessOptions = {}) {
         loading: (projectRoot, event, data) => {
             loading.push({ root: projectRoot, event, data })
         },
+        pluginLog,
         loadingLogPath: (projectRoot) => `${projectRoot}/.fleet/logs/loading.jsonl`,
         config: () => options.config ?? AGENT_MODEL_CONFIG,
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
@@ -404,6 +417,7 @@ export function createHarness(options: HarnessOptions = {}) {
         behavior,
         engineCalls,
         engineRoots,
+        pluginRecords,
         setEngine,
         logs,
         loading,

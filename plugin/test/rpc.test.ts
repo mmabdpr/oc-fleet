@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { LOG_EVENT_CODES, LOG_LEVELS, LOG_OUTCOMES } from "../src/log-catalog.generated.ts"
 import { FleetRpc } from "../src/rpc.ts"
 
 // Contract tests: the RPC schema is the wire contract the GUI/TUI clients rely
@@ -11,6 +12,13 @@ type JsonSchema = {
     properties?: Readonly<Record<string, JsonSchema>>
     required?: readonly string[]
     additionalProperties?: boolean | JsonSchema
+    items?: JsonSchema
+    maxItems?: number
+    enum?: readonly unknown[]
+    pattern?: string
+    minimum?: number
+    maximum?: number
+    anyOf?: readonly JsonSchema[]
 }
 
 function input(method: keyof typeof FleetRpc.methods): JsonSchema {
@@ -26,11 +34,13 @@ test("the fleet RPC surface exposes every client method and change event", () =>
     assert.deepEqual(Object.keys(FleetRpc.methods).sort(), [
         "call",
         "ensure",
+        "gui_log",
         "loop",
         "pause",
         "ping",
         "resume",
         "tick",
+        "tui_log",
     ])
     assert.deepEqual(Object.keys(FleetRpc.events), ["changed"])
     assert.equal(FleetRpc.events.changed.schema.additionalProperties, true)
@@ -45,12 +55,48 @@ test("ping accepts an optional root and always returns an ok/root/initialized re
 
     assert.deepEqual(output("ping").required, ["ok", "root", "initialized"])
     assert.equal(output("ping").additionalProperties, false)
+    assert.equal(Object.hasOwn(output("ping").properties ?? {}, "capabilities"), false)
 })
 
 test("ensure requires a root and reports version, protocol, and restart state", () => {
     assert.deepEqual(input("ensure").required, ["root"])
     assert.deepEqual(output("ensure").required, ["ok", "root", "initialized", "version", "protocol", "restarted"])
     assert.equal(input("ensure").additionalProperties, false)
+    assert.equal(output("ensure").additionalProperties, false)
+    assert.equal(Object.hasOwn(output("ensure").properties ?? {}, "capabilities"), false)
+})
+
+test("gui_log and tui_log are distinct closed batches that never accept a client origin", () => {
+    for (const method of ["gui_log", "tui_log"] as const) {
+        const batch = input(method)
+        assert.deepEqual(Object.keys(batch.properties ?? {}).sort(), ["records", "root"])
+        assert.deepEqual(batch.required, ["root", "records"])
+        assert.equal(batch.additionalProperties, false)
+
+        const records = batch.properties?.records
+        assert.equal(records?.type, "array")
+        assert.equal(records?.maxItems, 64)
+        const record = records?.items
+        assert.deepEqual(record?.required, ["event", "attrs"])
+        assert.equal(record?.additionalProperties, false)
+        assert.equal(Object.hasOwn(record?.properties ?? {}, "origin"), false)
+        assert.deepEqual(record?.properties?.event?.enum, LOG_EVENT_CODES)
+        assert.deepEqual(record?.properties?.level?.enum, LOG_LEVELS)
+        assert.deepEqual(record?.properties?.outcome?.enum, LOG_OUTCOMES)
+        assert.equal(record?.properties?.dur_us?.minimum, 0)
+
+        const attrs = record?.properties?.attrs
+        assert.equal(attrs?.additionalProperties, false)
+        assert.equal(Object.hasOwn(attrs?.properties ?? {}, "origin"), false)
+        assert.ok(Object.keys(attrs?.properties ?? {}).length > 0)
+
+        const reply = output(method)
+        assert.deepEqual(Object.keys(reply.properties ?? {}), ["accepted"])
+        assert.deepEqual(reply.required, ["accepted"])
+        assert.equal(reply.additionalProperties, false)
+        assert.equal(reply.properties?.accepted?.minimum, 0)
+        assert.equal(reply.properties?.accepted?.maximum, 64)
+    }
 })
 
 test("call requires a method and forwards an open params object", () => {

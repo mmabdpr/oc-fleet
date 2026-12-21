@@ -703,6 +703,29 @@ test("stop leaves an already killed child alone", async () => {
     assert.deepEqual(child.killSignals, [])
 })
 
+// Collaboration test (R-0003): EngineClient consumes the additive ping
+// capability field through its fake engine-process port.
+test("ping exposes additive engine capabilities without changing protocol 12", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+
+    // Act
+    const pending = client.ping()
+    await waitFor(() => child.writes.length === 1, "ping write")
+    respond(child, {
+        id: "req-1",
+        result: pingInfo({ capabilities: ["log_ingest"] }),
+    })
+    const info = await pending
+
+    // Assert
+    assert.equal(ENGINE_PROTOCOL, 12)
+    assert.equal(info.protocol, 12)
+    assert.deepEqual(info.capabilities, ["log_ingest"])
+    client.stop()
+})
+
 test("idle engine stops after the configured interval", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] })
     const child = new FakeChild()
