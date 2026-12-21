@@ -42,6 +42,51 @@ public sealed class QuotaVisibilityTests
         Assert.Equal("probe unavailable", quota.GetProperty("probe_error").GetString());
     }
 
+    // Test kind: state-based unit test for serialized quota diagnostics.
+    [Fact]
+    public void BoardStatusSerializesQuotaModelDiagnosticsAndProbeAttempts()
+    {
+        // Arrange
+        var status = Status() with
+        {
+            Quota = new QuotaPlan
+            {
+                GeneratedAt = "2026-12-08T00:00:00Z",
+                Degraded = true,
+                Reason = "primary: claude_timeout",
+                ProbeOk = true,
+                ProbeAttempts = 2,
+                ConfigErrors = ["quota_status_keys.primary 'primary' is missing"],
+                Smart =
+                [
+                    new ReviewerChoice
+                    {
+                        Family = "primary",
+                        Model = "primary-model",
+                        Status = "unknown",
+                        Rank = 1,
+                        Error = "claude_timeout",
+                        Warnings = ["slow window"],
+                    },
+                ],
+            },
+        };
+
+        // Act
+        var json = JsonSerializer.Serialize(status, FleetJson.Options);
+
+        // Assert
+        using var document = JsonDocument.Parse(json);
+        var quota = document.RootElement.GetProperty("quota");
+        Assert.Equal(2, quota.GetProperty("probe_attempts").GetInt32());
+        Assert.Equal(
+            "quota_status_keys.primary 'primary' is missing",
+            Assert.Single(quota.GetProperty("config_errors").EnumerateArray()).GetString());
+        var choice = Assert.Single(quota.GetProperty("smart").EnumerateArray());
+        Assert.Equal("claude_timeout", choice.GetProperty("error").GetString());
+        Assert.Equal("slow window", Assert.Single(choice.GetProperty("warnings").EnumerateArray()).GetString());
+    }
+
     private static BoardStatus Status() => new()
     {
         Root = "/tmp/fleet",

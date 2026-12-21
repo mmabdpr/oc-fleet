@@ -394,6 +394,11 @@ public sealed record ReviewerChoice
     public required string Model { get; init; }
     public required string Status { get; init; }
     public int? Rank { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Error { get; init; }
+
+    public IReadOnlyList<string> Warnings { get; init; } = [];
 }
 
 public sealed record QuotaPlan
@@ -407,6 +412,8 @@ public sealed record QuotaPlan
     public bool ProbeOk { get; init; }
     public string? ProbeError { get; init; }
     public bool Cached { get; init; }
+    public IReadOnlyList<string> ConfigErrors { get; init; } = [];
+    public int ProbeAttempts { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ReviewerChoice>? Selected { get; init; }

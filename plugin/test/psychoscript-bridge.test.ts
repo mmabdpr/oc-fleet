@@ -81,6 +81,24 @@ test("the query and command method allowlists are disjoint", () => {
     assert.deepEqual(overlap, [])
 })
 
+// Boundary kind (R-0003): state-based guardrail for the CQRS split (R-0011).
+// Quota probing refreshes the engine cache and diagnostics, so quota is a
+// command method and never a read-only query method.
+test("quota is classified as a command method rather than a query method", () => {
+    // Arrange
+    const query = new Set(bridgeModule.QUERY_METHODS)
+    const command = new Set(bridgeModule.COMMAND_METHODS)
+
+    // Act
+    const classification = {
+        query: query.has("quota"),
+        command: command.has("quota"),
+    }
+
+    // Assert
+    assert.deepEqual(classification, { query: false, command: true })
+})
+
 function bridgeFailure(options: unknown): string {
     try {
         bridgeModule.createRpcBridge(options as { transport?: RpcTransport })
@@ -211,6 +229,18 @@ test("command call forwards ensure through the server call handler", async () =>
     assert.deepEqual(calls[0]?.input, { root: "/repo", method: "ensure", params: {} })
 })
 
+test("query call rejects quota before touching the transport", () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success("unused"))
+
+    // Act
+    const failure = captureFailure(() => bridge.query.call("/repo", "quota", { refresh: true }))
+
+    // Assert
+    assert.equal(failure, 'fleet RPC query cannot invoke "quota"')
+    assert.equal(calls.length, 0)
+})
+
 test("query call rejects loop_decision before touching the transport", () => {
     // Arrange
     const { bridge, calls } = bridgeWith(success("unused"))
@@ -242,6 +272,22 @@ test("command call forwards loop_decision through the server call handler", asyn
         root: "/repo",
         method: "loop_decision",
         params: { force: true },
+    })
+})
+
+test("command call forwards quota through the server call handler", async () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success({ probe_ok: true }))
+
+    // Act
+    const result = await bridge.command.call("/repo", "quota", { refresh: true })
+
+    // Assert
+    assert.deepEqual(result, { probe_ok: true })
+    assert.deepEqual(calls[0]?.input, {
+        root: "/repo",
+        method: "quota",
+        params: { refresh: true },
     })
 })
 

@@ -1524,12 +1524,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 projectRoot,
             )
             const content = result.content ?? ""
+            const quota = name === "fleet_quota" ? quotaLoadingSummary(content) : undefined
             loading(projectRoot, "tool_end", {
                 method: name,
                 session: requestSession,
                 ok: true,
                 duration_ms: deps.clock.now() - started,
                 content_chars: content.length,
+                ...(quota === undefined ? {} : { quota }),
             })
             return { content }
         } catch (error) {
@@ -2513,6 +2515,39 @@ export function createFileMaintenanceLease(
             }
         },
     }
+}
+
+function quotaLoadingSummary(content: string): JsonObject | undefined {
+    try {
+        const parsed = JSON.parse(content) as unknown
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined
+        const plan = parsed as Record<string, unknown>
+        if (!("probe_ok" in plan) && !("smart" in plan)) return undefined
+        const smart = Array.isArray(plan.smart) ? plan.smart : []
+        return {
+            probe_ok: plan.probe_ok === true,
+            probe_error: typeof plan.probe_error === "string" ? plan.probe_error : null,
+            degraded: plan.degraded === true,
+            cached: plan.cached === true,
+            attempts: typeof plan.probe_attempts === "number" ? plan.probe_attempts : 0,
+            config_errors: quotaTextList(plan.config_errors),
+            models: smart
+                .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
+                .map((item) => ({
+                    family: typeof item.family === "string" ? item.family : "unknown",
+                    status: typeof item.status === "string" ? item.status : "unknown",
+                    rank: typeof item.rank === "number" ? item.rank : null,
+                    error: typeof item.error === "string" ? item.error : null,
+                    warnings: quotaTextList(item.warnings),
+                })),
+        }
+    } catch {
+        return undefined
+    }
+}
+
+function quotaTextList(value: unknown): string[] {
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
 }
 
 function message(error: unknown): string {

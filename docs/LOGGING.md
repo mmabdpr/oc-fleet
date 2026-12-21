@@ -125,6 +125,61 @@ outcomes outside the engine graph. The guardrail in
 `IEngineLog`, or another logging port, and pins `EngineLog` to the logging
 producer dependency rule.
 
+## Quota probe diagnostics and retry policy
+
+Quota probing is a command/refresh path; cached quota plan reads (`status` and
+`fleet_status`) are query paths. The GUI RPC bridge classifies `quota` with its
+command methods and rejects it on the read-only query port, matching the engine
+dispatcher and preventing a GUI query action from invoking a cache-writing
+probe. The probe command reaches the quota cache and diagnostics log only
+through owned write ports, while the cached query handler
+depends only on the clock, configuration reader, and cache reader. Guardrail
+tests reject any query dependency on probe, cache-write, or diagnostics-log
+ports, and source checks keep probe process and JSON-contract coupling inside
+the narrow probe-result adapter wired at the composition root.
+
+The adapter preserves each configured reviewer's probe `status`, exact `error`
+code (for example `claude_timeout`, `ocx_timeout`, or
+`checker_deadline_exceeded`), and `warnings` from
+`models.<status_key>` into `ReviewerChoice` and the serialized quota plan, cache,
+`fleet_quota` result, and `fleet_status` diagnostics. When a retry still fails,
+the exact probe error code remains attached to the affected reviewer and the
+plan reason instead of collapsing to bare `unknown`. A timed-out probe process
+or missing models output is reported explicitly rather than silently treated as
+healthy. Configured `quota_status_keys` (or `review_models`) are validated
+against the model keys emitted by the probe; a mismatch records a clear
+`config_errors` diagnostic in the plan, reason, cache, and status surface, so a
+misaligned configuration does not degrade to silent `unknown`. Missing probe
+models output yields the explicit `quota probe output has no models` error.
+
+A transient probe failure (a timed-out process or a model/report error code for
+a timeout) is retried at most once within the shared 45-second probe budget.
+The retry timeout is capped to the remaining budget; nontransient failures are
+not retried, and if the retry produces no parsable report the first report's
+diagnostics are retained. `probe_attempts` records whether one or two attempts
+were made. The configured probe executable/script is user-owned and outside
+Fleet ownership: Fleet invokes it through the owned process port and does not
+edit its timeout constants or probe policy. Operators who own the script
+control its per-command timeout and overall deadline; Fleet bounds its own
+retry around that contract.
+
+The engine composition root wires the structured quota diagnostics adapter
+through the owned filesystem port. Each probe command appends one bounded JSONL
+entry to `.fleet/logs/loading.jsonl` with event `quota_probe`, the generated
+timestamp, root, `probe_ok`/`probe_error`, `degraded`, `cached`, attempts, and
+`config_errors` plus one bounded record per smart reviewer (`family`, `status`,
+`rank`, `error`, `warnings`). The file rotates to `.1` past 5 MiB, and
+diagnostics failures are swallowed so logging can never fail a probe or board
+operation. Probe error strings, config errors, and reviewer warnings pass
+through the shared redactor; raw probe stdout, stderr, command lines, prompts,
+and secrets are never logged. The CLI's compatibility quota wrapper uses the
+default no-op diagnostics sink, so structured `quota_probe` log entries are
+emitted by the engine composition root. The plugin's `tool_end` loading entry
+adds a whitelisted `quota` summary for `fleet_quota` with the same diagnostic
+fields (including model error codes and warnings) without embedding raw tool
+content. The closed engine event catalog is unchanged; cached query reads emit
+neither a cache write nor a quota diagnostics entry.
+
 ## Persistent segmented JSONL store
 
 The collector persists accepted records as canonical JSON lines in

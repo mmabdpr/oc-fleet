@@ -423,28 +423,42 @@ internal sealed class FleetEngineFactory : IEngineFactory
         _importPorts = importPorts;
     }
 
-    public IEngine Create(string root) => new FleetEngine(
-        root,
-        new EnginePorts(
-            new FleetBoardSource(_paths, _boards, _clock, _fileSystem),
-            _paths,
-            _environment,
-            _git,
-            _processes,
-            _capacity,
-            _configs,
-            _clock,
-            new FleetLoopPort(root, _clock, _boards, _probe, _fileSystem),
-            new FleetTickerPort(root, _clock, _fileSystem),
-            new FleetSyncPort(root, _clock, _boards, _boardGit, _processRunner, _fileSystem),
-            new FleetRulesPort(root, _clock, _fileSystem),
-            new FleetPostmortemsPort(root, _clock, _fileSystem),
-            new FleetRuleReviewsPort(root, _clock, _fileSystem),
-            new FleetBoardReviewsPort(root, _clock, _boards, _probe, _fileSystem),
-            new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
-            new FleetQuotaPort(_processRunner, _clock, _fileSystem),
-            _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root),
-            _importPorts is null ? CreateImportPort(root, _fileSystem) : _importPorts(root)));
+    public IEngine Create(string root)
+    {
+        var quotaCache = new QuotaPlanFileCache(_fileSystem);
+        var quotaConfigs = new FleetQuotaConfigReader(_fileSystem);
+        var quotaPort = new FleetQuotaPort(
+            new FleetQuotaProbeCommand(
+                _clock,
+                quotaConfigs,
+                new QuotaProbeProcessSource(_processRunner),
+                quotaCache,
+                quotaCache,
+                new EngineQuotaDiagnosticsLog(_fileSystem)),
+            new FleetQuotaQuery(_clock, quotaConfigs, quotaCache));
+        return new FleetEngine(
+            root,
+            new EnginePorts(
+                new FleetBoardSource(_paths, _boards, _clock, _fileSystem),
+                _paths,
+                _environment,
+                _git,
+                _processes,
+                _capacity,
+                _configs,
+                _clock,
+                new FleetLoopPort(root, _clock, _boards, _probe, _fileSystem),
+                new FleetTickerPort(root, _clock, _fileSystem),
+                new FleetSyncPort(root, _clock, _boards, _boardGit, _processRunner, _fileSystem),
+                new FleetRulesPort(root, _clock, _fileSystem),
+                new FleetPostmortemsPort(root, _clock, _fileSystem),
+                new FleetRuleReviewsPort(root, _clock, _fileSystem),
+                new FleetBoardReviewsPort(root, _clock, _boards, _probe, _fileSystem),
+                new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
+                quotaPort,
+                _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root),
+                _importPorts is null ? CreateImportPort(root, _fileSystem) : _importPorts(root)));
+    }
 
     internal static IEngineBackupPort CreateBackupPort(string root, IFleetFileSystem? fileSystem = null)
     {
@@ -2976,15 +2990,35 @@ internal interface IEngineQuotaPort
     IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count);
 }
 
-internal sealed class FleetQuotaPort(
-    IProcessRunner processes,
-    IClock clock,
-    IFleetFileSystem files) : IEngineQuotaPort
+internal sealed class FleetQuotaPort : IEngineQuotaPort
 {
-    public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds) =>
-        FleetQuota.Probe(root, clock, processes, files, refresh, maxAgeSeconds);
+    private readonly FleetQuotaProbeCommand _probe;
+    private readonly FleetQuotaQuery _query;
 
-    public QuotaPlan Cached(string root) => FleetQuota.Cached(root, clock, files);
+    public FleetQuotaPort(FleetQuotaProbeCommand probe, FleetQuotaQuery query)
+    {
+        _probe = probe;
+        _query = query;
+    }
+
+    public FleetQuotaPort(IProcessRunner processes, IClock clock, IFleetFileSystem files)
+    {
+        var cache = new QuotaPlanFileCache(files);
+        var configs = new FleetQuotaConfigReader(files);
+        _probe = new FleetQuotaProbeCommand(
+            clock,
+            configs,
+            new QuotaProbeProcessSource(processes),
+            cache,
+            cache,
+            new NullQuotaDiagnosticsLog());
+        _query = new FleetQuotaQuery(clock, configs, cache);
+    }
+
+    public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds) =>
+        _probe.Execute(root, refresh, maxAgeSeconds);
+
+    public QuotaPlan Cached(string root) => _query.Execute(root);
 
     public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count) =>
         FleetQuota.PickReviewers(plan, count);
