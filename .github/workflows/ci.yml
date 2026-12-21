@@ -101,6 +101,20 @@ jobs:
           --collect:"XPlat Code Coverage"
           --results-directory artifacts/coverage
 
+      - name: Run logging and storage benchmark gates
+        shell: bash
+        run: |
+          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
+            --filter "Category=Benchmark" \
+            --logger "trx;LogFileName=benchmark.trx" \
+            --results-directory artifacts/benchmark
+          count=$(python3 -c 'import glob, xml.etree.ElementTree as ET; ns={"t":"http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}; print(sum(int(ET.parse(p).getroot().find(".//t:Counters", ns).get("total", "0")) for p in glob.glob("artifacts/benchmark/**/*.trx", recursive=True)))')
+          echo "Logging and storage benchmarks executed $count test(s)."
+          if [ "$count" -eq 0 ]; then
+            echo "::error::The benchmark filter matched zero tests; the gate is not running."
+            exit 1
+          fi
+
       - name: Run board prototype tests with coverage
         run: >-
           dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj

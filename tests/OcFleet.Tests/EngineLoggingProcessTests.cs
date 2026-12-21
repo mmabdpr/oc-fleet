@@ -1,0 +1,225 @@
+using System.Diagnostics;
+using System.Text.Json;
+using OcFleet.Core;
+using OcFleet.Core.Logging;
+using OcFleet.Diagnostics;
+using OcFleet.Diagnostics.LogStorage;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// True external-boundary integration test for the engine process logging
+/// path. It starts the built engine host, isolates its user-local store with
+/// temporary HOME and XDG_STATE_HOME directories, sends one JSON query and one
+/// JSON command over stdio, and reads the persisted dispatch records back with
+/// the real query composition after the process exits.
+/// </summary>
+public sealed class EngineLoggingProcessTests
+{
+    // Test kind: true external-boundary integration test (real process, stdio
+    // JSON, filesystem store). The default engine pipeline keeps Debug enabled,
+    // so the query dispatch record is persisted alongside the command dispatch.
+    [Fact]
+    public async Task EngineProcessPersistsQueryDispatchInIsolatedHome()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var baseDirectory = Path.Combine(
+            Path.GetTempPath(),
+            "oc-fleet-engine-logging-process-tests",
+            Guid.NewGuid().ToString("n"));
+        var home = Path.Combine(baseDirectory, "home");
+        var stateHome = Path.Combine(baseDirectory, "state");
+        var workspace = Path.Combine(baseDirectory, "workspace");
+        Directory.CreateDirectory(home);
+        Directory.CreateDirectory(stateHome);
+        Directory.CreateDirectory(workspace);
+        var expectedLogRoot = LogStoreLayout.ResolveRoot(
+            home,
+            stateHome,
+            OperatingSystem.IsWindows(),
+            OperatingSystem.IsMacOS());
+        Process? process = null;
+        Task<string>? stderr = null;
+        try
+        {
+            (process, stderr) = StartEngine(home, stateHome);
+
+            // Act
+            var ping = await Send(
+                process,
+                "query-1",
+                "ping",
+                new Dictionary<string, object?> { ["root"] = workspace });
+            var pause = await Send(
+                process,
+                "command-1",
+                "loop_pause",
+                new Dictionary<string, object?>
+                {
+                    ["root"] = workspace,
+                    ["reason"] = "process logging gate",
+                });
+            process.StandardInput.Close();
+            Assert.True(
+                process.WaitForExit(10_000),
+                "engine did not exit after stdin closed");
+            var error = await stderr;
+            var exitCode = process.ExitCode;
+
+            // Assert
+            Assert.Equal(0, exitCode);
+            Assert.DoesNotContain(
+                "structured logging disabled",
+                error,
+                StringComparison.Ordinal);
+            Assert.True(ping.GetProperty("ok").GetBoolean());
+            Assert.Equal(workspace, ping.GetProperty("root").GetString());
+            Assert.True(pause.GetProperty("paused").GetBoolean());
+            Assert.Equal("process logging gate", pause.GetProperty("paused_reason").GetString());
+
+            using var components = LogStoreComposition.Create(
+                expectedLogRoot,
+                new SystemClock(),
+                LogCatalog.CreateCore(),
+                new FleetRedactor());
+            var page = components.Query.ReadPage(new LogFilter(), null, 500);
+            Assert.Equal(LogPageStatus.Available, page.Status);
+            var queryDispatch = Assert.Single(
+                page.Records,
+                record => record.Event == "engine.query.dispatch");
+            Assert.Equal(LogLevel.Debug, queryDispatch.Level);
+            Assert.Equal(LogSubsystem.Method, queryDispatch.Subsystem);
+            Assert.Equal(LogOutcome.Ok, queryDispatch.Outcome);
+            Assert.Equal("ping", queryDispatch.Attributes.Values["method"].Text);
+            var commandDispatch = Assert.Single(
+                page.Records,
+                record => record.Event == "engine.command.dispatch");
+            Assert.Equal(LogLevel.Info, commandDispatch.Level);
+            Assert.Equal(LogSubsystem.Method, commandDispatch.Subsystem);
+            Assert.Equal(LogOutcome.Ok, commandDispatch.Outcome);
+            Assert.Equal("loop_pause", commandDispatch.Attributes.Values["method"].Text);
+            var userAction = Assert.Single(
+                page.Records,
+                record => record.Event == "engine.user.action");
+            Assert.Equal(LogLevel.Info, userAction.Level);
+            Assert.Equal("loop_pause", userAction.Attributes.Values["method"].Text);
+        }
+        finally
+        {
+            if (process is not null)
+            {
+                if (!process.HasExited)
+                {
+                    try
+                    {
+                        process.StandardInput.Close();
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // The child already closed its input.
+                    }
+
+                    if (!process.WaitForExit(10_000))
+                    {
+                        process.Kill(entireProcessTree: true);
+                        process.WaitForExit();
+                    }
+                }
+
+                if (stderr is not null)
+                {
+                    try
+                    {
+                        await stderr.WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    catch (TimeoutException)
+                    {
+                        // Best effort during cleanup of a failed test.
+                    }
+                }
+
+                process.Dispose();
+            }
+
+            LogStorageFixtures.DeleteQuietly(baseDirectory);
+        }
+    }
+
+    private static (Process Process, Task<string> Stderr) StartEngine(string home, string stateHome)
+    {
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = Path.GetTempPath(),
+        };
+        start.Environment["HOME"] = home;
+        start.Environment["XDG_STATE_HOME"] = stateHome;
+        start.ArgumentList.Add(EnginePath());
+        var process = Process.Start(start)
+                      ?? throw new InvalidOperationException("could not start oc-fleet engine");
+        return (process, process.StandardError.ReadToEndAsync());
+    }
+
+    private static async Task<JsonElement> Send(
+        Process process,
+        string id,
+        string method,
+        object? parameters = null)
+    {
+        var request = new Dictionary<string, object?>
+        {
+            ["id"] = id,
+            ["method"] = method,
+            ["params"] = parameters ?? new Dictionary<string, object?>(),
+        };
+
+        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
+        await process.StandardInput.FlushAsync();
+        var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(string.IsNullOrWhiteSpace(line), "engine returned no response");
+
+        using var document = JsonDocument.Parse(line!);
+        if (document.RootElement.TryGetProperty("error", out var error))
+        {
+            throw new InvalidOperationException(error.GetRawText());
+        }
+
+        return document.RootElement.GetProperty("result").Clone();
+    }
+
+    private static string EnginePath()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        if (directory is null)
+        {
+            throw new InvalidOperationException("could not locate OcFleet.slnx");
+        }
+
+        var output = new DirectoryInfo(AppContext.BaseDirectory);
+        var configuration = output.Parent?.Name ?? "Release";
+        var framework = output.Name;
+        var path = Path.Combine(
+            directory.FullName,
+            "src",
+            "OcFleet.Engine",
+            "bin",
+            configuration,
+            framework,
+            "oc-fleet-engine.dll");
+        Assert.True(File.Exists(path), $"engine is not built at {path}");
+        return path;
+    }
+}
