@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace OcFleet.Core;
@@ -648,19 +650,228 @@ internal sealed class SystemProcessStarter : IProcessStarter
         new SystemProcessSession(new Process { StartInfo = startInfo });
 }
 
-internal sealed class SystemProcessSession(Process process) : IProcessSession
+internal sealed class SystemProcessSession : IProcessSession
 {
-    public bool Start() => process.Start();
+    private readonly Process _process;
+    private readonly bool _windows;
+    private StreamReader? _output;
+    private StreamReader? _error;
 
-    public StreamReader Output => process.StandardOutput;
+    public SystemProcessSession(Process process)
+        : this(process, OperatingSystem.IsWindows())
+    {
+    }
 
-    public StreamReader Error => process.StandardError;
+    internal SystemProcessSession(Process process, bool windows)
+    {
+        _process = process;
+        _windows = windows;
+    }
 
-    public bool WaitForExit(int milliseconds) => process.WaitForExit(milliseconds);
+    public bool Start() => _process.Start();
 
-    public int ExitCode => process.ExitCode;
+    public StreamReader Output => _output ??= CreateReader(_process.StandardOutput);
 
-    public void Kill() => process.Kill(entireProcessTree: true);
+    public StreamReader Error => _error ??= CreateReader(_process.StandardError);
 
-    public void Dispose() => process.Dispose();
+    public bool WaitForExit(int milliseconds) => _process.WaitForExit(milliseconds);
+
+    public int ExitCode => _process.ExitCode;
+
+    public void Kill() => _process.Kill(entireProcessTree: true);
+
+    public void Dispose() => _process.Dispose();
+
+    private StreamReader CreateReader(StreamReader reader)
+    {
+        if (_windows)
+        {
+            return reader;
+        }
+
+        // .NET's Unix process pipe readers block inside a synchronous FileStream
+        // read and disposing the StreamReader does not interrupt that syscall
+        // while an inherited writer keeps the pipe open. Poll the descriptor and
+        // read through an interruptible stream so cancellation is bounded.
+        return new StreamReader(
+            new UnixPipeReadStream(UnixPipeReadStream.GetDescriptor(reader.BaseStream), new UnixPipeSystem()),
+            reader.CurrentEncoding,
+            detectEncodingFromByteOrderMarks: true,
+            bufferSize: 1024,
+            leaveOpen: true);
+    }
+}
+
+internal interface IPipeSystem
+{
+    int Poll(int fileDescriptor, out int error);
+
+    int Read(int fileDescriptor, byte[] buffer, int offset, int count, out int error);
+}
+
+internal sealed class UnixPipeSystem : IPipeSystem
+{
+    private const short PollIn = 0x0001;
+
+    public int Poll(int fileDescriptor, out int error)
+    {
+        var descriptor = new PollFileDescriptor
+        {
+            FileDescriptor = fileDescriptor,
+            Events = PollIn,
+        };
+        var result = NativePoll(ref descriptor, 1, 0);
+        error = Marshal.GetLastPInvokeError();
+        return result;
+    }
+
+    public int Read(int fileDescriptor, byte[] buffer, int offset, int count, out int error)
+    {
+        var pinned = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+        try
+        {
+            var result = NativeRead(
+                fileDescriptor,
+                IntPtr.Add(pinned.AddrOfPinnedObject(), offset),
+                (nuint)count);
+            error = Marshal.GetLastPInvokeError();
+            return checked((int)result);
+        }
+        finally
+        {
+            pinned.Free();
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PollFileDescriptor
+    {
+        public int FileDescriptor;
+        public short Events;
+        public short Revents;
+    }
+
+    [DllImport("libc", EntryPoint = "poll", SetLastError = true)]
+    private static extern int NativePoll(ref PollFileDescriptor descriptors, nuint count, int timeout);
+
+    [DllImport("libc", EntryPoint = "read", SetLastError = true)]
+    private static extern nint NativeRead(int fileDescriptor, IntPtr buffer, nuint count);
+}
+
+internal sealed class UnixPipeReadStream : Stream
+{
+    private const int Interrupted = 4;
+    private const int PollIntervalMilliseconds = 20;
+    private const int MaxReadBuffer = 64 * 1024;
+    private readonly int _fileDescriptor;
+    private readonly IPipeSystem _system;
+    private volatile bool _disposed;
+
+    public UnixPipeReadStream(int fileDescriptor, IPipeSystem system)
+    {
+        _fileDescriptor = fileDescriptor;
+        _system = system;
+    }
+
+    internal static int GetDescriptor(Stream stream) => stream switch
+    {
+        FileStream file => file.SafeFileHandle.DangerousGetHandle().ToInt32(),
+        PipeStream pipe => pipe.SafePipeHandle.DangerousGetHandle().ToInt32(),
+        _ => throw new NotSupportedException(
+            $"unsupported process pipe stream: {stream.GetType().FullName}"),
+    };
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+
+    public override void Flush() => throw new NotSupportedException();
+
+    public override int Read(byte[] buffer, int offset, int count) =>
+        ReadAsync(buffer.AsMemory(offset, count), CancellationToken.None)
+            .AsTask()
+            .GetAwaiter()
+            .GetResult();
+
+    public override async ValueTask<int> ReadAsync(
+        Memory<byte> buffer,
+        CancellationToken cancellationToken = default)
+    {
+        if (buffer.Length == 0)
+        {
+            return 0;
+        }
+
+        var scratch = ArrayPool<byte>.Shared.Rent(Math.Min(buffer.Length, MaxReadBuffer));
+        try
+        {
+            while (true)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                cancellationToken.ThrowIfCancellationRequested();
+                var ready = _system.Poll(_fileDescriptor, out var pollError);
+                if (ready < 0)
+                {
+                    if (pollError == Interrupted)
+                    {
+                        continue;
+                    }
+
+                    throw new IOException($"process pipe poll failed (errno {pollError})");
+                }
+
+                if (ready == 0)
+                {
+                    await Task.Delay(PollIntervalMilliseconds, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                var read = _system.Read(_fileDescriptor, scratch, 0, scratch.Length, out var readError);
+                if (read > 0)
+                {
+                    var count = Math.Min(read, buffer.Length);
+                    scratch.AsSpan(0, count).CopyTo(buffer.Span);
+                    return count;
+                }
+
+                if (read == 0)
+                {
+                    return 0;
+                }
+
+                if (readError == Interrupted)
+                {
+                    continue;
+                }
+
+                throw new IOException($"process pipe read failed (errno {readError})");
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(scratch);
+        }
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        _disposed = true;
+        base.Dispose(disposing);
+    }
 }

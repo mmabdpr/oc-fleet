@@ -622,6 +622,498 @@ public sealed class ProcessRunnerTests
         Assert.Throws<InvalidOperationException>(session.Kill);
     }
 
+    // Test kind: contract test for the system process starter at the real
+    // operating-system pipe boundary. The spawned shell exits while its
+    // background descendant keeps the inherited stdout and stderr writers
+    // open, so the drain must cancel both polls within its bound instead of
+    // blocking until the descendant exits.
+    [Fact]
+    public void SystemProcessStarterCancelsPipeReadersWhenADescendantKeepsThemOpen()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var starter = new SystemProcessStarter();
+        var stopwatch = Stopwatch.StartNew();
+        int backgroundProcessId = 0;
+
+        try
+        {
+            // Act
+            var result = ProcessRunner.Run(
+                "/bin/sh",
+                ["-c", "sleep 30 & echo $!; exit 0"],
+                Path.GetTempPath(),
+                5_000,
+                null,
+                1_000,
+                starter);
+            stopwatch.Stop();
+            var output = result.StdOut.Trim();
+            backgroundProcessId = int.TryParse(output, out var parsed) ? parsed : 0;
+
+            // Assert
+            Assert.False(result.TimedOut);
+            Assert.Equal(-1, result.ExitCode);
+            Assert.True(result.OutputIncomplete);
+            Assert.True(result.OutputCaptureStopped);
+            Assert.Matches("^[0-9]+$", output);
+            Assert.True(
+                stopwatch.Elapsed < TimeSpan.FromSeconds(2),
+                $"inherited pipe writers held the drain past its bound: {stopwatch.Elapsed}");
+        }
+        finally
+        {
+            KillProcessIfRunning(backgroundProcessId);
+        }
+    }
+
+    // Test kind: state-based unit test of the Windows process-session reader
+    // selection using a real process at the OS boundary.
+    [Fact]
+    public void SystemProcessSessionUsesBlockingReadersWhenWindowsIsSelected()
+    {
+        // Arrange
+        var process = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            },
+        };
+        process.StartInfo.ArgumentList.Add(OperatingSystem.IsWindows() ? "/c" : "-c");
+        process.StartInfo.ArgumentList.Add(OperatingSystem.IsWindows() ? "echo windows-reader" : "printf windows-reader");
+        Assert.True(process.Start());
+        using var session = new SystemProcessSession(process, windows: true);
+
+        // Act
+        var output = session.Output.ReadToEnd();
+
+        // Assert
+        Assert.True(session.WaitForExit(10_000));
+        Assert.Equal("windows-reader", output.Trim());
+    }
+
+    // Test kind: state-based unit test of the process-session reader cache.
+    [Fact]
+    public void SystemProcessSessionCachesThePipeReaders()
+    {
+        // Arrange
+        var process = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            },
+        };
+        process.StartInfo.ArgumentList.Add(OperatingSystem.IsWindows() ? "/c" : "-c");
+        process.StartInfo.ArgumentList.Add(OperatingSystem.IsWindows() ? "exit 0" : "exit 0");
+        Assert.True(process.Start());
+        using var session = new SystemProcessSession(process, windows: true);
+
+        // Act
+        var readers = (
+            Output: session.Output,
+            RepeatedOutput: session.Output,
+            Error: session.Error,
+            RepeatedError: session.Error);
+
+        // Assert
+        Assert.Same(readers.Output, readers.RepeatedOutput);
+        Assert.Same(readers.Error, readers.RepeatedError);
+    }
+
+    [Fact]
+    public async Task UnixPipeReadStreamReadsAvailableBytesAsync()
+    {
+        // Arrange
+        var system = new FakePipeSystem()
+            .AddPoll(1, 0)
+            .AddRead(3, 0, "abc");
+        using var stream = CreateUnixPipeReadStream(system);
+        var buffer = new byte[8];
+
+        // Act
+        var read = await stream.ReadAsync(buffer);
+
+        // Assert
+        Assert.Equal(3, read);
+        Assert.Equal("abc", Encoding.UTF8.GetString(buffer, 0, read));
+        Assert.Equal(17, system.LastDescriptor);
+    }
+
+    [Fact]
+    public void UnixPipeReadStreamReadsAvailableBytesSynchronously()
+    {
+        // Arrange
+        var system = new FakePipeSystem()
+            .AddPoll(1, 0)
+            .AddRead(2, 0, "ok");
+        using var stream = CreateUnixPipeReadStream(system);
+        var buffer = new byte[4];
+
+        // Act
+        var read = stream.Read(buffer, 0, buffer.Length);
+
+        // Assert
+        Assert.Equal(2, read);
+        Assert.Equal("ok", Encoding.UTF8.GetString(buffer, 0, read));
+    }
+
+    [Fact]
+    public async Task UnixPipeReadStreamWaitsForReadyData()
+    {
+        // Arrange
+        var system = new FakePipeSystem()
+            .AddPoll(0, 0)
+            .AddPoll(1, 0)
+            .AddRead(1, 0, "x");
+        using var stream = CreateUnixPipeReadStream(system);
+        var buffer = new byte[4];
+
+        // Act
+        var read = await stream.ReadAsync(buffer);
+
+        // Assert
+        Assert.Equal(1, read);
+        Assert.Equal("x", Encoding.UTF8.GetString(buffer, 0, read));
+        Assert.Equal(2, system.PollCalls);
+        Assert.Equal(1, system.ReadCalls);
+    }
+
+    [Fact]
+    public async Task UnixPipeReadStreamRetriesInterruptedPollAndRead()
+    {
+        // Arrange
+        var system = new FakePipeSystem()
+            .AddPoll(-1, 4)
+            .AddPoll(1, 0)
+            .AddPoll(1, 0)
+            .AddRead(-1, 4, string.Empty)
+            .AddRead(2, 0, "ok");
+        using var stream = CreateUnixPipeReadStream(system);
+        var buffer = new byte[4];
+
+        // Act
+        var read = await stream.ReadAsync(buffer);
+
+        // Assert
+        Assert.Equal(2, read);
+        Assert.Equal("ok", Encoding.UTF8.GetString(buffer, 0, read));
+        Assert.Equal(3, system.PollCalls);
+        Assert.Equal(2, system.ReadCalls);
+    }
+
+    [Fact]
+    public async Task UnixPipeReadStreamThrowsWhenPollFails()
+    {
+        // Arrange
+        var system = new FakePipeSystem().AddPoll(-1, 5);
+        using var stream = CreateUnixPipeReadStream(system);
+        var buffer = new byte[4];
+
+        // Act
+        var exception = await Assert.ThrowsAsync<IOException>(() => stream.ReadAsync(buffer).AsTask());
+
+        // Assert
+        Assert.Contains("process pipe poll failed (errno 5)", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UnixPipeReadStreamThrowsWhenReadFails()
+    {
+        // Arrange
+        var system = new FakePipeSystem()
+            .AddPoll(1, 0)
+            .AddRead(-1, 5, string.Empty);
+        using var stream = CreateUnixPipeReadStream(system);
+        var buffer = new byte[4];
+
+        // Act
+        var exception = await Assert.ThrowsAsync<IOException>(() => stream.ReadAsync(buffer).AsTask());
+
+        // Assert
+        Assert.Contains("process pipe read failed (errno 5)", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UnixPipeReadStreamReturnsEndOfFile()
+    {
+        // Arrange
+        var system = new FakePipeSystem()
+            .AddPoll(1, 0)
+            .AddRead(0, 0, string.Empty);
+        using var stream = CreateUnixPipeReadStream(system);
+        var buffer = new byte[4];
+
+        // Act
+        var read = await stream.ReadAsync(buffer);
+
+        // Assert
+        Assert.Equal(0, read);
+    }
+
+    [Fact]
+    public async Task UnixPipeReadStreamReturnsZeroForAnEmptyBuffer()
+    {
+        // Arrange
+        var system = new FakePipeSystem();
+        using var stream = CreateUnixPipeReadStream(system);
+
+        // Act
+        var read = await stream.ReadAsync(Memory<byte>.Empty);
+
+        // Assert
+        Assert.Equal(0, read);
+        Assert.Equal(0, system.PollCalls);
+    }
+
+    [Fact]
+    public async Task UnixPipeReadStreamCancelsAWaitingRead()
+    {
+        // Arrange
+        using var polled = new ManualResetEventSlim();
+        var system = new FakePipeSystem { Polled = polled };
+        using var stream = CreateUnixPipeReadStream(system);
+        using var cancellation = new CancellationTokenSource();
+        var buffer = new byte[4];
+        var reading = stream.ReadAsync(buffer, cancellation.Token).AsTask();
+        var polledInTime = polled.Wait(TimeSpan.FromSeconds(5));
+
+        // Act
+        cancellation.Cancel();
+
+        // Assert
+        Assert.True(polledInTime, "reader poll did not start");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await reading.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task UnixPipeReadStreamRejectsReadsAfterDispose()
+    {
+        // Arrange
+        var system = new FakePipeSystem();
+        var stream = CreateUnixPipeReadStream(system);
+        stream.Dispose();
+        var buffer = new byte[4];
+
+        // Act
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => stream.ReadAsync(buffer).AsTask());
+
+        // Assert
+        Assert.Equal(0, system.PollCalls);
+    }
+
+    [Fact]
+    public void UnixPipeReadStreamExposesReadOnlyCapabilities()
+    {
+        // Arrange
+        var system = new FakePipeSystem();
+        using var stream = CreateUnixPipeReadStream(system);
+
+        // Act
+        var capabilities = (CanRead: stream.CanRead, CanSeek: stream.CanSeek, CanWrite: stream.CanWrite);
+
+        // Assert
+        Assert.True(capabilities.CanRead);
+        Assert.False(capabilities.CanSeek);
+        Assert.False(capabilities.CanWrite);
+    }
+
+    [Theory]
+    [InlineData("length")]
+    [InlineData("position")]
+    [InlineData("set-position")]
+    [InlineData("flush")]
+    [InlineData("seek")]
+    [InlineData("set-length")]
+    [InlineData("write")]
+    public void UnixPipeReadStreamRejectsUnsupportedStreamOperations(string operation)
+    {
+        // Arrange
+        var system = new FakePipeSystem();
+        using var stream = CreateUnixPipeReadStream(system);
+
+        // Act
+        var exception = Record.Exception(() =>
+        {
+            switch (operation)
+            {
+                case "length":
+                    _ = stream.Length;
+                    break;
+                case "position":
+                    _ = stream.Position;
+                    break;
+                case "set-position":
+                    stream.Position = 0;
+                    break;
+                case "flush":
+                    stream.Flush();
+                    break;
+                case "seek":
+                    stream.Seek(0, SeekOrigin.Begin);
+                    break;
+                case "set-length":
+                    stream.SetLength(0);
+                    break;
+                case "write":
+                    stream.Write([], 0, 0);
+                    break;
+            }
+        });
+
+        // Assert
+        Assert.IsType<NotSupportedException>(exception);
+    }
+
+    private static UnixPipeReadStream CreateUnixPipeReadStream(FakePipeSystem system) =>
+        new(17, system);
+
+    // Test kind: state-based unit test of descriptor extraction for the stream
+    // wrappers .NET uses behind redirected Unix process pipes.
+    [Fact]
+    public void UnixPipeReadStreamReadsDescriptorsFromFileStreams()
+    {
+        // Arrange
+        var path = Path.GetTempFileName();
+        using var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        try
+        {
+            // Act
+            var descriptor = UnixPipeReadStream.GetDescriptor(file);
+
+            // Assert
+            Assert.Equal(file.SafeFileHandle.DangerousGetHandle().ToInt32(), descriptor);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    // Test kind: state-based unit test of descriptor extraction for the stream
+    // wrappers .NET uses behind redirected Unix process pipes.
+    [Fact]
+    public void UnixPipeReadStreamReadsDescriptorsFromPipeStreams()
+    {
+        // Arrange
+        using var pipe = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+
+        // Act
+        var descriptor = UnixPipeReadStream.GetDescriptor(pipe);
+
+        // Assert
+        Assert.Equal(pipe.SafePipeHandle.DangerousGetHandle().ToInt32(), descriptor);
+    }
+
+    // Test kind: state-based unit test of descriptor extraction rejecting a
+    // stream that is not a process pipe handle.
+    [Fact]
+    public void UnixPipeReadStreamRejectsUnsupportedStreamDescriptors()
+    {
+        // Arrange
+        using var stream = new MemoryStream();
+
+        // Act
+        var exception = Assert.Throws<NotSupportedException>(() => UnixPipeReadStream.GetDescriptor(stream));
+
+        // Assert
+        Assert.Contains("unsupported process pipe stream", exception.Message, StringComparison.Ordinal);
+    }
+
+    private static void KillProcessIfRunning(int processId)
+    {
+        if (processId <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            process.Kill();
+            process.WaitForExit(5_000);
+        }
+        catch (ArgumentException)
+        {
+            // The process already exited.
+        }
+        catch (InvalidOperationException)
+        {
+            // The process already exited.
+        }
+    }
+
+    private sealed class FakePipeSystem : IPipeSystem
+    {
+        private readonly Queue<(int Result, int Error)> _polls = new();
+        private readonly Queue<(int Result, int Error, string Data)> _reads = new();
+
+        public ManualResetEventSlim? Polled { get; init; }
+
+        public int PollCalls { get; private set; }
+
+        public int ReadCalls { get; private set; }
+
+        public int LastDescriptor { get; private set; }
+
+        public FakePipeSystem AddPoll(int result, int error)
+        {
+            _polls.Enqueue((result, error));
+            return this;
+        }
+
+        public FakePipeSystem AddRead(int result, int error, string data)
+        {
+            _reads.Enqueue((result, error, data));
+            return this;
+        }
+
+        public int Poll(int fileDescriptor, out int error)
+        {
+            PollCalls++;
+            LastDescriptor = fileDescriptor;
+            Polled?.Set();
+            if (_polls.Count == 0)
+            {
+                error = 0;
+                return 0;
+            }
+
+            var next = _polls.Dequeue();
+            error = next.Error;
+            return next.Result;
+        }
+
+        public int Read(int fileDescriptor, byte[] buffer, int offset, int count, out int error)
+        {
+            ReadCalls++;
+            var next = _reads.Dequeue();
+            error = next.Error;
+            if (next.Result > 0)
+            {
+                var bytes = Encoding.UTF8.GetBytes(next.Data);
+                var copied = Math.Min(bytes.Length, count);
+                bytes.AsSpan(0, copied).CopyTo(buffer.AsSpan(offset));
+            }
+
+            return next.Result;
+        }
+    }
+
     private static string CreateTempDirectory()
     {
         var path = Path.Combine(Path.GetTempPath(), "oc-fleet-process-" + Guid.NewGuid().ToString("N"));
