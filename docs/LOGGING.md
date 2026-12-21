@@ -427,11 +427,14 @@ report's model diagnostics are retained for every mapped reviewer the retry did
 not report. Fields the retry does report replace the first attempt's values, so
 a healthy retry remains healthy while an omitted mapped reviewer keeps its
 exact first error and warnings. A retry entry that neither resolves the model
-(healthy or exhausted status or a replacement error code) nor supplies
-replacement evidence (for example an empty object, null value, a bare `unknown`
-or status-only `error` without an error code) is treated as inconclusive, so it
-cannot erase the first attempt's diagnostics, warnings, or healthy status. A
-warning-only first snapshot also survives an empty retry entry. `probe_attempts`
+(exact `ok`, `low`, or `exhausted` status or a replacement error code) nor
+supplies replacement evidence (for example an empty object, null value, a bare
+`unknown`, or status-only `error` without an error code) is treated as
+inconclusive, so it cannot erase the first attempt's diagnostics, warnings, or
+healthy status. Planning ranks statuses with the same exact values, so
+whitespace- or case-variant statuses stay unresolved for both retry merging and
+reviewer ranking. A warning-only first snapshot also survives an empty retry
+entry. `probe_attempts`
 records whether zero, one, or two attempts were made. The configured probe
 executable/script is user-owned and outside Fleet ownership: Fleet invokes it
 through the owned process port and does not edit its timeout constants or probe
@@ -450,10 +453,17 @@ preserved. Pipe drain waits at most 750 milliseconds. Each Unix pipe reader is
 owned by the system process adapter and wraps the inherited pipe descriptor in
 a poll-based cancellable stream instead of a blocking stream read. Disposing a
 blocking process reader cannot interrupt a pending read while an inherited
-descendant keeps the write end open; polling with a short wait and checking the
-drain cancellation token lets both reader tasks be joined within the remaining
-drain budget even when the pipe never reaches EOF and its writer stays open.
-Windows retains the platform process readers. `OutputCaptureStopped` reports
+descendant keeps the write end open; each reader polls with a short wait and
+checks the drain cancellation token, so both reader tasks can be joined within
+the remaining drain budget even when the pipe never reaches EOF and its writer
+stays open.
+Both stdout and stderr captures start independently before the process wait
+begins, so a continuously readable producer cannot starve stderr capture or the
+exit timeout. The process session explicitly owns and disposes the original
+standard-output and standard-error readers it takes over, and an in-flight native
+read keeps its reader lease open until the read completes; repeated commands and
+inherited-writer cancellations therefore do not leak pipe descriptors. Windows
+retains the platform process readers. `OutputCaptureStopped` reports
 whether both reader tasks were confirmed terminated within that bound.
 Incomplete capture is fail-closed for shared process callers: the result
 reports a nonzero exit code with `OutputIncomplete`
