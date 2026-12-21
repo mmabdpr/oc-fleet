@@ -3889,6 +3889,7 @@ describe("TUI logging producers (collaboration tests)", () => {
         const mounted = await mount(harness)
         try {
             await settle()
+            rejections = 0
 
             // Act
             await command(harness, "oc-fleet.board.tick").run()

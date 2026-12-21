@@ -2299,6 +2299,8 @@ test("withUiActionLogging emits before delegating without mutating the target", 
     assert.equal(Object.hasOwn(target, "run"), true)
 })
 
+// Test kind: state-based unit test for the action-logging wrapper preserving
+// async action results.
 test("withUiActionLogging preserves async results from wrapped actions", async () => {
     // Arrange
     const target = {

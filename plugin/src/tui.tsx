@@ -176,13 +176,13 @@ export default Plugin.define({
         const root = () => location().directory
         const rpc = () => ctx.client.rpc(FleetRpc)
         const logRecord = (record: UiLogRecord) => {
-            try {
-                void Promise.resolve(
-                    rpc().tui_log({ root: root(), records: [record] }, { location: location() }),
-                ).catch(() => undefined)
-            } catch {
-                // Diagnostics are fire-and-forget and must never affect UI control flow.
-            }
+            void (async () => {
+                try {
+                    await rpc().tui_log({ root: root(), records: [record] }, { location: location() })
+                } catch {
+                    // Diagnostics are fire-and-forget and must never affect UI control flow.
+                }
+            })()
         }
         const [view, setView] = ctx.storage.store<{ mode: ViewMode }>("oc-fleet-tui-view", {
             initial: { mode: "panel" },

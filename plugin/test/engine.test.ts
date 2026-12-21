@@ -835,6 +835,23 @@ test("engine lifecycle events are emitted through the configured log sink", asyn
     assert.ok(events.every((entry) => entry.root === "/tmp/oc-fleet-engine-test"))
 })
 
+// Test kind: state-based unit test for the lifecycle logging guard when the
+// sink is absent.
+test("engine lifecycle logging is silent when logging is enabled without a sink", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child], logging: true })
+
+    // Act
+    const result = client.ensure()
+    await waitFor(() => child.writes.length === 1, "ensure request write")
+    respond(child, { id: "req-1", result: pingInfo() })
+    const ensured = await result
+
+    // Assert
+    assert.equal(ensured.ok, true)
+})
+
 test("ensure restarts a reported-not-ok engine and surfaces persistent mismatch", async () => {
     const reported = stubPingClient([pingInfo({ ok: false }), pingInfo({ ok: false })])
     await assert.rejects(reported.client.ensure(), /oc-fleet engine reported not ok; rebuild/)

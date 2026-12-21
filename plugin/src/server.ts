@@ -2303,7 +2303,6 @@ const nodePluginLog = new PluginLog({
     transport: {
         ingest: async (records, origin, batchRoot) => {
             const port = engineFor(batchRoot, { ports: nodeEnginePorts, pluginLog: nodePluginLog })
-            if (!port.ingest) return { stored: false, reason: "no_capability" }
             return await port.ingest(records, origin, batchRoot)
         },
     },

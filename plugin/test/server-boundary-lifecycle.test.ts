@@ -12,6 +12,7 @@ import { join } from "node:path"
 import test from "node:test"
 import defaultPlugin from "../src/server.ts"
 import { ENGINE_PROTOCOL, ENGINE_VERSION, engineBuildId, resolveEngine } from "../src/engine.ts"
+import type { PluginLogOrigin, PluginLogRecord } from "../src/plugin-log.ts"
 import { nodeEnvironment } from "../src/ports.ts"
 import { defineSessionClientContracts } from "./contracts/session-client.ts"
 import { ROOT, createHarness, engineMethods, flush, harness } from "./support/server-boundary.ts"
@@ -258,12 +259,17 @@ test("default plugin definition wires the real composition root", async () => {
     process.env.OC_FLEET_ENGINE = engineTarget
     const registry = globalThis as { __ocFleetEngine?: unknown }
     const calls: string[] = []
+    const ingestCalls: Array<{ origin: PluginLogOrigin; records: readonly PluginLogRecord[]; root: string }> = []
     registry.__ocFleetEngine = {
         clientProtocol: ENGINE_PROTOCOL,
         clientVersion: ENGINE_VERSION,
         buildId: engineBuildId(resolveEngine({ environment: nodeEnvironment }), nodeEnvironment.statMtime),
         ensureCompatible: async (projectRoot: string) => {
             calls.push(`ensure:${projectRoot}`)
+        },
+        ingest: async (records: readonly PluginLogRecord[], origin: PluginLogOrigin, batchRoot: string) => {
+            ingestCalls.push({ records, origin, root: batchRoot })
+            return { stored: true as const, accepted: records.length, filtered: 0, dropped: 0 }
         },
         call: async (method: string) => {
             calls.push(`call:${method}`)
@@ -293,7 +299,20 @@ test("default plugin definition wires the real composition root", async () => {
         // implements only the narrow FleetServerHost contract that setup uses.
         const cleanup = await defaultPlugin.setup(h.host as unknown as Parameters<typeof defaultPlugin.setup>[0])
         assert.equal(typeof cleanup, "function")
+        const deadline = Date.now() + 1_000
+        while (ingestCalls.length === 0 && Date.now() < deadline) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 10))
+        }
         assert.deepEqual(calls, [`ensure:${root}`])
+        assert.equal(ingestCalls.length > 0, true)
+        const batch = ingestCalls[0]
+        assert.equal(batch.origin, "plugin")
+        assert.equal(batch.root, root)
+        assert.ok(
+            batch.records.some(
+                (record) => record.event === "plugin.engine.lifecycle" && record.attrs.action === "ready",
+            ),
+        )
         if (typeof cleanup === "function") cleanup()
     } finally {
         if (previousEngine === undefined) {
@@ -327,6 +346,27 @@ test("falls back to the directory root and tolerates an unavailable engine", asy
                     (entry.record as { attrs?: Record<string, unknown> }).attrs?.method === "ensure_compatible",
             ),
         )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Test kind: collaboration test for structured non-Error engine startup failures.
+test("reports structured engine failures thrown as objects", async () => {
+    // Arrange
+    const h = createHarness({
+        canonical: null,
+        ensureCompatible: async () => {
+            throw { message: "engine object failure" }
+        },
+    })
+
+    // Act
+    await h.ready()
+
+    // Assert
+    try {
+        assert.match(h.logs.error[0] ?? "", /engine is not compatible: engine object failure/)
     } finally {
         h.runCleanup()
     }

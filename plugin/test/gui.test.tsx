@@ -195,6 +195,7 @@ function boardHarness(
         tasks?: BoardTask[]
         status?: () => Status
         loop?: () => LoopInfo | null
+        tick?: Handler
     } = {},
 ) {
     const tasks = options.tasks ?? []
@@ -205,6 +206,7 @@ function boardHarness(
         board_tasks: () => ({ result: tasks }),
         status: () => ({ result: statusValue() }),
         loop: () => loopValue(),
+        ...(options.tick ? { tick: options.tick } : {}),
         log: () => Promise.reject(new Error("log down")),
         list: () => ({ result: tasks }),
         add: () => ({ result: { id: "T-0100", title: "new", status: "ready" } }),
@@ -1417,6 +1419,37 @@ describe("gui setup actions (collaboration tests)", () => {
 
         // Assert
         expect(harness.bridge.tick).toHaveBeenCalledWith({ root: "/repo", force: true, parent: "ses_current" })
+    })
+
+    // Test kind: collaboration test between the setup run command, the host
+    // toast port, and the GUI log port when the tick bridge rejects.
+    it("emits a catalog ui error when a setup action fails", async () => {
+        // Arrange
+        const harness = createHarness({
+            tick: () => Promise.reject(new Error("tick down")),
+            log: () => Promise.reject(new Error("log down")),
+        })
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const run = commandRegistration(harness, "run")
+
+        // Act
+        await run.run()
+
+        // Assert
+        expect(harness.toasts.at(-1)).toMatchObject({ description: "tick down", variant: "error" })
+        expect(
+            harness.logs.some(
+                (entry) =>
+                    entry.root === "/repo" &&
+                    entry.records.some(
+                        (record) =>
+                            record.event === "ui.error" &&
+                            record.attrs.operation === "action" &&
+                            record.attrs.code === "failed",
+                    ),
+            ),
+        ).toBe(true)
     })
 
     it("opens the loop session tab when the loop command runs", async () => {
@@ -2721,6 +2754,39 @@ describe("gui logging producers (collaboration tests)", () => {
                     entry.records.some(
                         (record) => record.event === "ui.action.invoke" && record.attrs.action === "run",
                     ),
+                ),
+            ).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    // Test kind: collaboration test between the Board run action, the host
+    // toast port, and the GUI log port when the tick bridge rejects.
+    it("emits a catalog ui error when a Board action fails", async () => {
+        // Arrange
+        const harness = boardHarness({ tick: () => Promise.reject(new Error("tick down")) })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            harness.logs.length = 0
+
+            // Act
+            button(mounted.container, "board.run").click()
+            await flush()
+
+            // Assert
+            expect(harness.toasts.at(-1)).toMatchObject({ description: "tick down", variant: "error" })
+            expect(
+                harness.logs.some(
+                    (entry) =>
+                        entry.root === "/repo" &&
+                        entry.records.some(
+                            (record) =>
+                                record.event === "ui.error" &&
+                                record.attrs.operation === "action" &&
+                                record.attrs.code === "failed",
+                        ),
                 ),
             ).toBe(true)
         } finally {

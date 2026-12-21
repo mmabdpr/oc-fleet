@@ -777,10 +777,12 @@ methods, while engine lifecycle events enter the same pipeline. Records are
 batched and delivered to the engine's structured log store asynchronously, so
 logging never blocks or changes UI and board control flow.
 
-The legacy per-project `.fleet/logs/loading.jsonl` file and the `loading_log`
-field on `ping`/`ensure`/`status` responses have been removed. A legacy `log`
-call is accepted as a side-effect-free no-op acknowledgement for one release
-so older GUI clients do not restart the engine.
+The plugin's legacy per-project `.fleet/logs/loading.jsonl` loading-log path and
+the `loading_log` field on `ping`/`ensure`/`status` responses have been removed.
+Engine quota-probe diagnostics still append `quota_probe` entries to
+`.fleet/logs/loading.jsonl`. A legacy `log` call is accepted as a
+side-effect-free no-op acknowledgement for one release so older GUI clients do
+not restart the engine.
 
 ## Memory and allocation discipline
 
