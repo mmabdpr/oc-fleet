@@ -115,6 +115,458 @@ test("ensure returns the engine payload with the plugin version and rethrows fai
     }
 })
 
+function capturedRecords(h: Awaited<ReturnType<typeof harness>>) {
+    return h.pluginRecords.map((entry) => ({
+        origin: entry.origin,
+        root: entry.root,
+        record: entry.record as {
+            event: string
+            attrs?: Record<string, unknown>
+            outcome?: string
+            dur_us?: number
+        },
+    }))
+}
+
+for (const [method, origin, spoofedOrigin] of [
+    ["gui_log", "gui", "tui"],
+    ["tui_log", "tui", "gui"],
+] as const) {
+    test(`${method} counts only valid closed records at the hardcoded ${origin} origin`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            const before = h.engineCalls.length
+            const records = [
+                { event: "ui.action.invoke", attrs: { action: "claim" } },
+                { event: "free.text", attrs: { message: "not allowed" } },
+                { event: "ui.view.open", attrs: { view: "board" } },
+            ]
+
+            // Act
+            const result = (await h.handlers()[method]({
+                root: ROOT,
+                origin: spoofedOrigin,
+                records,
+            })) as { accepted: number }
+
+            // Assert
+            assert.deepEqual(result, { accepted: 2 })
+            const enqueued = capturedRecords(h).filter((entry) => entry.origin === origin)
+            assert.equal(enqueued.length, 2)
+            assert.deepEqual(
+                enqueued.map((entry) => entry.origin),
+                [origin, origin],
+            )
+            assert.deepEqual(
+                enqueued.map((entry) => entry.record.event),
+                ["ui.action.invoke", "ui.view.open"],
+            )
+            assert.equal(
+                enqueued.some((entry) => entry.record.attrs?.origin !== undefined),
+                false,
+            )
+            assert.equal(h.engineCalls.length, before)
+        } finally {
+            h.runCleanup()
+        }
+    })
+}
+
+test("gui_log and tui_log retain validated target roots across workspaces", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        const otherRoot = "/repo-other"
+
+        // Act
+        const results = await Promise.all([
+            h.handlers().gui_log({
+                root: ` ${ROOT} `,
+                records: [{ event: "ui.action.invoke", attrs: { action: "claim" } }],
+            }),
+            h.handlers().tui_log({
+                root: otherRoot,
+                records: [{ event: "ui.view.open", attrs: { view: "board" } }],
+            }),
+        ])
+
+        // Assert
+        assert.deepEqual(results, [{ accepted: 1 }, { accepted: 1 }])
+        const userLogs = capturedRecords(h).filter(
+            (entry) => entry.record.event === "ui.action.invoke" || entry.record.event === "ui.view.open",
+        )
+        assert.deepEqual(
+            userLogs.map((entry) => ({
+                origin: entry.origin,
+                root: entry.root,
+                event: entry.record.event,
+            })),
+            [
+                { origin: "gui", root: ROOT, event: "ui.action.invoke" },
+                { origin: "tui", root: otherRoot, event: "ui.view.open" },
+            ],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("production PluginLog wiring transports gui_log and tui_log batches with validated roots", async () => {
+    // Arrange
+    const h = await harness({ realPluginLog: true })
+    try {
+        const otherRoot = "/repo-other"
+
+        // Act
+        const results = await Promise.all([
+            h.handlers().gui_log({
+                root: ` ${ROOT} `,
+                records: [{ event: "ui.action.invoke", attrs: { action: "claim" } }],
+            }),
+            h.handlers().tui_log({
+                root: otherRoot,
+                records: [{ event: "ui.view.open", attrs: { view: "board" } }],
+            }),
+        ])
+        await h.drainLogTimers()
+
+        // Assert
+        assert.deepEqual(results, [{ accepted: 1 }, { accepted: 1 }])
+        assert.equal(h.pluginRecords.length, 0)
+        const userBatches = h.engineIngestCalls
+            .filter((call) => call.origin !== "plugin")
+            .map((call) => ({
+                origin: call.origin,
+                root: call.root,
+                events: call.records.map((record) => record.event),
+            }))
+        assert.deepEqual(userBatches, [
+            { origin: "gui", root: ROOT, events: ["ui.action.invoke"] },
+            { origin: "tui", root: otherRoot, events: ["ui.view.open"] },
+        ])
+        assert.equal(
+            h.engineIngestCalls.some(
+                (call) =>
+                    call.origin === "plugin" &&
+                    call.root === ROOT &&
+                    call.records.some((record) => record.event === "plugin.rpc.call"),
+            ),
+            true,
+        )
+        assert.ok(h.engineRoots.includes(ROOT))
+        assert.ok(h.engineRoots.includes(otherRoot))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("production log transport without an engine ingest port drops as no_capability without failing the request", async () => {
+    // Arrange
+    // Boundary kind (R-0003): collaboration test across the server/PluginLog/engine port boundary.
+    const h = await harness({ realPluginLog: true, withoutEngineIngest: true })
+    try {
+        const engineResolutionsBefore = h.engineRoots.length
+
+        // Act
+        const result = await h.handlers().gui_log({
+            root: ROOT,
+            records: [{ event: "ui.action.invoke", attrs: { action: "claim" } }],
+        })
+        await h.drainLogTimers()
+
+        // Assert
+        assert.deepEqual(result, { accepted: 1 })
+        assert.equal(h.pluginRecords.length, 0)
+        assert.ok(h.engineRoots.length > engineResolutionsBefore)
+        assert.equal(h.engineIngestCalls.length, 0)
+        assert.equal(h.logTimerDelays.includes(1000), true)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("production log timer replaces a pending timer when 64 queued records trigger an immediate flush", async () => {
+    // Arrange
+    // Boundary kind (R-0003): boundary wiring test for the production node timer adapter.
+    const h = await harness({ realPluginLog: true, realLogTimer: true })
+    try {
+        const batch = Array.from({ length: 63 }, () => ({
+            event: "ui.action.invoke",
+            attrs: { action: "claim" },
+        }))
+
+        // Act
+        const first = await h.handlers().gui_log({
+            root: ROOT,
+            records: [{ event: "ui.action.invoke", attrs: { action: "claim" } }],
+        })
+        const second = await h.handlers().gui_log({ root: ROOT, records: batch })
+
+        // Assert
+        assert.deepEqual([first, second], [{ accepted: 1 }, { accepted: 63 }])
+        assert.equal(h.pluginRecords.length, 0)
+        assert.ok(h.engineRoots.includes(ROOT))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+for (const method of ["gui_log", "tui_log"] as const) {
+    for (const [label, input, error] of [
+        ["missing root", { records: [] }, /missing its project root/],
+        ["non-array records", { root: ROOT, records: "nope" }, /fleet log batch requires an array/],
+        [
+            "more than 64 records",
+            {
+                root: ROOT,
+                records: Array.from({ length: 65 }, () => ({ event: "ui.action.invoke", attrs: { action: "claim" } })),
+            },
+            /fleet log batch requires an array/,
+        ],
+    ] as const) {
+        test(`${method} rejects ${label} before touching the engine`, async () => {
+            // Arrange
+            const h = await harness()
+            try {
+                const before = h.engineCalls.length
+
+                // Act
+                const pending = h.handlers()[method](input)
+
+                // Assert
+                await assert.rejects(pending, error)
+                assert.equal(h.engineCalls.length, before)
+            } finally {
+                h.runCleanup()
+            }
+        })
+    }
+}
+
+for (const method of ["log_ingest", "gui_log", "tui_log"] as const) {
+    test(`call rejects ${method} before touching engine or legacy logs`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            const engineCallsBefore = h.engineCalls.length
+            const loadingBefore = h.loading.length
+
+            // Act
+            const pending = h.handlers().call({ root: ROOT, method })
+
+            // Assert
+            await assert.rejects(pending, (error: unknown) => {
+                const failure = error as Error & { code?: string }
+                assert.equal(failure.code, "method_not_allowed")
+                assert.match(failure.message, new RegExp(method))
+                return true
+            })
+            assert.equal(h.engineCalls.length, engineCallsBefore)
+            assert.equal(h.loading.length, loadingBefore)
+            const rejectedCall = capturedRecords(h).find(
+                (entry) =>
+                    entry.record.event === "plugin.rpc.call" &&
+                    entry.record.attrs?.method === "call" &&
+                    entry.record.outcome === "error",
+            )
+            assert.ok(rejectedCall)
+        } finally {
+            h.runCleanup()
+        }
+    })
+}
+
+test("direct ping strips additive capabilities and undeclared fields", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("ping", () => ({
+            ok: true,
+            root: ROOT,
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+            capabilities: ["log_ingest"],
+            extra: "not part of the ping contract",
+        }))
+
+        // Act
+        const direct = (await h.handlers().ping({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(Object.hasOwn(direct, "capabilities"), false)
+        assert.equal(Object.hasOwn(direct, "extra"), false)
+        assert.equal(direct.protocol, ENGINE_PROTOCOL)
+        assert.equal(direct.version, ENGINE_VERSION)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("packed ping through call strips additive capabilities", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("ping", () => ({
+            ok: true,
+            root: ROOT,
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+            capabilities: ["log_ingest"],
+        }))
+
+        // Act
+        const packed = (await h.handlers().call({ root: ROOT, method: "ping" })) as {
+            result: Record<string, unknown>
+        }
+
+        // Assert
+        assert.equal(Object.hasOwn(packed.result, "capabilities"), false)
+        assert.equal(packed.result.protocol, ENGINE_PROTOCOL)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("direct ensure strips additive capabilities while keeping plugin and legacy fields", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("ensure", () => ({
+            ok: true,
+            root: ROOT,
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+            restarted: false,
+            capabilities: ["log_ingest"],
+        }))
+
+        // Act
+        const direct = (await h.handlers().ensure({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(Object.hasOwn(direct, "capabilities"), false)
+        assert.equal(direct.plugin_version, PLUGIN_VERSION)
+        assert.equal(direct.restarted, false)
+        assert.equal(direct.loading_log, `${ROOT}/.fleet/logs/loading.jsonl`)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("packed ensure through call strips additive capabilities while keeping plugin fields", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("ensure", () => ({
+            ok: true,
+            root: ROOT,
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+            restarted: true,
+            capabilities: ["log_ingest"],
+        }))
+
+        // Act
+        const packed = (await h.handlers().call({ root: ROOT, method: "ensure" })) as {
+            result: Record<string, unknown>
+        }
+
+        // Assert
+        assert.equal(Object.hasOwn(packed.result, "capabilities"), false)
+        assert.equal(packed.result.plugin_version, PLUGIN_VERSION)
+        assert.equal(packed.result.restarted, true)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("RPC and engine port boundaries dual-write closed plugin events alongside legacy loading logs", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("ping", () => ({
+            ok: true,
+            root: ROOT,
+            initialized: true,
+            version: ENGINE_VERSION,
+            protocol: ENGINE_PROTOCOL,
+            capabilities: ["log_ingest"],
+        }))
+
+        // Act
+        await h.handlers().ping({ root: ROOT })
+
+        // Assert
+        const records = capturedRecords(h)
+        assert.ok(
+            records.some(
+                (entry) =>
+                    entry.origin === "plugin" &&
+                    entry.record.event === "plugin.rpc.call" &&
+                    entry.record.attrs?.method === "ping" &&
+                    entry.record.outcome === "ok" &&
+                    typeof entry.record.dur_us === "number",
+            ),
+        )
+        assert.ok(
+            records.some(
+                (entry) =>
+                    entry.record.event === "plugin.port.call" &&
+                    entry.record.attrs?.port === "engine" &&
+                    entry.record.attrs?.method === "ensure_compatible",
+            ),
+        )
+        assert.ok(
+            records.some(
+                (entry) =>
+                    entry.record.event === "plugin.port.call" &&
+                    entry.record.attrs?.port === "engine" &&
+                    entry.record.attrs?.method === "ping",
+            ),
+        )
+        assert.ok(
+            records.some(
+                (entry) => entry.record.event === "plugin.engine.lifecycle" && entry.record.attrs?.action === "ready",
+            ),
+        )
+        assert.deepEqual(
+            h.loading.filter((entry) => entry.event.startsWith("rpc_ping")).map((entry) => entry.event),
+            ["rpc_ping_start", "rpc_ping_end"],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+for (const [method, expectedToken] of [
+    ["  Weird/Method!  ", "weird_method_"],
+    ["///", "unknown"],
+] as const) {
+    test(`call instrumentation maps method ${JSON.stringify(method)} to closed token ${expectedToken}`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            h.setEngine(method, () => ({ ok: true }))
+
+            // Act
+            await h.handlers().call({ root: ROOT, method })
+
+            // Assert
+            const methods = capturedRecords(h)
+                .filter((entry) => entry.record.event === "plugin.port.call" && entry.record.attrs?.port === "engine")
+                .map((entry) => entry.record.attrs?.method)
+            assert.ok(methods.includes(expectedToken))
+        } finally {
+            h.runCleanup()
+        }
+    })
+}
+
 test("call logs an explicit plugin event", async () => {
     // Arrange
     const h = await harness()

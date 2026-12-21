@@ -263,6 +263,70 @@ described above, so its `log_ingest` returns `stored: false` and records are
 lost; there is no forwarding or second writer. Drop accounting reaches a
 persistent store only through the engine that holds the writer lease.
 
+### Plugin log producer
+
+The plugin owns one bounded producer port, `PluginLog`, for the plugin logging
+command path. Its typed catalog module `plugin/src/log-catalog.generated.ts` is
+generated deterministically from `spec/logging/catalog.v1.json` by
+`plugin/scripts/gen-log-catalog.mjs`; the generated file is Prettier-conformant
+and parity-tested against the shared catalog. Producers never submit free text
+outside closed catalog events, fields, and values.
+
+`PluginLog.enqueue(origin, record, root)` validates a record against the
+generated catalog and returns immediately without awaiting transport, so request
+and dispatch loops are never blocked by logging. The queue is capped at 256
+records or 64 KiB: a 224-record / 56 KiB normal lane plus a reserved 32-record /
+8 KiB error lane for `ui.error`, error/fatal records, and
+`logging.ingress.dropped` summaries. Overflow drops the incoming record with
+closed reason `queue_full`. Flushes run every 25 ms or when 64 records are
+queued, whichever comes first. Each queued entry carries its `origin` and
+validated workspace `root`; a flush dequeues at most 64 contiguous records for
+one `origin` and `root`, and only one batch overall is in flight at a time, so
+multi-workspace logs never mix attribution.
+
+`EngineClient.ingest(records, origin, root)` is the plugin's write path to the
+engine's `log_ingest` command, carrying the validated target `root` and channel
+`origin` in the request envelope. It never spawns an engine, never changes the
+engine idle-stop timer, and never restarts the engine. With no attached child
+it drops with `no_engine`. The client caches the additive `log_ingest`
+capability from `ping`/`ensure` replies for the current child and clears the
+cache when that child stops, exits, or is replaced; when the cache lacks the
+capability, ingest drops with `no_capability`. An engine that answers
+`unknown_method` to ingest marks the capability absent for that child, counts
+the batch as `rejected`, and does not restart. Ingest uses its own roughly
+one-second request timeout and maps timeouts, write failures, and malformed
+replies to `transport_error`, other engine errors to `rejected`, and a
+concurrent ingest to `engine_busy`.
+
+A `stored: false` reply (for example from a second engine process holding the
+no-op sink) drops the batch as `store_unavailable` and starts exponential
+backoff from 1 second, doubling up to 60 seconds, while the next batch waits
+for the backoff window. A successful `stored: true` reply resets the backoff.
+Records sent to a second engine are lost because only the engine holding the
+writer lease reaches a persistent store.
+
+Drop reasons are closed to `no_engine`, `no_capability`, `queue_full`,
+`engine_busy`, `rejected`, `transport_error`, and `store_unavailable`. Each
+drop increments cumulative counters and queues a bounded
+`logging.ingress.dropped` summary carrying the affected record's channel
+`origin`, the reason, and the count. Summaries use the reserved lane, are not
+themselves counted as dropped user records, and reach persistent storage only
+when the engine holds the writer lease; if the engine stays unavailable the
+summaries can also be dropped without recursive drop summaries.
+
+The server exposes distinct closed handlers `gui_log` and `tui_log` that accept
+only `{root, records}` with at most 64 catalog-validated records. Each handler
+hardcodes its own `gui` or `tui` origin server-side and never reads a client
+origin field. Channel `origin` is diagnostic attribution, not authentication
+or a security boundary. The generic `call` handler rejects `log_ingest`,
+`gui_log`, and `tui_log` with a closed `method_not_allowed` error before any
+engine call. Outward `ping` and `ensure` replies keep the strict protocol-12
+schema and strip the additive `capabilities` field. During this migration the
+server emits closed `plugin.rpc.call`, `plugin.port.call`,
+`plugin.engine.lifecycle`, and `plugin.tick` events through `PluginLog` while
+still dual-writing existing legacy `loading(...)` entries, including the legacy
+`call('log')` diagnostic; no legacy loading path is removed yet.
+
 ### Catalog v1.1 closed events
 
 The shared catalog at `spec/logging/catalog.v1.json` and the compiled
