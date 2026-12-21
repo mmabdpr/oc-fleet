@@ -957,6 +957,32 @@ public sealed class ProcessRunnerTests
         Assert.Equal(1, system.ReadCalls);
     }
 
+    // Test kind: state-based unit test of the Unix pipe reader's synchronous
+    // poll wait. Capture workers must be able to read and cancel without
+    // depending on thread-pool continuations that a saturated caller pool can
+    // delay past the drain bound.
+    [Fact]
+    public async Task UnixPipeReadStreamPollsSynchronouslyUntilDataIsReady()
+    {
+        // Arrange
+        var system = new FakePipeSystem()
+            .AddPoll(0, 0)
+            .AddPoll(1, 0)
+            .AddRead(2, 0, "ok");
+        using var stream = CreateUnixPipeReadStream(system);
+        var buffer = new byte[4];
+
+        // Act
+        var read = stream.ReadAsync(buffer);
+
+        // Assert
+        Assert.True(read.IsCompletedSuccessfully);
+        var count = await read;
+        Assert.Equal(2, count);
+        Assert.Equal("ok", Encoding.UTF8.GetString(buffer, 0, count));
+        Assert.Equal(2, system.PollCalls);
+    }
+
     [Fact]
     public async Task UnixPipeReadStreamRetriesInterruptedPollAndRead()
     {
@@ -1156,7 +1182,7 @@ public sealed class ProcessRunnerTests
         using var stream = CreateUnixPipeReadStream(system);
         using var cancellation = new CancellationTokenSource();
         var buffer = new byte[4];
-        var reading = stream.ReadAsync(buffer, cancellation.Token).AsTask();
+        var reading = Task.Run(() => stream.ReadAsync(buffer, cancellation.Token).AsTask());
         var polledInTime = polled.Wait(TimeSpan.FromSeconds(5));
 
         // Act

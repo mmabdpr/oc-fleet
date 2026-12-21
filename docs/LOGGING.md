@@ -445,18 +445,20 @@ that contract.
 The owned process adapter also bounds cleanup and pipe drain after a timeout or
 exit so a stuck child process or inherited pipe cannot stall the serial engine
 tool loop past the quota deadline. The 250-millisecond cleanup budget covers
-both tree termination and the wait for process exit: tree termination runs on
-a bounded task, a stalled termination is not awaited past the budget and the
-owned process session is disposed only after that task finishes, and a failed
-termination is swallowed so the timeout result and partial output are
-preserved. Pipe drain waits at most 750 milliseconds. Each Unix pipe reader is
-owned by the system process adapter and wraps the inherited pipe descriptor in
-a poll-based cancellable stream instead of a blocking stream read. Disposing a
-blocking process reader cannot interrupt a pending read while an inherited
-descendant keeps the write end open; each reader polls with a short wait and
-checks the drain cancellation token, so both reader tasks can be joined within
-the remaining drain budget even when the pipe never reaches EOF and its writer
-stays open.
+both tree termination and the wait for process exit: tree termination and every
+capture run on independent dedicated background workers rather than the shared
+thread pool, so synchronous process callers that occupy all pool workers cannot
+starve kill or capture progress. A stalled termination is not awaited past the
+budget and the owned process session is disposed only after that task finishes,
+and a failed termination is swallowed so the timeout result and partial output
+are preserved. Pipe drain waits at most 750 milliseconds. Each Unix pipe reader
+is owned by the system process adapter and wraps the inherited pipe descriptor
+in a poll-based cancellable stream instead of a blocking stream read. Disposing
+a blocking process reader cannot interrupt a pending read while an inherited
+descendant keeps the write end open; each reader polls with a short native wait
+and checks the drain cancellation token and disposal on every iteration, so
+both capture workers stop within the remaining drain budget and can be joined
+within it even when the pipe never reaches EOF and its writer stays open.
 Both stdout and stderr captures start independently before the process wait
 begins, so a continuously readable producer cannot starve stderr capture or the
 exit timeout. The process session explicitly owns and disposes the original
@@ -464,7 +466,7 @@ standard-output and standard-error readers it takes over, and an in-flight nativ
 read keeps its reader lease open until the read completes; repeated commands and
 inherited-writer cancellations therefore do not leak pipe descriptors. Windows
 retains the platform process readers. `OutputCaptureStopped` reports
-whether both reader tasks were confirmed terminated within that bound.
+whether both capture workers were confirmed terminated within that bound.
 Incomplete capture is fail-closed for shared process callers: the result
 reports a nonzero exit code with `OutputIncomplete`
 set instead of looking like a clean success, while preserving any partial
@@ -484,9 +486,11 @@ timestamp, root, `probe_ok`/`probe_error`, `degraded`, `cached`, attempts, and
 `config_errors` plus one bounded record per smart reviewer (`family`, `status`,
 `rank`, `error`, `warnings`). Enqueue is nonblocking and keeps at most 64
 pending entries in FIFO order; overflow is dropped instead of blocking the probe
-reply, and a bounded background drain performs the filesystem writes. The file
-rotates to `.1` past 5 MiB, and diagnostics preparation or filesystem failures
-are swallowed so logging can never fail a probe or board operation. Probe error
+reply, and a bounded background drain running on a dedicated worker thread rather
+than the shared thread pool performs the filesystem writes, so a saturated pool
+cannot delay the host's shutdown drain. The file rotates to `.1` past 5 MiB, and
+diagnostics preparation or filesystem failures are swallowed so logging can
+never fail a probe or board operation. Probe error
 strings, config errors, and reviewer warnings pass through the shared redactor;
 raw probe stdout, stderr, command lines, prompts, and secrets are never logged.
 The engine host owns a bounded shutdown drain (2 seconds) for the quota

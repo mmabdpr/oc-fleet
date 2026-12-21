@@ -574,7 +574,12 @@ internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files)
 
         if (startWorker)
         {
-            _ = Task.Run(Drain);
+            var worker = new Thread(Drain)
+            {
+                IsBackground = true,
+                Name = "oc-fleet-quota-diagnostics",
+            };
+            worker.Start();
         }
     }
 

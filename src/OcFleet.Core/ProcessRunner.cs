@@ -160,7 +160,13 @@ public static class ProcessRunner
     private static Task TerminateTimedOutProcess(IProcessSession process)
     {
         var started = Stopwatch.GetTimestamp();
-        var termination = Task.Run(process.Kill);
+        // Termination must start even while the caller's thread pool is
+        // saturated with synchronous process waits.
+        var termination = Task.Factory.StartNew(
+            process.Kill,
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
         try
         {
             if (!termination.Wait(CleanupWaitMilliseconds))
@@ -268,8 +274,10 @@ public static class ProcessRunner
         private readonly int _maxChars;
         private readonly StringBuilder _builder;
         private readonly object _gate = new();
-        private readonly CancellationTokenSource _cancellation = new();
-        private readonly Task _readTask;
+        private readonly CancellationTokenSource _cancellationSource = new();
+        private readonly CancellationToken _cancellation;
+        private readonly TaskCompletionSource<bool> _readCompleted =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         private bool _truncated;
         private bool _completed;
         private int _closed;
@@ -279,11 +287,16 @@ public static class ProcessRunner
             _reader = reader;
             _maxChars = maxChars;
             _builder = new StringBuilder(Math.Min(maxChars, 16 * 1024));
-            // Start each capture independently before the caller waits for exit.
-            // A producer that keeps stdout continuously readable can hold one
-            // capture loop in synchronous completed reads; the other capture and
-            // the exit timer must still start and run concurrently.
-            _readTask = Task.Run(CaptureAsync);
+            _cancellation = _cancellationSource.Token;
+            // Each capture owns a dedicated worker thread. Synchronous process
+            // callers can occupy every thread-pool worker while they wait, so
+            // capture loops must not depend on pool scheduling to make progress.
+            var thread = new Thread(Capture)
+            {
+                IsBackground = true,
+                Name = "oc-fleet-process-capture",
+            };
+            thread.Start();
         }
 
         public bool Completed
@@ -297,13 +310,13 @@ public static class ProcessRunner
             }
         }
 
-        public bool Join(int milliseconds) => _readTask.Wait(Math.Max(0, milliseconds));
+        public bool Join(int milliseconds) => _readCompleted.Task.Wait(Math.Max(0, milliseconds));
 
         public void Cancel()
         {
             if (Interlocked.Exchange(ref _closed, 1) == 0)
             {
-                _cancellation.Cancel();
+                _cancellationSource.Cancel();
                 _reader.Dispose();
             }
         }
@@ -311,7 +324,7 @@ public static class ProcessRunner
         public void Dispose()
         {
             Cancel();
-            _cancellation.Dispose();
+            _cancellationSource.Dispose();
         }
 
         public string Snapshot()
@@ -323,16 +336,18 @@ public static class ProcessRunner
             }
         }
 
-        private async Task CaptureAsync()
+        private void Capture()
         {
             var buffer = ArrayPool<char>.Shared.Rent(16 * 1024);
             try
             {
                 while (true)
                 {
-                    var read = await _reader
-                        .ReadAsync(buffer.AsMemory(0, buffer.Length), _cancellation.Token)
-                        .ConfigureAwait(false);
+                    var read = _reader
+                        .ReadAsync(buffer.AsMemory(0, buffer.Length), _cancellation)
+                        .AsTask()
+                        .GetAwaiter()
+                        .GetResult();
                     if (read == 0)
                     {
                         lock (_gate)
@@ -357,8 +372,6 @@ public static class ProcessRunner
                             _truncated = true;
                         }
                     }
-
-                    await Task.Yield();
                 }
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -369,6 +382,7 @@ public static class ProcessRunner
             finally
             {
                 ArrayPool<char>.Shared.Return(buffer);
+                _readCompleted.TrySetResult(true);
             }
         }
     }
@@ -764,6 +778,7 @@ internal interface IPipeSystem
 internal sealed class UnixPipeSystem : IPipeSystem
 {
     private const short PollIn = 0x0001;
+    private const int PollTimeoutMilliseconds = 20;
 
     public int Poll(int fileDescriptor, out int error)
     {
@@ -772,7 +787,7 @@ internal sealed class UnixPipeSystem : IPipeSystem
             FileDescriptor = fileDescriptor,
             Events = PollIn,
         };
-        var result = NativePoll(ref descriptor, 1, 0);
+        var result = NativePoll(ref descriptor, 1, PollTimeoutMilliseconds);
         error = Marshal.GetLastPInvokeError();
         return result;
     }
@@ -813,7 +828,6 @@ internal sealed class UnixPipeSystem : IPipeSystem
 internal sealed class UnixPipeReadStream : Stream
 {
     private const int Interrupted = 4;
-    private const int PollIntervalMilliseconds = 20;
     private const int MaxReadBuffer = 64 * 1024;
     private readonly int _fileDescriptor;
     private readonly IPipeSystem _system;
@@ -865,13 +879,13 @@ internal sealed class UnixPipeReadStream : Stream
             .GetAwaiter()
             .GetResult();
 
-    public override async ValueTask<int> ReadAsync(
+    public override ValueTask<int> ReadAsync(
         Memory<byte> buffer,
         CancellationToken cancellationToken = default)
     {
         if (buffer.Length == 0)
         {
-            return 0;
+            return ValueTask.FromResult(0);
         }
 
         var requested = Math.Min(buffer.Length, MaxReadBuffer);
@@ -896,7 +910,6 @@ internal sealed class UnixPipeReadStream : Stream
 
                 if (ready == 0)
                 {
-                    await Task.Delay(PollIntervalMilliseconds, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
@@ -905,12 +918,12 @@ internal sealed class UnixPipeReadStream : Stream
                 {
                     var count = Math.Min(read, buffer.Length);
                     scratch.AsSpan(0, count).CopyTo(buffer.Span);
-                    return count;
+                    return ValueTask.FromResult(count);
                 }
 
                 if (read == 0)
                 {
-                    return 0;
+                    return ValueTask.FromResult(0);
                 }
 
                 if (readError == Interrupted)
