@@ -92,6 +92,10 @@ export type HarnessOptions = {
     config?: string
     /** Omit the fake plugin log so setup wires the real PluginLog through the injected timer. */
     realPluginLog?: boolean
+    /** Use the production node timer adapter with the real PluginLog instead of the fake log timer. */
+    realLogTimer?: boolean
+    /** Omit the fake engine ingest port to simulate an engine without log_ingest support. */
+    withoutEngineIngest?: boolean
 }
 
 export function memoryMaintenanceLease(): MaintenanceLease {
@@ -142,10 +146,12 @@ export function createHarness(options: HarnessOptions = {}) {
     }> = []
     const pluginRecords: Array<{ origin: PluginLogOrigin; record: unknown; root: string }> = []
     const logTimers = new Map<number, () => void>()
+    const logTimerDelays: number[] = []
     let nextLogTimer = 0
     const logTimer: PluginLogTimer = {
-        setTimeout: (callback) => {
+        setTimeout: (callback, delayMs) => {
             nextLogTimer += 1
+            logTimerDelays.push(delayMs)
             logTimers.set(nextLogTimer, callback)
             return nextLogTimer
         },
@@ -250,10 +256,14 @@ export function createHarness(options: HarnessOptions = {}) {
         call: engineCall,
         ping: async (callRoot) => await engineCall("ping", {}, callRoot),
         ensure: async (callRoot) => await engineCall("ensure", {}, callRoot),
-        ingest: async (records, origin, batchRoot) => {
-            engineIngestCalls.push({ origin, records, root: batchRoot })
-            return { stored: true, accepted: records.length, filtered: 0, dropped: 0 }
-        },
+        ...(options.withoutEngineIngest
+            ? {}
+            : {
+                  ingest: async (records, origin, batchRoot) => {
+                      engineIngestCalls.push({ origin, records, root: batchRoot })
+                      return { stored: true, accepted: records.length, filtered: 0, dropped: 0 }
+                  },
+              }),
     }
 
     const registrations = {
@@ -398,7 +408,7 @@ export function createHarness(options: HarnessOptions = {}) {
         loading: (projectRoot, event, data) => {
             loading.push({ root: projectRoot, event, data })
         },
-        ...(options.realPluginLog ? { logTimer } : { pluginLog }),
+        ...(options.realPluginLog ? (options.realLogTimer ? {} : { logTimer }) : { pluginLog }),
         loadingLogPath: (projectRoot) => `${projectRoot}/.fleet/logs/loading.jsonl`,
         config: () => options.config ?? AGENT_MODEL_CONFIG,
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
@@ -452,6 +462,7 @@ export function createHarness(options: HarnessOptions = {}) {
         engineRoots,
         engineIngestCalls,
         pluginRecords,
+        logTimerDelays,
         drainLogTimers,
         setEngine,
         logs,

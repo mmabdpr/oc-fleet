@@ -270,17 +270,20 @@ export class EngineClient {
                     throw error
                 }
             })
-            return parseIngestResult(result)
+            return this.finishIngest(parseIngestResult(result))
         } catch (error) {
             if (isUnknownMethod(error)) {
                 this.capabilities = new Set()
-                return { stored: false, reason: "rejected" }
+                return this.finishIngest({ stored: false, reason: "rejected" })
             }
-            if (isEngineError(error)) return { stored: false, reason: "rejected" }
-            return { stored: false, reason: "transport_error" }
-        } finally {
-            this.ingestInFlight = false
+            if (isEngineError(error)) return this.finishIngest({ stored: false, reason: "rejected" })
+            return this.finishIngest({ stored: false, reason: "transport_error" })
         }
+    }
+
+    private finishIngest(result: EngineIngestResult): EngineIngestResult {
+        this.ingestInFlight = false
+        return result
     }
 
     private rememberCapabilities(info: EnginePing): void {

@@ -261,6 +261,57 @@ test("production PluginLog wiring transports gui_log and tui_log batches with va
     }
 })
 
+test("production log transport without an engine ingest port drops as no_capability without failing the request", async () => {
+    // Arrange
+    // Boundary kind (R-0003): collaboration test across the server/PluginLog/engine port boundary.
+    const h = await harness({ realPluginLog: true, withoutEngineIngest: true })
+    try {
+        const engineResolutionsBefore = h.engineRoots.length
+
+        // Act
+        const result = await h.handlers().gui_log({
+            root: ROOT,
+            records: [{ event: "ui.action.invoke", attrs: { action: "claim" } }],
+        })
+        await h.drainLogTimers()
+
+        // Assert
+        assert.deepEqual(result, { accepted: 1 })
+        assert.equal(h.pluginRecords.length, 0)
+        assert.ok(h.engineRoots.length > engineResolutionsBefore)
+        assert.equal(h.engineIngestCalls.length, 0)
+        assert.equal(h.logTimerDelays.includes(1000), true)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("production log timer replaces a pending timer when 64 queued records trigger an immediate flush", async () => {
+    // Arrange
+    // Boundary kind (R-0003): boundary wiring test for the production node timer adapter.
+    const h = await harness({ realPluginLog: true, realLogTimer: true })
+    try {
+        const batch = Array.from({ length: 63 }, () => ({
+            event: "ui.action.invoke",
+            attrs: { action: "claim" },
+        }))
+
+        // Act
+        const first = await h.handlers().gui_log({
+            root: ROOT,
+            records: [{ event: "ui.action.invoke", attrs: { action: "claim" } }],
+        })
+        const second = await h.handlers().gui_log({ root: ROOT, records: batch })
+
+        // Assert
+        assert.deepEqual([first, second], [{ accepted: 1 }, { accepted: 63 }])
+        assert.equal(h.pluginRecords.length, 0)
+        assert.ok(h.engineRoots.includes(ROOT))
+    } finally {
+        h.runCleanup()
+    }
+})
+
 for (const method of ["gui_log", "tui_log"] as const) {
     for (const [label, input, error] of [
         ["missing root", { records: [] }, /missing its project root/],

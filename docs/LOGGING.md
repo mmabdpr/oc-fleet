@@ -272,17 +272,21 @@ generated deterministically from `spec/logging/catalog.v1.json` by
 and parity-tested against the shared catalog. Producers never submit free text
 outside closed catalog events, fields, and values.
 
-`PluginLog.enqueue(origin, record)` validates a record against the generated
-catalog and returns immediately without awaiting transport, so request and
-dispatch loops are never blocked by logging. The queue is capped at 256 records
-or 64 KiB: a 224-record / 56 KiB normal lane plus a reserved 32-record / 8 KiB
-error lane for `ui.error`, error/fatal records, and `logging.ingress.dropped`
-summaries. Overflow drops the incoming record with closed reason `queue_full`.
-Flushes run every 25 ms or when 64 records are queued, whichever comes first;
-only one batch of at most 64 records per origin is in flight at a time.
+`PluginLog.enqueue(origin, record, root)` validates a record against the
+generated catalog and returns immediately without awaiting transport, so request
+and dispatch loops are never blocked by logging. The queue is capped at 256
+records or 64 KiB: a 224-record / 56 KiB normal lane plus a reserved 32-record /
+8 KiB error lane for `ui.error`, error/fatal records, and
+`logging.ingress.dropped` summaries. Overflow drops the incoming record with
+closed reason `queue_full`. Flushes run every 25 ms or when 64 records are
+queued, whichever comes first. Each queued entry carries its `origin` and
+validated workspace `root`; a flush dequeues at most 64 contiguous records for
+one `origin` and `root`, and only one batch overall is in flight at a time, so
+multi-workspace logs never mix attribution.
 
-`EngineClient.ingest(records, origin)` is the plugin's write path to the
-engine's `log_ingest` command. It never spawns an engine, never changes the
+`EngineClient.ingest(records, origin, root)` is the plugin's write path to the
+engine's `log_ingest` command, carrying the validated target `root` and channel
+`origin` in the request envelope. It never spawns an engine, never changes the
 engine idle-stop timer, and never restarts the engine. With no attached child
 it drops with `no_engine`. The client caches the additive `log_ingest`
 capability from `ping`/`ensure` replies for the current child and clears the
