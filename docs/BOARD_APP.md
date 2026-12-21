@@ -56,11 +56,11 @@ dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
 dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
 dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build
 dotnet format apps/board-prototype/BoardPrototype.slnx --verify-no-changes --no-restore
-python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
-python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-template --suite board
+python3 scripts/run_ui_tests_vm.py --check
+python3 scripts/run_ui_tests_vm.py --suite board
 ```
 
-The first four commands are host-safe build, test, and format checks. The real window checks run only inside the disposable VM runner: `--suite board` executes `launch-check.sh`, `measure.sh`, and the packaged smoke launch in the guest, then copies their evidence back under `artifacts/ui-vm/<run-id>/artifacts/board-prototype`. Without a prepared base VM image, the runner's `--check` form exits nonzero with missing-base guidance instead of booting a guest. Running any of the three launch paths directly on the host exits nonzero with a clear isolation error before a build, fixture seed, measurement sample, or native window process starts.
+The first four commands are host-safe build, test, and format checks. The real window checks run only inside the disposable VM runner configured through the selected-VM policy described in [the isolated VM runner setup](TESTING.md#isolated-vm-runner-for-real-ui-and-end-to-end-tests): `--suite board` executes `launch-check.sh`, `measure.sh`, and the packaged smoke launch in the selected assigned guest, then copies their evidence back under `artifacts/ui-vm/<run-id>/artifacts/board-prototype`. Without a configured selected-VM policy and a reachable selected assigned VM, the runner's `--check` form exits nonzero with policy or selected-VM guidance instead of booting a guest. Running any of the three launch paths directly on the host exits nonzero with a clear isolation error before a build, fixture seed, measurement sample, or native window process starts.
 
 The launch check accepts an optional `--evidence-dir <dir>` to write the two screenshots and normalized deterministic ready evidence, updating each file only when its bytes differ. The measurement command writes the raw measurement JSON to the requested path and isolates host-RID restore lock files under ignored `obj/` directories. Control-tree rebuilds preserve filter focus/caret/selection and board/detail scroll offsets; the active native window uses the measured host controller.
 
@@ -156,8 +156,10 @@ The release workflow runs the packaging unit tests, packages all five targets wh
 A packaged smoke launch starts the native window, so it runs only inside the disposable VM runner. The board suite performs it with the guest's own runtime identifier:
 
 ```sh
-python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-template --suite board
+python3 scripts/run_ui_tests_vm.py --suite board
 ```
+
+This command uses the selected-VM policy in the main checkout; see [the selected-VM policy and setup](TESTING.md#isolated-vm-runner-for-real-ui-and-end-to-end-tests).
 
 Behind that suite, the guest runs:
 

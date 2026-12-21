@@ -14,7 +14,8 @@ def guest_command(
 ) -> list[str]:
     """Wrap one guest command with its working directory and environment.
 
-    Parallels forwards an argv vector and QEMU forwards a remote shell string;
+    Parallels forwards an argv vector and the guest shell receives one rendered
+    command string;
     both drivers use this wrapper so the suite sees the same environment inside
     the guest regardless of driver.
     """

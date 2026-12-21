@@ -34,12 +34,19 @@ function agentDirectory(): string {
     return mkdtempSync(join(tmpdir(), "oc-fleet-agent-"))
 }
 
-function options(directory: string): { socketPath: string; run: string; repo: string; readyPath: string } {
+function options(directory: string): {
+    socketPath: string
+    run: string
+    repo: string
+    readyPath: string
+    leaseSeconds: number
+} {
     return {
         socketPath: join(directory, "attest.sock"),
         run: "run-1",
         repo: "/guest/run-1/repo",
         readyPath: join(directory, "ready"),
+        leaseSeconds: 60,
     }
 }
 
@@ -60,15 +67,43 @@ function query(socketPath: string, text: string): Promise<string> {
     })
 }
 
+function queryClosed(socketPath: string, text: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const socket = connect(socketPath)
+        socket.setEncoding("utf8")
+        socket.on("connect", () => socket.write(text))
+        socket.on("data", () => reject(new Error("lease-expired agent answered a nonce")))
+        socket.on("close", () => resolve())
+        socket.on("error", reject)
+    })
+}
+
 test("the agent parser accepts the documented absolute settings", () => {
     // Arrange
-    const argv = ["--socket", "/run/s", "--run", "run-1", "--repo", "/repo", "--ready", "/run/ready"]
+    const argv = [
+        "--socket",
+        "/run/s",
+        "--run",
+        "run-1",
+        "--repo",
+        "/repo",
+        "--ready",
+        "/run/ready",
+        "--lease-seconds",
+        "60",
+    ]
 
     // Act
     const parsed = parseAgentArgs(argv)
 
     // Assert
-    assert.deepEqual(parsed, { socketPath: "/run/s", run: "run-1", repo: "/repo", readyPath: "/run/ready" })
+    assert.deepEqual(parsed, {
+        socketPath: "/run/s",
+        run: "run-1",
+        repo: "/repo",
+        readyPath: "/run/ready",
+        leaseSeconds: 60,
+    })
 })
 
 test("the agent parser rejects a trailing flag without a value", () => {
@@ -119,9 +154,69 @@ test("the agent parser requires a ready file", () => {
     assert.throws(parse, /requires --ready/)
 })
 
+test("the agent parser requires a bounded lease", () => {
+    // Act
+    const parse = () => parseAgentArgs(["--socket", "/run/s", "--run", "run-1", "--repo", "/repo", "--ready", "/ready"])
+
+    // Assert
+    assert.throws(parse, /requires --lease-seconds/)
+})
+
+test("the agent parser rejects a non-positive or non-integer lease", () => {
+    // Act
+    const parse = () =>
+        parseAgentArgs([
+            "--socket",
+            "/run/s",
+            "--run",
+            "run-1",
+            "--repo",
+            "/repo",
+            "--ready",
+            "/ready",
+            "--lease-seconds",
+            "0",
+        ])
+
+    // Assert
+    assert.throws(parse, /bounded positive integer/)
+})
+
+test("the agent parser rejects an unbounded lease", () => {
+    // Act
+    const parse = () =>
+        parseAgentArgs([
+            "--socket",
+            "/run/s",
+            "--run",
+            "run-1",
+            "--repo",
+            "/repo",
+            "--ready",
+            "/ready",
+            "--lease-seconds",
+            "999999999999999999999",
+        ])
+
+    // Assert
+    assert.throws(parse, /bounded positive integer/)
+})
+
 test("the agent parser rejects a relative socket", () => {
     // Act
-    const parse = () => parseAgentArgs(["--socket", "s", "--run", "run-1", "--repo", "/repo", "--ready", "/ready"])
+    const parse = () =>
+        parseAgentArgs([
+            "--socket",
+            "s",
+            "--run",
+            "run-1",
+            "--repo",
+            "/repo",
+            "--ready",
+            "/ready",
+            "--lease-seconds",
+            "60",
+        ])
 
     // Assert
     assert.throws(parse, /socket path must be absolute/)
@@ -129,7 +224,19 @@ test("the agent parser rejects a relative socket", () => {
 
 test("the agent parser rejects a relative repository", () => {
     // Act
-    const parse = () => parseAgentArgs(["--socket", "/run/s", "--run", "run-1", "--repo", "repo", "--ready", "/ready"])
+    const parse = () =>
+        parseAgentArgs([
+            "--socket",
+            "/run/s",
+            "--run",
+            "run-1",
+            "--repo",
+            "repo",
+            "--ready",
+            "/ready",
+            "--lease-seconds",
+            "60",
+        ])
 
     // Assert
     assert.throws(parse, /repo path must be absolute/)
@@ -137,7 +244,19 @@ test("the agent parser rejects a relative repository", () => {
 
 test("the agent parser rejects a relative ready file", () => {
     // Act
-    const parse = () => parseAgentArgs(["--socket", "/run/s", "--run", "run-1", "--repo", "/repo", "--ready", "ready"])
+    const parse = () =>
+        parseAgentArgs([
+            "--socket",
+            "/run/s",
+            "--run",
+            "run-1",
+            "--repo",
+            "/repo",
+            "--ready",
+            "ready",
+            "--lease-seconds",
+            "60",
+        ])
 
     // Assert
     assert.throws(parse, /ready path must be absolute/)
@@ -158,6 +277,28 @@ test("the agent writes its ready file and answers a nonce", async () => {
         // Assert
         assert.deepEqual(JSON.parse(answer), { run: "run-1", repo: "/guest/run-1/repo", nonce: "nonce-1" })
         assert.equal(readFileSync(settings.readyPath, "utf8"), "ready\n")
+    } finally {
+        server.close()
+        rmSync(directory, { recursive: true, force: true })
+    }
+})
+
+test("the agent refuses requests after its bounded run lease expires", async () => {
+    // Arrange
+    const directory = agentDirectory()
+    const settings = options(directory)
+    let now = 1_000
+    const server = startAttestationAgent(settings, () => now)
+    await listen(server)
+    now = 1_000 + settings.leaseSeconds * 1000
+
+    try {
+        // Act
+        const closed = queryClosed(settings.socketPath, "late-nonce\n")
+
+        // Assert
+        await closed
+        assert.equal(server.listening, false)
     } finally {
         server.close()
         rmSync(directory, { recursive: true, force: true })
@@ -255,7 +396,18 @@ test("the agent registers a SIGTERM shutdown that closes its server", async () =
         },
     }
     const server = agentMain(
-        ["--socket", settings.socketPath, "--run", "run-1", "--repo", "/repo", "--ready", settings.readyPath],
+        [
+            "--socket",
+            settings.socketPath,
+            "--run",
+            "run-1",
+            "--repo",
+            "/repo",
+            "--ready",
+            settings.readyPath,
+            "--lease-seconds",
+            "60",
+        ],
         runtime,
     )
     await listen(server)
@@ -279,7 +431,18 @@ test("the agent registers a SIGINT shutdown that closes its server", async () =>
         },
     }
     const server = agentMain(
-        ["--socket", settings.socketPath, "--run", "run-1", "--repo", "/repo", "--ready", settings.readyPath],
+        [
+            "--socket",
+            settings.socketPath,
+            "--run",
+            "run-1",
+            "--repo",
+            "/repo",
+            "--ready",
+            settings.readyPath,
+            "--lease-seconds",
+            "60",
+        ],
         runtime,
     )
     await listen(server)
@@ -385,6 +548,8 @@ test("the agent executable starts, attests, and exits cleanly on SIGTERM", async
             "/guest/run-1/repo",
             "--ready",
             settings.readyPath,
+            "--lease-seconds",
+            "60",
         ],
         { stdio: "ignore" },
     )

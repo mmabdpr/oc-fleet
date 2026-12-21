@@ -21,7 +21,7 @@ import shutil
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Sequence
+from typing import Callable, Sequence
 
 from .model import UiVmError
 
@@ -118,10 +118,19 @@ def _validated_members(archive: tarfile.TarFile) -> None:
             raise UiVmError(f"refusing to extract a non-regular archive member: {member.name}")
 
 
-def _stage_archive(payload: bytes, staging: Path) -> None:
+def _stage_archive(
+    payload: bytes,
+    staging: Path,
+    content_filter: Callable[[bytes], bytes] | None,
+) -> None:
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:*") as archive:
         _validated_members(archive)
         archive.extractall(staging, filter="data")
+    if content_filter is not None:
+        for root, _, files in os.walk(staging, followlinks=False):
+            for name in files:
+                path = Path(root) / name
+                path.write_bytes(content_filter(path.read_bytes()))
 
 
 def _publish(staging: Path, destination: Path) -> None:
@@ -135,7 +144,13 @@ def _publish(staging: Path, destination: Path) -> None:
             os.replace(Path(root) / name, target_root / name)
 
 
-def extract_tar(payload: bytes, directory: Path, *, root: Path | None = None) -> None:
+def extract_tar(
+    payload: bytes,
+    directory: Path,
+    *,
+    root: Path | None = None,
+    content_filter: Callable[[bytes], bytes] | None = None,
+) -> None:
     """Extract a trusted guest archive after validating it in a fresh directory.
 
     ``root`` names the approved host directory the caller selected for this
@@ -158,7 +173,7 @@ def extract_tar(payload: bytes, directory: Path, *, root: Path | None = None) ->
         destination.parent.mkdir(parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}-extract-", dir=destination.parent))
         try:
-            _stage_archive(payload, staging)
+            _stage_archive(payload, staging, content_filter)
             _publish(staging, destination)
         finally:
             shutil.rmtree(staging, ignore_errors=True)

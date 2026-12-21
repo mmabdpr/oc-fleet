@@ -22,6 +22,7 @@ export type AgentOptions = {
     run: string
     repo: string
     readyPath: string
+    leaseSeconds: number
 }
 
 /** The subset of the process object the agent needs, injectable for tests. */
@@ -30,9 +31,10 @@ export type SignalRuntime = {
 }
 
 /**
- * Parses `--socket`, `--run`, `--repo`, and `--ready` pairs. Every value is
- * required, and every path must be absolute so a relative working directory
- * cannot redirect the channel.
+ * Parses `--socket`, `--run`, `--repo`, `--ready`, and `--lease-seconds`
+ * pairs. Every value is required, every path must be absolute so a relative
+ * working directory cannot redirect the channel, and the lease must be a
+ * bounded positive integer number of seconds.
  */
 export function parseAgentArgs(argv: readonly string[]): AgentOptions {
     const values = new Map<string, string>()
@@ -48,10 +50,16 @@ export function parseAgentArgs(argv: readonly string[]): AgentOptions {
     const run = values.get("run")
     const repo = values.get("repo")
     const readyPath = values.get("ready")
+    const leaseValue = values.get("lease-seconds")
     if (!socketPath) throw new Error("the isolation agent requires --socket")
     if (!run) throw new Error("the isolation agent requires --run")
     if (!repo) throw new Error("the isolation agent requires --repo")
     if (!readyPath) throw new Error("the isolation agent requires --ready")
+    if (!leaseValue) throw new Error("the isolation agent requires --lease-seconds")
+    const leaseSeconds = Number(leaseValue)
+    if (!/^[1-9][0-9]*$/.test(leaseValue) || !Number.isSafeInteger(leaseSeconds)) {
+        throw new Error("the isolation agent lease must be a bounded positive integer number of seconds")
+    }
     for (const [name, value] of [
         ["socket", socketPath],
         ["repo", repo],
@@ -59,7 +67,7 @@ export function parseAgentArgs(argv: readonly string[]): AgentOptions {
     ] as const) {
         if (!value.startsWith("/")) throw new Error(`the isolation agent ${name} path must be absolute`)
     }
-    return { socketPath, run, repo, readyPath }
+    return { socketPath, run, repo, readyPath, leaseSeconds }
 }
 
 /**
@@ -67,7 +75,8 @@ export function parseAgentArgs(argv: readonly string[]): AgentOptions {
  * file is written from the listening callback so the runner never reports a
  * usable channel before the socket accepts connections.
  */
-export function startAttestationAgent(options: AgentOptions): Server {
+export function startAttestationAgent(options: AgentOptions, now: () => number = Date.now): Server {
+    const expiresAt = now() + options.leaseSeconds * 1000
     const directory = dirname(options.socketPath)
     mkdirSync(directory, { recursive: true, mode: 0o755 })
     chmodSync(directory, 0o755)
@@ -83,6 +92,11 @@ export function startAttestationAgent(options: AgentOptions): Server {
                 if (newline < 0) break
                 const nonce = buffer.slice(0, newline)
                 buffer = buffer.slice(newline + 1)
+                if (now() >= expiresAt) {
+                    socket.destroy()
+                    server.close()
+                    return
+                }
                 socket.write(JSON.stringify({ run: options.run, repo: options.repo, nonce }) + "\n")
             }
         })

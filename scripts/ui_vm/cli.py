@@ -10,9 +10,10 @@ from typing import Callable, Mapping, Sequence
 
 from .audit import JsonlAuditLog, run_audit_path
 from .commands import SubprocessCommandRunner
+from .guard import ParallelsGuard
 from .lock import VmRunLock
 from .model import Suite, UiVmConfig, UiVmError
-from .parallels import ParallelsDriver, ParallelsPrlctlExecutor
+from .parallels import ParallelsDriver, ParallelsPrlctlExecutor, ParallelsQuery
 from .policy import (
     PolicyFileReader,
     VmTargetPolicy,
@@ -215,6 +216,7 @@ def main(
     command_runner: CommandRunner | None = None,
     driver_factory: Callable[[], VmDriver] | None = None,
     policy_reader: TargetPolicyReader | None = None,
+    query_port: VmQueryPort | None = None,
     audit_sink: AuditSink | None = None,
     run_lock: RunLock | None = None,
     run_id_factory: Callable[[], str] = default_run_id,
@@ -232,25 +234,37 @@ def main(
         main_root = main_checkout_root(Path(repo_root))
         policy_path = resolve_policy_path(main_root, environment)
         reader = policy_reader if policy_reader is not None else PolicyFileReader(policy_path)
-        policy = reader.load()
-        run_id = run_id_factory()
-        audit_root = main_root / ".fleet" / "logs" / "ui-vm"
-        audit = audit_sink if audit_sink is not None else JsonlAuditLog(
-            run_audit_path(audit_root, run_id)
-        )
-        lock = run_lock if run_lock is not None else VmRunLock(
-            main_root / ".fleet" / "locks", policy.selected
-        )
-        # Bind the lock and the driver/query guard to the exact snapshot loaded
-        # once at the composition root; the guard rereads the policy before
-        # every dispatch and latches any drift.
+        lock = run_lock if run_lock is not None else VmRunLock(main_root / ".fleet" / "locks")
+        # Hold one checkout-wide lock from before policy binding through
+        # teardown. Selection changes cannot let a second runner lock and
+        # dispatch a different VM while the first run still owns VM state.
         lock.acquire()
         try:
+            policy = reader.load()
+            run_id = run_id_factory()
+            audit_root = main_root / ".fleet" / "logs" / "ui-vm"
+            audit = audit_sink if audit_sink is not None else JsonlAuditLog(
+                run_audit_path(audit_root, run_id)
+            )
             audit.prepare()
+            if not args.check:
+                config = build_config(args, repo_root=repo_root)
             if driver_factory is not None:
+                if query_port is None:
+                    raise UiVmError(
+                        "a driver factory requires a separately injected read-only query port"
+                    )
                 driver = driver_factory()
+                query = query_port
             else:
                 executor = ParallelsPrlctlExecutor(commands, vm_user=args.vm_user)
+                guard = ParallelsGuard(
+                    reader,
+                    executor,
+                    audit,
+                    run_id,
+                    policy=policy,
+                )
                 driver = ParallelsDriver(
                     executor,
                     reader,
@@ -258,18 +272,14 @@ def main(
                     policy=policy,
                     run_id=run_id,
                     ready_timeout_seconds=args.ready_timeout,
+                    guard=guard,
                 )
-            query: VmQueryPort | None = getattr(driver, "query", None)
-            if query is None and hasattr(driver, "inspect"):
-                query = driver  # test double implementing both ports directly
-            if query is None:
-                raise UiVmError("selected VM driver does not expose a read-only query port")
+                query = query_port if query_port is not None else ParallelsQuery(guard)
             if args.check:
                 observation = query.inspect()
                 availability = "available" if observation.available else "unavailable"
                 logger(f"{observation.driver}: {availability}: {observation.detail}")
                 return 0 if observation.available else 2
-            config = build_config(args, repo_root=repo_root)
             runner = UiVmRunner(
                 driver,
                 query,

@@ -12,7 +12,7 @@ import json
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, Protocol
 
 from .model import UiVmError
 
@@ -43,13 +43,15 @@ def _validate_vm_name(name: object, label: str) -> str:
         raise VmPolicyError(
             f"VM target policy {label} rejects option-like VM name {name!r}"
         )
-    if name != name.strip() or any(ord(char) < 32 or ord(char) == 127 for char in name):
+    if name != name.strip() or any(
+        ord(char) < 32 or ord(char) == 127 for char in name
+    ):
         raise VmPolicyError(
             f"VM target policy {label} rejects whitespace or control characters in VM name {name!r}"
         )
-    if any(char.isspace() for char in name):
+    if any(char.isspace() and char != " " for char in name):
         raise VmPolicyError(
-            f"VM target policy {label} rejects whitespace in VM name {name!r}"
+            f"VM target policy {label} rejects whitespace or control characters in VM name {name!r}"
         )
     if "template" in name.lower():
         raise VmPolicyError(
@@ -96,9 +98,25 @@ def parse_policy(data: object) -> VmTargetPolicy:
     return VmTargetPolicy(driver=driver, selected=selected, allowed=tuple(allowed_names))
 
 
-def _git_file_path(marker: Path) -> Path:
+class CheckoutFileReader(Protocol):
+    """Narrow owned byte-to-text file reader for checkout metadata."""
+
+    def read_text(self, path: Path) -> str:
+        """Read one UTF-8 checkout metadata file."""
+        ...
+
+
+class OsCheckoutFileReader:
+    """Operating-system checkout metadata reader used at the composition root."""
+
+    def read_text(self, path: Path) -> str:
+        return path.read_text(encoding="utf-8")
+
+
+def _git_file_path(marker: Path, files: CheckoutFileReader | None = None) -> Path:
+    reader = files if files is not None else OsCheckoutFileReader()
     try:
-        contents = marker.read_text(encoding="utf-8")
+        contents = reader.read_text(marker)
     except (OSError, UnicodeDecodeError) as error:
         raise VmPolicyError(f"cannot read git marker {marker}: {error}") from error
     first_line = contents.splitlines()[0] if contents.splitlines() else ""
@@ -114,22 +132,23 @@ def _git_file_path(marker: Path) -> Path:
     return path.resolve()
 
 
-def main_checkout_root(start: Path) -> Path:
+def main_checkout_root(start: Path, *, files: CheckoutFileReader | None = None) -> Path:
     """Resolve the main checkout root from a checkout or linked worktree."""
+    reader = files if files is not None else OsCheckoutFileReader()
     resolved = start.resolve()
     for candidate in (resolved, *resolved.parents):
         marker = candidate / ".git"
         if marker.is_dir():
             return candidate
         if marker.is_file():
-            gitdir = _git_file_path(marker)
+            gitdir = _git_file_path(marker, reader)
             common_file = gitdir / "commondir"
             if not common_file.is_file():
                 raise VmPolicyError(
                     f"cannot resolve the main checkout from linked git directory {gitdir}"
                 )
             try:
-                raw = common_file.read_text(encoding="utf-8").strip()
+                raw = reader.read_text(common_file).strip()
             except (OSError, UnicodeDecodeError) as error:
                 raise VmPolicyError(f"cannot read git commondir {common_file}: {error}") from error
             if not raw:

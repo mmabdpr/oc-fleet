@@ -19,12 +19,14 @@ from scripts.test_ui_vm import (  # noqa: E402
     RecordingAuditSink,
     StaticPolicyReader,
     TempMixin,
+    make_tar,
     vm_info_payload,
 )
 from ui_vm.commands import SubprocessCommandRunner  # noqa: E402
 from ui_vm.guard import ParallelsGuard, VmGuardError  # noqa: E402
 from ui_vm.model import CommandFailure, UiVmError, VmOperation  # noqa: E402
-from ui_vm.parallels import ParallelsPrlctlExecutor, query_power_state  # noqa: E402
+from ui_vm.parallels import ParallelsDriver, ParallelsPrlctlExecutor, query_power_state  # noqa: E402
+from ui_vm.policy import parse_policy  # noqa: E402
 
 
 FAKE_PRLCTL_SCRIPT = '''#!{python}
@@ -37,9 +39,21 @@ import time
 
 here = pathlib.Path(__file__).resolve().parent
 control = json.loads((here / "control.json").read_text(encoding="utf-8"))
+calls_path = here / "calls.jsonl"
+index = len(calls_path.read_text(encoding="utf-8").splitlines()) if calls_path.exists() else 0
+responses = control.get("responses")
+if isinstance(responses, list) and responses:
+    chosen = responses[min(index, len(responses) - 1)]
+    if isinstance(chosen, dict):
+        control = {{**control, **chosen}}
 stdin = sys.stdin.buffer.read() if control.get("read_stdin") else b""
-with (here / "calls.jsonl").open("a", encoding="utf-8") as log:
+with calls_path.open("a", encoding="utf-8") as log:
     log.write(json.dumps({{"argv": sys.argv[1:], "stdin_b64": base64.b64encode(stdin).decode("ascii")}}) + "\\n")
+if control.get("signal_parent"):
+    import signal
+    os.kill(os.getppid(), signal.SIGINT)
+    time.sleep(0.05)
+    sys.exit(0)
 if "stdout_b64" in control:
     stdout = base64.b64decode(control["stdout_b64"])
 else:
@@ -75,10 +89,11 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
         script: Path,
         *,
         audit_sink: RecordingAuditSink | None = None,
+        policy: object | None = None,
     ) -> tuple[ParallelsGuard, RecordingAuditSink]:
         audit_sink = audit_sink if audit_sink is not None else RecordingAuditSink()
         guard_object = ParallelsGuard(
-            StaticPolicyReader(),
+            StaticPolicyReader(policy),
             ParallelsPrlctlExecutor(SubprocessCommandRunner(), prlctl=str(script)),
             audit_sink,
             "run-fake",
@@ -258,6 +273,20 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
         self.assertFalse(calls_path.exists())
         self.assertEqual(audit_sink.records, [])
 
+    def test_fake_prlctl_read_only_probe_rejects_mutation_without_dispatch(self) -> None:
+        # Arrange
+        script, calls_path = self.install_fake_prlctl(stdout="should never run")
+        guard_object, audit_sink = self.make_cli_guard(script)
+
+        # Act
+        with self.assertRaises(VmGuardError) as caught:
+            guard_object.probe(VmOperation("start", "selected-vm"))
+
+        # Assert
+        self.assertIn("read-only port", str(caught.exception))
+        self.assertFalse(calls_path.exists())
+        self.assertEqual(audit_sink.records, [])
+
     def test_fake_prlctl_is_not_invoked_for_global_probe(self) -> None:
         # Arrange
         script, calls_path = self.install_fake_prlctl(stdout="should never run")
@@ -285,6 +314,184 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
         self.assertIn("unallowlisted Parallels operation 'delete'", str(caught.exception))
         self.assertFalse(calls_path.exists())
         self.assertEqual(audit_sink.records, [])
+
+    def test_fake_prlctl_accepts_spaced_selected_vm_as_one_argv_element(self) -> None:
+        # Arrange
+        names = ("Assigned VM One", "Assigned VM Two", "Assigned VM Three")
+        policy = parse_policy({"driver": "parallels", "selected": names[0], "allowed": list(names)})
+        script, calls_path = self.install_fake_prlctl(stdout="ok")
+        guard_object, audit_sink = self.make_cli_guard(script, policy=policy)
+
+        # Act
+        result = guard_object.probe(VmOperation("query", names[0], timeout=5.0))
+
+        # Assert
+        self.assertTrue(result.succeeded)
+        recorded_call = json.loads(calls_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            recorded_call["argv"],
+            ["list", "--info", "--json", "Assigned VM One"],
+        )
+        self.assertEqual(audit_sink.records[1]["vm"], "Assigned VM One")
+
+    def test_fake_prlctl_interruption_contract_records_outcome_without_exit_code(self) -> None:
+        # Arrange
+        script, calls_path = self.install_fake_prlctl(signal_parent=True)
+        guard_object, audit_sink = self.make_cli_guard(script)
+
+        # Act
+        with self.assertRaises(KeyboardInterrupt):
+            guard_object.probe(VmOperation("query", "selected-vm", timeout=5.0))
+
+        # Assert
+        self.assertTrue(calls_path.is_file())
+        self.assertEqual([record["event"] for record in audit_sink.records], ["intent", "outcome"])
+        outcome = audit_sink.records[1]
+        self.assertIsNone(outcome["exit_code"])
+        self.assertIn("interrupted during VM dispatch", outcome["error"])
+        self.assertEqual(outcome["post_power"], "unknown")
+
+    def test_fake_prlctl_credential_streams_are_redacted_before_audit(self) -> None:
+        # Arrange
+        script, _ = self.install_fake_prlctl(
+            stdout="tool --password 'multi word secret' TOKEN=\"env secret\"",
+            stderr="password: label secret\n--api-key=\"quoted api secret\"",
+        )
+        guard_object, audit_sink = self.make_cli_guard(script)
+
+        # Act
+        result = guard_object.dispatch(
+            VmOperation(
+                "exec",
+                "selected-vm",
+                guest_argv=("tool", "--password", "structured secret", "--token", "flag secret"),
+                timeout=5.0,
+            )
+        )
+
+        # Assert
+        self.assertTrue(result.succeeded)
+        serialized = json.dumps(audit_sink.records)
+        for secret in (
+            "multi word secret",
+            "env secret",
+            "label secret",
+            "quoted api secret",
+            "structured secret",
+            "flag secret",
+        ):
+            self.assertNotIn(secret, serialized)
+        outcome = audit_sink.records[1]
+        self.assertIn("<redacted>", outcome["stdout"])
+        self.assertIn("<redacted>", outcome["stderr"])
+        self.assertEqual(outcome["guest_argv"][0], "tool")
+
+    def test_fake_prlctl_copy_out_withholds_credential_bearing_artifact_contents(self) -> None:
+        # Arrange
+        archive = make_tar(
+            [
+                ("artifact.txt", b"measured value\npassword=artifact-secret\n"),
+                ("opaque.bin", b"\x00\xff\xfe"),
+            ]
+        )
+        script, _ = self.install_fake_prlctl(stdout_b64=base64.b64encode(archive).decode("ascii"))
+        audit_sink = RecordingAuditSink()
+        driver = ParallelsDriver(
+            ParallelsPrlctlExecutor(SubprocessCommandRunner(), prlctl=str(script)),
+            StaticPolicyReader(),
+            audit_sink,
+            run_id="run-fake",
+            ready_timeout_seconds=5,
+            poll_interval_seconds=1,
+            command_timeout_seconds=5,
+        )
+        base = self.make_temp()
+        destination = base / "collected"
+
+        # Act
+        driver.copy_out("/guest/artifacts", destination, root=base)
+
+        # Assert
+        text = (destination / "artifact.txt").read_text(encoding="utf-8")
+        self.assertNotIn("artifact-secret", text)
+        self.assertIn("<redacted>", text)
+        opaque = (destination / "opaque.bin").read_bytes()
+        self.assertIn(b"withheld opaque output", opaque)
+        self.assertEqual(audit_sink.records[1]["operation"], "exec")
+
+    def make_cli_driver(self, script: Path) -> tuple[ParallelsDriver, RecordingAuditSink]:
+        audit_sink = RecordingAuditSink()
+        driver = ParallelsDriver(
+            ParallelsPrlctlExecutor(SubprocessCommandRunner(), prlctl=str(script)),
+            StaticPolicyReader(),
+            audit_sink,
+            run_id="run-fake",
+            ready_timeout_seconds=5,
+            poll_interval_seconds=1,
+            command_timeout_seconds=5,
+            sleep=lambda _seconds: None,
+            timestamp=lambda: "2026-01-01T00:00:00.000Z",
+        )
+        return driver, audit_sink
+
+    def test_fake_prlctl_power_restoration_contract_uses_exact_drop_state_and_verifies(self) -> None:
+        # Arrange
+        stopped = vm_info_payload(state="stopped").decode("utf-8")
+        suspended = vm_info_payload(state="suspended").decode("utf-8")
+        script, calls_path = self.install_fake_prlctl(
+            responses=[
+                {"stdout": stopped},
+                {},
+                {"stdout": stopped},
+                {"stdout": suspended},
+                {},
+                {"stdout": stopped},
+            ]
+        )
+        driver, audit_sink = self.make_cli_driver(script)
+        driver.provision()
+
+        # Act
+        driver.destroy()
+
+        # Assert
+        calls = [json.loads(line)["argv"] for line in calls_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(calls[4], ["stop", "selected-vm", "--drop-state"])
+        lifecycle = [record for record in audit_sink.records if record.get("event") == "outcome" and record.get("operation") == "stop"]
+        self.assertEqual(len(lifecycle), 1)
+        self.assertEqual(lifecycle[0]["exit_code"], 0)
+        self.assertEqual(lifecycle[0]["post_power"], "unknown")
+        self.assertEqual(audit_sink.records[-1]["operation"], "query")
+        self.assertEqual(audit_sink.records[-1]["post_power"], "stopped")
+
+    def test_fake_prlctl_mismatched_power_observation_after_successful_lifecycle_fails(self) -> None:
+        # Arrange
+        stopped = vm_info_payload(state="stopped").decode("utf-8")
+        suspended = vm_info_payload(state="suspended").decode("utf-8")
+        script, calls_path = self.install_fake_prlctl(
+            responses=[
+                {"stdout": stopped},
+                {},
+                {"stdout": stopped},
+                {"stdout": suspended},
+                {},
+                {"stdout": suspended},
+            ]
+        )
+        driver, audit_sink = self.make_cli_driver(script)
+        driver.provision()
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            driver.destroy()
+
+        # Assert
+        self.assertIn("power state is 'suspended' after restore; expected 'stopped'", str(caught.exception))
+        calls = [json.loads(line)["argv"] for line in calls_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(calls[4], ["stop", "selected-vm", "--drop-state"])
+        lifecycle = [record for record in audit_sink.records if record.get("event") == "outcome" and record.get("operation") == "stop"]
+        self.assertEqual(lifecycle[0]["exit_code"], 0)
+        self.assertEqual(lifecycle[0]["post_power"], "unknown")
 
 
 _PRLCTL_TOKEN = re.compile(r"(?<![A-Za-z0-9_])prlctl(?![A-Za-z0-9_])")
@@ -518,3 +725,44 @@ class StaticVmDispatchGuardTests(unittest.TestCase):
         # Assert
         self.assertEqual(executor_dispatch_count, 1)
         self.assertEqual(total_dispatch_count, 1)
+
+    def test_static_guard_rejects_qemu_module_and_driver_query_fallbacks(self) -> None:
+        # Arrange
+        root = Path(__file__).resolve().parents[1]
+        cli_source = (root / "scripts/ui_vm/cli.py").read_text(encoding="utf-8")
+        runner_source = (root / "scripts/ui_vm/runner.py").read_text(encoding="utf-8")
+        parallels_source = (root / "scripts/ui_vm/parallels.py").read_text(encoding="utf-8")
+        runner_tree = ast.parse(runner_source)
+        cli_tree = ast.parse(cli_source)
+
+        def function_args(tree: ast.Module, class_name: str, method_name: str) -> ast.arguments | None:
+            if not class_name:
+                for item in tree.body:
+                    if isinstance(item, ast.FunctionDef) and item.name == method_name:
+                        return item.args
+                return None
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef) and node.name == class_name:
+                    for item in node.body:
+                        if isinstance(item, ast.FunctionDef) and item.name == method_name:
+                            return item.args
+            return None
+
+        runner_init = function_args(runner_tree, "UiVmRunner", "__init__")
+        cli_main = function_args(cli_tree, "", "main")
+
+        # Act
+        violations: list[str] = []
+        if (root / "scripts/ui_vm/qemu.py").exists():
+            violations.append("legacy QEMU driver module is present")
+        if "getattr(driver" in runner_source or "hasattr(driver" in runner_source:
+            violations.append("runner still falls back to a driver query attribute")
+        if "getattr(driver" in cli_source or "hasattr(driver" in cli_source:
+            violations.append("composition root still falls back to a driver query attribute")
+        if runner_init is None or [arg.arg for arg in runner_init.args] != ["self", "driver", "query"]:
+            violations.append("UiVmRunner requires a separately injected positional query port")
+        if cli_main is None or not any(arg.arg == "query_port" for arg in cli_main.kwonlyargs):
+            violations.append("CLI composition root lacks injected query_port dependency")
+
+        # Assert
+        self.assertEqual(violations, [])

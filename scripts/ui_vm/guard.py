@@ -121,7 +121,7 @@ class ParallelsGuard:
         self._ensure_operational()
         try:
             current = self._policy_reader.load()
-        except Exception as error:
+        except BaseException as error:
             reason = f"policy cannot be reloaded before VM dispatch: {error}"
             self._latch(reason)
             raise
@@ -146,7 +146,7 @@ class ParallelsGuard:
     ) -> None:
         try:
             self._audit_sink.record(record)
-        except Exception as error:
+        except BaseException as error:
             detail = f"could not record audit {phase} for intent {intent_id}"
             if after_dispatch:
                 detail += "; unmatched intent requires recovery"
@@ -154,7 +154,31 @@ class ParallelsGuard:
                 detail += " before VM dispatch"
             detail += f": {error}"
             self._latch(detail)
-            raise AuditSinkError(detail) from error
+            if isinstance(error, Exception):
+                raise AuditSinkError(detail) from error
+            raise
+
+    def _build_or_latch(
+        self,
+        build: Callable[[], dict[str, object]],
+        *,
+        phase: str,
+        intent_id: str,
+        after_dispatch: bool,
+    ) -> dict[str, object]:
+        try:
+            return build()
+        except BaseException as error:
+            detail = f"could not construct audit {phase} for intent {intent_id}"
+            if after_dispatch:
+                detail += "; unmatched intent requires recovery"
+            else:
+                detail += " before VM dispatch"
+            detail += f": {type(error).__name__}: {error}"
+            self._latch(detail)
+            if isinstance(error, Exception):
+                raise AuditSinkError(detail) from error
+            raise
 
     def _run(self, operation: VmOperation, *, read_only: bool) -> CommandResult:
         policy = self._check_policy()
@@ -184,16 +208,21 @@ class ParallelsGuard:
         self._sequence += 1
         intent_id = f"{self._sequence:04d}"
         guest_argv = None if operation.guest_argv is None else list(operation.guest_argv)
-        intent = intent_record(
-            timestamp=self._timestamp(),
-            run_id=self._run_id,
+        intent = self._build_or_latch(
+            lambda: intent_record(
+                timestamp=self._timestamp(),
+                run_id=self._run_id,
+                intent_id=intent_id,
+                vm=target,
+                operation=operation.kind,
+                host_argv=host_argv,
+                guest_argv=guest_argv,
+                pre_power=pre_power,
+                timeout=operation.timeout,
+            ),
+            phase="intent",
             intent_id=intent_id,
-            vm=target,
-            operation=operation.kind,
-            host_argv=host_argv,
-            guest_argv=guest_argv,
-            pre_power=pre_power,
-            timeout=operation.timeout,
+            after_dispatch=False,
         )
         self._record_or_latch(
             intent, phase="intent", intent_id=intent_id, after_dispatch=False
@@ -218,72 +247,88 @@ class ParallelsGuard:
         except BaseException as error:
             interrupted = error
 
-        duration_ms = max(0, int((self._monotonic() - started) * 1000))
-        post_power = POWER_UNKNOWN
         parse_failure: UiVmError | None = None
-        exit_code: int | None = None
-        timed_out = False
-        error_text: str | None = None
-        if interrupted is not None:
-            exit_code = None
-            timed_out = False
-            error_text = f"interrupted during VM dispatch: {type(interrupted).__name__}: {interrupted}"
-        elif command_failure is not None:
-            exit_code = command_failure.result.returncode
-            timed_out = command_failure.timed_out
-            error_text = str(command_failure)
-        elif unexpected is not None:
-            error_text = f"{type(unexpected).__name__}: {unexpected}"
-        else:
-            result = cast(CommandResult, result)
-            exit_code = result.returncode
-            if result.succeeded:
-                if operation.power_parser is not None:
-                    try:
-                        post_power = operation.power_parser(result, target)
-                    except Exception as error:
-                        parse_failure = (
-                            error if isinstance(error, UiVmError) else UiVmError(str(error))
-                        )
-                        post_power = POWER_UNKNOWN
-                        error_text = str(parse_failure)
-                    if post_power not in POWER_STATES and parse_failure is None:
-                        parse_failure = UiVmError(
-                            f"state parser returned unsupported power state {post_power!r}"
-                        )
-                        post_power = POWER_UNKNOWN
-                        error_text = str(parse_failure)
-                elif operation.power_after is not None:
-                    post_power = operation.power_after
-                else:
-                    post_power = pre_power
-            else:
-                error_text = f"{operation.kind} exited with code {result.returncode}"
-                if operation.kind == "exec" or read_only:
-                    post_power = pre_power
+        post_power_after: str = POWER_UNKNOWN
 
-        outcome = outcome_record(
-            timestamp=self._timestamp(),
-            run_id=self._run_id,
+        def build_outcome() -> dict[str, object]:
+            nonlocal parse_failure, post_power_after
+            duration_ms = max(0, int((self._monotonic() - started) * 1000))
+            post_power = POWER_UNKNOWN
+            parse_failure = None
+            exit_code: int | None = None
+            timed_out = False
+            error_text: str | None = None
+            if interrupted is not None:
+                exit_code = None
+                timed_out = False
+                error_text = f"interrupted during VM dispatch: {type(interrupted).__name__}: {interrupted}"
+            elif command_failure is not None:
+                exit_code = command_failure.result.returncode
+                timed_out = command_failure.timed_out
+                error_text = str(command_failure)
+            elif unexpected is not None:
+                error_text = f"{type(unexpected).__name__}: {unexpected}"
+            else:
+                completed = cast(CommandResult, result)
+                exit_code = completed.returncode
+                if completed.succeeded:
+                    if operation.power_parser is not None:
+                        try:
+                            post_power = operation.power_parser(completed, target)
+                        except Exception as error:
+                            parse_failure = (
+                                error if isinstance(error, UiVmError) else UiVmError(str(error))
+                            )
+                            post_power = POWER_UNKNOWN
+                            error_text = str(parse_failure)
+                        if post_power not in POWER_STATES and parse_failure is None:
+                            parse_failure = UiVmError(
+                                f"state parser returned unsupported power state {post_power!r}"
+                            )
+                            post_power = POWER_UNKNOWN
+                            error_text = str(parse_failure)
+                    elif operation.kind == "exec":
+                        # Exec never changes guest power; the last verified
+                        # state remains valid for a successful command.
+                        post_power = pre_power
+                    else:
+                        # Lifecycle commands leave power unknown until a
+                        # separate guarded query observes the VM.
+                        post_power = POWER_UNKNOWN
+                else:
+                    error_text = f"{operation.kind} exited with code {completed.returncode}"
+                    if operation.kind == "exec":
+                        post_power = pre_power
+            post_power_after = post_power
+            return outcome_record(
+                timestamp=self._timestamp(),
+                run_id=self._run_id,
+                intent_id=intent_id,
+                vm=target,
+                operation=operation.kind,
+                host_argv=host_argv,
+                guest_argv=guest_argv,
+                timeout=operation.timeout,
+                pre_power=pre_power,
+                post_power=post_power,
+                exit_code=exit_code,
+                duration_ms=duration_ms,
+                timed_out=timed_out,
+                result=result,
+                error=None if error_text is None else redact_text(error_text),
+            )
+
+        outcome = self._build_or_latch(
+            build_outcome,
+            phase="outcome",
             intent_id=intent_id,
-            vm=target,
-            operation=operation.kind,
-            host_argv=host_argv,
-            guest_argv=guest_argv,
-            timeout=operation.timeout,
-            pre_power=pre_power,
-            post_power=post_power,
-            exit_code=exit_code,
-            duration_ms=duration_ms,
-            timed_out=timed_out,
-            result=result,
-            error=None if error_text is None else redact_text(error_text),
+            after_dispatch=True,
         )
         self._record_or_latch(
             outcome, phase="outcome", intent_id=intent_id, after_dispatch=True
         )
         if not read_only:
-            self._power = post_power
+            self._power = post_power_after
         if interrupted is not None:
             raise interrupted
         if command_failure is not None:

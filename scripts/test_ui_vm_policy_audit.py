@@ -346,18 +346,18 @@ class VmPolicyTests(TempMixin, unittest.TestCase):
         common_file.write_text("../..\n", encoding="utf-8")
         worktree = base / "linked"
         worktree.mkdir()
-        (worktree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
-        original_read_text = Path.read_text
+        marker_text = f"gitdir: {gitdir}\n"
+        (worktree / ".git").write_text(marker_text, encoding="utf-8")
 
-        def fail_common_file(path: Path, *args: object, **kwargs: object) -> str:
-            if path.name == "commondir":
-                raise OSError("permission denied")
-            return original_read_text(path, *args, **kwargs)
+        class UnreadableCommonDir:
+            def read_text(self, path: Path) -> str:
+                if path.name == "commondir":
+                    raise OSError("permission denied")
+                return path.read_text(encoding="utf-8")
 
         # Act
-        with mock.patch.object(Path, "read_text", fail_common_file):
-            with self.assertRaises(VmPolicyError) as caught:
-                main_checkout_root(worktree)
+        with self.assertRaises(VmPolicyError) as caught:
+            main_checkout_root(worktree, files=UnreadableCommonDir())
 
         # Assert
         self.assertIn("cannot read git commondir", str(caught.exception))
@@ -457,16 +457,32 @@ class VmPolicyTests(TempMixin, unittest.TestCase):
         # Assert
         self.assertIn("whitespace or control characters", str(caught.exception))
 
-    def test_parse_policy_rejects_embedded_whitespace_in_name(self) -> None:
+    def test_parse_policy_accepts_embedded_ordinary_spaces_in_name(self) -> None:
         # Arrange
-        document = {"driver": "parallels", "selected": "selected VM", "allowed": list(DEFAULT_ALLOWED)}
+        names = ("Assigned VM One", "Assigned VM Two", "Assigned VM Three")
+        document = {"driver": "parallels", "selected": names[0], "allowed": list(names)}
+
+        # Act
+        loaded = parse_policy(document)
+
+        # Assert
+        self.assertEqual(loaded.selected, "Assigned VM One")
+        self.assertEqual(loaded.allowed, names)
+
+    def test_parse_policy_rejects_non_space_internal_whitespace_in_name(self) -> None:
+        # Arrange
+        document = {
+            "driver": "parallels",
+            "selected": "Assigned\u00a0VM",
+            "allowed": ["Assigned\u00a0VM", "Assigned VM Two", "Assigned VM Three"],
+        }
 
         # Act
         with self.assertRaises(VmPolicyError) as caught:
             parse_policy(document)
 
         # Assert
-        self.assertIn("rejects whitespace in VM name", str(caught.exception))
+        self.assertIn("whitespace or control characters", str(caught.exception))
 
     def test_parse_policy_rejects_template_name(self) -> None:
         # Arrange
@@ -668,6 +684,18 @@ class AuditRecordTests(TempMixin, unittest.TestCase):
         self.assertNotIn("pass", redacted[4])
         self.assertNotIn("xyz", redacted[4])
 
+    def test_redact_argv_masks_multiword_values_until_next_option(self) -> None:
+        # Act
+        redacted = audit.redact_argv(
+            ["tool", "--password", "multi", "word", "secret", "--verbose", "file.txt"]
+        )
+
+        # Assert
+        self.assertEqual(
+            redacted,
+            ["tool", "--password", "<redacted>", "<redacted>", "<redacted>", "--verbose", "file.txt"],
+        )
+
     def test_intent_record_contains_full_command_context(self) -> None:
         # Act
         record = intent_record(
@@ -843,6 +871,64 @@ class AuditRecordTests(TempMixin, unittest.TestCase):
         self.assertEqual(record["error"], "transport failed")
 
 
+class RecordingAuditFiles:
+    """Owned fault port for durable audit storage tests."""
+
+    def __init__(
+        self,
+        *,
+        fsync_fail_at: int | None = None,
+        zero_progress: bool = False,
+        partial_chunk: int | None = None,
+        close_error: bool = False,
+    ) -> None:
+        self._real = audit.OsAuditFileSystem()
+        self._fsync_fail_at = fsync_fail_at
+        self._zero_progress = zero_progress
+        self._partial_chunk = partial_chunk
+        self._close_error = close_error
+        self.fsync_calls = 0
+        self.synced_directories: list[Path] = []
+        self.closed: list[int] = []
+
+    def exists(self, path: Path) -> bool:
+        return self._real.exists(path)
+
+    def is_dir(self, path: Path) -> bool:
+        return self._real.is_dir(path)
+
+    def mkdir(self, path: Path, mode: int) -> None:
+        self._real.mkdir(path, mode)
+
+    def fsync_directory(self, path: Path) -> None:
+        self.synced_directories.append(path)
+        self._real.fsync_directory(path)
+
+    def open_exclusive(self, path: Path) -> int:
+        return self._real.open_exclusive(path)
+
+    def write(self, descriptor: int, payload: memoryview) -> int:
+        if self._zero_progress:
+            return 0
+        if self._partial_chunk is not None:
+            return self._real.write(
+                descriptor, memoryview(bytes(payload[: self._partial_chunk]))
+            )
+        return self._real.write(descriptor, payload)
+
+    def fsync(self, descriptor: int) -> None:
+        self.fsync_calls += 1
+        if self._fsync_fail_at == self.fsync_calls:
+            raise OSError("disk full")
+        self._real.fsync(descriptor)
+
+    def close(self, descriptor: int) -> None:
+        self.closed.append(descriptor)
+        self._real.close(descriptor)
+        if self._close_error:
+            raise OSError("close failed")
+
+
 class JsonlAuditLogTests(TempMixin, unittest.TestCase):
     def test_prepare_creates_private_directory_and_file(self) -> None:
         # Arrange
@@ -937,16 +1023,12 @@ class JsonlAuditLogTests(TempMixin, unittest.TestCase):
 
     def test_record_completes_partial_writes_without_losing_data(self) -> None:
         # Arrange
-        log = JsonlAuditLog(self.make_temp() / "run-1.jsonl")
+        files = RecordingAuditFiles(partial_chunk=2)
+        log = JsonlAuditLog(self.make_temp() / "run-1.jsonl", files=files)
         log.prepare()
-        real_write = os.write
-
-        def partial_write(fd: int, data: object) -> int:
-            return real_write(fd, bytes(data)[:2])
 
         # Act
-        with mock.patch("ui_vm.audit.os.write", side_effect=partial_write):
-            log.record({"event": "intent", "payload": "complete"})
+        log.record({"event": "intent", "payload": "complete"})
 
         # Assert
         self.assertEqual(
@@ -956,65 +1038,57 @@ class JsonlAuditLogTests(TempMixin, unittest.TestCase):
 
     def test_record_rejects_zero_progress_write(self) -> None:
         # Arrange
-        log = JsonlAuditLog(self.make_temp() / "run-1.jsonl")
+        files = RecordingAuditFiles(zero_progress=True)
+        log = JsonlAuditLog(self.make_temp() / "run-1.jsonl", files=files)
         log.prepare()
 
         # Act
-        with mock.patch("ui_vm.audit.os.write", return_value=0):
-            with self.assertRaises(AuditSinkError) as caught:
-                log.record({"event": "intent"})
+        with self.assertRaises(AuditSinkError) as caught:
+            log.record({"event": "intent"})
 
         # Assert
         self.assertIn("could not durably append audit log", str(caught.exception))
 
     def test_record_wraps_fsync_failure(self) -> None:
         # Arrange
-        log = JsonlAuditLog(self.make_temp() / "run-1.jsonl")
+        files = RecordingAuditFiles(fsync_fail_at=2)
+        log = JsonlAuditLog(self.make_temp() / "run-1.jsonl", files=files)
         log.prepare()
 
         # Act
-        with mock.patch("ui_vm.audit.os.fsync", side_effect=OSError("disk full")):
-            with self.assertRaises(AuditSinkError) as caught:
-                log.record({"event": "intent"})
+        with self.assertRaises(AuditSinkError) as caught:
+            log.record({"event": "intent"})
 
         # Assert
         self.assertIn("could not durably append audit log", str(caught.exception))
         self.assertIn("disk full", str(caught.exception))
 
-
     def test_prepare_fsyncs_new_parent_directories_and_containing_directory(self) -> None:
         # Arrange
         root = self.make_temp()
-        log = JsonlAuditLog(root / "nested" / "audit" / "run-1.jsonl")
-        synced: list[Path] = []
-        real_fsync_directory = JsonlAuditLog._fsync_directory
-
-        def record(directory: Path) -> None:
-            synced.append(directory)
-            real_fsync_directory(directory)
+        files = RecordingAuditFiles()
+        log = JsonlAuditLog(root / "nested" / "audit" / "run-1.jsonl", files=files)
 
         # Act
-        with mock.patch.object(JsonlAuditLog, "_fsync_directory", side_effect=record):
-            log.prepare()
+        log.prepare()
 
         # Assert
-        self.assertEqual(synced, [root, root / "nested", root / "nested" / "audit"])
+        self.assertEqual(files.synced_directories, [root, root / "nested", root / "nested" / "audit"])
         self.assertTrue(log.path.is_file())
 
     def test_prepare_fsync_failure_closes_descriptor_and_fails_closed(self) -> None:
         # Arrange
-        log = JsonlAuditLog(self.make_temp() / "run-1.jsonl")
+        files = RecordingAuditFiles(fsync_fail_at=1, close_error=True)
+        log = JsonlAuditLog(self.make_temp() / "run-1.jsonl", files=files)
 
         # Act
-        with mock.patch("ui_vm.audit.os.fsync", side_effect=OSError("fsync failed")), mock.patch(
-            "ui_vm.audit.os.close", side_effect=OSError("close failed")
-        ):
-            with self.assertRaises(AuditSinkError) as caught:
-                log.prepare()
+        with self.assertRaises(AuditSinkError) as caught:
+            log.prepare()
 
         # Assert
         self.assertIn("cannot create fresh audit log", str(caught.exception))
         self.assertIsNone(log._fd)
+        self.assertEqual(len(files.closed), 1)
 
     def test_record_sanitizes_credentials_at_the_sink_boundary(self) -> None:
         # Arrange
@@ -1039,25 +1113,55 @@ class JsonlAuditLogTests(TempMixin, unittest.TestCase):
         self.assertIn("<redacted>", parsed["error"])
 
 
+class RecordingLockFileSystem:
+    """Owned fault port for checkout-wide lock tests."""
+
+    def __init__(self, *, lock_error: Exception | None = None, unlock_error: Exception | None = None) -> None:
+        self._lock_error = lock_error
+        self._unlock_error = unlock_error
+        self.operations: list[tuple[str, object]] = []
+        self._descriptor = 77
+
+    def ensure_parent(self, directory: Path) -> None:
+        self.operations.append(("ensure_parent", directory))
+
+    def open_lock(self, path: Path) -> int:
+        self.operations.append(("open", path))
+        return self._descriptor
+
+    def try_lock(self, descriptor: int) -> None:
+        self.operations.append(("lock", descriptor))
+        if self._lock_error is not None:
+            raise self._lock_error
+
+    def unlock(self, descriptor: int) -> None:
+        self.operations.append(("unlock", descriptor))
+        if self._unlock_error is not None:
+            raise self._unlock_error
+
+    def close(self, descriptor: int) -> None:
+        self.operations.append(("close", descriptor))
+
+
 class VmRunLockTests(TempMixin, unittest.TestCase):
     def test_acquire_creates_private_exclusive_lock_file(self) -> None:
         # Arrange
         directory = self.make_temp() / "locks"
-        run_lock = VmRunLock(directory, "selected-vm")
+        run_lock = VmRunLock(directory)
         self.addCleanup(run_lock.release)
 
         # Act
         run_lock.acquire()
 
         # Assert
-        self.assertEqual(run_lock.path, directory / run_lock.path.name)
+        self.assertEqual(run_lock.path, directory / "ui-vm-run.lock")
         self.assertTrue(run_lock.path.is_file())
         self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(run_lock.path.stat().st_mode), 0o600)
 
     def test_release_is_idempotent_after_first_release(self) -> None:
         # Arrange
-        run_lock = VmRunLock(self.make_temp() / "locks", "selected-vm")
+        run_lock = VmRunLock(self.make_temp() / "locks")
         run_lock.acquire()
         run_lock.release()
 
@@ -1068,29 +1172,30 @@ class VmRunLockTests(TempMixin, unittest.TestCase):
         self.assertIsNone(second_release)
         self.assertIsNone(run_lock._fd)
 
-    def test_second_lock_for_same_vm_fails_while_first_is_held(self) -> None:
+    def test_second_checkout_wide_lock_fails_while_first_is_held(self) -> None:
         # Arrange
         directory = self.make_temp() / "locks"
-        first = VmRunLock(directory, "selected-vm")
+        first = VmRunLock(directory)
         first.acquire()
         self.addCleanup(first.release)
-        second = VmRunLock(directory, "selected-vm")
+        second = VmRunLock(directory)
 
         # Act
         with self.assertRaises(UiVmError) as caught:
             second.acquire()
 
         # Assert
-        self.assertIn("another UI VM run is active for the selected VM", str(caught.exception))
+        self.assertIn("another UI VM run is active in this checkout", str(caught.exception))
+        self.assertEqual(first.path, second.path)
         self.assertIsNone(second._fd)
 
     def test_second_lock_acquires_after_first_releases(self) -> None:
         # Arrange
         directory = self.make_temp() / "locks"
-        first = VmRunLock(directory, "selected-vm")
+        first = VmRunLock(directory)
         first.acquire()
         first.release()
-        second = VmRunLock(directory, "selected-vm")
+        second = VmRunLock(directory)
         self.addCleanup(second.release)
 
         # Act
@@ -1099,67 +1204,68 @@ class VmRunLockTests(TempMixin, unittest.TestCase):
         # Assert
         self.assertIsNotNone(second._fd)
 
-    def test_different_vm_names_use_independent_locks(self) -> None:
+    def test_lock_is_checkout_wide_and_not_keyed_by_selected_vm(self) -> None:
         # Arrange
         directory = self.make_temp() / "locks"
-        first = VmRunLock(directory, "selected-vm")
+        first = VmRunLock(directory)
         first.acquire()
         self.addCleanup(first.release)
-        second = VmRunLock(directory, "allowed-two")
-        self.addCleanup(second.release)
+        second = VmRunLock(directory)
 
         # Act
-        second.acquire()
+        with self.assertRaises(UiVmError):
+            second.acquire()
 
         # Assert
-        self.assertNotEqual(first.path, second.path)
-        self.assertIsNotNone(first._fd)
-        self.assertIsNotNone(second._fd)
+        self.assertEqual(first.path, directory / "ui-vm-run.lock")
+        self.assertEqual(list(directory.iterdir()), [first.path])
 
     def test_acquire_wraps_open_failure(self) -> None:
         # Arrange
         base = self.make_temp()
         parent_file = base / "not-a-directory"
         parent_file.write_text("occupied", encoding="utf-8")
-        run_lock = VmRunLock(parent_file / "locks", "selected-vm")
+        run_lock = VmRunLock(parent_file / "locks")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
             run_lock.acquire()
 
         # Assert
-        self.assertIn("could not open the selected-VM run lock", str(caught.exception))
+        self.assertIn("could not open the checkout UI VM run lock", str(caught.exception))
 
     def test_acquire_wraps_nonblocking_flock_oserror(self) -> None:
         # Arrange
-        run_lock = VmRunLock(self.make_temp() / "locks", "selected-vm")
+        files = RecordingLockFileSystem(lock_error=OSError("flock unavailable"))
+        run_lock = VmRunLock(self.make_temp() / "locks", files=files)
 
         # Act
-        with mock.patch("ui_vm.lock.fcntl.flock", side_effect=OSError("flock unavailable")):
-            with self.assertRaises(UiVmError) as caught:
-                run_lock.acquire()
+        with self.assertRaises(UiVmError) as caught:
+            run_lock.acquire()
 
         # Assert
-        self.assertIn("could not acquire the selected-VM run lock", str(caught.exception))
+        self.assertIn("could not acquire the checkout UI VM run lock", str(caught.exception))
+        self.assertIn(("close", 77), files.operations)
         self.assertIsNone(run_lock._fd)
 
     def test_release_wraps_unlock_failure_and_closes_descriptor(self) -> None:
         # Arrange
-        run_lock = VmRunLock(self.make_temp() / "locks", "selected-vm")
+        files = RecordingLockFileSystem(unlock_error=OSError("unlock unavailable"))
+        run_lock = VmRunLock(self.make_temp() / "locks", files=files)
         run_lock.acquire()
 
         # Act
-        with mock.patch("ui_vm.lock.fcntl.flock", side_effect=OSError("unlock unavailable")):
-            with self.assertRaises(UiVmError) as caught:
-                run_lock.release()
+        with self.assertRaises(UiVmError) as caught:
+            run_lock.release()
 
         # Assert
-        self.assertIn("could not release the selected-VM run lock", str(caught.exception))
+        self.assertIn("could not release the checkout UI VM run lock", str(caught.exception))
+        self.assertIn(("close", 77), files.operations)
         self.assertIsNone(run_lock._fd)
 
     def test_release_before_acquire_is_no_op(self) -> None:
         # Arrange
-        run_lock = VmRunLock(self.make_temp() / "locks", "selected-vm")
+        run_lock = VmRunLock(self.make_temp() / "locks")
 
         # Act
         outcome = run_lock.release()

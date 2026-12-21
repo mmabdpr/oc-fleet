@@ -15,8 +15,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from .archive import extract_tar, tar_directory
-from .audit import utc_timestamp
-from .audit import AuditSinkError
+from .audit import AuditSinkError, safe_stream_bytes, utc_timestamp
 from .guard import ParallelsGuard, VmGuardError
 from .guest import guest_command
 from .model import (
@@ -33,7 +32,7 @@ from .model import (
     VmOperation,
 )
 from .policy import VmTargetPolicy
-from .ports import AuditSink, CommandRunner, PrlctlExecutor, TargetPolicyReader, VmQueryPort
+from .ports import AuditSink, CommandRunner, PrlctlExecutor, TargetPolicyReader
 
 # Sharing channels and the headless startup view are all applied in one
 # documented ``prlctl set`` call. Every option is part of the prlctl contract;
@@ -274,7 +273,7 @@ class ParallelsQuery:
                 False,
                 state,
                 f"selected Parallels VM '{target}' power state is paused; "
-                "resume or stop it outside this runner",
+                "no VM command is dispatched until a guarded inspection confirms a safe state",
             )
         return VmObservation(
             self.name,
@@ -303,21 +302,29 @@ class ParallelsDriver:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         timestamp: Callable[[], str] = utc_timestamp,
+        guard: ParallelsGuard | None = None,
     ) -> None:
         bound_policy = policy if policy is not None else policy_reader.load()
         self._target = bound_policy.selected
         self._executor = executor
-        self._guard = ParallelsGuard(
-            policy_reader,
-            executor,
-            audit_sink,
-            run_id,
-            policy=bound_policy,
-            timestamp=timestamp,
-            monotonic=clock,
+        self._guard = (
+            guard
+            if guard is not None
+            else ParallelsGuard(
+                policy_reader,
+                executor,
+                audit_sink,
+                run_id,
+                policy=bound_policy,
+                timestamp=timestamp,
+                monotonic=clock,
+            )
         )
+        if self._guard.target != self._target:
+            raise UiVmError(
+                "selected VM guard target does not match the composition-root policy snapshot"
+            )
         self._query = ParallelsQuery(self._guard)
-        self.query: VmQueryPort = self._query
         self._ready_timeout_seconds = ready_timeout_seconds
         self._poll_interval_seconds = poll_interval_seconds
         self._command_timeout_seconds = command_timeout_seconds
@@ -325,6 +332,11 @@ class ParallelsDriver:
         self._clock = clock
         self._provisioned = False
         self._initial_power = POWER_UNKNOWN
+
+    @property
+    def query(self) -> ParallelsQuery:
+        """Return the read-only query port composed over the shared guard."""
+        return self._query
 
     def _query_selected(
         self,
@@ -352,7 +364,7 @@ class ParallelsDriver:
         if initial == POWER_PAUSED:
             raise UiVmError(
                 f"refusing to operate on selected VM '{self._target}': power state is paused; "
-                "resume or stop it outside this runner"
+                "no VM command is dispatched until a guarded inspection confirms a safe state"
             )
         self._initial_power = initial
         self._harden_and_verify()
@@ -386,14 +398,12 @@ class ParallelsDriver:
         if self._initial_power == POWER_STOPPED:
             self._power_command(
                 "start",
-                POWER_RUNNING,
                 f"start selected VM '{self._target}'",
                 timeout=self._command_timeout_seconds,
             )
         elif self._initial_power == POWER_SUSPENDED:
             self._power_command(
                 "resume",
-                POWER_RUNNING,
                 f"resume selected VM '{self._target}'",
                 timeout=self._command_timeout_seconds,
             )
@@ -401,7 +411,6 @@ class ParallelsDriver:
     def _power_command(
         self,
         kind: str,
-        power_after: str,
         action: str,
         *,
         timeout: float,
@@ -412,7 +421,6 @@ class ParallelsDriver:
                 kind=kind,
                 target=self._target,
                 timeout=timeout,
-                power_after=power_after,
                 drop_state=drop_state,
             )
         )
@@ -476,7 +484,7 @@ class ParallelsDriver:
             timeout=self._command_timeout_seconds,
         )
         self._require(result, f"copy {remote} out of selected VM '{self._target}'")
-        extract_tar(result.stdout, local, root=root)
+        extract_tar(result.stdout, local, root=root, content_filter=safe_stream_bytes)
 
     def destroy(self) -> None:
         if not self._provisioned:
@@ -490,7 +498,7 @@ class ParallelsDriver:
         if current == POWER_PAUSED:
             raise UiVmError(
                 f"refusing to restore selected VM '{self._target}': power state is paused; "
-                "resume or stop it outside this runner"
+                "no VM command is dispatched until a guarded inspection confirms a safe state"
             )
         if current != self._initial_power:
             self._restore_power(current)
@@ -511,7 +519,6 @@ class ParallelsDriver:
             if current == POWER_SUSPENDED:
                 self._power_command(
                     "stop",
-                    POWER_STOPPED,
                     f"drop suspended state on selected VM '{self._target}' to restore stopped",
                     timeout=120,
                     drop_state=True,
@@ -519,7 +526,6 @@ class ParallelsDriver:
             else:
                 self._power_command(
                     "stop",
-                    POWER_STOPPED,
                     f"restore selected VM '{self._target}' to stopped",
                     timeout=120,
                 )
@@ -528,13 +534,11 @@ class ParallelsDriver:
             if current == POWER_STOPPED:
                 self._power_command(
                     "start",
-                    POWER_RUNNING,
                     f"start selected VM '{self._target}' before restoring suspension",
                     timeout=120,
                 )
             self._power_command(
                 "suspend",
-                POWER_SUSPENDED,
                 f"restore selected VM '{self._target}' to suspended",
                 timeout=120,
             )
@@ -542,14 +546,12 @@ class ParallelsDriver:
         if current == POWER_SUSPENDED:
             self._power_command(
                 "resume",
-                POWER_RUNNING,
                 f"resume selected VM '{self._target}' to restore running",
                 timeout=120,
             )
             return
         self._power_command(
             "start",
-            POWER_RUNNING,
             f"restore selected VM '{self._target}' to running",
             timeout=120,
         )

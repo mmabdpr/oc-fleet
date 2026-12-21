@@ -8,11 +8,15 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 _SECRET_NAMES = r"(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization|auth)"
+_SECRET_VALUE = (
+    r"(?:'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|"
+    r"[^\s;&|\n]+(?:\s+(?!-{1,2}[A-Za-z0-9])[^\s;&|\n]+)*)"
+)
 _FLAG_SECRET = re.compile(
-    rf"(?i)(--?[a-z0-9_-]*{_SECRET_NAMES}[a-z0-9_-]*(?:=|\s+))([^\s]+)"
+    rf"(?i)(--?[a-z0-9_-]*{_SECRET_NAMES}[a-z0-9_-]*(?:=|\s+))({_SECRET_VALUE})"
 )
 _ENV_SECRET = re.compile(
-    rf"(?i)(\b[a-z0-9_]*{_SECRET_NAMES}[a-z0-9_]*\s*=\s*)([^\s'\"&;]+)"
+    rf"(?i)(\b[a-z0-9_]*{_SECRET_NAMES}[a-z0-9_]*\s*=\s*)({_SECRET_VALUE})"
 )
 _JSON_SECRET = re.compile(
     rf"(?i)(\"[^\"]*{_SECRET_NAMES}[^\"]*\"\s*:\s*)(\"[^\"]*\"|[^,}}\s]+)"
@@ -21,7 +25,7 @@ _QUERY_SECRET = re.compile(
     rf"(?i)([?&]{_SECRET_NAMES}=)([^&\s]+)"
 )
 _LABEL_SECRET = re.compile(
-    rf"(?i)(\b[a-z0-9_-]*{_SECRET_NAMES}[a-z0-9_-]*\s*:\s*)([^\s,;}}\]]+)"
+    rf"(?i)(\b[a-z0-9_-]*{_SECRET_NAMES}[a-z0-9_-]*\s*:\s*)({_SECRET_VALUE})"
 )
 _URL_USERINFO = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@")
 _BEARER = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
@@ -46,15 +50,24 @@ def redact_text(text: str) -> str:
 def redact_argv(argv: Sequence[str]) -> list[str]:
     """Redact credential-bearing arguments while preserving command shape."""
     result: list[str] = []
-    redact_next = False
+    expect_secret_value = False
+    in_secret_value = False
     for argument in argv:
-        if redact_next:
+        if expect_secret_value:
             result.append(REDACTED)
-            redact_next = False
+            expect_secret_value = False
+            in_secret_value = True
             continue
+        if in_secret_value:
+            if argument.startswith("-"):
+                in_secret_value = False
+            else:
+                result.append(REDACTED)
+                continue
         redacted = redact_text(argument)
         result.append(redacted)
-        redact_next = bool(_OPTION_SECRET_NAME.fullmatch(argument))
+        if _OPTION_SECRET_NAME.fullmatch(argument):
+            expect_secret_value = True
     return result
 
 
@@ -168,6 +181,5 @@ class VmOperation:
     guest_argv: tuple[str, ...] | None = None
     stdin: bytes | None = None
     timeout: float | None = None
-    power_after: str | None = None
     power_parser: Callable[[CommandResult, str], str] | None = None
     drop_state: bool = False

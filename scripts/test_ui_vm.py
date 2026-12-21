@@ -31,7 +31,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ui_vm import archive, audit, cli, commands, guard, guest, lock, model, parallels, policy, qemu, runner  # noqa: E402
+from ui_vm import archive, audit, cli, commands, guard, guest, lock, model, parallels, policy, runner  # noqa: E402
 from ui_vm.archive import extract_tar, tar_directory  # noqa: E402
 from ui_vm.audit import (  # noqa: E402
     AuditSinkError,
@@ -70,6 +70,7 @@ from ui_vm.parallels import (  # noqa: E402
     HARDENING_OPTIONS,
     ParallelsDriver,
     ParallelsPrlctlExecutor,
+    ParallelsQuery,
     isolation_problems,
     parse_vm_info,
     power_state,
@@ -83,7 +84,6 @@ from ui_vm.policy import (  # noqa: E402
     parse_policy,
     resolve_policy_path,
 )
-from ui_vm.qemu import QemuDriver, free_tcp_port, validate_qemu_setting  # noqa: E402
 from ui_vm.runner import (  # noqa: E402
     BASELINES_RELATIVE_PATH,
     CHANNEL_SOCKET,
@@ -93,6 +93,15 @@ from ui_vm.runner import (  # noqa: E402
     isolation_channel_cleanup,
     isolation_channel_launch,
 )
+
+
+
+def inspect_driver(driver: object) -> VmObservation:
+    """Inspect through the separately composed read-only query port in tests."""
+    query = getattr(driver, "query", None)
+    if query is not None and query is not driver:
+        return query.inspect()
+    return driver.inspect()
 
 
 def result(
@@ -267,74 +276,7 @@ class StubExecutor:
         return value
 
 
-class FakeProcessHandle:
-    """Owned ``ProcessHandle`` double with scripted exit outcomes."""
-
-    def __init__(
-        self,
-        *,
-        pid: int = 4242,
-        polls: Sequence[int | None] = (None,),
-        waits: Sequence[int | None] = (0,),
-        terminate_error: Exception | None = None,
-        kill_error: Exception | None = None,
-    ) -> None:
-        self.pid = pid
-        self._polls = list(polls)
-        self._waits = list(waits)
-        self._terminate_error = terminate_error
-        self._kill_error = kill_error
-        self.terminated = 0
-        self.killed = 0
-        self.waits: list[float | None] = []
-
-    def poll(self) -> int | None:
-        return self._polls.pop(0) if len(self._polls) > 1 else self._polls[0]
-
-    def terminate(self) -> None:
-        self.terminated += 1
-        if self._terminate_error is not None:
-            raise self._terminate_error
-
-    def kill(self) -> None:
-        self.killed += 1
-        if self._kill_error is not None:
-            raise self._kill_error
-
-    def wait(self, timeout: float | None = None) -> int | None:
-        self.waits.append(timeout)
-        return self._waits.pop(0) if len(self._waits) > 1 else self._waits[0]
-
-
-@dataclass
-class ProcessStart:
-    argv: tuple[str, ...]
-    log_path: Path | None
-    env: Mapping[str, str] | None
-
-
-class FakeProcesses:
-    """Owned ``ProcessRunner`` double."""
-
-    def __init__(self, handle: FakeProcessHandle | None = None, error: Exception | None = None) -> None:
-        self.handle = handle or FakeProcessHandle()
-        self.error = error
-        self.starts: list[ProcessStart] = []
-
-    def start(
-        self,
-        argv: Sequence[str],
-        *,
-        log_path: Path | None = None,
-        env: Mapping[str, str] | None = None,
-    ) -> FakeProcessHandle:
-        self.starts.append(ProcessStart(tuple(argv), log_path, env))
-        if self.error is not None:
-            raise self.error
-        return self.handle
-
-
-@dataclass
+@dataclass(frozen=True)
 class Executed:
     argv: tuple[str, ...]
     cwd: str | None
@@ -474,19 +416,6 @@ def make_config(
     )
 
 
-LISTEN_LINE = b"qemu-system 4242 user 5u IPv4 0x0 0t0 TCP 127.0.0.1:2222 (LISTEN)\n"
-HOST_KEY_LINE = b"[127.0.0.1]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIContract\n"
-
-
-def qemu_endpoint_results() -> list[CommandResult]:
-    """Results the QEMU readiness check consumes for its verified endpoint.
-
-    Ownership is checked before and after the host-key scan, so each verified
-    endpoint consumes two listener-ownership results and one key scan.
-    """
-    return [ok(LISTEN_LINE), ok(HOST_KEY_LINE), ok(LISTEN_LINE)]
-
-
 def make_tar(members: Sequence[tuple[str, bytes | None]], *, symlink: bool = False) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
@@ -567,7 +496,7 @@ class DriverContract:
         driver = self.make_unprovisioned()
 
         # Act
-        status = driver.query.inspect()
+        status = inspect_driver(driver)
 
         # Assert
         self.assertIsInstance(status, VmObservation)
@@ -579,7 +508,7 @@ class DriverContract:
         driver = self.make_unavailable()
 
         # Act
-        status = driver.query.inspect()
+        status = inspect_driver(driver)
 
         # Assert
         self.assertFalse(status.available)
@@ -965,35 +894,6 @@ class SubprocessProcessRunnerContractTests(ProcessRunnerContract, unittest.TestC
 
     def prepare_missing(self) -> Sequence[str]:
         return ["oc-fleet-contract-missing-command"]
-
-
-class FakeProcessesContractTests(ProcessRunnerContract, unittest.TestCase):
-    """The scripted process double used by QEMU tests satisfies the port contract."""
-
-    def make_runner(self) -> FakeProcesses:
-        self.runner = FakeProcesses(FakeProcessHandle(polls=(None,), waits=(0,)))
-        return self.runner
-
-    def prepare_running(self) -> Sequence[str]:
-        return ("qemu-system-contract",)
-
-    def prepare_finished(self) -> Sequence[str]:
-        self.runner.handle = FakeProcessHandle(polls=(3,), waits=(3,))
-        return ("qemu-system-contract",)
-
-    def prepare_timeout(self) -> Sequence[str]:
-        self.runner.handle = FakeProcessHandle(polls=(None,), waits=(None,))
-        return ("qemu-system-contract",)
-
-    def prepare_missing(self) -> Sequence[str]:
-        self.runner.error = DriverUnavailableError("required host command not found")
-        return ("oc-fleet-contract-missing-command",)
-
-
-
-# ---------------------------------------------------------------------------
-# Command and process adapters (true external-boundary integration)
-# ---------------------------------------------------------------------------
 
 
 class SubprocessCommandRunnerTests(unittest.TestCase):
@@ -1485,11 +1385,13 @@ class IsolationChannelLaunchTests(unittest.TestCase):
     LOG_PATH = "/tmp/oc-fleet-ui-attest-run-1.log"
 
     def test_rendered_launch_is_valid_posix_shell(self) -> None:
-        # Arrange / Act
+        # Arrange
         launch = isolation_channel_launch(self.AGENT, self.LOG_PATH)
 
-        # Assert
+        # Act
         parsed = subprocess.run(["sh", "-n", "-c", launch], capture_output=True, text=True)
+
+        # Assert
         self.assertEqual(parsed.returncode, 0, parsed.stderr)
         self.assertNotIn("&;", launch)
 
@@ -1505,11 +1407,13 @@ class IsolationChannelLaunchTests(unittest.TestCase):
         self.assertTrue(launch.endswith("done; exit 4"))
 
     def test_rendered_cleanup_kills_recorded_agent_and_removes_channel_files(self) -> None:
-        # Arrange / Act
+        # Arrange
         cleanup = isolation_channel_cleanup()
 
-        # Assert
+        # Act
         parsed = subprocess.run(["sh", "-n", "-c", cleanup], capture_output=True, text=True)
+
+        # Assert
         self.assertEqual(parsed.returncode, 0, parsed.stderr)
         self.assertIn("kill -TERM", cleanup)
         self.assertIn("kill -KILL", cleanup)
@@ -1520,15 +1424,17 @@ class IsolationChannelLaunchTests(unittest.TestCase):
         )
 
     def test_rendered_launch_records_agent_pid_for_revocation(self) -> None:
-        # Arrange / Act
+        # Arrange
         launch = isolation_channel_launch(
             self.AGENT,
             self.LOG_PATH,
             pid_path="/var/run/oc-fleet-ui-isolation/agent.pid",
         )
 
-        # Assert
+        # Act
         parsed = subprocess.run(["sh", "-n", "-c", launch], capture_output=True, text=True)
+
+        # Assert
         self.assertEqual(parsed.returncode, 0, parsed.stderr)
         self.assertIn("nohup /usr/local/bin/node", launch)
         self.assertIn(" echo $! > /var/run/oc-fleet-ui-isolation/agent.pid;", launch)
@@ -2140,7 +2046,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver, commands_double = self.make_driver(ok(vm_info_payload(state="running")))
 
         # Act
-        status = driver.query.inspect()
+        status = inspect_driver(driver)
 
         # Assert
         self.assertTrue(status.available)
@@ -2155,7 +2061,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver, _ = self.make_driver(ok(vm_info_payload(state="mystery")))
 
         # Act
-        status = driver.query.inspect()
+        status = inspect_driver(driver)
 
         # Assert
         self.assertFalse(status.available)
@@ -2166,7 +2072,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver, _ = self.make_driver(ok(b"not-json"))
 
         # Act
-        status = driver.query.inspect()
+        status = inspect_driver(driver)
 
         # Assert
         self.assertFalse(status.available)
@@ -2177,7 +2083,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver, _ = self.make_driver(failed(2, stderr=b"query failed"))
 
         # Act
-        status = driver.query.inspect()
+        status = inspect_driver(driver)
 
         # Assert
         self.assertFalse(status.available)
@@ -2189,7 +2095,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver, _ = self.make_driver(DriverUnavailableError("prlctl missing"))
 
         # Act
-        status = driver.query.inspect()
+        status = inspect_driver(driver)
 
         # Assert
         self.assertFalse(status.available)
@@ -2634,6 +2540,34 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         self.assertIn("power state is unknown", str(caught.exception))
         self.assertTrue(driver._provisioned)
 
+    def test_constructor_rejects_guard_bound_to_another_selected_target(self) -> None:
+        # Arrange
+        commands_double = CommandScript()
+        reader = StaticPolicyReader()
+        audit_sink = RecordingAuditSink()
+        other_policy = VmTargetPolicy("parallels", "allowed-two", tuple(DEFAULT_ALLOWED))
+        other_guard = ParallelsGuard(
+            reader,
+            ParallelsPrlctlExecutor(commands_double),
+            audit_sink,
+            "run-1",
+            policy=other_policy,
+        )
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            ParallelsDriver(
+                ParallelsPrlctlExecutor(commands_double),
+                reader,
+                audit_sink,
+                run_id="run-1",
+                guard=other_guard,
+            )
+
+        # Assert
+        self.assertIn("does not match the composition-root policy snapshot", str(caught.exception))
+        self.assertEqual(commands_double.calls, [])
+
     def test_constructor_refuses_invalid_policy_before_any_vm_call(self) -> None:
         # Arrange
         commands_double = CommandScript()
@@ -2677,7 +2611,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver, _ = self.make_driver(ok(vm_info_payload(state="paused")))
 
         # Act
-        observation = driver.query.inspect()
+        observation = inspect_driver(driver)
 
         # Assert
         self.assertFalse(observation.available)
@@ -2748,858 +2682,6 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         self.assertTrue(driver._provisioned)
 
 
-class QemuSettingTests(unittest.TestCase):
-    def test_accepts_a_structured_machine_setting(self) -> None:
-        # Act
-        value = validate_qemu_setting("machine", "virt,highmem=on")
-
-        # Assert
-        self.assertEqual(value, "virt,highmem=on")
-
-    def test_accepts_the_accelerated_apple_silicon_machine_setting(self) -> None:
-        # Act
-        value = validate_qemu_setting("machine", "virt,accel=hvf")
-
-        # Assert
-        self.assertEqual(value, "virt,accel=hvf")
-
-    def test_accepts_an_absent_setting(self) -> None:
-        # Act
-        value = validate_qemu_setting("cpu", None)
-
-        # Assert
-        self.assertIsNone(value)
-
-    def test_rejects_an_empty_setting(self) -> None:
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            validate_qemu_setting("cpu", "   ")
-
-        # Assert
-        self.assertIn("must not be empty", str(caught.exception))
-
-    def test_rejects_a_setting_that_looks_like_an_option(self) -> None:
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            validate_qemu_setting("machine", "-display gtk")
-
-        # Assert
-        self.assertIn("must not start with", str(caught.exception))
-
-    def test_rejects_a_setting_with_shell_characters(self) -> None:
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            validate_qemu_setting("machine", "virt;rm -rf /")
-
-        # Assert
-        self.assertIn("characters that are not allowed", str(caught.exception))
-
-
-class QemuDriverTests(TempMixin, unittest.TestCase):
-    def make_driver(
-        self,
-        *results: CommandResult | Exception,
-        handle: FakeProcessHandle | None = None,
-        process_error: Exception | None = None,
-        machine: str | None = None,
-        cpu: str | None = None,
-        firmware: Path | None = None,
-        log_path: Path | None = None,
-    ) -> tuple[QemuDriver, CommandScript, FakeProcesses, Path]:
-        base_directory = self.make_temp()
-        base = base_directory / "base.qcow2"
-        base.write_bytes(b"base")
-        key = base_directory / "id_ed25519"
-        key.write_text("key", encoding="utf-8")
-        commands_double = CommandScript(results)
-        processes = FakeProcesses(handle, process_error)
-        driver = QemuDriver(
-            commands_double,
-            processes,
-            base_image=base,
-            overlay_path=base_directory / "overlay.qcow2",
-            pid_path=base_directory / "qemu.pid",
-            log_path=log_path,
-            vm_name="ui-run",
-            qemu_binary="qemu-system-aarch64",
-            ssh_user="ocfleet",
-            ssh_key=key,
-            machine=machine,
-            cpu=cpu,
-            firmware=firmware,
-            ready_timeout_seconds=5,
-            poll_interval_seconds=1,
-            port_allocator=lambda: 2222,
-            stop_timeout_seconds=5,
-        )
-        return driver, commands_double, processes, base_directory
-
-    def provisioned(self, *results: CommandResult | Exception, **kwargs) -> tuple[QemuDriver, CommandScript, FakeProcesses, Path]:
-        driver, commands_double, processes, directory = self.make_driver(ok(), *results, **kwargs)
-        driver.provision()
-        return driver, commands_double, processes, directory
-
-    def started(self, *results: CommandResult | Exception, **kwargs) -> tuple[QemuDriver, CommandScript, FakeProcesses, Path]:
-        """Provision and start a guest whose endpoint has already been pinned."""
-        driver, commands_double, processes, directory = self.provisioned(*results, **kwargs)
-        driver.start()
-        (directory / "qemu.known_hosts").write_bytes(b"pinned\n")
-        return driver, commands_double, processes, directory
-
-    def test_free_tcp_port_returns_a_loopback_port(self) -> None:
-        # Act
-        port = free_tcp_port()
-
-        # Assert
-        self.assertGreater(port, 0)
-        self.assertLess(port, 65536)
-
-    def test_init_validates_the_machine_setting(self) -> None:
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            self.make_driver(machine="-display")
-
-        # Assert
-        self.assertIn("must not start with", str(caught.exception))
-
-    def test_check_reports_a_missing_base_image(self) -> None:
-        # Arrange
-        driver, _, _, directory = self.make_driver()
-        driver._base_image = directory / "missing.qcow2"
-
-        # Act
-        status = driver.check()
-
-        # Assert
-        self.assertFalse(status.available)
-        self.assertIn("base image", status.detail)
-
-    def test_check_reports_a_missing_ssh_key(self) -> None:
-        # Arrange
-        driver, _, _, directory = self.make_driver()
-        driver._ssh_key = directory / "missing-key"
-
-        # Act
-        status = driver.check()
-
-        # Assert
-        self.assertFalse(status.available)
-        self.assertIn("SSH key", status.detail)
-
-    def test_check_reports_missing_firmware(self) -> None:
-        # Arrange
-        directory = self.make_temp()
-        driver, _, _, _ = self.make_driver(firmware=directory / "missing.fd")
-
-        # Act
-        status = driver.check()
-
-        # Assert
-        self.assertFalse(status.available)
-        self.assertIn("firmware", status.detail)
-
-    def test_check_reports_a_failed_binary_probe(self) -> None:
-        # Arrange
-        driver, _, _, _ = self.make_driver(failed(stderr=b"no qemu"))
-
-        # Act
-        status = driver.check()
-
-        # Assert
-        self.assertFalse(status.available)
-        self.assertIn("no qemu", status.detail)
-
-    def test_check_reports_a_missing_binary(self) -> None:
-        # Arrange
-        driver, _, _, _ = self.make_driver(DriverUnavailableError("missing binary"))
-
-        # Act
-        status = driver.check()
-
-        # Assert
-        self.assertFalse(status.available)
-
-    def test_check_reports_the_qemu_version(self) -> None:
-        # Arrange
-        driver, _, _, _ = self.make_driver(ok(), ok(b"QEMU emulator version 9\n"))
-
-        # Act
-        status = driver.check()
-
-        # Assert
-        self.assertTrue(status.available)
-        self.assertIn("QEMU emulator version 9", status.detail)
-
-    def test_check_tolerates_empty_version_output(self) -> None:
-        # Arrange
-        driver, _, _, _ = self.make_driver(ok(), ok(b""))
-
-        # Act
-        status = driver.check()
-
-        # Assert
-        self.assertTrue(status.available)
-        self.assertIn("qemu-system-aarch64", status.detail)
-
-    def test_provision_creates_an_overlay_from_the_absolute_base(self) -> None:
-        # Arrange
-        driver, commands_double, _, directory = self.make_driver(ok())
-        (directory / "overlay.qcow2").write_bytes(b"stale")
-        (directory / "qemu.pid").write_text("1", encoding="utf-8")
-
-        # Act
-        driver.provision()
-
-        # Assert
-        command = commands_double.commands()[0]
-        self.assertEqual(command[0], "qemu-img")
-        self.assertEqual(command[1], "create")
-        self.assertEqual(Path(command[-1]), directory / "overlay.qcow2")
-        self.assertFalse((directory / "overlay.qcow2").exists())
-        self.assertFalse((directory / "qemu.pid").exists())
-
-    def test_provision_clears_a_stale_qemu_log(self) -> None:
-        # Arrange
-        directory = self.make_temp()
-        log_path = directory / "qemu.log"
-        log_path.write_text("old", encoding="utf-8")
-        driver, _, _, _ = self.make_driver(ok(), log_path=log_path)
-
-        # Act
-        driver.provision()
-
-        # Assert
-        self.assertFalse(log_path.exists())
-
-    def test_provision_reports_overlay_creation_failure(self) -> None:
-        # Arrange
-        driver, _, _, _ = self.make_driver(failed(stderr=b"cannot create"))
-
-        # Act
-        with self.assertRaises(CommandFailure):
-            driver.provision()
-
-        # Assert
-        # The overlay is owned before qemu-img runs so a partial file from the
-        # failed create is still cleaned up by teardown.
-        self.assertTrue(driver._provisioned)
-
-    def test_destroy_cleans_a_partial_overlay_after_a_failed_create(self) -> None:
-        # Arrange
-        driver, _, _, directory = self.make_driver(failed(stderr=b"cannot create"))
-        with self.assertRaises(CommandFailure):
-            driver.provision()
-        (directory / "overlay.qcow2").write_bytes(b"partial")
-
-        # Act
-        driver.destroy()
-
-        # Assert
-        self.assertFalse((directory / "overlay.qcow2").exists())
-        self.assertFalse(driver._provisioned)
-
-    def test_start_requires_provisioning(self) -> None:
-        # Arrange
-        driver, _, _, _ = self.make_driver()
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver.start()
-
-        # Assert
-        self.assertIn("provisioned", str(caught.exception))
-
-    def test_start_runs_qemu_in_the_foreground_with_structured_settings(self) -> None:
-        # Arrange
-        firmware = self.make_temp() / "firmware.fd"
-        firmware.write_bytes(b"firmware")
-        driver, _, processes, directory = self.provisioned(machine="virt", cpu="host", firmware=firmware)
-
-        # Act
-        driver.start()
-
-        # Assert
-        argv = processes.starts[0].argv
-        self.assertNotIn("-daemonize", argv)
-        self.assertEqual(argv[argv.index("-display") + 1], "none")
-        self.assertEqual(argv[argv.index("-machine") + 1], "virt")
-        self.assertEqual(argv[argv.index("-cpu") + 1], "host")
-        self.assertEqual(argv[argv.index("-bios") + 1], str(firmware))
-        self.assertEqual(argv[argv.index("-pidfile") + 1], str(directory / "qemu.pid"))
-        self.assertEqual(argv[argv.index("-netdev") + 1], "user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22")
-        self.assertEqual(processes.starts[0].log_path, None)
-
-    def test_start_reports_a_process_launch_failure(self) -> None:
-        # Arrange
-        directory = self.make_temp()
-        driver, _, _, _ = self.provisioned(
-            process_error=OSError("cannot exec"),
-            log_path=directory / "qemu.log",
-        )
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver.start()
-
-        # Assert
-        message = str(caught.exception)
-        self.assertIn("could not start", message)
-        self.assertIn(str(directory / "qemu.log"), message)
-        self.assertIn("removed with the guest on teardown", message)
-        self.assertNotIn("was kept", message)
-
-    def test_start_reports_a_launch_failure_without_a_configured_log(self) -> None:
-        # Arrange
-        driver, _, _, _ = self.provisioned(process_error=OSError("cannot exec"))
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver.start()
-
-        # Assert
-        self.assertIn("no QEMU log path was configured", str(caught.exception))
-
-    def test_start_preserves_a_missing_executable_error(self) -> None:
-        # Arrange
-        driver, _, _, _ = self.provisioned(process_error=DriverUnavailableError("missing qemu"))
-
-        # Act
-        with self.assertRaises(DriverUnavailableError):
-            driver.start()
-
-        # Assert
-        self.assertFalse(driver._started)
-
-    def test_exec_requires_provisioning(self) -> None:
-        # Arrange
-        driver, _, _, _ = self.make_driver()
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver.exec(["true"])
-
-        # Assert
-        self.assertIn("provisioned", str(caught.exception))
-
-    def test_exec_refuses_before_the_guest_process_starts(self) -> None:
-        # Arrange
-        driver, _, _, _ = self.provisioned()
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver.exec(["true"])
-
-        # Assert
-        self.assertIn("guest is not running", str(caught.exception))
-
-    def test_exec_builds_an_ssh_command_with_cwd_and_environment(self) -> None:
-        # Arrange
-        driver, commands_double, _, _ = self.started(ok())
-
-        # Act
-        driver.exec(["npm", "test"], cwd="/repo/plugin", env={"A": "1"}, timeout=7)
-
-        # Assert
-        command = commands_double.commands()[-1]
-        self.assertEqual(command[0], "ssh")
-        self.assertIn("BatchMode=yes", command)
-        self.assertIn("/dev/null", command)
-        self.assertIn("StrictHostKeyChecking=yes", command)
-        self.assertIn("ControlMaster=no", command)
-        self.assertIn("ocfleet@127.0.0.1", command)
-        self.assertIn("cd /repo/plugin", command[-1])
-        self.assertEqual(commands_double.calls[-1].timeout, 7)
-
-    def test_exec_root_wraps_the_command_with_sudo(self) -> None:
-        # Arrange
-        driver, commands_double, _, _ = self.started(ok())
-
-        # Act
-        driver.exec_root(["id", "-u"])
-
-        # Assert
-        remote = commands_double.commands()[-1][-1]
-        self.assertTrue(remote.startswith("sudo -n sh -c "))
-        self.assertIn("id -u", remote)
-
-    def test_copy_in_streams_a_tar_archive(self) -> None:
-        # Arrange
-        directory = self.make_temp()
-        (directory / "file.txt").write_text("payload", encoding="utf-8")
-        driver, commands_double, _, _ = self.started(ok())
-
-        # Act
-        driver.copy_in(directory, "/guest/repo")
-
-        # Assert
-        self.assertIn(b"file.txt", commands_double.calls[-1].stdin or b"")
-        self.assertIn("mkdir -p /guest/repo && tar", commands_double.commands()[-1][-1])
-
-    def test_copy_in_reports_failure(self) -> None:
-        # Arrange
-        directory = self.make_temp()
-        (directory / "file.txt").write_text("payload", encoding="utf-8")
-        driver, _, _, _ = self.started(failed())
-
-        # Act
-        with self.assertRaises(CommandFailure) as caught:
-            driver.copy_in(directory, "/guest/repo")
-
-        # Assert
-        self.assertIn("copy", caught.exception.action)
-
-    def test_copy_out_extracts_into_the_approved_root(self) -> None:
-        # Arrange
-        root = self.make_temp()
-        driver, _, _, _ = self.started(ok(make_tar([("file.txt", b"payload")])))
-
-        # Act
-        driver.copy_out("/guest/evidence", root / "artifacts" / "e2e", root=root)
-
-        # Assert
-        self.assertEqual((root / "artifacts" / "e2e" / "file.txt").read_text(encoding="utf-8"), "payload")
-
-    def test_copy_out_reports_failure(self) -> None:
-        # Arrange
-        root = self.make_temp()
-        driver, _, _, _ = self.started(failed())
-
-        # Act
-        with self.assertRaises(CommandFailure) as caught:
-            driver.copy_out("/guest/evidence", root / "e2e", root=root)
-
-        # Assert
-        self.assertIn("copy", caught.exception.action)
-
-    def test_copy_out_propagates_extraction_policy_errors(self) -> None:
-        # Arrange
-        root = self.make_temp()
-        (root / "e2e").symlink_to(self.make_temp(), target_is_directory=True)
-        driver, _, _, _ = self.started(ok(make_tar([("file.txt", b"payload")])))
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver.copy_out("/guest/evidence", root / "e2e", root=root)
-
-        # Assert
-        self.assertIn("symlinked destination component", str(caught.exception))
-
-    def test_destroy_is_a_no_op_before_provisioning(self) -> None:
-        # Arrange
-        driver, _, processes, _ = self.make_driver()
-
-        # Act
-        driver.destroy()
-
-        # Assert
-        self.assertEqual(processes.starts, [])
-
-    def test_destroy_removes_recovery_files_when_the_child_already_exited(self) -> None:
-        # Arrange
-        handle = FakeProcessHandle(polls=(0,))
-        driver, _, _, directory = self.provisioned(handle=handle)
-        driver.start()
-        overlay = directory / "overlay.qcow2"
-        pid = directory / "qemu.pid"
-        overlay.write_bytes(b"overlay")
-        pid.write_text("42", encoding="utf-8")
-
-        # Act
-        driver.destroy()
-
-        # Assert
-        self.assertFalse(overlay.exists())
-        self.assertFalse(pid.exists())
-        self.assertEqual(handle.terminated, 0)
-
-    def test_destroy_removes_files_when_the_guest_was_never_started(self) -> None:
-        # Arrange
-        driver, _, processes, directory = self.provisioned()
-        (directory / "overlay.qcow2").write_bytes(b"overlay")
-        (directory / "qemu.pid").write_text("42", encoding="utf-8")
-
-        # Act
-        driver.destroy()
-
-        # Assert
-        self.assertEqual(processes.starts, [])
-        self.assertFalse((directory / "overlay.qcow2").exists())
-        self.assertFalse((directory / "qemu.pid").exists())
-
-    def test_destroy_removes_the_qemu_log(self) -> None:
-        # Arrange
-        log_path = self.make_temp() / "qemu.log"
-        driver, _, _, _ = self.provisioned(log_path=log_path)
-        log_path.write_text("qemu output", encoding="utf-8")
-
-        # Act
-        driver.destroy()
-
-        # Assert
-        self.assertFalse(log_path.exists())
-
-    def test_destroy_terminates_and_waits_for_the_owned_child(self) -> None:
-        # Arrange
-        handle = FakeProcessHandle(polls=(None,), waits=(0,))
-        driver, _, _, directory = self.provisioned(handle=handle)
-        driver.start()
-        (directory / "overlay.qcow2").write_bytes(b"overlay")
-        (directory / "qemu.pid").write_text("42", encoding="utf-8")
-
-        # Act
-        driver.destroy()
-
-        # Assert
-        self.assertEqual(handle.terminated, 1)
-        self.assertEqual(handle.killed, 0)
-        self.assertEqual(handle.waits, [5])
-
-    def test_destroy_forces_a_child_that_does_not_stop(self) -> None:
-        # Arrange
-        handle = FakeProcessHandle(polls=(None,), waits=(None, 0))
-        driver, _, _, directory = self.provisioned(handle=handle)
-        driver.start()
-        (directory / "overlay.qcow2").write_bytes(b"overlay")
-
-        # Act
-        driver.destroy()
-
-        # Assert
-        self.assertEqual(handle.killed, 1)
-
-    def test_destroy_keeps_recovery_files_when_the_child_survives_a_forced_kill(self) -> None:
-        # Arrange
-        handle = FakeProcessHandle(polls=(None,), waits=(None, None))
-        driver, _, _, directory = self.provisioned(handle=handle)
-        driver.start()
-        (directory / "overlay.qcow2").write_bytes(b"overlay")
-        (directory / "qemu.pid").write_text("42", encoding="utf-8")
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver.destroy()
-
-        # Assert
-        self.assertIn("still running", str(caught.exception))
-        self.assertTrue((directory / "overlay.qcow2").exists())
-        self.assertTrue((directory / "qemu.pid").exists())
-
-    def test_destroy_treats_a_process_that_already_exited_as_gone(self) -> None:
-        # Arrange
-        handle = FakeProcessHandle(polls=(None,), terminate_error=ProcessLookupError())
-        driver, _, _, directory = self.provisioned(handle=handle)
-        driver.start()
-        (directory / "overlay.qcow2").write_bytes(b"overlay")
-
-        # Act
-        driver.destroy()
-
-        # Assert
-        self.assertFalse((directory / "overlay.qcow2").exists())
-
-    def test_destroy_keeps_recovery_files_when_signalling_fails(self) -> None:
-        # Arrange
-        handle = FakeProcessHandle(polls=(None,), terminate_error=OSError("permission denied"))
-        driver, _, _, directory = self.provisioned(handle=handle)
-        driver.start()
-        (directory / "overlay.qcow2").write_bytes(b"overlay")
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver.destroy()
-
-        # Assert
-        self.assertIn("could not be stopped", str(caught.exception))
-        self.assertTrue((directory / "overlay.qcow2").exists())
-
-    def test_destroy_reports_unremovable_recovery_files(self) -> None:
-        # Arrange
-        handle = FakeProcessHandle(polls=(0,))
-        driver, _, _, directory = self.provisioned(handle=handle)
-        driver.start()
-        overlay = directory / "overlay.qcow2"
-        overlay.mkdir()
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver.destroy()
-
-        # Assert
-        self.assertIn("recovery files could not be removed", str(caught.exception))
-
-    def wait_ready(
-        self,
-        *results: CommandResult | Exception,
-        handle: FakeProcessHandle | None = None,
-    ) -> tuple[QemuDriver, CommandScript, FakeProcesses, Path]:
-        driver, commands_double, processes, directory = self.make_driver(ok(), *results, handle=handle)
-        driver.provision()
-        driver.start()
-        return driver, commands_double, processes, directory
-
-    def test_wait_until_ready_verifies_the_owned_forward_and_pins_the_host_key(self) -> None:
-        # Arrange
-        clock = FakeClock()
-        driver, commands_double, _, directory = self.wait_ready(
-            *qemu_endpoint_results(), failed(), ok()
-        )
-        driver._sleep = clock.sleep
-        driver._clock = clock.clock
-        driver._poll_interval_seconds = 1
-
-        # Act
-        driver.wait_until_ready()
-
-        # Assert
-        self.assertEqual(clock.now, 1.0)
-        self.assertEqual((directory / "qemu.known_hosts").read_bytes(), HOST_KEY_LINE)
-        probe = commands_double.commands()[-1]
-        self.assertEqual(probe[0], "ssh")
-        self.assertIn("/dev/null", probe)
-        self.assertIn("StrictHostKeyChecking=yes", probe)
-        self.assertIn(f"UserKnownHostsFile={directory / 'qemu.known_hosts'}", probe)
-        self.assertIn("ControlMaster=no", probe)
-        verification = [call.argv[0] for call in commands_double.calls if call.argv[0] in ("lsof", "ssh-keyscan")]
-        self.assertEqual(verification, ["lsof", "ssh-keyscan", "lsof"])
-
-    def test_wait_until_ready_retries_until_the_owned_forward_appears(self) -> None:
-        # Arrange
-        clock = FakeClock()
-        driver, commands_double, _, _ = self.wait_ready(failed(stderr=b"no listener"), *qemu_endpoint_results(), ok())
-        driver._sleep = clock.sleep
-        driver._clock = clock.clock
-        driver._poll_interval_seconds = 1
-
-        # Act
-        driver.wait_until_ready()
-
-        # Assert
-        self.assertEqual(clock.now, 1.0)
-        self.assertEqual(len([call for call in commands_double.calls if call.argv[0] == "lsof"]), 3)
-
-    def test_wait_until_ready_times_out_when_the_owned_forward_never_appears(self) -> None:
-        # Arrange
-        clock = FakeClock()
-        driver, _, _, _ = self.wait_ready(*([failed(stderr=b"no listener")] * 2))
-        driver._sleep = clock.sleep
-        driver._clock = clock.clock
-        driver._poll_interval_seconds = 1
-        driver._ready_timeout_seconds = 2
-
-        # Act
-        with self.assertRaises(DriverUnavailableError) as caught:
-            driver.wait_until_ready()
-
-        # Assert
-        self.assertIn("not owned by the started QEMU process", str(caught.exception))
-
-    def test_wait_until_ready_times_out_when_the_host_key_cannot_be_scanned(self) -> None:
-        # Arrange
-        clock = FakeClock()
-        driver, _, _, _ = self.wait_ready(
-            ok(LISTEN_LINE),
-            failed(stderr=b"scan failed"),
-            ok(LISTEN_LINE),
-            failed(stderr=b"scan failed"),
-        )
-        driver._sleep = clock.sleep
-        driver._clock = clock.clock
-        driver._poll_interval_seconds = 1
-        driver._ready_timeout_seconds = 2
-
-        # Act
-        with self.assertRaises(DriverUnavailableError) as caught:
-            driver.wait_until_ready()
-
-        # Assert
-        self.assertIn("could not read the disposable guest host key", str(caught.exception))
-
-    def test_wait_until_ready_times_out_when_the_owned_process_exited(self) -> None:
-        # Arrange
-        clock = FakeClock()
-        driver, _, _, _ = self.wait_ready(handle=FakeProcessHandle(polls=(1,)))
-        driver._sleep = clock.sleep
-        driver._clock = clock.clock
-        driver._poll_interval_seconds = 1
-        driver._ready_timeout_seconds = 2
-
-        # Act
-        with self.assertRaises(DriverUnavailableError) as caught:
-            driver.wait_until_ready()
-
-        # Assert
-        self.assertIn("exited with code 1", str(caught.exception))
-
-    def test_wait_until_ready_rejects_a_guest_that_was_not_started(self) -> None:
-        # Arrange
-        clock = FakeClock()
-        driver, _, _, _ = self.make_driver()
-        driver._sleep = clock.sleep
-        driver._clock = clock.clock
-        driver._poll_interval_seconds = 1
-        driver._ready_timeout_seconds = 2
-
-        # Act
-        with self.assertRaises(DriverUnavailableError) as caught:
-            driver.wait_until_ready()
-
-        # Assert
-        self.assertIn("has not been started", str(caught.exception))
-
-    def test_wait_until_ready_reports_transport_errors(self) -> None:
-        # Arrange
-        clock = FakeClock()
-        driver, _, _, _ = self.wait_ready(
-            *qemu_endpoint_results(),
-            DriverUnavailableError("no ssh"),
-            DriverUnavailableError("no ssh"),
-        )
-        driver._sleep = clock.sleep
-        driver._clock = clock.clock
-        driver._poll_interval_seconds = 1
-        driver._ready_timeout_seconds = 2
-
-        # Act
-        with self.assertRaises(DriverUnavailableError) as caught:
-            driver.wait_until_ready()
-
-        # Assert
-        self.assertIn("no ssh", str(caught.exception))
-
-    def test_verify_endpoint_refuses_when_the_listener_is_lost_during_the_key_scan(self) -> None:
-        # Arrange
-        driver, _, _, directory = self.wait_ready(
-            ok(LISTEN_LINE),
-            ok(HOST_KEY_LINE),
-            failed(stderr=b"listener gone"),
-        )
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver._verify_endpoint()
-
-        # Assert
-        self.assertIn("not owned by the started QEMU process", str(caught.exception))
-        self.assertFalse((directory / "qemu.known_hosts").exists())
-
-    def test_exec_requires_a_pinned_guest_host_key(self) -> None:
-        # Arrange
-        driver, _, _, _ = self.wait_ready()
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver.exec(["true"])
-
-        # Assert
-        self.assertIn("before the disposable guest host key is pinned", str(caught.exception))
-
-    def test_exec_refuses_after_the_owned_process_exited(self) -> None:
-        # Arrange
-        handle = FakeProcessHandle(polls=(None, None, None, 9))
-        driver, _, _, _ = self.wait_ready(*qemu_endpoint_results(), ok(), handle=handle)
-        driver.wait_until_ready()
-
-        # Act
-        with self.assertRaises(UiVmError) as caught:
-            driver.exec(["true"])
-
-        # Assert
-        self.assertIn("exited with code 9", str(caught.exception))
-
-
-class QemuDriverContractTests(DriverContract, TempMixin, unittest.TestCase):
-    """The QEMU adapter and the in-memory driver pass the same contract cases."""
-
-    def make_driver(self, *results: CommandResult | Exception) -> QemuDriver:
-        directory = self.make_temp()
-        base = directory / "base.qcow2"
-        base.write_bytes(b"base")
-        key = directory / "id_ed25519"
-        key.write_text("key", encoding="utf-8")
-        self.commands = CommandScript(results)
-        self.processes = FakeProcesses()
-        return QemuDriver(
-            self.commands,
-            self.processes,
-            base_image=base,
-            overlay_path=directory / "overlay.qcow2",
-            pid_path=directory / "qemu.pid",
-            vm_name="ui-run",
-            qemu_binary="qemu-system-aarch64",
-            ssh_user="ocfleet",
-            ssh_key=key,
-            ready_timeout_seconds=6,
-            poll_interval_seconds=1,
-            port_allocator=lambda: 2222,
-            stop_timeout_seconds=5,
-        )
-
-    @staticmethod
-    def endpoint_results() -> list[CommandResult]:
-        return qemu_endpoint_results()
-
-    def make_unavailable(self) -> QemuDriver:
-        driver = self.make_driver()
-        self.commands.queue(DriverUnavailableError("qemu is not installed"))
-        return driver
-
-    def make_unprovisioned(self) -> QemuDriver:
-        driver = self.make_driver()
-        self.commands.queue(ok(), ok(b"QEMU emulator version 9\n"))
-        return driver
-
-    def make_started(self, *results: CommandResult | Exception) -> QemuDriver:
-        driver = self.make_driver()
-        self.commands.queue(ok(), *self.endpoint_results(), *results)
-        driver.provision()
-        driver.start()
-        return driver
-
-    def make_ready(self, *results: CommandResult | Exception) -> QemuDriver:
-        driver = self.make_driver()
-        self.commands.queue(ok(), *self.endpoint_results(), ok(), *results)
-        driver.provision()
-        driver.start()
-        driver.wait_until_ready()
-        return driver
-
-    def ready_probe_count(self, driver: QemuDriver) -> int:
-        return len(
-            [
-                argv
-                for argv in self.commands.commands()
-                if argv[0] == "ssh" and argv[-1] == "true"
-            ]
-        )
-
-    def teardown_count(self, driver: QemuDriver) -> int:
-        return self.processes.handle.terminated
-
-    def is_provisioned(self, driver: QemuDriver) -> bool:
-        return driver._provisioned
-
-    def assert_exec_request(
-        self,
-        driver: QemuDriver,
-        argv: Sequence[str],
-        cwd: str | None,
-        env: Mapping[str, str] | None,
-    ) -> None:
-        expected = guest.guest_shell_command(argv, cwd=cwd, env=env)
-        self.assertEqual(self.commands.commands()[-1][0], "ssh")
-        self.assertEqual(self.commands.commands()[-1][-1], expected)
-
-    def assert_root_request(self, driver: QemuDriver, argv: Sequence[str]) -> None:
-        expected = f"sudo -n sh -c {shlex.quote(guest.guest_shell_command(argv))}"
-        self.assertEqual(self.commands.commands()[-1][0], "ssh")
-        self.assertEqual(self.commands.commands()[-1][-1], expected)
-
-
-# ---------------------------------------------------------------------------
-# Runner orchestration
-# ---------------------------------------------------------------------------
-
-
 def channel_queues(
     *,
     root_uid: CommandResult | Exception | None = None,
@@ -3644,7 +2726,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=actual_root,
             **driver_kwargs,
         )
-        runner_object = UiVmRunner(driver, guest_root="/tmp/oc-fleet-ui", run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, guest_root="/tmp/oc-fleet-ui", run_id_factory=lambda: "run-1")
         exit_code = runner_object.run(config or make_config(workspace, artifacts))
         return exit_code, driver, artifacts
 
@@ -3673,6 +2755,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
         logger_lines: list[str] = []
         runner_object = UiVmRunner(
+            driver,
             driver,
             guest_root="/tmp/oc-fleet-ui",
             run_id_factory=lambda: "run-1",
@@ -3722,7 +2805,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.append(ok())
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
         config = make_config(
             workspace,
             artifacts,
@@ -3749,7 +2832,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         workspace, artifacts = self.make_paths()
         exec_results, root_results = channel_queues()
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
         config = make_config(
             workspace,
             artifacts,
@@ -3775,7 +2858,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             ]
         )
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         runner_object.run(make_config(workspace, artifacts))
@@ -3790,7 +2873,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([failed(3), ok()])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
         config = make_config(
             workspace,
             artifacts,
@@ -3815,7 +2898,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([failure, ok()])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(CommandFailure):
@@ -3836,7 +2919,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             destroy_error=UiVmError("destroy failed"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -3856,7 +2939,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             destroy_error=RuntimeError("destroy failed"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -3876,7 +2959,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             destroy_error=RuntimeError("destroy failed"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -3895,7 +2978,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             destroy_error=UiVmError("destroy failed"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -3914,7 +2997,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             copy_out_error=UiVmError("copy failed"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -3933,7 +3016,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             copy_out_error=RuntimeError("copy failed"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -3952,7 +3035,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             copy_out_error=RuntimeError("copy failed"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         exit_code = runner_object.run(make_config(workspace, artifacts))
@@ -3966,7 +3049,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok(), ok()])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         runner_object.run(make_config(workspace, artifacts, keep=True))
@@ -3983,7 +3066,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             copy_in_error=UiVmError("copy in failed"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -3998,7 +3081,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         # Arrange
         workspace, artifacts = self.make_paths()
         driver = FakeVmDriver(available=False, detail="no base")
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(DriverUnavailableError) as caught:
@@ -4011,7 +3094,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         # Arrange
         workspace, artifacts = self.make_paths()
         driver = FakeVmDriver(check_error=DriverUnavailableError("check failed"))
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(DriverUnavailableError) as caught:
@@ -4025,7 +3108,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         workspace, artifacts = self.make_paths()
         exec_results, root_results = channel_queues(root_uid=failed())
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4039,7 +3122,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         workspace, artifacts = self.make_paths()
         exec_results, root_results = channel_queues(root_uid=ok(b"1000\n"))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4053,7 +3136,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         workspace, artifacts = self.make_paths()
         exec_results, root_results = channel_queues(user_uid=failed())
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4067,7 +3150,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         workspace, artifacts = self.make_paths()
         exec_results, root_results = channel_queues(user_uid=ok(b"0\n"))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4081,7 +3164,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         workspace, artifacts = self.make_paths()
         exec_results, root_results = channel_queues(node=failed())
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4095,7 +3178,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         workspace, artifacts = self.make_paths()
         exec_results, root_results = channel_queues(node=ok(b""))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4109,7 +3192,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         workspace, artifacts = self.make_paths()
         exec_results, root_results = channel_queues(node=ok(b"node\n"))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4123,7 +3206,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         workspace, artifacts = self.make_paths()
         exec_results, root_results = channel_queues(launch=failed(stderr=b"sudo denied"))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4140,7 +3223,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok(), ok(), ok()])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
         config = make_config(workspace, artifacts, artifact_paths=("artifacts/e2e", "plugin/coverage"))
 
         # Act
@@ -4162,7 +3245,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok(), failed(1)])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         runner_object.run(make_config(workspace, artifacts))
@@ -4176,7 +3259,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok(), failed(2, stderr=b"probe broken")])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4192,7 +3275,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok(), failure])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4207,7 +3290,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok(), ok()])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
         config = make_config(workspace, artifacts, artifact_paths=("../escape",))
 
         # Act
@@ -4223,7 +3306,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok(), ok()])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
         config = make_config(workspace, artifacts, artifact_paths=("/etc/passwd",))
 
         # Act
@@ -4240,7 +3323,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok()])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
         config = make_config(
             workspace,
             artifacts,
@@ -4270,7 +3353,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([failed()])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
         config = make_config(
             workspace,
             artifacts,
@@ -4295,7 +3378,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             copy_out_error=RuntimeError("baseline copy failed"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
         config = make_config(
             workspace,
             artifacts,
@@ -4325,7 +3408,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok(), ok()])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         runner_object.run(make_config(workspace_link, artifacts_link))
@@ -4348,7 +3431,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
                 commands.symlink_to(outside, target_is_directory=True)
 
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results, exec_hook=plant_symlink)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4370,7 +3453,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
                 log.symlink_to(self.make_temp() / "target.log")
 
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results, exec_hook=plant_symlink)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4385,7 +3468,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         workspace, artifacts = self.make_paths()
         (artifacts / "run-1").mkdir(parents=True)
         driver = FakeVmDriver()
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4401,7 +3484,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         artifacts.mkdir(parents=True)
         (artifacts / "run-1").symlink_to(self.make_temp(), target_is_directory=True)
         driver = FakeVmDriver()
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4414,7 +3497,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         # Arrange
         workspace, artifacts = self.make_paths()
         driver = FakeVmDriver()
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "../escape")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "../escape")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4429,7 +3512,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok(), ok()])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         runner_object.run(make_config(workspace, artifacts, keep=True))
@@ -4444,7 +3527,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.append(AuditSinkError("audit unavailable during suite"))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(AuditSinkError) as caught:
@@ -4457,7 +3540,8 @@ class RunnerTests(TempMixin, unittest.TestCase):
         self.assertEqual(driver.destroyed, 0)
         log = (artifacts / "run-1" / "run.log").read_text(encoding="utf-8")
         self.assertIn("audit failure latched", log)
-        self.assertIn("unmatched intent", log)
+        self.assertIn("guest run lease expiry is pending", log)
+        self.assertNotIn("expired", log)
 
     def test_run_audit_failure_during_cleanup_stops_collection_and_teardown(self) -> None:
         # Arrange
@@ -4466,7 +3550,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results.extend([ok(), ok()])
         root_results.append(AuditSinkError("audit failure during cleanup"))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(AuditSinkError) as caught:
@@ -4485,7 +3569,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results.append(CommandFailure("suite", result(124)))
         root_results.append(AuditSinkError("audit failure during cleanup"))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(CommandFailure) as caught:
@@ -4502,7 +3586,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok(), AuditSinkError("audit failure during collection")])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(AuditSinkError) as caught:
@@ -4519,7 +3603,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([CommandFailure("suite", result(124)), AuditSinkError("collection audit failed")])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(CommandFailure) as caught:
@@ -4539,7 +3623,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             destroy_error=AuditSinkError("audit failure during teardown"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(AuditSinkError) as caught:
@@ -4549,7 +3633,8 @@ class RunnerTests(TempMixin, unittest.TestCase):
         self.assertIn("audit failure during teardown", str(caught.exception))
         self.assertEqual(driver.destroyed, 1)
         log = (artifacts / "run-1" / "run.log").read_text(encoding="utf-8")
-        self.assertIn("audit failure latched during teardown", log)
+        self.assertIn("latch during teardown", log)
+        self.assertIn("guest run lease expiry is pending", log)
 
     def test_run_reports_channel_cleanup_command_failure(self) -> None:
         # Arrange
@@ -4558,7 +3643,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results.extend([ok(), ok()])
         root_results.append(failed(5, stderr=b"kill denied"))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4576,7 +3661,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results.extend([failed(3), ok()])
         root_results.append(failed(5, stderr=b"kill denied"))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4593,7 +3678,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results.extend([ok(), ok()])
         root_results.append(RuntimeError("cleanup transport broke"))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(UiVmError) as caught:
@@ -4610,7 +3695,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results.extend([ok(), ok()])
         root_results.append(KeyboardInterrupt("operator interrupted cleanup"))
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(KeyboardInterrupt) as caught:
@@ -4618,6 +3703,8 @@ class RunnerTests(TempMixin, unittest.TestCase):
 
         # Assert
         self.assertIn("operator interrupted cleanup", str(caught.exception))
+        self.assertEqual(driver.copy_outs, [])
+        self.assertEqual(driver.destroyed, 0)
 
     def test_run_propagates_base_exception_during_collection(self) -> None:
         # Arrange
@@ -4625,7 +3712,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
         exec_results, root_results = channel_queues()
         exec_results.extend([ok(), KeyboardInterrupt("operator interrupted collection")])
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(KeyboardInterrupt) as caught:
@@ -4633,6 +3720,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
 
         # Assert
         self.assertIn("operator interrupted collection", str(caught.exception))
+        self.assertEqual(driver.destroyed, 0)
 
     def test_run_propagates_base_exception_during_teardown(self) -> None:
         # Arrange
@@ -4644,7 +3732,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             destroy_error=KeyboardInterrupt("operator interrupted teardown"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(KeyboardInterrupt) as caught:
@@ -4663,7 +3751,7 @@ class RunnerTests(TempMixin, unittest.TestCase):
             root_results=root_results,
             destroy_error=AuditSinkError("audit failure during teardown"),
         )
-        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
 
         # Act
         with self.assertRaises(CommandFailure) as caught:
@@ -4677,6 +3765,79 @@ class RunnerTests(TempMixin, unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Command-line composition root
 # ---------------------------------------------------------------------------
+
+
+    def test_run_attempts_audited_channel_revoke_after_partial_launch_failure(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues(launch=failed(stderr=b"channel failed midway"))
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("could not start the root-owned isolation channel", str(caught.exception))
+        self.assertEqual(driver.root_executed[-1].argv, ("sh", "-c", isolation_channel_cleanup()))
+        self.assertEqual(driver.destroyed, 1)
+
+    def test_run_audit_failure_after_launch_stops_dispatch_and_reports_pending_expiry_even_with_keep(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.append(AuditSinkError("audit unavailable during suite"))
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(AuditSinkError):
+            runner_object.run(make_config(workspace, artifacts, keep=True))
+
+        # Assert
+        self.assertEqual(len(driver.root_executed), 2)
+        self.assertEqual(driver.copy_outs, [])
+        self.assertEqual(driver.destroyed, 0)
+        log = (artifacts / "run-1" / "run.log").read_text(encoding="utf-8")
+        self.assertIn("all VM dispatch stopped", log)
+        self.assertIn("guest run lease expiry is pending", log)
+        self.assertNotIn("attestation is expired", log)
+
+    def test_run_interruption_during_suite_stops_all_later_vm_dispatch(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.append(KeyboardInterrupt("interrupted during outcome append"))
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("interrupted during outcome append", str(caught.exception))
+        self.assertEqual(len(driver.root_executed), 2)
+        self.assertEqual(driver.copy_outs, [])
+        self.assertEqual(driver.destroyed, 0)
+        log = (artifacts / "run-1" / "run.log").read_text(encoding="utf-8")
+        self.assertIn("run interrupted; all VM dispatch stopped", log)
+        self.assertIn("expiry is pending", log)
+
+    def test_runner_requires_a_separately_injected_query_port(self) -> None:
+        # Arrange
+        driver = FakeVmDriver()
+        class NoQuery:
+            pass
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            UiVmRunner(driver, NoQuery())  # type: ignore[arg-type]
+
+        # Assert
+        self.assertIn("separately injected read-only VmQueryPort", str(caught.exception))
+        self.assertEqual(driver.inspections, 0)
 
 
 class CliTests(TempMixin, unittest.TestCase):
@@ -5006,7 +4167,8 @@ class CliTests(TempMixin, unittest.TestCase):
         # Assert
         self.assertEqual(exit_code, 2)
         self.assertIn("cannot read VM target policy", errors[-1])
-        self.assertFalse((root / ".fleet").exists())
+        self.assertFalse((root / ".fleet" / "logs").exists())
+        self.assertTrue(VmRunLock(root / ".fleet" / "locks").path.is_file())
 
     def test_main_fails_closed_when_local_policy_json_is_malformed(self) -> None:
         # Arrange
@@ -5023,7 +4185,7 @@ class CliTests(TempMixin, unittest.TestCase):
         self.assertEqual(exit_code, 2)
         self.assertIn("not valid JSON", errors[-1])
         self.assertFalse((root / ".fleet" / "logs").exists())
-        self.assertFalse((root / ".fleet" / "locks").exists())
+        self.assertTrue(VmRunLock(root / ".fleet" / "locks").path.is_file())
 
     def test_main_fails_closed_when_selected_vm_is_not_allowed(self) -> None:
         # Arrange
@@ -5082,7 +4244,7 @@ class CliTests(TempMixin, unittest.TestCase):
         self.assertEqual(records[1]["post_power"], "running")
         self.assertEqual(records[1]["timed_out"], False)
         self.assertIsInstance(records[1]["duration_ms"], int)
-        lock_path = VmRunLock(root / ".fleet" / "locks", "selected-vm").path
+        lock_path = VmRunLock(root / ".fleet" / "locks").path
         self.assertTrue(lock_path.is_file())
         self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
 
@@ -5147,6 +4309,7 @@ class CliTests(TempMixin, unittest.TestCase):
             env={},
             repo_root=worktree,
             driver_factory=lambda: driver,
+            query_port=driver,
             run_id_factory=lambda: "linked-run",
             logger=messages.append,
             error=lambda message: self.fail(message),
@@ -5173,6 +4336,7 @@ class CliTests(TempMixin, unittest.TestCase):
             env={},
             repo_root=root,
             driver_factory=lambda: driver,
+            query_port=driver,
             policy_reader=reader,
             audit_sink=sink,
             run_lock=lock,
@@ -5242,6 +4406,33 @@ class CliTests(TempMixin, unittest.TestCase):
         self.assertEqual(lock.acquired, 0)
         self.assertEqual(lock.released, 0)
 
+    def test_main_blocks_second_runner_after_selection_change_while_checkout_lock_held(self) -> None:
+        # Arrange
+        root = self.make_temp()
+        self.write_policy(root, selected="selected-vm")
+        active_lock = VmRunLock(root / ".fleet" / "locks")
+        active_lock.acquire()
+        self.addCleanup(active_lock.release)
+        self.write_policy(root, selected="allowed-two")
+        commands = CommandScript([ok(vm_info_payload(state="running"))])
+        errors: list[str] = []
+
+        # Act
+        exit_code = main(
+            ["--check"],
+            env={},
+            repo_root=root,
+            command_runner=commands,
+            driver_factory=lambda: (_ for _ in ()).throw(AssertionError("driver must not be created")),
+            error=errors.append,
+        )
+
+        # Assert
+        self.assertEqual(exit_code, 2)
+        self.assertIn("another UI VM run is active in this checkout", errors[-1])
+        self.assertEqual(commands.calls, [])
+        self.assertFalse((root / ".fleet" / "logs").exists())
+
     def test_main_fails_closed_when_injected_policy_reader_raises(self) -> None:
         # Arrange
         root = self.make_temp()
@@ -5265,7 +4456,8 @@ class CliTests(TempMixin, unittest.TestCase):
         self.assertEqual(exit_code, 2)
         self.assertIn("policy rejected", errors[-1])
         self.assertEqual(sink.prepared, 0)
-        self.assertEqual(lock.acquired, 0)
+        self.assertEqual(lock.acquired, 1)
+        self.assertEqual(lock.released, 1)
 
     def test_main_reports_configuration_error_after_preparing_audit(self) -> None:
         # Arrange
@@ -5309,6 +4501,7 @@ class CliTests(TempMixin, unittest.TestCase):
             audit_sink=sink,
             run_lock=lock,
             driver_factory=lambda: (_ for _ in ()).throw(UiVmError("factory failed")),
+            query_port=FakeVmDriver(),
             error=errors.append,
         )
 
@@ -5340,6 +4533,7 @@ class CliTests(TempMixin, unittest.TestCase):
             env={},
             repo_root=root,
             driver_factory=lambda: driver,
+            query_port=driver,
             policy_reader=StaticPolicyReader(),
             audit_sink=sink,
             run_lock=lock,
@@ -5418,27 +4612,29 @@ class CliTests(TempMixin, unittest.TestCase):
         self.assertEqual(commands.calls, [])
         self.assertEqual(sink.prepared, 1)
         self.assertEqual(sink.records, [])
-        self.assertTrue(VmRunLock(root / ".fleet" / "locks", "selected-vm").path.is_file())
-        self.assertFalse(VmRunLock(root / ".fleet" / "locks", "allowed-two").path.exists())
+        lock_path = VmRunLock(root / ".fleet" / "locks").path
+        self.assertTrue(lock_path.is_file())
+        self.assertEqual(sorted(path.name for path in lock_path.parent.iterdir()), [lock_path.name])
 
-    def test_main_check_accepts_driver_exposing_only_query_inspect(self) -> None:
+    def test_main_check_accepts_separately_injected_query_port(self) -> None:
         # Arrange
         root = self.make_temp()
         observation = VmObservation("inspect-only", True, "running", "selected ready")
         messages: list[str] = []
 
-        class QueryOnlyDriver:
-            name = "inspect-only"
-
+        class QueryOnlyPort:
             def inspect(self) -> VmObservation:
                 return observation
+
+        driver = FakeVmDriver()
 
         # Act
         exit_code = main(
             ["--check"],
             env={},
             repo_root=root,
-            driver_factory=lambda: QueryOnlyDriver(),
+            driver_factory=lambda: driver,
+            query_port=QueryOnlyPort(),
             policy_reader=StaticPolicyReader(),
             audit_sink=RecordingAuditSink(),
             run_lock=RecordingRunLock(),
@@ -5449,6 +4645,7 @@ class CliTests(TempMixin, unittest.TestCase):
         # Assert
         self.assertEqual(exit_code, 0)
         self.assertEqual(messages[-1], "inspect-only: available: selected ready")
+        self.assertEqual(driver.inspections, 0)
 
     def test_main_rejects_driver_without_a_query_port(self) -> None:
         # Arrange
@@ -5468,7 +4665,7 @@ class CliTests(TempMixin, unittest.TestCase):
 
         # Assert
         self.assertEqual(exit_code, 2)
-        self.assertIn("does not expose a read-only query port", errors[-1])
+        self.assertIn("separately injected read-only query port", errors[-1])
 
     def test_every_runner_module_is_declared_in_the_coverage_manifest(self) -> None:
         # Arrange

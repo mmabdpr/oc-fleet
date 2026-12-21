@@ -27,7 +27,6 @@ expected_sources=(
     scripts/ui_vm/parallels.py
     scripts/ui_vm/policy.py
     scripts/ui_vm/ports.py
-    scripts/ui_vm/qemu.py
     scripts/ui_vm/runner.py
 )
 

@@ -420,22 +420,22 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
             ["--user", "guest-user"],
         )
 
-    def test_dispatch_records_power_after_for_lifecycle_operation(self) -> None:
+    def test_dispatch_records_lifecycle_power_as_unknown_until_observed(self) -> None:
         # Arrange
         guard_object = self.make_guard(results=[ok()])
 
         # Act
         result = guard_object.dispatch(
-            VmOperation("start", "selected-vm", timeout=5.0, power_after=POWER_RUNNING)
+            VmOperation("start", "selected-vm", timeout=5.0)
         )
 
         # Assert
         self.assertTrue(result.succeeded)
         outcome = self.audit.records[1]
         self.assertEqual(outcome["pre_power"], "unknown")
-        self.assertEqual(outcome["post_power"], "running")
+        self.assertEqual(outcome["post_power"], "unknown")
         self.assertEqual(outcome["host_argv"], ["prlctl", "start", "selected-vm"])
-        self.assertEqual(guard_object.power_state, "running")
+        self.assertEqual(guard_object.power_state, "unknown")
 
     def test_dispatch_returns_nonzero_lifecycle_result_and_records_failure(self) -> None:
         # Arrange
@@ -443,7 +443,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
 
         # Act
         result = guard_object.dispatch(
-            VmOperation("stop", "selected-vm", timeout=5.0, power_after=POWER_STOPPED)
+            VmOperation("stop", "selected-vm", timeout=5.0)
         )
 
         # Assert
@@ -714,3 +714,139 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
         self.assertIn("KeyboardInterrupt", outcome["error"])
         self.assertEqual(guard_object.power_state, "unknown")
         self.assertIsNone(guard_object.blocked_reason)
+
+    def test_dispatch_interruption_during_outcome_persistence_latches_before_reraising(self) -> None:
+        # Arrange
+        class InterruptingAudit(RecordingAuditSink):
+            def record(self, record) -> None:
+                if record.get("event") == "outcome":
+                    raise KeyboardInterrupt("interrupted while syncing outcome")
+                super().record(record)
+
+        audit_sink = InterruptingAudit()
+        guard_object = self.make_guard(results=[ok()], audit=audit_sink)
+
+        # Act
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            guard_object.dispatch(VmOperation("start", "selected-vm", timeout=5.0))
+
+        # Assert
+        self.assertIn("interrupted while syncing outcome", str(caught.exception))
+        self.assertEqual(len(self.executor.calls), 1)
+        self.assertEqual([record["event"] for record in audit_sink.records], ["intent"])
+        self.assertIn("unmatched intent requires recovery", guard_object.blocked_reason)
+
+    def test_dispatch_interruption_during_outcome_construction_latches_and_preserves_interruption(self) -> None:
+        # Arrange
+        timestamps = iter(("2026-01-01T00:00:00.000Z", KeyboardInterrupt("interrupted during outcome build")))
+
+        def timestamp() -> str:
+            value = next(timestamps)
+            if isinstance(value, BaseException):
+                raise value
+            return value
+
+        self.reader = StaticPolicyReader()
+        self.executor = StubExecutor([ok()])
+        self.audit = RecordingAuditSink()
+        guard_object = ParallelsGuard(
+            self.reader,
+            self.executor,
+            self.audit,
+            "run-1",
+            timestamp=timestamp,
+            monotonic=lambda: 10.0,
+        )
+
+        # Act
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            guard_object.dispatch(VmOperation("start", "selected-vm", timeout=5.0))
+
+        # Assert
+        self.assertIn("interrupted during outcome build", str(caught.exception))
+        self.assertEqual(len(self.executor.calls), 1)
+        self.assertEqual([record["event"] for record in self.audit.records], ["intent"])
+        self.assertIn("could not construct audit outcome", guard_object.blocked_reason)
+
+    def test_dispatch_construction_error_latches_as_audit_failure(self) -> None:
+        # Arrange
+        timestamps = iter(("2026-01-01T00:00:00.000Z", RuntimeError("timestamp failed")))
+
+        def timestamp() -> str:
+            value = next(timestamps)
+            if isinstance(value, BaseException):
+                raise value
+            return value
+
+        self.reader = StaticPolicyReader()
+        self.executor = StubExecutor([ok()])
+        self.audit = RecordingAuditSink()
+        guard_object = ParallelsGuard(
+            self.reader,
+            self.executor,
+            self.audit,
+            "run-1",
+            timestamp=timestamp,
+            monotonic=lambda: 10.0,
+        )
+
+        # Act
+        with self.assertRaises(AuditSinkError) as caught:
+            guard_object.dispatch(VmOperation("start", "selected-vm", timeout=5.0))
+
+        # Assert
+        self.assertIn("could not construct audit outcome", str(caught.exception))
+        self.assertEqual(len(self.executor.calls), 1)
+        self.assertIn("unmatched intent requires recovery", guard_object.blocked_reason)
+
+    def test_policy_reload_interruption_latches_guard_and_preserves_interruption(self) -> None:
+        # Arrange
+        self.reader = StaticPolicyReader(error=KeyboardInterrupt("policy read interrupted"))
+        self.executor = StubExecutor([ok()])
+        self.audit = RecordingAuditSink()
+        guard_object = ParallelsGuard(
+            self.reader,
+            self.executor,
+            self.audit,
+            "run-1",
+            timestamp=lambda: "2026-01-01T00:00:00.000Z",
+            monotonic=lambda: 10.0,
+        )
+
+        # Act
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            guard_object.dispatch(VmOperation("start", "selected-vm", timeout=5.0))
+
+        # Assert
+        self.assertIn("policy read interrupted", str(caught.exception))
+        self.assertEqual(self.executor.host_calls, [])
+        self.assertEqual(self.executor.calls, [])
+        self.assertIn("policy cannot be reloaded", guard_object.blocked_reason)
+
+    def test_dispatch_intent_construction_error_latches_before_dispatch(self) -> None:
+        # Arrange
+        def fail_timestamp() -> str:
+            raise RuntimeError("intent timestamp failed")
+
+        self.reader = StaticPolicyReader()
+        self.executor = StubExecutor([ok()])
+        self.audit = RecordingAuditSink()
+        guard_object = ParallelsGuard(
+            self.reader,
+            self.executor,
+            self.audit,
+            "run-1",
+            timestamp=fail_timestamp,
+            monotonic=lambda: 10.0,
+        )
+
+        # Act
+        with self.assertRaises(AuditSinkError) as caught:
+            guard_object.dispatch(VmOperation("start", "selected-vm", timeout=5.0))
+
+        # Assert
+        self.assertIn("could not construct audit intent", str(caught.exception))
+        self.assertIn("before VM dispatch", str(caught.exception))
+        self.assertEqual(self.executor.calls, [])
+        self.assertEqual(self.audit.records, [])
+        self.assertIn("could not construct audit intent", guard_object.blocked_reason)

@@ -335,6 +335,8 @@ test("the probe program answers a real root-style agent process", async () => {
             "/repo",
             "--ready",
             readyPath,
+            "--lease-seconds",
+            "60",
         ],
         { stdio: "ignore" },
     )

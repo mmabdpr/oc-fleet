@@ -1,9 +1,10 @@
 """Owned ports for the isolated UI-test VM runner.
 
-The runner depends only on these narrow abstractions. The Parallels and QEMU
-adapters own every unowned CLI interaction; the in-memory driver, command
-runner, and process runner in the test suite implement the same contracts so
-the orchestration is covered without a real VM.
+The runner depends only on these narrow abstractions. The Parallels adapter
+owns every unowned CLI interaction, with separate read-only query and
+mutation ports; the in-memory driver, command runner, and process runner in
+the test suite implement the same contracts so orchestration is covered
+without a real VM.
 """
 
 from __future__ import annotations

@@ -6,13 +6,89 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Mapping, Protocol, Sequence
 
 from .model import CommandResult, UiVmError, redact_argv, redact_text
 
 
 class AuditSinkError(UiVmError):
     """The durable audit log could not be prepared or recorded."""
+
+
+class AuditFileSystem(Protocol):
+    """Narrow owned durable-file port for the append-only audit sink."""
+
+    def exists(self, path: Path) -> bool:
+        """Return whether a path exists."""
+        ...
+
+    def is_dir(self, path: Path) -> bool:
+        """Return whether a path is a directory."""
+        ...
+
+    def mkdir(self, path: Path, mode: int) -> None:
+        """Create one directory."""
+        ...
+
+    def fsync_directory(self, path: Path) -> None:
+        """Fsync a directory entry."""
+        ...
+
+    def open_exclusive(self, path: Path) -> int:
+        """Open a fresh append-only private file, refusing existing paths."""
+        ...
+
+    def write(self, descriptor: int, payload: memoryview) -> int:
+        """Write bytes to the already-open log descriptor."""
+        ...
+
+    def fsync(self, descriptor: int) -> None:
+        """Fsync one descriptor."""
+        ...
+
+    def close(self, descriptor: int) -> None:
+        """Close one descriptor."""
+        ...
+
+
+class OsAuditFileSystem:
+    """Operating-system durable audit storage adapter."""
+
+    def exists(self, path: Path) -> bool:
+        return path.exists()
+
+    def is_dir(self, path: Path) -> bool:
+        return path.is_dir()
+
+    def mkdir(self, path: Path, mode: int) -> None:
+        path.mkdir(mode=mode)
+
+    def fsync_directory(self, path: Path) -> None:
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    def open_exclusive(self, path: Path) -> int:
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | os.O_APPEND
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        return os.open(path, flags, 0o600)
+
+    def write(self, descriptor: int, payload: memoryview) -> int:
+        return os.write(descriptor, payload)
+
+    def fsync(self, descriptor: int) -> None:
+        os.fsync(descriptor)
+
+    def close(self, descriptor: int) -> None:
+        os.close(descriptor)
 
 
 def utc_timestamp() -> str:
@@ -171,39 +247,31 @@ def _sanitize_record(record: Mapping[str, object]) -> dict[str, object]:
 class JsonlAuditLog:
     """Private append-only JSONL sink for one fresh run."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, files: AuditFileSystem | None = None) -> None:
         self._path = path
+        self._files: AuditFileSystem = files if files is not None else OsAuditFileSystem()
         self._fd: int | None = None
 
     @property
     def path(self) -> Path:
         return self._path
 
-    @staticmethod
-    def _fsync_directory(directory: Path) -> None:
-        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(directory, flags)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-
     def _ensure_parent_directories(self) -> None:
         parent = self._path.parent
         missing: list[Path] = []
         candidate = parent
-        while not candidate.exists():
+        while not self._files.exists(candidate):
             missing.append(candidate)
             candidate = candidate.parent
         for directory in reversed(missing):
-            directory.mkdir(mode=0o700)
+            self._files.mkdir(directory, 0o700)
             # Persist the new directory entry in its parent before any child
             # file or record can be considered durable.
-            self._fsync_directory(directory.parent)
+            self._files.fsync_directory(directory.parent)
 
     def prepare(self) -> None:
         try:
-            if self._path.parent.exists() and not self._path.parent.is_dir():
+            if self._files.exists(self._path.parent) and not self._files.is_dir(self._path.parent):
                 raise NotADirectoryError(
                     f"audit log parent {self._path.parent} is not a directory"
                 )
@@ -212,23 +280,16 @@ class JsonlAuditLog:
             raise AuditSinkError(
                 f"cannot create audit log directory {self._path.parent}: {error}"
             ) from error
-        flags = (
-            os.O_WRONLY
-            | os.O_CREAT
-            | os.O_EXCL
-            | os.O_APPEND
-            | getattr(os, "O_NOFOLLOW", 0)
-        )
         try:
-            self._fd = os.open(self._path, flags, 0o600)
+            self._fd = self._files.open_exclusive(self._path)
             # Make the new file's own inode/data and its directory entry durable
             # before the caller is allowed to dispatch the first VM command.
-            os.fsync(self._fd)
-            self._fsync_directory(self._path.parent)
+            self._files.fsync(self._fd)
+            self._files.fsync_directory(self._path.parent)
         except OSError as error:
             if self._fd is not None:
                 try:
-                    os.close(self._fd)
+                    self._files.close(self._fd)
                 except OSError:
                     pass
                 self._fd = None
@@ -252,11 +313,11 @@ class JsonlAuditLog:
         view = memoryview(payload)
         try:
             while view:
-                written = os.write(self._fd, view)
+                written = self._files.write(self._fd, view)
                 if written <= 0:
                     raise OSError("audit write made no progress")
                 view = view[written:]
-            os.fsync(self._fd)
+            self._files.fsync(self._fd)
         except OSError as error:
             raise AuditSinkError(
                 f"could not durably append audit log {self._path}: {error}"

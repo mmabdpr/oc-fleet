@@ -879,8 +879,10 @@ git worktree, using the worktree's git directory and common git directory.
 The main checkout's `.fleet/vm-targets.json` is the sole assignment authority.
 `OC_FLEET_VM_TARGETS` path overrides are rejected before policy load, locking,
 audit preparation, or driver construction. VM names must be normal non-empty
-names without leading dashes, whitespace, control characters, or base-template
-markers, and the exact three-name inventory plus one selected member is
+names without leading dashes, surrounding whitespace, control characters,
+non-space internal whitespace, or base-template markers; ordinary internal
+ASCII spaces are allowed because the assigned VM names contain them. The exact
+three-name inventory plus one selected member is
 re-read before every guard dispatch; drift from the snapshot bound by the
 composition root latches the guard and blocks all further VM commands.
 `OC_FLEET_VM_DRIVER` may be unset or `parallels`, and `OC_FLEET_VM_BASE` must
@@ -892,16 +894,17 @@ Every operation fails closed before invoking `prlctl` when:
 
 - the policy path is overridden through the environment, the policy is missing,
   unreadable, invalid UTF-8, invalid JSON, has missing or extra keys, uses a
-  driver other than `parallels`, contains option-like/whitespace/control or
-  template names, does not list exactly three distinct non-empty allowed names,
-  or selects a name outside `allowed`;
+  driver other than `parallels`, contains option-like names, surrounding or
+  non-space internal whitespace, control characters, or template names, does
+  not list exactly three distinct non-empty allowed names, or selects a name
+  outside `allowed`;
 - the requested target is not the selected VM, even if it is another allowed
   assigned VM;
 - an operation is a clone, create, delete, rename, global probe, base-template
   operation, or any other operation outside the fixed allowlist;
 - the exact host command for the selected VM is malformed;
-- the durable audit intent record cannot be written, or a per-VM run lock is
-  already held by another runner.
+- the durable audit intent record cannot be written, or the checkout-wide run
+  lock is already held by another runner.
 
 ### Prerequisites for the selected assigned VM
 
@@ -966,11 +969,15 @@ other target or command before the executor is touched. A static regression
 test scans tracked production files and fails if `prlctl` is invoked outside
 the guarded adapter.
 
-Runs are serialized per selected VM with a lock file under
-`.fleet/locks/` (a hash of the selected VM name forms the file name; the lock
-directory is private and the file is `0600`). A second runner for the same
-selected VM exits nonzero before invoking `prlctl` or touching the audit log.
-Locks release when the run exits; a leftover empty lock file is harmless.
+Runs are serialized by one checkout-wide lock file at
+`.fleet/locks/ui-vm-run.lock` (the lock directory is private and the file is
+`0600`). The lock is acquired before the policy is bound and is held through
+teardown, so a policy selection change cannot let a second runner lock or
+dispatch a newly selected VM while the first run still controls VM state,
+audit, or evidence. A second runner exits nonzero before policy binding,
+audit preparation, driver construction, or invoking `prlctl`. The lock is
+independent of the selected VM name and releases when the run exits; a
+leftover empty lock file is harmless.
 
 ### Durable per-run audit log
 
@@ -999,28 +1006,38 @@ JSON records:
   contains the UTC timestamp, run id, matching `intent_id`, selected VM name,
   operation, host and guest argv, exit code, duration in milliseconds, timeout
   flag, error message when any, pre- and post-power states, and safe captured
-  stdout and stderr. Credential-bearing argv, error text, and text streams are
-  redacted before persistence. Safe UTF-8 text without NUL bytes is stored as
+  stdout and stderr. Credential-bearing structured argv, error text, and text
+  streams are redacted before rendering, including quoted and multiword
+  credential values. Safe UTF-8 text without NUL bytes is stored as
   `stdout`/`stderr` (redacted as needed); opaque streams with invalid UTF-8 or
   NUL bytes are withheld rather than logged, including no base64 copy, with
   `stdout_withheld`/`stderr_withheld`, byte counts in
   `stdout_bytes`/`stderr_bytes`, redaction flags in
-  `stdout_redacted`/`stderr_redacted`, and null base64 fields. Evidence files
-  use the same redaction/withheld policy.
+  `stdout_redacted`/`stderr_redacted`, and null base64 fields. Command
+  evidence files and collected guest artifacts are filtered through the same
+  redaction/withheld policy before publication; credentials are retrieved at
+  runtime only and never written to logs, argv records, or evidence.
 
 Preparing the log creates missing local directories privately and fsyncs each
 new directory entry, the containing directory, and the new private audit file
 before any dispatch is allowed; each appended record is synced. State probes
-use the separate read-only query port and are audited at the transport
-boundary without changing the mutation guard's shared power state; mutation
-dispatch rejects query operations. An unrecognized or malformed state is
-recorded explicitly as `"unknown"` and never treated as healthy. Failures and
-timeouts include their exit code (`124` for a timeout), safe partial captured
-streams, and error detail. If writing an intent fails, the guard latches and
-no VM command is dispatched. If writing an outcome fails after dispatch, there
-may be a dispatched command with only an `intent` record: the guard latches,
-the runner stops collection and teardown, flags the unmatched `intent_id` for
-recovery, and exits nonzero.
+use the separately injected read-only query port and are audited at the
+transport boundary without changing the mutation guard's shared power state;
+mutation dispatch rejects query operations, and query probes reject mutation
+operations without dispatch. Lifecycle outcomes record post-power as
+`"unknown"` until a separate guarded query actually observes the VM; the
+requested power transition is never recorded as an observation. An
+unrecognized or malformed state is recorded explicitly as `"unknown"` and
+never treated as healthy. Failures and timeouts include their exit code
+(`124` for a timeout), safe partial captured streams, and error detail. If
+writing or constructing an intent fails, the guard latches and no VM command
+is dispatched. If constructing or writing an outcome fails or is interrupted
+after dispatch, there may be a dispatched command with only an `intent`
+record: the guard latches, preserves the original interruption, and the
+runner stops all further VM work, including channel revocation, collection,
+and teardown, flags the unmatched `intent_id` for recovery, reports that
+guest run lease expiry is pending without claiming it has already expired,
+and exits nonzero.
 
 Inspect the latest log and find unmatched intents with any JSON-lines tool:
 
@@ -1038,10 +1055,14 @@ sink failure latches the guard for that run and no further VM commands,
 collection, or teardown are attempted; inspect the selected VM's power state
 with a new guarded `--check` run, check evidence/guest state through guarded
 runs only, and then rerun. Preserve the original log as local diagnostic
-history. A run started with `--keep` still revokes guest attestation on suite
-exit; it leaves only VM power for inspection and never preserves a live guest
-channel. Use a later guarded run or the operator's normal VM controls to
-restore power before a subsequent run.
+history. A run started with `--keep` still attempts audited revocation on a
+healthy suite exit or partial channel launch; it leaves only VM power for
+inspection and never intentionally preserves a live guest channel. The guest
+attestation agent enforces a bounded per-run lease on every request, so if an
+audit latch prevents revocation dispatching, guest authorization expires on
+its own without another VM dispatch and the runner reports that expiry as
+pending. Use later guarded runner invocations only to inspect or restore power
+before a subsequent run; do not use unaudited direct VM controls.
 
 ### Suites, evidence, and power restoration
 
@@ -1075,12 +1096,12 @@ restore power before a subsequent run.
   the selected VM. Unknown, paused, or mismatched restored states fail teardown
   and are recorded in the audit log.
 - `--keep` skips VM power teardown and leaves the selected VM in its post-run
-  power state for inspection, but the runner still revokes the guest
-  attestation channel with audited cleanup on suite exit; there is no direct
-  guest shell or kept-channel fallback. Use a later guarded runner invocation
-  (for example `--check`) or the operator's normal VM controls to inspect or
-  restore power, and remember that the next run treats the then-current power
-  state as its initial state.
+  power state for inspection, but the runner still attempts audited revocation
+  of the guest attestation channel on a healthy suite exit or partial channel
+  launch; there is no direct guest shell or kept-channel fallback. Use later
+  guarded runner invocations only (for example `--check`) to inspect power,
+  and remember that the next run treats the then-current power state as its
+  initial state. Do not use unaudited direct VM controls.
 - Reviewed visual baseline updates run only inside the selected VM through:
   `python3 scripts/run_ui_tests_vm.py --update-baselines --review-note "..."`.
   On success the reviewed baselines are copied back to the worktree; on failure

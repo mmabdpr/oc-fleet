@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable, Sequence
 
 from .audit import AuditSinkError, safe_stream_bytes
+from .guard import VmGuardError
 from .guest import background_shell_command
 from .model import CommandFailure, DriverUnavailableError, Suite, UiVmConfig, UiVmError, redact_text
 from .ports import VmDriver, VmQueryPort
@@ -54,6 +55,10 @@ CHANNEL_DIRECTORY = "/var/run/oc-fleet-ui-isolation"
 CHANNEL_SOCKET = f"{CHANNEL_DIRECTORY}/attest.sock"
 CHANNEL_READY = f"{CHANNEL_DIRECTORY}/ready"
 CHANNEL_PID = f"{CHANNEL_DIRECTORY}/agent.pid"
+# Every guest attestation response is bounded by this per-run lease. If an
+# audit latch stops the host from dispatching revocation, authorization for
+# the guest UI run expires without requiring another VM command.
+CHANNEL_LEASE_SECONDS = 4 * 60 * 60
 AGENT_RELATIVE_PATH = "plugin/test/e2e/harness/isolation-agent.ts"
 
 BASELINES_RELATIVE_PATH = "plugin/test/e2e/visual/baselines"
@@ -121,19 +126,21 @@ class UiVmRunner:
     def __init__(
         self,
         driver: VmDriver,
-        query: VmQueryPort | None = None,
+        query: VmQueryPort,
         *,
         guest_root: str = "/tmp/oc-fleet-ui",
         run_id_factory: Callable[[], str] = default_run_id,
         logger: Callable[[str], None] = print,
     ) -> None:
         self._driver = driver
-        resolved_query = query if query is not None else getattr(driver, "query", driver)
-        self._query: VmQueryPort = resolved_query
+        if not hasattr(query, "inspect"):
+            raise UiVmError("runner requires a separately injected read-only VmQueryPort")
+        self._query: VmQueryPort = query
         self._guest_root = guest_root.rstrip("/")
         self._run_id_factory = run_id_factory
         self._logger = logger
         self._lines: list[str] = []
+        self._channel_launch_attempted = False
 
     def run(self, config: UiVmConfig) -> int:
         observation = self._query.inspect()
@@ -143,13 +150,14 @@ class UiVmRunner:
             )
         self._log(f"using {observation.detail}")
 
+        self._channel_launch_attempted = False
         run_id = self._run_id_factory()
         workspace = self._canonical_path(config.workspace)
         repo = f"{self._guest_root}/{run_id}/repo"
         evidence_root = self._evidence_root(config, run_id)
         copied = False
-        channel_started = False
         audit_failed = False
+        halted = False
         exit_code = 0
         error: BaseException | None = None
         cleanup_error: Exception | None = None
@@ -164,7 +172,6 @@ class UiVmRunner:
             self._driver.copy_in(workspace, repo, excludes=COPY_EXCLUDES)
             copied = True
             self._start_isolation_channel(run_id, repo)
-            channel_started = True
             for index, suite in enumerate((*config.setup_suites, *config.test_suites)):
                 self._log(f"running {suite.name}: {' '.join(suite.argv)}")
                 try:
@@ -190,68 +197,87 @@ class UiVmRunner:
                 self._log("copied reviewed visual baselines back to the worktree")
         except BaseException as caught:
             error = caught
-            if isinstance(caught, AuditSinkError):
+            if isinstance(caught, (AuditSinkError, VmGuardError)):
                 audit_failed = True
+                halted = True
+            elif not isinstance(caught, Exception):
+                # An interruption can follow an audit outcome latch inside the
+                # guard; stop every later VM dispatch instead of attempting
+                # cleanup, collection, or teardown.
+                halted = True
         finally:
-            # Revoke the live guest attestation on every suite exit, including
-            # --keep. A failed audit latches the guard and stops all further VM
-            # commands, including cleanup, collection, and teardown.
-            if channel_started and not audit_failed:
+            # Revoke the live guest attestation on every healthy suite exit,
+            # including --keep and a partial channel launch. An audit/guard
+            # latch or interruption stops all further VM dispatch; the guest
+            # lease bounds authorization and its expiry is reported as pending.
+            if self._channel_launch_attempted and not halted:
                 try:
                     self._revoke_isolation_channel()
                     self._log("revoked guest isolation channel attestation")
                 except BaseException as caught:
-                    if isinstance(caught, AuditSinkError):
+                    if isinstance(caught, (AuditSinkError, VmGuardError)):
                         audit_failed = True
+                        halted = True
                         if error is None:
                             error = caught
                     elif isinstance(caught, Exception):
                         cleanup_error = caught
                     else:
+                        halted = True
                         error = caught
                     self._log(f"isolation channel cleanup failed: {caught}")
             if copied:
-                if audit_failed:
+                if halted:
                     self._log(
-                        "audit failure latched; skipping artifact collection and VM teardown "
-                        "because the unmatched audit intent blocks further VM commands"
+                        "audit or guard latch latched; skipping artifact collection and VM "
+                        "teardown because no further VM command may be dispatched"
                     )
                 else:
                     try:
                         self._collect_artifacts(evidence_root, config, repo)
                     except BaseException as caught:
-                        if isinstance(caught, AuditSinkError):
+                        if isinstance(caught, (AuditSinkError, VmGuardError)):
                             audit_failed = True
+                            halted = True
                             if error is None:
                                 error = caught
                             self._log(
-                                "audit failure latched during collection; stopping VM teardown"
+                                "audit or guard latch during collection; stopping VM teardown"
                             )
                         elif isinstance(caught, Exception):
                             collect_error = caught
                             self._log(f"artifact collection failed: {caught}")
                         else:
+                            halted = True
                             error = caught
-            if not config.keep and not audit_failed:
+            if not config.keep and not halted:
                 try:
                     self._driver.destroy()
                     self._log("restored selected VM teardown power state")
                 except BaseException as caught:
-                    if isinstance(caught, AuditSinkError):
+                    if isinstance(caught, (AuditSinkError, VmGuardError)):
                         audit_failed = True
+                        halted = True
                         if error is None:
                             error = caught
-                        self._log("audit failure latched during teardown; skipping VM teardown")
+                        self._log("audit or guard latch during teardown; skipping VM teardown")
                     elif isinstance(caught, Exception):
                         destroy_error = caught
                         self._log(f"teardown failed: {caught}")
                     else:
+                        halted = True
                         error = caught
-            if audit_failed:
-                self._log(
-                    "audit failure flagged an unmatched intent; guest attestation is expired "
-                    "for this run and requires recovery"
-                )
+            if halted:
+                if audit_failed:
+                    self._log(
+                        "audit failure latched; all VM dispatch stopped; guest run lease "
+                        "expiry is pending and requires expiry confirmation"
+                    )
+                else:
+                    self._log(
+                        "run interrupted; all VM dispatch stopped; guest run lease expiry is "
+                        "pending and requires expiry confirmation"
+                    )
             try:
                 self._write_log(evidence_root)
             except UiVmError as caught:
@@ -331,12 +357,18 @@ class UiVmRunner:
             repo,
             "--ready",
             CHANNEL_READY,
+            "--lease-seconds",
+            str(CHANNEL_LEASE_SECONDS),
         ]
         # Run the channel-directory setup synchronously before detaching the
         # agent: if setup were part of the backgrounded `&&` list, the
         # readiness poll could accept a stale socket and ready file from the
         # base image before the new run's files are removed and recreated.
         launch = isolation_channel_launch(agent, log_path, pid_path=CHANNEL_PID)
+        # Mark the partial launch before dispatch: if the launch command fails
+        # or its audit is interrupted after the guest shell may have started
+        # the agent, teardown still attempts audited channel revocation.
+        self._channel_launch_attempted = True
         result = self._driver.exec_root(["sh", "-c", launch], timeout=120)
         if not result.succeeded:
             detail = result.stderr_text.strip() or result.stdout_text.strip()
