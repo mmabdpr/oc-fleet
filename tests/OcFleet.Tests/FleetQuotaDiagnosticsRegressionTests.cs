@@ -845,10 +845,9 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
                         TransientTimeoutReportJson,
                         "cleanup stalled",
                         TimedOut: true),
-                    30_750),
+                    StalledCleanupMilliseconds: 750),
                 new ScriptedProcessRun(
-                    new ProcessResult(0, HealthyReportJson, string.Empty),
-                    0));
+                    new ProcessResult(0, HealthyReportJson, string.Empty)));
             var engine = CreateQuotaToolEngine(root, runner, monotonic);
             using var parameters = JsonDocument.Parse(
                 """{"name":"fleet_quota","input":{"refresh":true,"for_review":1}}""");
@@ -856,15 +855,19 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
 
             // Act
             var result = engine.Dispatch("tool", parameters.RootElement);
+            var replyJson = SerializeToolReply(result);
             started.Stop();
 
             // Assert
             Assert.True(
                 started.Elapsed < TimeSpan.FromSeconds(5),
-                $"tool route exceeded deadline: {started.Elapsed}");
+                $"serialized reply exceeded deadline: {started.Elapsed}");
+            Assert.True(
+                monotonic.Elapsed <= TimeSpan.FromMilliseconds(FleetQuotaProbeCommand.TotalProbeBudgetMilliseconds),
+                $"serialized reply crossed the quota deadline: {monotonic.Elapsed}");
             Assert.Equal([30_000, 12_250], runner.Timeouts);
             Assert.Equal(["mock-probe", "mock-probe"], runner.FileNames);
-            using var plan = ParseToolContent(result);
+            using var plan = ParseSerializedToolContent(replyJson);
             Assert.True(plan.RootElement.GetProperty("probe_ok").GetBoolean());
             Assert.Equal(2, plan.RootElement.GetProperty("probe_attempts").GetInt32());
             Assert.Equal(
@@ -919,8 +922,8 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
                 TimedOut: true);
             var runner = new AdvancingProcessRunner(
                 monotonic,
-                new ScriptedProcessRun(timedOut, 30_750),
-                new ScriptedProcessRun(timedOut, 12_250));
+                new ScriptedProcessRun(timedOut, StalledCleanupMilliseconds: 750),
+                new ScriptedProcessRun(timedOut, StalledCleanupMilliseconds: 750));
             var engine = CreateQuotaToolEngine(root, runner, monotonic);
             using var parameters = JsonDocument.Parse(
                 """{"name":"fleet_quota","input":{"refresh":true,"for_review":1}}""");
@@ -928,15 +931,19 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
 
             // Act
             var result = engine.Dispatch("tool", parameters.RootElement);
+            var replyJson = SerializeToolReply(result);
             started.Stop();
 
             // Assert
             Assert.True(
                 started.Elapsed < TimeSpan.FromSeconds(5),
-                $"tool route exceeded deadline: {started.Elapsed}");
+                $"serialized reply exceeded deadline: {started.Elapsed}");
+            Assert.True(
+                monotonic.Elapsed <= TimeSpan.FromMilliseconds(FleetQuotaProbeCommand.TotalProbeBudgetMilliseconds),
+                $"serialized reply crossed the quota deadline: {monotonic.Elapsed}");
             Assert.Equal([30_000, 12_250], runner.Timeouts);
             Assert.Equal(["mock-probe", "mock-probe"], runner.FileNames);
-            using var plan = ParseToolContent(result);
+            using var plan = ParseSerializedToolContent(replyJson);
             Assert.False(plan.RootElement.GetProperty("probe_ok").GetBoolean());
             Assert.Equal("quota probe timed out", plan.RootElement.GetProperty("probe_error").GetString());
             Assert.Equal(2, plan.RootElement.GetProperty("probe_attempts").GetInt32());
@@ -1174,9 +1181,12 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
         return factory.Create(root);
     }
 
-    private static JsonDocument ParseToolContent(object result)
+    private static string SerializeToolReply(object result) =>
+        JsonSerializer.Serialize(result, FleetJson.Options);
+
+    private static JsonDocument ParseSerializedToolContent(string replyJson)
     {
-        using var outer = JsonDocument.Parse(JsonSerializer.Serialize(result, FleetJson.Options));
+        using var outer = JsonDocument.Parse(replyJson);
         var content = outer.RootElement.GetProperty("content").GetString()
             ?? throw new InvalidOperationException("tool content was null");
         return JsonDocument.Parse(content);
@@ -1205,7 +1215,9 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
         throw new TimeoutException("quota diagnostic log entry was not written");
     }
 
-    private sealed record ScriptedProcessRun(ProcessResult Result, int ElapsedMilliseconds);
+    private sealed record ScriptedProcessRun(
+        ProcessResult Result,
+        int StalledCleanupMilliseconds = 0);
 
     private sealed class AdvancingProcessRunner(
         TestMonotonicClock monotonic,
@@ -1228,7 +1240,10 @@ public sealed class FleetQuotaDiagnosticsRegressionTests
             FileNames.Add(fileName);
             Timeouts.Add(timeoutMilliseconds);
             var next = _script.Dequeue();
-            monotonic.Advance(TimeSpan.FromMilliseconds(next.ElapsedMilliseconds));
+            var elapsed = next.Result.TimedOut || next.Result.OutputIncomplete
+                ? timeoutMilliseconds + next.StalledCleanupMilliseconds
+                : 0;
+            monotonic.Advance(TimeSpan.FromMilliseconds(elapsed));
             return next.Result;
         }
 

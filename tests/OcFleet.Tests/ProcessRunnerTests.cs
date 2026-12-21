@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Text;
 using OcFleet.Core;
 
@@ -114,6 +115,57 @@ public sealed class ProcessRunnerTests
         Assert.True(result.OutputIncomplete);
         Assert.True(stdout.Disposed);
         Assert.True(stderr.Disposed);
+        Assert.Equal(0, stdout.ActiveReads);
+        Assert.Equal(0, stderr.ActiveReads);
+        Assert.Equal(stdout.Reads, stdout.CompletedReads);
+        Assert.Equal(stderr.Reads, stderr.CompletedReads);
+        Assert.True(
+            stopwatch.Elapsed < TimeSpan.FromSeconds(2),
+            $"drain exceeded its bound: {stopwatch.Elapsed}");
+    }
+
+    // Test kind: contract test for the process adapter's cancellation-aware
+    // pipe reads against a real OS pipe whose writer remains open. Disposing
+    // the reader alone does not complete a pending read on every platform, so
+    // both reader tasks must observe cancellation and terminate within the
+    // drain bound.
+    [Fact]
+    public async Task RunCancelsRealPipeReadersWhileTheWriterStaysOpen()
+    {
+        // Arrange
+        using var stdoutServer = new AnonymousPipeServerStream(
+            PipeDirection.In,
+            HandleInheritability.None);
+        using var stdoutClient = new AnonymousPipeClientStream(
+            PipeDirection.Out,
+            stdoutServer.GetClientHandleAsString());
+        using var stderrServer = new AnonymousPipeServerStream(
+            PipeDirection.In,
+            HandleInheritability.None);
+        using var stderrClient = new AnonymousPipeClientStream(
+            PipeDirection.Out,
+            stderrServer.GetClientHandleAsString());
+        var stdoutBytes = Encoding.UTF8.GetBytes("partial");
+        await stdoutClient.WriteAsync(stdoutBytes);
+        await stdoutClient.FlushAsync();
+        await stderrClient.WriteAsync(Encoding.UTF8.GetBytes("stalled-error"));
+        await stderrClient.FlushAsync();
+        var stdout = new TrackingPipeStream(stdoutServer);
+        var stderr = new TrackingPipeStream(stderrServer);
+        var session = new FakeProcessSession(stdout, stderr, exitCode: 0, exitResults: [true]);
+        var starter = new FakeProcessStarter(_ => session);
+
+        // Act
+        var stopwatch = Stopwatch.StartNew();
+        var result = ProcessRunner.Run("tool", [], "/work", 1_000, null, 1_000, starter);
+        stopwatch.Stop();
+
+        // Assert
+        Assert.Equal("partial", result.StdOut);
+        Assert.Equal("stalled-error", result.StdErr);
+        Assert.Equal(-1, result.ExitCode);
+        Assert.False(result.TimedOut);
+        Assert.True(result.OutputIncomplete);
         Assert.Equal(0, stdout.ActiveReads);
         Assert.Equal(0, stderr.ActiveReads);
         Assert.Equal(stdout.Reads, stdout.CompletedReads);
@@ -466,7 +518,8 @@ public sealed class ProcessRunnerTests
     private sealed class StallingStream(string prefix) : Stream
     {
         private readonly byte[] _prefix = Encoding.UTF8.GetBytes(prefix);
-        private readonly ManualResetEventSlim _released = new(false);
+        private readonly TaskCompletionSource<bool> _released =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _offset;
         private int _reads;
         private int _completedReads;
@@ -480,6 +533,8 @@ public sealed class ProcessRunnerTests
         public int CompletedReads => Volatile.Read(ref _completedReads);
 
         public int ActiveReads => Volatile.Read(ref _activeReads);
+
+        public void Release() => _released.TrySetResult(true);
 
         public override int Read(byte[] buffer, int offset, int count)
         {
@@ -495,7 +550,7 @@ public sealed class ProcessRunnerTests
             Interlocked.Increment(ref _activeReads);
             try
             {
-                _released.Wait();
+                _released.Task.GetAwaiter().GetResult();
                 return 0;
             }
             finally
@@ -504,6 +559,39 @@ public sealed class ProcessRunnerTests
                 Interlocked.Increment(ref _completedReads);
             }
         }
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            if (_offset < _prefix.Length)
+            {
+                var prefixCount = Math.Min(buffer.Length, _prefix.Length - _offset);
+                _prefix.AsMemory(_offset, prefixCount).CopyTo(buffer);
+                _offset += prefixCount;
+                return prefixCount;
+            }
+
+            Interlocked.Increment(ref _reads);
+            Interlocked.Increment(ref _activeReads);
+            try
+            {
+                await _released.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                return 0;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeReads);
+                Interlocked.Increment(ref _completedReads);
+            }
+        }
+
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
         public override bool CanRead => true;
 
@@ -534,7 +622,79 @@ public sealed class ProcessRunnerTests
             if (disposing)
             {
                 Volatile.Write(ref _disposed, 1);
-                _released.Set();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class TrackingPipeStream(Stream inner) : Stream
+    {
+        private int _reads;
+        private int _completedReads;
+        private int _activeReads;
+
+        public int Reads => Volatile.Read(ref _reads);
+
+        public int CompletedReads => Volatile.Read(ref _completedReads);
+
+        public int ActiveReads => Volatile.Read(ref _activeReads);
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _reads);
+            Interlocked.Increment(ref _activeReads);
+            try
+            {
+                return await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _activeReads);
+                Interlocked.Increment(ref _completedReads);
+            }
+        }
+
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            inner.Read(buffer, offset, count);
+
+        public override bool CanRead => inner.CanRead;
+
+        public override bool CanSeek => inner.CanSeek;
+
+        public override bool CanWrite => inner.CanWrite;
+
+        public override long Length => inner.Length;
+
+        public override long Position
+        {
+            get => inner.Position;
+            set => inner.Position = value;
+        }
+
+        public override void Flush() => inner.Flush();
+
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+
+        public override void SetLength(long value) => inner.SetLength(value);
+
+        public override void Write(byte[] buffer, int offset, int count) =>
+            inner.Write(buffer, offset, count);
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
             }
 
             base.Dispose(disposing);

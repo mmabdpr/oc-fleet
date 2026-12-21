@@ -190,20 +190,23 @@ public static class ProcessRunner
         var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         var remaining = (int)Math.Max(0, CompleteDrainWaitMilliseconds - elapsed);
         var stderrJoined = stderr.Join(remaining);
-        var incomplete = !stdoutJoined || !stderrJoined || !stdout.Completed || !stderr.Completed;
-        if (incomplete)
+        var completedDrain = stdoutJoined && stderrJoined && stdout.Completed && stderr.Completed;
+        if (completedDrain)
         {
-            stdout.Cancel();
-            stderr.Cancel();
-            var cancelWait = (int)Math.Max(
-                0,
-                DrainWaitMilliseconds - Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-            var cancelStarted = Stopwatch.GetTimestamp();
-            stdout.Join(cancelWait);
-            var cancelElapsed = Stopwatch.GetElapsedTime(cancelStarted).TotalMilliseconds;
-            stderr.Join((int)Math.Max(0, cancelWait - cancelElapsed));
+            return (stdout.Snapshot(), stderr.Snapshot(), false);
         }
 
+        stdout.Cancel();
+        stderr.Cancel();
+        var cancelWait = (int)Math.Max(
+            0,
+            DrainWaitMilliseconds - Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        var cancelStarted = Stopwatch.GetTimestamp();
+        var stdoutTerminated = stdout.Join(cancelWait);
+        var cancelElapsed = Stopwatch.GetElapsedTime(cancelStarted).TotalMilliseconds;
+        var stderrTerminated = stderr.Join((int)Math.Max(0, cancelWait - cancelElapsed));
+        var readersTerminated = stdoutTerminated & stderrTerminated;
+        var incomplete = !completedDrain | !readersTerminated;
         return (stdout.Snapshot(), stderr.Snapshot(), incomplete);
     }
 
@@ -214,7 +217,8 @@ public static class ProcessRunner
         private readonly int _maxChars;
         private readonly StringBuilder _builder;
         private readonly object _gate = new();
-        private readonly Thread _thread;
+        private readonly CancellationTokenSource _cancellation = new();
+        private readonly Task _readTask;
         private bool _truncated;
         private bool _completed;
         private int _closed;
@@ -224,11 +228,7 @@ public static class ProcessRunner
             _reader = reader;
             _maxChars = maxChars;
             _builder = new StringBuilder(Math.Min(maxChars, 16 * 1024));
-            _thread = new Thread(Capture)
-            {
-                IsBackground = true,
-            };
-            _thread.Start();
+            _readTask = CaptureAsync();
         }
 
         public bool Completed
@@ -242,17 +242,22 @@ public static class ProcessRunner
             }
         }
 
-        public bool Join(int milliseconds) => _thread.Join(milliseconds);
+        public bool Join(int milliseconds) => _readTask.Wait(Math.Max(0, milliseconds));
 
         public void Cancel()
         {
             if (Interlocked.Exchange(ref _closed, 1) == 0)
             {
+                _cancellation.Cancel();
                 _reader.Dispose();
             }
         }
 
-        public void Dispose() => Cancel();
+        public void Dispose()
+        {
+            Cancel();
+            _cancellation.Dispose();
+        }
 
         public string Snapshot()
         {
@@ -263,14 +268,16 @@ public static class ProcessRunner
             }
         }
 
-        private void Capture()
+        private async Task CaptureAsync()
         {
             var buffer = ArrayPool<char>.Shared.Rent(16 * 1024);
             try
             {
                 while (true)
                 {
-                    var read = _reader.Read(buffer, 0, buffer.Length);
+                    var read = await _reader
+                        .ReadAsync(buffer.AsMemory(0, buffer.Length), _cancellation.Token)
+                        .ConfigureAwait(false);
                     if (read == 0)
                     {
                         lock (_gate)
@@ -299,7 +306,7 @@ public static class ProcessRunner
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
-                // A pipe may close or fail during process cleanup; keep captured output.
+                // A pipe may close, be cancelled, or fail during cleanup; keep captured output.
                 _ = exception;
             }
             finally

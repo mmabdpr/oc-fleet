@@ -376,9 +376,9 @@ public sealed class FleetQuotaProbeCommand(
         return plan;
     }
 
-    // A retry is authoritative for every status it reports, but a partial
-    // report must not discard per-model diagnostics captured by the first
-    // attempt. Merge missing first-attempt model evidence into the retry.
+    // A retry is authoritative for every model with usable status or error
+    // evidence, but a partial or empty retry entry must not discard the first
+    // attempt's exact timeout, warnings, or healthy status.
     private static QuotaProbeExecution SelectFinalAttempt(
         QuotaProbeExecution first,
         QuotaProbeExecution retry)
@@ -398,7 +398,11 @@ public sealed class FleetQuotaProbeCommand(
             StringComparer.Ordinal);
         foreach (var (key, snapshot) in first.Report.Models)
         {
-            models.TryAdd(key, snapshot);
+            if (!models.TryGetValue(key, out var retrySnapshot)
+                || (!HasUsableModelEvidence(retrySnapshot) && HasUsableModelEvidence(snapshot)))
+            {
+                models[key] = snapshot;
+            }
         }
 
         return retry with
@@ -406,6 +410,9 @@ public sealed class FleetQuotaProbeCommand(
             Report = new QuotaProbeReport(models, retry.Report.Errors),
         };
     }
+
+    private static bool HasUsableModelEvidence(QuotaProbeModelSnapshot snapshot) =>
+        !string.IsNullOrWhiteSpace(snapshot.Status) || !string.IsNullOrWhiteSpace(snapshot.Error);
 }
 
 /// <summary>
