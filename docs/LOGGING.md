@@ -128,8 +128,11 @@ producer dependency rule.
 ## Quota probe diagnostics and retry policy
 
 Quota probing is a command/refresh path; cached quota plan reads (`status` and
-`fleet_status`) are query paths. The probe command reaches the quota cache and
-diagnostics log only through owned write ports, while the cached query handler
+`fleet_status`) are query paths. The GUI RPC bridge classifies `quota` with its
+command methods and rejects it on the read-only query port, matching the engine
+dispatcher and preventing a GUI query action from invoking a cache-writing
+probe. The probe command reaches the quota cache and diagnostics log only
+through owned write ports, while the cached query handler
 depends only on the clock, configuration reader, and cache reader. Guardrail
 tests reject any query dependency on probe, cache-write, or diagnostics-log
 ports, and source checks keep probe process and JSON-contract coupling inside
@@ -169,11 +172,13 @@ timestamp, root, `probe_ok`/`probe_error`, `degraded`, `cached`, attempts, and
 diagnostics failures are swallowed so logging can never fail a probe or board
 operation. Probe error strings, config errors, and reviewer warnings pass
 through the shared redactor; raw probe stdout, stderr, command lines, prompts,
-and secrets are never logged. The plugin's `tool_end` loading entry adds a
-whitelisted `quota` summary for `fleet_quota` with the same diagnostic fields
-(including model error codes and warnings) without embedding raw tool content.
-The closed engine event catalog is unchanged; cached query reads emit neither a
-cache write nor a quota diagnostics entry.
+and secrets are never logged. The CLI's compatibility quota wrapper uses the
+default no-op diagnostics sink, so structured `quota_probe` log entries are
+emitted by the engine composition root. The plugin's `tool_end` loading entry
+adds a whitelisted `quota` summary for `fleet_quota` with the same diagnostic
+fields (including model error codes and warnings) without embedding raw tool
+content. The closed engine event catalog is unchanged; cached query reads emit
+neither a cache write nor a quota diagnostics entry.
 
 ## Persistent segmented JSONL store
 
