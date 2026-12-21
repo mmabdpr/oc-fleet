@@ -84,7 +84,103 @@ internal static class EngineMethods
         return new EngineDispatchClass(EngineDispatchKind.Command, "tool");
     }
 
+    private static readonly FrozenSet<string> TaskIdMethodNames = new[]
+    {
+        "show",
+        "refine",
+        "dep",
+        "claim",
+        "attach",
+        "attach_file",
+        "attachments",
+        "open_attachment",
+        "remove_attachment",
+        "heartbeat",
+        "checkpoint",
+        "handoff",
+        "submit",
+        "review",
+        "verify",
+        "finish",
+        "deliver",
+        "delivery",
+        "delivery_status",
+        "delivery_review",
+        "merge_pr",
+        "block",
+        "cancel",
+        "unblock",
+        "retry",
+        "assume",
+        "archive",
+        "restore",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
     internal static IReadOnlyCollection<string> QueryNames => QueryMethodNames;
+
+    /// <summary>
+    /// Returns the parameters that describe the requested operation for
+    /// logging context purposes. For the generic tool wrapper this is the
+    /// nested input object; otherwise the request parameters are unchanged.
+    /// </summary>
+    internal static JsonElement LoggingParameters(string method, JsonElement parameters)
+    {
+        if (string.Equals(method, "tool", StringComparison.Ordinal)
+            && parameters.ValueKind == JsonValueKind.Object
+            && parameters.TryGetProperty("input", out var input)
+            && input.ValueKind == JsonValueKind.Object)
+        {
+            return input;
+        }
+
+        return parameters;
+    }
+
+    /// <summary>
+    /// Extracts the raw task identifier from a task-scoped method's request
+    /// parameters. Only this narrow identifier is hashed into the operation
+    /// context; no free-form parameter is retained.
+    /// </summary>
+    internal static string? TaskIdentifier(string method, JsonElement parameters)
+    {
+        if (!TaskIdMethodNames.Contains(method) || parameters.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var name = string.Equals(method, "assume", StringComparison.Ordinal) ? "task_id" : "id";
+        return ReadIdentifier(parameters, name);
+    }
+
+    internal static string? SessionIdentifier(
+        string method,
+        JsonElement parameters,
+        JsonElement loggingParameters)
+    {
+        if (loggingParameters.ValueKind == JsonValueKind.Object
+            && loggingParameters.TryGetProperty("session", out var session))
+        {
+            return session.ValueKind == JsonValueKind.String
+                ? NormalizeIdentifier(session.GetString())
+                : null;
+        }
+
+        return string.Equals(method, "tool", StringComparison.Ordinal)
+            ? ReadIdentifier(parameters, "session")
+            : null;
+    }
+
+    private static string? ReadIdentifier(JsonElement element, string name)
+    {
+        return element.ValueKind == JsonValueKind.Object
+            && element.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.String
+                ? NormalizeIdentifier(value.GetString())
+                : null;
+    }
+
+    private static string? NormalizeIdentifier(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value;
 }
 
 /// <summary>One resolved engine dispatch label and its recorded method token.</summary>
@@ -97,7 +193,11 @@ internal readonly record struct EngineDispatchClass(EngineDispatchKind Kind, str
 internal interface IEngineLog
 {
     /// <summary>Starts one request-scoped correlation context.</summary>
-    OperationContext NewOperation();
+    OperationContext NewOperation(
+        string? correlationId = null,
+        string? workspace = null,
+        string? taskId = null,
+        string? sessionId = null);
 
     void PipelineStarted();
 
@@ -172,16 +272,40 @@ internal sealed class EngineLog : IEngineLog
         ("process", LogValue.FromText("engine")));
 
     private readonly ILogWrite write;
+    private readonly ILogRefHasher refHasher;
     private readonly OperationContext lifecycleContext = LogCorrelation.NewRoot();
     private readonly long[] reportedDrops = new long[Enum.GetValues<LogDropReason>().Length];
 
     internal EngineLog(ILogWrite write)
+        : this(write, new MissingLogRefHasher())
     {
-        ArgumentNullException.ThrowIfNull(write);
-        this.write = write;
     }
 
-    public OperationContext NewOperation() => LogCorrelation.NewRoot();
+    internal EngineLog(ILogWrite write, ILogRefHasher refHasher)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+        ArgumentNullException.ThrowIfNull(refHasher);
+        this.write = write;
+        this.refHasher = refHasher;
+    }
+
+    public OperationContext NewOperation(
+        string? correlationId = null,
+        string? workspace = null,
+        string? taskId = null,
+        string? sessionId = null)
+    {
+        var trace = string.IsNullOrWhiteSpace(correlationId)
+            ? LogCorrelation.NewTraceId()
+            : correlationId;
+        return new OperationContext(
+            trace,
+            LogCorrelation.NewSpanId(),
+            parentSpanId: null,
+            workspaceRef: refHasher.Hash(LogRefKind.Workspace, workspace),
+            taskRef: refHasher.Hash(LogRefKind.Task, taskId),
+            sessionRef: refHasher.Hash(LogRefKind.Session, sessionId));
+    }
 
     public void PipelineStarted() =>
         EmitLifecycle(lifecycleContext, "logging.pipeline.start", LogLevel.Info, EngineProcess);
@@ -407,7 +531,11 @@ internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuota
 /// <summary>No-op engine log used by hosts that run without instrumentation.</summary>
 internal sealed class NullEngineLog : IEngineLog
 {
-    public OperationContext NewOperation() => LogCorrelation.NewRoot();
+    public OperationContext NewOperation(
+        string? correlationId = null,
+        string? workspace = null,
+        string? taskId = null,
+        string? sessionId = null) => LogCorrelation.NewRoot();
 
     public void PipelineStarted()
     {
@@ -466,11 +594,23 @@ internal sealed class NullEngineLogging : IEngineLogging
     public ValueTask StopAsync(int protocol, TimeSpan uptime) => ValueTask.CompletedTask;
 }
 
+/// <summary>
+/// Hasher used when no installation salt is available: every reference stays
+/// absent rather than falling back to a raw identifier or an in-memory key.
+/// </summary>
+internal sealed class MissingLogRefHasher : ILogRefHasher
+{
+    public string? Hash(LogRefKind kind, string? identifier) => null;
+}
+
 /// <summary>Backend opened by the engine composition root at host start.</summary>
 internal sealed record EngineLoggingBackend(
     LogPipeline Pipeline,
     IDisposable? Store,
-    string? FallbackReason);
+    string? FallbackReason)
+{
+    public ILogRefHasher RefHasher { get; init; } = new MissingLogRefHasher();
+}
 
 /// <summary>
 /// Owns the one engine logging pipeline and the persistent JSONL store behind
@@ -532,7 +672,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
         pipeline = backend.Pipeline;
         store = backend.Store;
         FallbackReason = backend.FallbackReason;
-        engineLog = new EngineLog(pipeline);
+        engineLog = new EngineLog(pipeline, backend.RefHasher);
         engineLog.PipelineStarted();
         await FlushQuietlyAsync(pipeline).ConfigureAwait(false);
         engineLog.HostStarted(protocol);
@@ -593,11 +733,24 @@ internal static class EngineLoggingComposition
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
         ILogSink sink;
+        ILogRefHasher refHasher = new MissingLogRefHasher();
         IDisposable? store = null;
         string? fallbackReason = null;
         try
         {
             var components = LogStoreComposition.Create(layout, clock, catalog, redactor);
+            try
+            {
+                // The sink still holds the exclusive writer lease here, so the
+                // salt is created at most once by the writer engine.
+                refHasher = LogRefHasher.OpenWriter(layout);
+            }
+            catch (Exception)
+            {
+                components.Dispose();
+                throw;
+            }
+
             sink = components.Sink;
             store = components;
         }
@@ -605,6 +758,7 @@ internal static class EngineLoggingComposition
         {
             sink = new NullLogSink();
             fallbackReason = FallbackReason(exception);
+            refHasher = new MissingLogRefHasher();
         }
 
         var options = new LogPipelineOptions
@@ -614,11 +768,17 @@ internal static class EngineLoggingComposition
             Process = LogProcess.Engine,
         };
         var pipeline = LoggingComposition.CreatePipeline(options, sink, clock, catalog, redactor);
-        return new EngineLoggingBackend(pipeline, store, fallbackReason);
+        return new EngineLoggingBackend(pipeline, store, fallbackReason)
+        {
+            RefHasher = refHasher,
+        };
     }
 
     internal static bool IsStoreUnavailable(Exception exception) =>
-        exception is LogStoreBusyException or IOException or UnauthorizedAccessException;
+        exception is LogStoreBusyException
+            or IOException
+            or UnauthorizedAccessException
+            or InvalidDataException;
 
     internal static string FallbackReason(Exception exception) =>
         exception is LogStoreBusyException ? "store_busy" : "store_unavailable";

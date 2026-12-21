@@ -26,6 +26,21 @@ public sealed class EngineLoggingTests
 
     // Test kind: state-based unit test.
     [Fact]
+    public void EngineLogRequiresAReferenceHasher()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+
+        // Act
+        var exception = Assert.Throws<ArgumentNullException>(
+            () => new EngineLog(write, null!));
+
+        // Assert
+        Assert.Equal("refHasher", exception.ParamName);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
     public void HostStartedEmitsTheCatalogedLifecycleEvent()
     {
         // Arrange
@@ -582,6 +597,173 @@ public sealed class EngineLoggingTests
         Assert.NotEqual(first.SpanId, second.SpanId);
     }
 
+    // Test kind: collaboration test. One request operation carries the inbound
+    // correlation id and only the hashed reference pseudonyms from the port;
+    // the raw identifiers never enter the operation context.
+    [Fact]
+    public void NewOperationPropagatesInboundCorrelationAndHashedReferences()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var hasher = new RecordingLogRefHasher();
+        var log = new EngineLog(write, hasher);
+        const string correlation = "0123456789abcdef0123456789abcdef";
+
+        // Act
+        var operation = log.NewOperation(
+            correlation,
+            "/workspace/raw",
+            "task-raw",
+            "session-raw");
+
+        // Assert
+        Assert.Equal(correlation, operation.CorrelationId);
+        Assert.Equal("11111111111111111111111111111111", operation.WorkspaceRef);
+        Assert.Equal("22222222222222222222222222222222", operation.TaskRef);
+        Assert.Equal("33333333333333333333333333333333", operation.SessionRef);
+        Assert.Equal(
+            [
+                (LogRefKind.Workspace, "/workspace/raw"),
+                (LogRefKind.Task, "task-raw"),
+                (LogRefKind.Session, "session-raw"),
+            ],
+            hasher.Calls);
+        Assert.NotEqual("/workspace/raw", operation.WorkspaceRef);
+        Assert.NotEqual("task-raw", operation.TaskRef);
+        Assert.NotEqual("session-raw", operation.SessionRef);
+    }
+
+    // Test kind: state-based unit test. An absent or blank inbound correlation
+    // id falls back to a fresh lowercase trace id.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void NewOperationGeneratesCorrelationWhenInboundIsMissingOrBlank(string? inbound)
+    {
+        // Arrange
+        var log = new EngineLog(new RecordingLogWrite());
+
+        // Act
+        var operation = log.NewOperation(inbound);
+
+        // Assert
+        Assert.Equal(32, operation.CorrelationId.Length);
+        Assert.Matches("^[0-9a-f]{32}$", operation.CorrelationId);
+        Assert.NotEqual(new string('0', 32), operation.CorrelationId);
+    }
+
+    // Test kind: state-based unit test. Without a salt-backed hasher, every
+    // reference stays absent rather than falling back to a raw identifier.
+    [Fact]
+    public void NewOperationLeavesReferencesAbsentWhenTheHasherHasNoReference()
+    {
+        // Arrange
+        var log = new EngineLog(new RecordingLogWrite());
+        const string correlation = "fedcba9876543210fedcba9876543210";
+
+        // Act
+        var operation = log.NewOperation(
+            correlation,
+            "/workspace/raw",
+            "task-raw",
+            "session-raw");
+
+        // Assert
+        Assert.Equal(correlation, operation.CorrelationId);
+        Assert.Null(operation.WorkspaceRef);
+        Assert.Null(operation.TaskRef);
+        Assert.Null(operation.SessionRef);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void LoggingParametersUseNestedToolInput()
+    {
+        // Arrange
+        using var document = JsonDocument.Parse(
+            "{\"name\":\"fleet_show\",\"input\":{\"id\":\"T-1\"}}");
+
+        // Act
+        var parameters = EngineMethods.LoggingParameters("tool", document.RootElement);
+
+        // Assert
+        Assert.Equal("T-1", parameters.GetProperty("id").GetString());
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("tool", "[]")]
+    [InlineData("tool", "{\"name\":\"fleet_show\"}")]
+    [InlineData("tool", "{\"input\":7}")]
+    [InlineData("show", "{\"id\":\"T-1\"}")]
+    public void LoggingParametersFallBackToTheRequestParameters(string method, string json)
+    {
+        // Arrange
+        using var document = JsonDocument.Parse(json);
+
+        // Act
+        var parameters = EngineMethods.LoggingParameters(method, document.RootElement);
+
+        // Assert
+        Assert.Equal(document.RootElement.GetRawText(), parameters.GetRawText());
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("ping", "{\"id\":\"T-1\"}", null)]
+    [InlineData("show", "[]", null)]
+    [InlineData("show", "{}", null)]
+    [InlineData("show", "{\"id\":7}", null)]
+    [InlineData("show", "{\"id\":\"   \"}", null)]
+    [InlineData("show", "{\"id\":\"T-1\"}", "T-1")]
+    [InlineData("assume", "{\"task_id\":\"T-2\",\"id\":\"ignored\"}", "T-2")]
+    [InlineData("assume", "{\"id\":\"T-2\"}", null)]
+    public void TaskIdentifierUsesTheTaskScopedParameter(
+        string method,
+        string json,
+        string? expected)
+    {
+        // Arrange
+        using var document = JsonDocument.Parse(json);
+
+        // Act
+        var identifier = EngineMethods.TaskIdentifier(method, document.RootElement);
+
+        // Assert
+        Assert.Equal(expected, identifier);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("show", "{\"session\":\"session-a\"}", "{\"session\":\"session-a\"}", "session-a")]
+    [InlineData("show", "{\"session\":\"session-a\"}", "{\"session\":7}", null)]
+    [InlineData("show", "{\"session\":\"session-a\"}", "{}", null)]
+    [InlineData("tool", "{\"session\":\"top-session\"}", "{}", "top-session")]
+    [InlineData("tool", "{\"session\":7}", "{}", null)]
+    [InlineData("tool", "{}", "[]", null)]
+    [InlineData("tool", "{\"session\":\"   \"}", "{}", null)]
+    [InlineData("show", "{\"session\":\"session-a\"}", "{\"session\":\"   \"}", null)]
+    public void SessionIdentifierPrefersTheLoggingParametersAndFallsBackForToolRequests(
+        string method,
+        string parametersJson,
+        string loggingParametersJson,
+        string? expected)
+    {
+        // Arrange
+        using var parameters = JsonDocument.Parse(parametersJson);
+        using var loggingParameters = JsonDocument.Parse(loggingParametersJson);
+
+        // Act
+        var identifier = EngineMethods.SessionIdentifier(
+            method,
+            parameters.RootElement,
+            loggingParameters.RootElement);
+
+        // Assert
+        Assert.Equal(expected, identifier);
+    }
+
     // Test kind: collaboration test. Start opens the backend lazily through the
     // injected factory and marks the runtime started.
     [Fact]
@@ -608,6 +790,40 @@ public sealed class EngineLoggingTests
             Assert.Same(layout, captured);
             Assert.NotNull(runtime.Log);
             Assert.True(runtime.UsesPersistentStore);
+        }
+        finally
+        {
+            await runtime.StopAsync(12, TimeSpan.Zero);
+        }
+    }
+
+    // Test kind: collaboration test. The runtime passes the backend's
+    // reference hasher to the engine log so operations carry hashed refs.
+    [Fact]
+    public async Task StartUsesTheBackendReferenceHasher()
+    {
+        // Arrange
+        var hasher = new RecordingLogRefHasher();
+        var sink = new TestLogSink();
+        var runtime = new EngineLoggingRuntime(
+            new LogStoreLayout("engine-runtime-reference-hasher"),
+            _ => Backend(sink) with { RefHasher = hasher });
+        await runtime.StartAsync(12);
+
+        try
+        {
+            // Act
+            var operation = runtime.Log.NewOperation(
+                "0123456789abcdef0123456789abcdef",
+                "/workspace/raw",
+                "task-raw",
+                "session-raw");
+
+            // Assert
+            Assert.NotNull(operation.WorkspaceRef);
+            Assert.NotNull(operation.TaskRef);
+            Assert.NotNull(operation.SessionRef);
+            Assert.Equal(3, hasher.Calls.Count);
         }
         finally
         {
@@ -908,6 +1124,7 @@ public sealed class EngineLoggingTests
     [Theory]
     [InlineData(typeof(IOException), true)]
     [InlineData(typeof(UnauthorizedAccessException), true)]
+    [InlineData(typeof(InvalidDataException), true)]
     [InlineData(typeof(LogStoreBusyException), true)]
     [InlineData(typeof(InvalidOperationException), false)]
     public void StoreAvailabilityCoversEveryOwnedFailureType(Type exceptionType, bool expected)
@@ -1044,6 +1261,23 @@ public sealed class EngineLoggingTests
         }
 
         return counts;
+    }
+
+    private sealed class RecordingLogRefHasher : ILogRefHasher
+    {
+        public List<(LogRefKind Kind, string? Identifier)> Calls { get; } = [];
+
+        public string? Hash(LogRefKind kind, string? identifier)
+        {
+            Calls.Add((kind, identifier));
+            return kind switch
+            {
+                LogRefKind.Workspace => "11111111111111111111111111111111",
+                LogRefKind.Task => "22222222222222222222222222222222",
+                LogRefKind.Session => "33333333333333333333333333333333",
+                _ => null,
+            };
+        }
     }
 
     private sealed class RecordingLogWrite : ILogWrite

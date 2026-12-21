@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using OcFleet.Core;
 using OcFleet.Core.Logging;
 using TaskStatus = OcFleet.Core.TaskStatus;
@@ -32,6 +33,9 @@ internal sealed class EngineHost(
     {
         WriteIndented = false,
     };
+
+    private static readonly Regex CorrelationIdPattern =
+        new(@"\A[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
 
     internal IEngineFactory Factory => engines;
 
@@ -77,7 +81,6 @@ internal sealed class EngineHost(
                     continue;
                 }
 
-                var operation = logging.Log.NewOperation();
                 JsonDocument request;
                 try
                 {
@@ -85,8 +88,9 @@ internal sealed class EngineHost(
                 }
                 catch (FleetException exception)
                 {
+                    var rejected = logging.Log.NewOperation();
                     logging.Log.RequestRejected(
-                        operation,
+                        rejected,
                         null,
                         EngineLog.RejectionReason(exception.Code));
                     throw;
@@ -95,12 +99,14 @@ internal sealed class EngineHost(
                 using (request)
                 {
                     var id = ReadId(request.RootElement);
+                    OperationContext? operation = null;
                     string? method = null;
                     string? logMethod = null;
                     var kind = EngineDispatchKind.Command;
                     var dispatchStarted = Stopwatch.GetTimestamp();
                     try
                     {
+                        var correlationId = ReadCorrelationId(request.RootElement);
                         method = RequiredString(request.RootElement, "method");
                         logMethod = method;
                         var parameters = request.RootElement.TryGetProperty("params", out var value)
@@ -110,6 +116,12 @@ internal sealed class EngineHost(
                         kind = dispatchClass.Kind;
                         logMethod = dispatchClass.Method;
                         var requestRoot = ResolveRequestRoot(paths, request.RootElement, parameters, defaultRoot);
+                        var loggingParameters = EngineMethods.LoggingParameters(method, parameters);
+                        operation = logging.Log.NewOperation(
+                            correlationId,
+                            requestRoot,
+                            EngineMethods.TaskIdentifier(logMethod, loggingParameters),
+                            EngineMethods.SessionIdentifier(method, parameters, loggingParameters));
                         var engine = EngineFor(enginesByRoot, engines, requestRoot);
                         var result = engine.Dispatch(method, parameters);
                         RecordDispatch(
@@ -126,7 +138,7 @@ internal sealed class EngineHost(
                     {
                         RecordFailure(
                             logging,
-                            operation,
+                            operation ??= logging.Log.NewOperation(),
                             method,
                             logMethod,
                             kind,
@@ -141,7 +153,7 @@ internal sealed class EngineHost(
                     {
                         RecordFailure(
                             logging,
-                            operation,
+                            operation ??= logging.Log.NewOperation(),
                             method,
                             logMethod,
                             kind,
@@ -164,7 +176,7 @@ internal sealed class EngineHost(
                     {
                         RecordFailure(
                             logging,
-                            operation,
+                            operation ??= logging.Log.NewOperation(),
                             method,
                             logMethod,
                             kind,
@@ -298,6 +310,36 @@ internal sealed class EngineHost(
             throw new FleetException("request must be a JSON object", "invalid_request");
         }
     }
+
+    private static string? ReadCorrelationId(JsonElement request)
+    {
+        if (!request.TryGetProperty("correlation_id", out var correlation)
+            || correlation.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (correlation.ValueKind != JsonValueKind.String)
+        {
+            throw InvalidCorrelationId();
+        }
+
+        var value = correlation.GetString()!;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        if (!CorrelationIdPattern.IsMatch(value) || value.All(character => character == '0'))
+        {
+            throw InvalidCorrelationId();
+        }
+
+        return value;
+    }
+
+    private static FleetException InvalidCorrelationId() =>
+        new("correlation_id must be 32 lowercase hexadecimal characters", "invalid_request");
 
     private static string? ReadId(JsonElement request) =>
         request.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String

@@ -1,3 +1,4 @@
+using OcFleet.Core.Logging;
 using OcFleet.Diagnostics.LogStorage;
 using OcFleet.Engine;
 
@@ -31,6 +32,11 @@ public sealed class EngineLoggingBoundaryTests
             Assert.NotNull(backend.Store);
             Assert.True(Directory.Exists(layout.SegmentsDirectory));
             Assert.True(File.Exists(layout.LockPath));
+            Assert.True(File.Exists(Path.Combine(layout.Root, LogRefHasher.SaltFileName)));
+            Assert.Equal(
+                LogRefHasher.SaltLength,
+                new FileInfo(Path.Combine(layout.Root, LogRefHasher.SaltFileName)).Length);
+            Assert.NotNull(backend.RefHasher.Hash(LogRefKind.Workspace, "raw-workspace"));
         }
         finally
         {
@@ -70,6 +76,33 @@ public sealed class EngineLoggingBoundaryTests
         {
             await first.Pipeline.DisposeAsync();
             first.Store?.Dispose();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Test kind: true external-boundary integration test (real file-system
+    // failure). A corrupt salt is not replaced with a fresh key: the
+    // composition reports unavailable instead of opening the store.
+    [Fact]
+    public async Task OpenFallsBackWhenTheSaltIsCorrupt()
+    {
+        // Arrange
+        var root = Directory.CreateTempSubdirectory("oc-fleet-engine-logging-").FullName;
+        var layout = new LogStoreLayout(root);
+        await File.WriteAllBytesAsync(LogRefHasher.SaltPath(layout), new byte[16]);
+
+        // Act
+        var backend = EngineLoggingComposition.Open(layout);
+
+        try
+        {
+            // Assert
+            Assert.Equal("store_unavailable", backend.FallbackReason);
+            Assert.Null(backend.Store);
+        }
+        finally
+        {
+            await backend.Pipeline.DisposeAsync();
             Directory.Delete(root, recursive: true);
         }
     }
