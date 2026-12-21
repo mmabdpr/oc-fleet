@@ -213,6 +213,218 @@ public sealed class EngineLoggingProcessTests
         }
     }
 
+    // Test kind: true external-boundary integration test (real process, stdio
+    // JSON, filesystem store). The shared golden ingress batches cross the
+    // engine wire contract unchanged, persist with engine-stamped fields, hash
+    // raw references, and emit no dispatch, user-action, or rejection noise for
+    // log_ingest.
+    [Fact]
+    public async Task EngineProcessIngestsGoldenBatchWithoutDispatchNoise()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var baseDirectory = Path.Combine(
+            Path.GetTempPath(),
+            "oc-fleet-engine-ingress-process-tests",
+            Guid.NewGuid().ToString("n"));
+        var home = Path.Combine(baseDirectory, "home");
+        var stateHome = Path.Combine(baseDirectory, "state");
+        var workspace = Path.Combine(baseDirectory, "workspace");
+        Directory.CreateDirectory(home);
+        Directory.CreateDirectory(stateHome);
+        Directory.CreateDirectory(workspace);
+        var expectedLogRoot = LogStoreLayout.ResolveRoot(
+            home,
+            stateHome,
+            OperatingSystem.IsWindows(),
+            OperatingSystem.IsMacOS());
+        using var fixture = JsonDocument.Parse(File.ReadAllText(GoldenBatchPath()));
+        var batches = fixture.RootElement.GetProperty("batches").EnumerateArray().ToArray();
+        Process? process = null;
+        Task<string>? stderr = null;
+        try
+        {
+            (process, stderr) = StartEngine(home, stateHome);
+
+            // Act
+            var ping = await Send(
+                process,
+                "ping-1",
+                "ping",
+                new Dictionary<string, object?> { ["root"] = workspace });
+            var responses = new List<JsonElement>();
+            var batchIndex = 0;
+            foreach (var batch in batches)
+            {
+                responses.Add(await Send(
+                    process,
+                    $"ingest-{batchIndex}",
+                    "log_ingest",
+                    new Dictionary<string, object?>
+                    {
+                        ["root"] = workspace,
+                        ["origin"] = batch.GetProperty("origin").GetString(),
+                        ["records"] = batch.GetProperty("records").Clone(),
+                    }));
+                batchIndex++;
+            }
+
+            process.StandardInput.Close();
+            Assert.True(
+                process.WaitForExit(10_000),
+                "engine did not exit after stdin closed");
+            var error = await stderr;
+            var exitCode = process.ExitCode;
+
+            // Assert
+            Assert.Equal(0, exitCode);
+            Assert.DoesNotContain("structured logging disabled", error, StringComparison.Ordinal);
+            Assert.Equal(
+                ["log_ingest"],
+                ping.GetProperty("capabilities").EnumerateArray()
+                    .Select(item => item.GetString()!)
+                    .ToArray());
+            for (var index = 0; index < batches.Length; index++)
+            {
+                var traceRecords = batches[index].GetProperty("records").EnumerateArray()
+                    .Count(record => record.TryGetProperty("level", out var level)
+                        && level.GetString() == "trace");
+                var expectedCount = batches[index].GetProperty("records").GetArrayLength();
+                var response = responses[index];
+                Assert.Equal(expectedCount - traceRecords, response.GetProperty("accepted").GetInt32());
+                Assert.Equal(traceRecords, response.GetProperty("filtered").GetInt32());
+                Assert.Equal(0, response.GetProperty("dropped").GetInt32());
+                Assert.True(response.GetProperty("stored").GetBoolean());
+                Assert.Equal("debug", response.GetProperty("min_level").GetString());
+            }
+
+            var hasher = LogRefHasher.OpenExisting(new LogStoreLayout(expectedLogRoot));
+            var expectedWorkspaceRef = hasher.Hash(LogRefKind.Workspace, workspace);
+            var expectedTaskRef = hasher.Hash(LogRefKind.Task, "task-1");
+            var expectedSessionRef = hasher.Hash(LogRefKind.Session, "session:1");
+            Assert.NotNull(expectedWorkspaceRef);
+            Assert.NotNull(expectedTaskRef);
+            Assert.NotNull(expectedSessionRef);
+            using var components = LogStoreComposition.Create(
+                expectedLogRoot,
+                new SystemClock(),
+                LogCatalog.CreateCore(),
+                new FleetRedactor());
+            var page = components.Query.ReadPage(new LogFilter(), null, 500);
+            Assert.Equal(LogPageStatus.Available, page.Status);
+            var ingested = page.Records
+                .Where(record => record.Event.StartsWith("plugin.", StringComparison.Ordinal)
+                    || record.Event.StartsWith("ui.", StringComparison.Ordinal)
+                    || record.Event == "logging.ingress.dropped")
+                .ToArray();
+            Assert.Equal(8, ingested.Length);
+            Assert.Equal(4, ingested.Count(record => record.Attributes.Values["origin"].Text == "plugin"));
+            Assert.Equal(3, ingested.Count(record => record.Attributes.Values["origin"].Text == "gui"));
+            Assert.Equal(1, ingested.Count(record => record.Attributes.Values["origin"].Text == "tui"));
+            Assert.All(ingested, record =>
+            {
+                Assert.Equal(LogProcess.Engine, record.Process);
+                Assert.Equal("0.8.1", record.Build);
+                Assert.Matches(@"\A[0-9a-f]{32}\z", record.Instance);
+                Assert.True(record.Sequence >= 1);
+            });
+            var rpcCall = Assert.Single(ingested, record => record.Event == "plugin.rpc.call");
+            Assert.Equal(LogLevel.Info, rpcCall.Level);
+            Assert.Equal(LogOutcome.Ok, rpcCall.Outcome);
+            Assert.Equal(123, rpcCall.DurationMicroseconds);
+            Assert.Equal("0123456789abcdef0123456789abcdef", rpcCall.CorrelationId);
+            Assert.Equal("0123456789abcdef", rpcCall.SpanId);
+            Assert.Equal("fedcba9876543210", rpcCall.ParentSpanId);
+            Assert.Equal(expectedWorkspaceRef, rpcCall.WorkspaceRef);
+            Assert.Equal(expectedTaskRef, rpcCall.TaskRef);
+            Assert.Equal(expectedSessionRef, rpcCall.SessionRef);
+            Assert.Equal("plugin", rpcCall.Attributes.Values["origin"].Text);
+            Assert.Equal("fleet.status", rpcCall.Attributes.Values["method"].Text);
+            var serialized = LogRecordJson.SerializeToString(rpcCall);
+            Assert.DoesNotContain(workspace, serialized, StringComparison.Ordinal);
+            Assert.DoesNotContain("task-1", serialized, StringComparison.Ordinal);
+            Assert.DoesNotContain("session:1", serialized, StringComparison.Ordinal);
+            var dropped = Assert.Single(
+                ingested,
+                record => record.Event == "logging.ingress.dropped");
+            Assert.Equal(LogLevel.Warn, dropped.Level);
+            Assert.Equal(LogSubsystem.Logging, dropped.Subsystem);
+            Assert.Equal(2, dropped.Attributes.Values["count"].IntegerValue);
+            var uiError = Assert.Single(ingested, record => record.Event == "ui.error");
+            Assert.Equal(LogLevel.Error, uiError.Level);
+            Assert.Equal(LogSubsystem.Ui, uiError.Subsystem);
+            Assert.Equal("gui", uiError.Attributes.Values["origin"].Text);
+            Assert.DoesNotContain(
+                page.Records,
+                record => record.Event is "engine.command.dispatch"
+                    or "engine.user.action"
+                    or "engine.request.rejected");
+        }
+        finally
+        {
+            if (process is not null)
+            {
+                if (!process.HasExited)
+                {
+                    try
+                    {
+                        process.StandardInput.Close();
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // The child already closed its input.
+                    }
+
+                    if (!process.WaitForExit(10_000))
+                    {
+                        process.Kill(entireProcessTree: true);
+                        process.WaitForExit();
+                    }
+                }
+
+                if (stderr is not null)
+                {
+                    try
+                    {
+                        await stderr.WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    catch (TimeoutException)
+                    {
+                        // Best effort during cleanup of a failed test.
+                    }
+                }
+
+                process.Dispose();
+            }
+
+            LogStorageFixtures.DeleteQuietly(baseDirectory);
+        }
+    }
+
+    private static string GoldenBatchPath()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        if (directory is null)
+        {
+            throw new InvalidOperationException("could not locate OcFleet.slnx");
+        }
+
+        return Path.Combine(
+            directory.FullName,
+            "tests",
+            "OcFleet.Tests",
+            "golden-ingress-batch.v1.json");
+    }
+
     private static (Process Process, Task<string> Stderr) StartEngine(string home, string stateHome)
     {
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")

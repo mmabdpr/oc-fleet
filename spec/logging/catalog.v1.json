@@ -289,6 +289,217 @@
           ]
         }
       ]
+    },
+    {
+      "code": "plugin.rpc.call",
+      "default_level": "info",
+      "subsystem": "rpc",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "origin",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "gui",
+            "tui"
+          ]
+        },
+        {
+          "name": "method",
+          "kind": "token"
+        }
+      ]
+    },
+    {
+      "code": "plugin.engine.lifecycle",
+      "default_level": "info",
+      "subsystem": "transport",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "origin",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "gui",
+            "tui"
+          ]
+        },
+        {
+          "name": "action",
+          "kind": "text",
+          "allowed_values": [
+            "spawn",
+            "ready",
+            "exit",
+            "restart",
+            "stop"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "plugin.tick",
+      "default_level": "info",
+      "subsystem": "rpc",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "origin",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "gui",
+            "tui"
+          ]
+        },
+        {
+          "name": "action",
+          "kind": "text",
+          "allowed_values": [
+            "tick",
+            "claim",
+            "release",
+            "skip"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "plugin.port.call",
+      "default_level": "trace",
+      "subsystem": "transport",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "origin",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "gui",
+            "tui"
+          ]
+        },
+        {
+          "name": "port",
+          "kind": "token"
+        },
+        {
+          "name": "method",
+          "kind": "token"
+        }
+      ]
+    },
+    {
+      "code": "ui.action.invoke",
+      "default_level": "info",
+      "subsystem": "ui",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "origin",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "gui",
+            "tui"
+          ]
+        },
+        {
+          "name": "action",
+          "kind": "token"
+        }
+      ]
+    },
+    {
+      "code": "ui.view.open",
+      "default_level": "info",
+      "subsystem": "ui",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "origin",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "gui",
+            "tui"
+          ]
+        },
+        {
+          "name": "view",
+          "kind": "token"
+        }
+      ]
+    },
+    {
+      "code": "ui.error",
+      "default_level": "error",
+      "subsystem": "ui",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "origin",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "gui",
+            "tui"
+          ]
+        },
+        {
+          "name": "operation",
+          "kind": "token"
+        },
+        {
+          "name": "code",
+          "kind": "token"
+        }
+      ]
+    },
+    {
+      "code": "logging.ingress.dropped",
+      "default_level": "warn",
+      "subsystem": "logging",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "origin",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "gui",
+            "tui"
+          ]
+        },
+        {
+          "name": "reason",
+          "kind": "text",
+          "allowed_values": [
+            "no_engine",
+            "no_capability",
+            "queue_full",
+            "engine_busy",
+            "rejected",
+            "transport_error",
+            "store_unavailable"
+          ]
+        },
+        {
+          "name": "count",
+          "kind": "number",
+          "minimum": 0
+        }
+      ]
     }
   ]
 }

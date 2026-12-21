@@ -1,4 +1,6 @@
+using System.Text.Json;
 using OcFleet.Core.Logging;
+using OcFleet.Diagnostics;
 using OcFleet.Diagnostics.LogStorage;
 using OcFleet.Engine;
 
@@ -78,6 +80,51 @@ public sealed class EngineLoggingBoundaryTests
             first.Store?.Dispose();
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    // Test kind: true external-boundary integration test (real OS file lock and
+    // real no-op fallback). A second engine sharing the store opens a no-op sink
+    // and its ingress reports stored:false without crashing or writing a second
+    // stream.
+    [Fact]
+    public async Task SecondEngineIngressReturnsNotStoredWithANoOpSink()
+    {
+        // Arrange
+        var root = Directory.CreateTempSubdirectory("oc-fleet-engine-logging-").FullName;
+        var layout = new LogStoreLayout(root);
+        var first = EngineLoggingComposition.Open(layout);
+        var second = EngineLoggingComposition.Open(layout);
+        var ingress = new EngineLogIngress(
+            second.Pipeline,
+            second.RefHasher,
+            second.Catalog,
+            second.Sink);
+        EngineLogIngressResult result;
+        try
+        {
+            using var document = JsonDocument.Parse(
+                "{\"origin\":\"plugin\",\"records\":[{\"event\":\"plugin.rpc.call\","
+                + "\"attrs\":{\"method\":\"fleet.status\"}}]}");
+
+            // Act
+            result = ingress.Ingest(document.RootElement, "/workspace");
+        }
+        finally
+        {
+            await second.Pipeline.DisposeAsync();
+            await first.Pipeline.DisposeAsync();
+            first.Store?.Dispose();
+            Directory.Delete(root, recursive: true);
+        }
+
+        // Assert
+        Assert.Null(first.FallbackReason);
+        Assert.NotNull(first.Store);
+        Assert.Equal("store_busy", second.FallbackReason);
+        Assert.IsType<NullLogSink>(second.Sink);
+        Assert.False(result.Stored);
+        Assert.Equal(1, result.Accepted);
+        Assert.Equal(0, result.Dropped);
     }
 
     // Test kind: true external-boundary integration test (real file-system

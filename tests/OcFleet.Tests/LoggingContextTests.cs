@@ -149,6 +149,153 @@ public sealed class LoggingContextTests
         Assert.Throws<ArgumentNullException>(() => LogCorrelation.Child(null!));
     }
 
+    // Test kind: state-based unit test. Valid client tracing identifiers and
+    // hashed references flow through the ingress context factory unchanged.
+    [Fact]
+    public void FromIngressPreservesValidTracingAndReferences()
+    {
+        // Arrange
+        const string correlation = "0123456789abcdef0123456789abcdef";
+        const string span = "0123456789abcdef";
+        const string parent = "fedcba9876543210";
+        const string workspace = "11111111111111111111111111111111";
+        const string task = "22222222222222222222222222222222";
+        const string session = "33333333333333333333333333333333";
+
+        // Act
+        var context = LogCorrelation.FromIngress(
+            correlation,
+            span,
+            parent,
+            workspace,
+            task,
+            session);
+
+        // Assert
+        Assert.Equal(correlation, context.CorrelationId);
+        Assert.Equal(span, context.SpanId);
+        Assert.Equal(parent, context.ParentSpanId);
+        Assert.Equal(workspace, context.WorkspaceRef);
+        Assert.Equal(task, context.TaskRef);
+        Assert.Equal(session, context.SessionRef);
+    }
+
+    // Test kind: state-based unit test. A valid correlation and span without a
+    // parent span are accepted and references stay optional.
+    [Fact]
+    public void FromIngressAllowsMissingParentSpanAndNullReferences()
+    {
+        // Arrange
+        const string correlation = "0123456789abcdef0123456789abcdef";
+        const string span = "0123456789abcdef";
+
+        // Act
+        var context = LogCorrelation.FromIngress(correlation, span);
+
+        // Assert
+        Assert.Equal(correlation, context.CorrelationId);
+        Assert.Equal(span, context.SpanId);
+        Assert.Null(context.ParentSpanId);
+        Assert.Null(context.WorkspaceRef);
+        Assert.Null(context.TaskRef);
+        Assert.Null(context.SessionRef);
+    }
+
+    // Test kind: state-based unit test. Absent client correlation or span
+    // values start a fresh root while preserving hashed references.
+    [Theory]
+    [InlineData(null, "0123456789abcdef")]
+    [InlineData("0123456789abcdef0123456789abcdef", null)]
+    [InlineData(null, null)]
+    public void FromIngressStartsAFreshRootWhenTracingIsAbsent(
+        string? correlation,
+        string? span)
+    {
+        // Arrange
+        const string workspace = "11111111111111111111111111111111";
+        const string task = "22222222222222222222222222222222";
+        const string session = "33333333333333333333333333333333";
+
+        // Act
+        var context = LogCorrelation.FromIngress(
+            correlation,
+            span,
+            workspaceRef: workspace,
+            taskRef: task,
+            sessionRef: session);
+
+        // Assert
+        Assert.Matches(new Regex(@"\A[0-9a-f]{32}\z"), context.CorrelationId);
+        Assert.Matches(new Regex(@"\A[0-9a-f]{16}\z"), context.SpanId);
+        Assert.NotEqual(correlation, context.CorrelationId);
+        Assert.NotEqual(span, context.SpanId);
+        Assert.Null(context.ParentSpanId);
+        Assert.Equal(workspace, context.WorkspaceRef);
+        Assert.Equal(task, context.TaskRef);
+        Assert.Equal(session, context.SessionRef);
+    }
+
+    // Test kind: state-based unit test. Malformed client tracing values start
+    // a fresh root while preserving hashed references.
+    [Theory]
+    [InlineData("not-hex", "0123456789abcdef", null)]
+    [InlineData("00000000000000000000000000000000", "0123456789abcdef", null)]
+    [InlineData("0123456789abcdef0123456789abcdef", "", null)]
+    [InlineData("0123456789abcdef0123456789abcdef", "not-hex", null)]
+    [InlineData("0123456789abcdef0123456789abcdef", "0000000000000000", null)]
+    [InlineData("0123456789abcdef0123456789abcdef", "0123456789abcdef", "")]
+    [InlineData("0123456789abcdef0123456789abcdef", "0123456789abcdef", "not-hex")]
+    [InlineData("0123456789abcdef0123456789abcdef", "0123456789abcdef", "0000000000000000")]
+    public void FromIngressStartsAFreshRootWhenTracingIsInvalid(
+        string? correlation,
+        string? span,
+        string? parent)
+    {
+        // Arrange
+        const string workspace = "11111111111111111111111111111111";
+        const string task = "22222222222222222222222222222222";
+        const string session = "33333333333333333333333333333333";
+
+        // Act
+        var context = LogCorrelation.FromIngress(
+            correlation,
+            span,
+            parent,
+            workspace,
+            task,
+            session);
+
+        // Assert
+        Assert.Matches(new Regex(@"\A[0-9a-f]{32}\z"), context.CorrelationId);
+        Assert.Matches(new Regex(@"\A[0-9a-f]{16}\z"), context.SpanId);
+        Assert.NotEqual(correlation, context.CorrelationId);
+        Assert.NotEqual(span, context.SpanId);
+        Assert.Null(context.ParentSpanId);
+        Assert.Equal(workspace, context.WorkspaceRef);
+        Assert.Equal(task, context.TaskRef);
+        Assert.Equal(session, context.SessionRef);
+    }
+
+    // Test kind: state-based unit test. Invalid references are never accepted
+    // through the fresh-root recovery path.
+    [Fact]
+    public void FromIngressRejectsInvalidReferences()
+    {
+        // Arrange
+        const string correlation = "0123456789abcdef0123456789abcdef";
+        const string span = "0123456789abcdef";
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(
+            () => LogCorrelation.FromIngress(
+                correlation,
+                span,
+                workspaceRef: "short"));
+
+        // Assert
+        Assert.Equal("workspaceRef", exception.ParamName);
+    }
+
     private static async Task<string?> ObserveAsync(LogContextAccessor accessor, OperationContext context)
     {
         using var scope = accessor.Begin(context);

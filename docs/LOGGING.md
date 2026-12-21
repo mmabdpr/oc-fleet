@@ -202,8 +202,83 @@ paths never take a logging write port: the
 engine dispatch classifier is a pure query/command label, and the host observes
 outcomes outside the engine graph. The guardrail in
 `ArchitectureGuardrailTests` rejects any handler that depends on `ILogWrite`,
-`ILogRefHasher`, `IEngineLog`, or another logging port, and pins `EngineLog`
-to the logging producer dependency rule.
+`ILogRefHasher`, `IEngineLog`, `IEngineLogIngress`, or another logging port,
+and pins `EngineLog` and `EngineLogIngress` to the logging producer dependency
+rule. Query handlers receive no logging port.
+
+### Engine log ingress
+
+The engine exposes one write-only cross-process command, `log_ingest`, handled
+by the host request loop before query/command dispatch classification. It
+never reaches `FleetEngine.Dispatch` and emits no `engine.command.dispatch`,
+`engine.user.action`, or `engine.request.rejected` record of its own; malformed
+requests return a structured error response without self-logging. `log_ingest`
+is not a query method. `ping` advertises the additive `capabilities:
+["log_ingest"]` field while the engine protocol stays at version 12, so
+upstream clients gate ingestion on the advertised capability instead of sending
+batches to an older engine.
+
+`log_ingest` parameters are a closed object:
+
+| Field | Rule |
+| --- | --- |
+| `root` | optional string workspace root; resolved against the request root or engine default |
+| `origin` | required closed string `plugin`, `gui`, or `tui` |
+| `records` | required array of at most 64 records |
+
+The parameters payload is capped at 65,532 bytes and each raw record at 2,048
+bytes. Each record is a closed object with `event` (required catalog event
+code), optional `level`, `outcome`, and `dur_us`, optional client tracing
+fields `corr` (32 lowercase nonzero hexadecimal characters), `span`, and
+`parent` (16 lowercase nonzero hexadecimal characters), optional raw `task`
+(`[A-Za-z0-9._-]`, 1 to 32 characters) and `session`
+(`[A-Za-z0-9._:-]`, 1 to 64 characters), and required closed `attrs` mapped by
+the catalog event. Unknown events, extra or duplicate fields, client-supplied
+`origin` attributes, free text outside closed catalog values, oversize records
+or payloads, invalid raw task/session identifiers, and malformed attributes
+reject that record and count it as dropped; a rejected record is never
+partially stripped or admitted. The engine never trusts client-supplied
+process, instance, build, timestamp, or sequence fields: those are engine
+stamped by the logging pipeline as process `engine`, the runtime instance,
+build version, timestamp, and monotonic sequence. `origin` is stored as a
+closed catalog attribute on the record and is diagnostic channel attribution,
+not authentication or a security boundary.
+
+The engine hashes the resolved workspace root and valid raw `task` and
+`session` identifiers through `ILogRefHasher` using the same `refs.salt`
+domain-separated HMAC scheme as dispatch events. A null or all-zero hash omits
+that reference; raw identifiers are never stored or logged. Present valid
+`corr`, `span`, and `parent` values are preserved; an absent parent span is
+allowed. If correlation, span, or parent is absent or malformed, the record
+starts a fresh `LogCorrelation.NewRoot()` while keeping the hashed workspace,
+task, and session references. The response is a counters-only acknowledgment
+of `accepted`, `filtered`, `dropped`, `stored`, and `min_level`: each admitted
+record calls `ILogWrite.TryEmit` once, with no retry or sleep, and the
+engine-owned `IEngineLogIngress` port is the single holder of `ILogWrite` and
+`ILogRefHasher` for ingress.
+
+`stored` is true only when this engine process holds the persistent writer
+store. A second engine process sharing the store keeps the no-op sink fallback
+described above, so its `log_ingest` returns `stored: false` and records are
+lost; there is no forwarding or second writer. Drop accounting reaches a
+persistent store only through the engine that holds the writer lease.
+
+### Catalog v1.1 closed events
+
+The shared catalog at `spec/logging/catalog.v1.json` and the compiled
+`LogCatalog.CreateCore()` add the approved closed events: `plugin.rpc.call`,
+`plugin.engine.lifecycle`, `plugin.tick`, `plugin.port.call` (trace level),
+`ui.action.invoke`, `ui.view.open`, `ui.error`, and `logging.ingress.dropped`
+with closed `origin`, bounded `reason`, and nonnegative `count` attributes.
+Every field is a closed enum, bounded integer, or bounded token; `origin` is
+closed to `plugin`, `gui`, and `tui`, and `logging.ingress.dropped` reasons are
+closed to `no_engine`, `no_capability`, `queue_full`, `engine_busy`,
+`rejected`, `transport_error`, and `store_unavailable`. No `board.*` events are
+defined. Workspace, task, and session references remain top-level record
+fields, not catalog attributes, and no open free-text attribute is admitted.
+The shared golden wire fixture `tests/OcFleet.Tests/golden-ingress-batch.v1.json`
+covers every catalog v1.1 event and can be replayed unchanged by upstream
+producers and process tests.
 
 ## Quota probe diagnostics and retry policy
 
