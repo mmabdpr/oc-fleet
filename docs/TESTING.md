@@ -362,6 +362,23 @@ The logging test suite applies those boundary rules as follows:
   command; the process case is skipped on Windows where the default root is
   local application data.
 
+The plugin logging suites run in the host-safe `npm test` gate.
+`plugin-log.test.ts` is a state-based unit suite for catalog validation and the
+bounded `PluginLog` producer, plus token normalization and `tracedPort`
+decorator behavior. `logging-boundary-manifest.test.ts` is a contract suite that
+derives every registered RPC method and GUI/TUI UI action, fails on a missing or
+stale manifest entry, and validates each mapped catalog event; negative probes
+prove missing RPC/UI entries and newly emitted actions are detected.
+`logging-guardrails.test.ts` adds a collaboration test proving a query RPC stays
+mutation-free and logs only through `PluginLog`, and a contract source
+guardrail rejecting manual `plugin.port.call` emissions and direct engine port
+calls that bypass `tracedPort`. `boundary-guard.test.ts` keeps the pure-core
+boundary explicit: every source module is classified, ESLint rejects Node and
+host imports, and a contract guardrail rejects pure-core runtime imports
+outside the pure-core set while allowing only type-only references to owned
+ports. Negative probes cover both unowned package imports and runtime adapter
+coupling.
+
 The blocked-sink logging benchmark uses the owned `TestLogSink` double, whose
 append failure, gate, and flush behavior is backed by the existing logging
 pipeline contract suite; the new tests add no unowned doubles and no new fake
@@ -754,7 +771,17 @@ The catalog generator must be idempotent: rerunning
 unchanged, which `git status --short` after the build must confirm as clean.
 `test:logging:coverage` enforces 100% line, branch, function, and statement
 coverage for the logging producer modules `src/plugin-log.ts` and
-`src/log-catalog.generated.ts` on the host.
+`src/log-catalog.generated.ts` on the host. The same host-safe suite includes
+the boundary-event manifest contract tests (registered RPC methods and GUI/TUI
+actions must map to a catalog event, with missing or stale entries failing) and
+the logging guardrails (query paths stay mutation-free and log only through
+`PluginLog`, manual or direct port-call bypasses are rejected, and pure-core
+runtime imports stay inside the pure-core boundary).
+
+CLI, daemon, and standalone board-application logging are not part of catalog
+v1.1 or these gates. They are deferred to a separate follow-up collector/spool
+owner, with no `board.*` events; `FatalSpool` and other unused limits remain
+outside the current logging scope until that owner defines them.
 
 `npm test` runs the `node:test` suite, and `test:jsx:headless` runs every
 headless JSX suite: the component, GUI, and harness tests plus the adapter,
