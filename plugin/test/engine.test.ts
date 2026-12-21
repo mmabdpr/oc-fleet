@@ -1,7 +1,5 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import {
@@ -13,6 +11,7 @@ import {
     isUnknownMethod,
     resolveEngine,
     type EngineCommand,
+    type EngineLogSink,
     type EnginePing,
     type EngineStat,
 } from "../src/engine.ts"
@@ -162,6 +161,7 @@ type MakeClientOptions = {
     root?: string
     children?: FakeChild[]
     logging?: boolean
+    pluginLog?: EngineLogSink
     dotnet?: string
     engine?: EngineCommand | null
     statMtime?: EngineStat
@@ -179,6 +179,7 @@ function makeClient(options: MakeClientOptions = {}) {
     const client = new EngineClient(root, {
         dotnet: options.dotnet,
         logging: options.logging ?? false,
+        pluginLog: options.pluginLog,
         ports,
         engineCommand: () => (options.engine === undefined ? FAKE_ENGINE : options.engine),
         statMtime: options.statMtime,
@@ -756,49 +757,39 @@ test("idle stop reschedules while a request is pending", async (t) => {
     assert.deepEqual(child.killSignals, ["SIGTERM"])
 })
 
-test("logging writes lifecycle diagnostics to the project loading log", async (t) => {
-    const root = mkdtempSync(join(tmpdir(), "oc-fleet-engine-log-"))
-    t.after(() => rmSync(root, { recursive: true, force: true }))
-    const child = new FakeChild()
-    const { client } = makeClient({ root, children: [child], logging: true, dotnet: "/opt/dotnet" })
-
-    const result = client.call("ping")
-    await waitFor(() => child.writes.length === 1, "request write")
-    respond(child, { id: "req-1", result: "ok" })
-    assert.equal(await result, "ok")
-    client.stop()
-
-    const log = readFileSync(join(root, ".fleet", "logs", "loading.jsonl"), "utf8")
-    assert.match(log, /"event":"engine_spawn_start"/)
-    assert.match(log, /"event":"engine_spawn"/)
-    assert.match(log, /"event":"engine_stop"/)
-})
-
-test("ensure measures elapsed time through the injected clock", async () => {
+// Test kind: collaboration test between EngineClient lifecycle transitions
+// and the injected PluginLog port.
+test("engine lifecycle events are emitted through the configured log sink", async () => {
     // Arrange
-    let now = 1_000
-    const clockReads: number[] = []
-    const client = new EngineClient("/tmp/project", {
-        logging: false,
-        engineCommand: () => FAKE_ENGINE,
-        statMtime: () => null,
-        ports: testPorts({
-            clock: {
-                now: () => {
-                    clockReads.push(now)
-                    return now++
-                },
-            },
-            environment: fakeEnvironment(),
-        }),
-    })
-    client.ping = async () => pingInfo()
+    const child = new FakeChild()
+    const events: Array<{ origin: string; record: unknown; root: string }> = []
+    const pluginLog: EngineLogSink = {
+        enqueue: (origin, record, root) => {
+            events.push({ origin, record, root })
+            return true
+        },
+    }
+    const { client } = makeClient({ children: [child], logging: true, pluginLog })
 
     // Act
-    await client.ensure()
+    const result = client.ensure()
+    await waitFor(() => child.writes.length === 1, "request write")
+    respond(child, { id: "req-1", result: pingInfo() })
+    await result
 
     // Assert
-    assert.deepEqual(clockReads, [1_000, 1_001])
+    assert.deepEqual(
+        events.map((entry) => ({
+            origin: entry.origin,
+            event: (entry.record as { event?: string }).event,
+            action: (entry.record as { attrs?: { action?: string } }).attrs?.action,
+        })),
+        [
+            { origin: "plugin", event: "plugin.engine.lifecycle", action: "spawn" },
+            { origin: "plugin", event: "plugin.engine.lifecycle", action: "ready" },
+        ],
+    )
+    assert.ok(events.every((entry) => entry.root === "/tmp/oc-fleet-engine-test"))
 })
 
 test("ensure restarts a reported-not-ok engine and surfaces persistent mismatch", async () => {

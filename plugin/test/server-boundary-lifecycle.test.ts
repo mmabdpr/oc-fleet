@@ -44,6 +44,7 @@ test("registers the fleet tool surface", async () => {
     }
 })
 
+// Test kind: collaboration test between the fleet tool handler, engine port, and PluginLog.
 test("delegates a registered tool call to the engine with the tool name and session", async () => {
     // Arrange
     const h = await harness()
@@ -57,27 +58,15 @@ test("delegates a registered tool call to the engine with the tool name and sess
         const toolCall = h.engineCalls.find((call) => call.method === "tool")
         assert.equal(toolCall?.params.name, "fleet_status")
         assert.equal(toolCall?.params.session, "ses_work")
-        assert.deepEqual(
-            h.loading.filter((entry) => entry.event === "tool_start" || entry.event === "tool_end"),
-            [
-                {
-                    root: ROOT,
-                    event: "tool_start",
-                    data: { method: "fleet_status", session: "ses_work" },
-                },
-                {
-                    root: ROOT,
-                    event: "tool_end",
-                    data: {
-                        method: "fleet_status",
-                        session: "ses_work",
-                        ok: true,
-                        duration_ms: 0,
-                        content_chars: "tool output".length,
-                    },
-                },
-            ],
+        const portCall = h.pluginRecords.find(
+            (entry) =>
+                (entry.record as { event?: string }).event === "plugin.port.call" &&
+                (entry.record as { attrs?: Record<string, unknown> }).attrs?.port === "engine" &&
+                (entry.record as { attrs?: Record<string, unknown> }).attrs?.method === "tool",
         )
+        assert.ok(portCall)
+        assert.equal(portCall.origin, "plugin")
+        assert.equal(portCall.root, ROOT)
     } finally {
         h.runCleanup()
         await flush()
@@ -160,21 +149,25 @@ test("tool guard rejects manual session creation for the fleet agent", async () 
     }
 })
 
-test("announces plugin readiness to the panel", async () => {
+// Test kind: collaboration test for plugin startup reporting through injected ports.
+test("announces plugin readiness without a legacy loading log", async () => {
     // Arrange
     const h = await harness()
     try {
         // Act
-        const ready = h.loading.find((entry) => entry.event === "plugin_ready")
+        const announced = h.logs.info[0] ?? ""
 
         // Assert
-        assert.ok(ready)
-        assert.equal(ready.root, ROOT)
-        assert.equal(ready.data?.pid, 4242)
-        assert.equal(ready.data?.poll_ms, 15000)
-        assert.equal(ready.data?.log, `${ROOT}/.fleet/logs/loading.jsonl`)
-        assert.match(h.logs.info[0] ?? "", /rpc=ok/)
-        assert.match(h.logs.info[0] ?? "", /loading log \/repo\/\.fleet\/logs\/loading\.jsonl/)
+        assert.match(announced, /ready for \/repo/)
+        assert.match(announced, /rpc=ok/)
+        assert.doesNotMatch(announced, /loading log/)
+        assert.ok(
+            h.pluginRecords.some(
+                (entry) =>
+                    (entry.record as { event?: string }).event === "plugin.engine.lifecycle" &&
+                    (entry.record as { attrs?: { action?: string } }).attrs?.action === "ready",
+            ),
+        )
     } finally {
         h.runCleanup()
     }
@@ -315,6 +308,7 @@ test("default plugin definition wires the real composition root", async () => {
     }
 })
 
+// Test kind: collaboration test for root fallback and unavailable engine startup.
 test("falls back to the directory root and tolerates an unavailable engine", async () => {
     const h = createHarness({
         canonical: null,
@@ -326,8 +320,13 @@ test("falls back to the directory root and tolerates an unavailable engine", asy
     try {
         assert.equal(h.engineRoots[0], ROOT)
         assert.match(h.logs.error[0] ?? "", /engine is not compatible: engine missing/)
-        const ready = h.loading.find((entry) => entry.event === "plugin_ready")
-        assert.equal(ready?.root, ROOT)
+        assert.ok(
+            h.pluginRecords.some(
+                (entry) =>
+                    (entry.record as { event?: string }).event === "plugin.port.call" &&
+                    (entry.record as { attrs?: Record<string, unknown> }).attrs?.method === "ensure_compatible",
+            ),
+        )
     } finally {
         h.runCleanup()
     }

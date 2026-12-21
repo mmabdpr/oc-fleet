@@ -30,7 +30,6 @@
     "src/gui-ipc.ts",
     "src/gui-shell.ts",
     "src/gui.tsx",
-    "src/loading-log.ts",
     "src/ports.ts",
     "src/rpc.ts",
     "src/server.ts",

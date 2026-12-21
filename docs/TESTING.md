@@ -735,6 +735,7 @@ Headless plugin gates (safe to run on the host):
 ```sh
 cd plugin
 npm ci
+node scripts/gen-log-catalog.mjs
 npm run typecheck
 npm run lint
 npm run lint:boundaries
@@ -743,8 +744,17 @@ npm run test
 npm run test:jsx:headless
 npm run test:guard:coverage
 npm run test:harness:coverage
+npm run test:logging:coverage
 npm run build:gui
+git status --short
 ```
+
+The catalog generator must be idempotent: rerunning
+`node scripts/gen-log-catalog.mjs` leaves `src/log-catalog.generated.ts`
+unchanged, which `git status --short` after the build must confirm as clean.
+`test:logging:coverage` enforces 100% line, branch, function, and statement
+coverage for the logging producer modules `src/plugin-log.ts` and
+`src/log-catalog.generated.ts` on the host.
 
 `npm test` runs the `node:test` suite, and `test:jsx:headless` runs every
 headless JSX suite: the component, GUI, and harness tests plus the adapter,
@@ -780,9 +790,10 @@ fails below 100% on statements or branches for both measured sets. Python's
 tool measures; the TypeScript guard and harness gates enforce all four
 (statements, branches, functions, lines).
 
-The real UI gates (`test:e2e`, `test:jsx`, `test:visual`, and `test:coverage`,
-which includes the Vitest suite) launch a browser, a PTY-backed terminal UI, or
-both. The harness launch composition roots require both an isolation marker
+The headless plugin gate list above is host-safe. The real UI gates
+(`test:e2e`, `test:jsx`, `test:visual`, and `test:coverage`, which includes the
+Vitest suite) launch a browser, a PTY-backed terminal UI, or both, so they are
+VM-only or disposable-CI gates and must not run against the host desktop. The harness launch composition roots require both an isolation marker
 (`OC_FLEET_UI_ISOLATION=vm` or `ci`) and a live runner-owned isolation channel;
 a marker, environment variable, or self-issued proof file alone is refused, and
 the guard fails with `HostUiExecutionError` or

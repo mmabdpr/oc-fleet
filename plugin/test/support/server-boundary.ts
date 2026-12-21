@@ -119,7 +119,6 @@ export function createHarness(options: HarnessOptions = {}) {
     const canonical = options.canonical === undefined ? root : options.canonical
 
     const logs = { info: [] as string[], warn: [] as string[], error: [] as string[] }
-    const loading: Array<{ root: string; event: string; data: Record<string, unknown> | undefined }> = []
     const storageValues = new Map<string, unknown>()
     const storageSets: Array<[string, string]> = []
     const storageRemoves: string[] = []
@@ -405,11 +404,7 @@ export function createHarness(options: HarnessOptions = {}) {
             engineRoots.push(projectRoot)
             return engine
         },
-        loading: (projectRoot, event, data) => {
-            loading.push({ root: projectRoot, event, data })
-        },
         ...(options.realPluginLog ? (options.realLogTimer ? {} : { logTimer }) : { pluginLog }),
-        loadingLogPath: (projectRoot) => `${projectRoot}/.fleet/logs/loading.jsonl`,
         config: () => options.config ?? AGENT_MODEL_CONFIG,
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
         ids: { uuid: () => "ticker-owner" },
@@ -466,7 +461,6 @@ export function createHarness(options: HarnessOptions = {}) {
         drainLogTimers,
         setEngine,
         logs,
-        loading,
         storage: { values: storageValues, sets: storageSets, removes: storageRemoves },
         sessionCalls,
         agentModels,

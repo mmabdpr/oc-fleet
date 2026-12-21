@@ -140,7 +140,6 @@ export type BoardStatus = {
     plugin_version?: string
     engine_version?: string
     engine_protocol?: number
-    loading_log?: string
     in_flight: Array<{
         id: string
         title: string

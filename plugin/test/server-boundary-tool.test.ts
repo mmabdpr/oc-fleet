@@ -83,7 +83,8 @@ test("tool execution resolves the project root and returns empty content", async
     }
 })
 
-test("tool execution reports engine failures as a fleet error and logs them", async () => {
+// Test kind: collaboration test between the fleet tool handler, engine port, and PluginLog.
+test("tool execution reports engine failures as a fleet error and emits a catalog port event", async () => {
     // Arrange
     const h = await harness()
     try {
@@ -97,9 +98,13 @@ test("tool execution reports engine failures as a fleet error and logs them", as
 
         // Assert
         assert.equal(failed.content, "fleet error: tool offline")
-        const end = h.loading.findLast((entry) => entry.event === "tool_end")
-        assert.equal(end?.data?.ok, false)
-        assert.equal(end?.data?.error, "tool offline")
+        assert.ok(
+            h.pluginRecords.some(
+                (entry) =>
+                    (entry.record as { event?: string }).event === "plugin.port.call" &&
+                    (entry.record as { attrs?: Record<string, unknown> }).attrs?.method === "tool",
+            ),
+        )
     } finally {
         h.runCleanup()
         await flush()
