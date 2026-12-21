@@ -429,9 +429,7 @@ public sealed class FleetQuotaProbeCommand(
 
     private static bool HasResolvingModelEvidence(QuotaProbeModelSnapshot snapshot) =>
         !string.IsNullOrWhiteSpace(snapshot.Error)
-        || string.Equals(snapshot.Status?.Trim(), "ok", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(snapshot.Status?.Trim(), "low", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(snapshot.Status?.Trim(), "exhausted", StringComparison.OrdinalIgnoreCase);
+        || QuotaPlanBuilder.IsResolvingStatus(snapshot.Status);
 
     private static bool HasAnyModelEvidence(QuotaProbeModelSnapshot snapshot) =>
         !string.IsNullOrWhiteSpace(snapshot.Status)
@@ -610,11 +608,15 @@ internal static class QuotaPlanBuilder
         return degraded ? "smart reviewers are unknown or unavailable; fallback may be used" : null;
     }
 
+    // Retry merging and plan ranking must interpret raw status values the same
+    // way; only these exact statuses resolve a model to healthy or exhausted.
+    internal static bool IsResolvingStatus(string? status) =>
+        status is "ok" or "low" or "exhausted";
+
     private static int StatusRank(string? status) => status switch
     {
-        "ok" or "low" => 0,
-        "unknown" or "error" or "stale" or null => 1,
         "exhausted" => 2,
+        _ when IsResolvingStatus(status) => 0,
         _ => 1,
     };
 }
