@@ -4,6 +4,7 @@ import { join } from "node:path"
 import test from "node:test"
 import {
     ENGINE_PROTOCOL,
+    ENGINE_STOP_GRACE_MS,
     ENGINE_VERSION,
     EngineClient,
     engineBuildId,
@@ -37,6 +38,7 @@ type FakeChildOptions = {
     writeMode?: WriteMode
     writeError?: Error
     throwValue?: unknown
+    endError?: Error
 }
 
 class FakeChild extends EventEmitter implements EngineProcess {
@@ -46,10 +48,17 @@ class FakeChild extends EventEmitter implements EngineProcess {
     readonly killSignals: Array<string | undefined> = []
     readonly stdout = new FakeStream()
     readonly stderr = new FakeStream()
-    readonly stdin: { writable: boolean; write: (data: string, callback?: (error?: Error | null) => void) => boolean }
+    ended = false
+    endCalls = 0
+    readonly stdin: {
+        writable: boolean
+        write: (data: string, callback?: (error?: Error | null) => void) => boolean
+        end: () => void
+    }
     private readonly writeMode: WriteMode
     private readonly writeError?: Error
     private readonly throwValue?: unknown
+    private readonly endError?: Error
     private readonly deferred: Array<(error?: Error | null) => void> = []
 
     constructor(options: FakeChildOptions = {}) {
@@ -57,9 +66,15 @@ class FakeChild extends EventEmitter implements EngineProcess {
         this.writeMode = options.writeMode ?? "ok"
         this.writeError = options.writeError
         this.throwValue = options.throwValue
+        this.endError = options.endError
         this.stdin = {
             writable: options.writable ?? true,
             write: (data, callback) => this.onWrite(data, callback),
+            end: () => {
+                this.ended = true
+                this.endCalls += 1
+                if (this.endError) throw this.endError
+            },
         }
     }
 
@@ -530,7 +545,8 @@ test("call retries once after an unknown-method error", async () => {
     respond(first, { id: "req-1", error: { message: "unknown method: brand_new_method" } })
 
     await waitFor(() => second.writes.length === 1, "retry request write")
-    assert.equal(first.killSignals.length, 1)
+    assert.equal(first.ended, true)
+    assert.deepEqual(first.killSignals, [])
     assert.equal(spawner.calls.length, 2)
     respond(second, { id: "req-2", result: "retried" })
     assert.equal(await result, "retried")
@@ -716,21 +732,121 @@ test("stdout resolves multiple pending requests from one chunk", async () => {
     client.stop()
 })
 
-test("stop rejects pending calls, kills once, and is idempotent", async () => {
+test("stop closes stdin and rejects pending calls without an immediate signal", async () => {
+    // Arrange
     const child = new FakeChild()
     const { client } = makeClient({ children: [child] })
-
     const first = client.call("one")
     const second = client.call("two")
     await waitFor(() => child.writes.length === 2, "request writes")
 
+    // Act
     client.stop("shutdown")
+
+    // Assert
     await assert.rejects(first, /oc-fleet engine stopped/)
     await assert.rejects(second, /oc-fleet engine stopped/)
-    assert.deepEqual(child.killSignals, ["SIGTERM"])
+    assert.equal(child.ended, true)
+    assert.deepEqual(child.killSignals, [])
+})
 
+test("repeat stop does not close or signal the child again", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    const result = client.call("ping")
+    await waitFor(() => child.writes.length === 1, "request write")
+    respond(child, { id: "req-1", result: "ok" })
+    assert.equal(await result, "ok")
+    client.stop("first")
+
+    // Act
+    client.stop("again")
+
+    // Assert
+    assert.equal(child.ended, true)
+    assert.equal(child.endCalls, 1)
+    assert.deepEqual(child.killSignals, [])
+})
+
+test("stop force kills a child that stays alive past the grace period", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    const result = client.call("ping")
+    await waitFor(() => child.writes.length === 1, "request write")
+    respond(child, { id: "req-1", result: "ok" })
+    assert.equal(await result, "ok")
+    client.stop("shutdown")
+
+    // Act
+    t.mock.timers.tick(ENGINE_STOP_GRACE_MS)
+
+    // Assert
+    assert.equal(child.ended, true)
+    assert.deepEqual(child.killSignals, ["SIGKILL"])
+})
+
+test("stop cancels forced termination when the child exits within grace", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    const result = client.call("ping")
+    await waitFor(() => child.writes.length === 1, "request write")
+    respond(child, { id: "req-1", result: "ok" })
+    assert.equal(await result, "ok")
+    client.stop("shutdown")
+    child.emit("exit", 0, null)
+
+    // Act
+    t.mock.timers.tick(ENGINE_STOP_GRACE_MS)
+
+    // Assert
+    assert.deepEqual(child.killSignals, [])
+})
+
+test("stop still schedules forced termination when stdin close throws", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild({ endError: new Error("stdin closed") })
+    const { client } = makeClient({ children: [child] })
+    const result = client.call("ping")
+    await waitFor(() => child.writes.length === 1, "request write")
+    respond(child, { id: "req-1", result: "ok" })
+    assert.equal(await result, "ok")
+    client.stop("shutdown")
+
+    // Act
+    t.mock.timers.tick(ENGINE_STOP_GRACE_MS)
+
+    // Assert
+    assert.equal(child.ended, true)
+    assert.deepEqual(child.killSignals, ["SIGKILL"])
+})
+
+test("default request timeout rejects a stalled engine tool call at 600 seconds", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const spawner = fakeSpawn([child])
+    const client = new EngineClient("/tmp/oc-fleet-engine-timeout-test", {
+        logging: false,
+        ports: testPorts({ spawn: spawner.spawn }),
+        engineCommand: () => FAKE_ENGINE,
+        statMtime: () => null,
+        idleStopMs: 1_000_000,
+    })
+    const pending = client.call("tool", { name: "fleet_quota", input: { refresh: true } })
+    await waitFor(() => child.writes.length === 1, "tool request write")
+
+    // Act
+    t.mock.timers.tick(600_000)
+
+    // Assert
+    await assert.rejects(pending, /oc-fleet engine timed out on tool/)
     client.stop()
-    assert.deepEqual(child.killSignals, ["SIGTERM"])
 })
 
 test("stop leaves an already killed child alone", async () => {
@@ -744,6 +860,7 @@ test("stop leaves an already killed child alone", async () => {
 
     child.killed = true
     client.stop()
+    assert.equal(child.ended, false)
     assert.deepEqual(child.killSignals, [])
 })
 
@@ -781,7 +898,8 @@ test("idle engine stops after the configured interval", async (t) => {
     assert.equal(await result, "ok")
 
     t.mock.timers.tick(10)
-    assert.deepEqual(child.killSignals, ["SIGTERM"])
+    assert.equal(child.ended, true)
+    assert.deepEqual(child.killSignals, [])
 })
 
 test("idle stop reschedules while a request is pending", async (t) => {
@@ -797,7 +915,8 @@ test("idle stop reschedules while a request is pending", async (t) => {
     respond(child, { id: "req-1", result: "done" })
     assert.equal(await result, "done")
     t.mock.timers.tick(10)
-    assert.deepEqual(child.killSignals, ["SIGTERM"])
+    assert.equal(child.ended, true)
+    assert.deepEqual(child.killSignals, [])
 })
 
 // Test kind: collaboration test between EngineClient lifecycle transitions
@@ -976,6 +1095,46 @@ test("engineFor replaces a matching engine whose resolved build changed", () => 
     }
 })
 
+test("engineFor replacement closes the old engine stdin before forced termination", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const registry = globalThis as typeof globalThis & {
+        __ocFleetEngine?: EngineClient
+    }
+    const first = new FakeChild()
+    const spawner = fakeSpawn([first])
+    const existing = new EngineClient("/stale", {
+        logging: false,
+        engineCommand: () => FAKE_ENGINE,
+        statMtime: () => ({ mtimeMs: 1 }),
+        idleStopMs: 1_000_000,
+        ports: testPorts({ spawn: spawner.spawn }),
+    })
+    const ping = existing.ping()
+    await waitFor(() => first.writes.length === 1, "old engine ping write")
+    respond(first, { id: "req-1", result: pingInfo() })
+    await ping
+    registry.__ocFleetEngine = existing
+    let replacement: EngineClient | undefined
+
+    try {
+        // Act
+        replacement = engineFor("/fresh", {
+            engineCommand: () => FAKE_ENGINE,
+            statMtime: () => ({ mtimeMs: 2 }),
+            ports: testPorts(),
+        })
+
+        // Assert
+        assert.notEqual(replacement, existing)
+        assert.equal(first.ended, true)
+        assert.deepEqual(first.killSignals, [])
+    } finally {
+        replacement?.stop()
+        delete registry.__ocFleetEngine
+    }
+})
+
 test("ensure keeps a running engine whose build predates its spawn", async () => {
     // Arrange
     const first = new FakeChild()
@@ -1020,7 +1179,8 @@ test("ensure survives the superseded child exiting after the replacement spawns"
 
     // Assert
     assert.equal(result.restarted, true)
-    assert.deepEqual(first.killSignals, ["SIGTERM"])
+    assert.equal(first.ended, true)
+    assert.deepEqual(first.killSignals, [])
     assert.equal(spawner.calls.length, 2)
     assert.equal(second.writes.length, 1)
     client.stop()

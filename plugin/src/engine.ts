@@ -95,6 +95,12 @@ export function engineFor(root: string, options: EngineForOptions): EngineClient
 
 const IDLE_STOP_MS = 10 * 60_000
 export const ENGINE_INGEST_TIMEOUT_MS = 1_000
+/**
+ * Time a live engine child gets to observe stdin EOF, drain owned quota
+ * diagnostics and stop logging before forced termination. The host drain is
+ * bounded at two seconds, so this leaves headroom for logging flushes.
+ */
+export const ENGINE_STOP_GRACE_MS = 5_000
 export const ENGINE_PROTOCOL = 12
 export const ENGINE_VERSION = "0.8.1"
 
@@ -360,7 +366,7 @@ export class EngineClient {
         this.spawnedBuildId = null
         this.capabilities = null
         if (child && !child.killed) {
-            child.kill("SIGTERM")
+            this.closeChildGracefully(child)
         }
 
         for (const item of this.pending.values()) {
@@ -368,6 +374,19 @@ export class EngineClient {
             item.reject(new Error("oc-fleet engine stopped"))
         }
         this.pending.clear()
+    }
+
+    private closeChildGracefully(child: EngineProcess): void {
+        try {
+            child.stdin.end()
+        } catch {
+            // A closed stdin still gets the bounded forced-termination fallback.
+        }
+        const timer = setTimeout(() => {
+            child.kill("SIGKILL")
+        }, ENGINE_STOP_GRACE_MS)
+        timer.unref()
+        child.on("exit", () => clearTimeout(timer))
     }
 
     private scheduleIdleStop(): void {

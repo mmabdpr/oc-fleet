@@ -470,6 +470,7 @@ type SpawnContractImplementation = {
     environment(marker: string, cwd: string): SpawnContractSubject
     missing(): SpawnContractSubject
     longRunning(): SpawnContractSubject
+    closingStdin(): SpawnContractSubject
 }
 
 function spawnOptions(cwd = process.cwd(), env: Record<string, string | undefined> = process.env): EngineSpawnOptions {
@@ -519,6 +520,14 @@ function nodeSpawnImplementation(): SpawnContractImplementation {
             request: {
                 command: process.execPath,
                 args: ["-e", "setInterval(() => {}, 1000)"],
+                options: spawnOptions(),
+            },
+        }),
+        closingStdin: () => ({
+            spawn: nodeSpawn,
+            request: {
+                command: process.execPath,
+                args: ["-e", "process.stdin.resume(); process.stdin.on('end', () => { process.exit(0) })"],
                 options: spawnOptions(),
             },
         }),
@@ -591,6 +600,9 @@ export function scriptedProcess(options: ScriptedProcessOptions = {}): EnginePro
                 }
                 callback?.(null)
                 return true
+            },
+            end: () => {
+                queueMicrotask(() => emitExit(0, null))
             },
         },
         stdout: {
@@ -691,6 +703,10 @@ function scriptedSpawnImplementation(): SpawnContractImplementation {
             spawn: scriptedSpawn(() => ({ stayAlive: true })).spawn,
             request: request(),
         }),
+        closingStdin: () => ({
+            spawn: scriptedSpawn(() => ({ stayAlive: true })).spawn,
+            request: request(),
+        }),
     }
 }
 
@@ -743,6 +759,27 @@ const spawnCases: readonly SpawnContractCase[] = [
             // Assert
             assert.equal(accepted, true)
             assert.equal((await withTimeout(output, "echoed stdin")).stdout, "engine-ready")
+        },
+    },
+    {
+        name: "closes stdin and delivers EOF to the child",
+        arrange: (implementation) => implementation.closingStdin(),
+        async run(t, subject) {
+            // Arrange
+            const { spawn, request } = subject
+            const child = spawn(request.command, request.args, request.options)
+            t.after(() => {
+                child.kill("SIGTERM")
+            })
+            const exit = collect(child)
+
+            // Act
+            child.stdin.end()
+
+            // Assert
+            const result = await withTimeout(exit, "child exit after stdin close")
+            assert.equal(result.code, 0)
+            assert.equal(result.signal, null)
         },
     },
     {

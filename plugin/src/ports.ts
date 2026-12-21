@@ -27,6 +27,7 @@ export type EngineProcessStream = {
 export type EngineProcessStdin = {
     readonly writable: boolean
     write(data: string, callback?: (error?: Error | null) => void): boolean
+    end(): void
 }
 
 /** Narrow process handle the engine client owns after spawning. */
@@ -38,7 +39,7 @@ export type EngineProcess = {
     readonly stderr: EngineProcessStream
     on(event: "error", listener: (error: Error) => void): void
     on(event: "exit", listener: (code: number | null, signal: string | null) => void): void
-    kill(signal: "SIGTERM"): boolean
+    kill(signal: "SIGTERM" | "SIGKILL"): boolean
 }
 
 export type EngineSpawnOptions = {

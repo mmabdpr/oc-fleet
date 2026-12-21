@@ -35,7 +35,12 @@ class FakeChild extends EventEmitter implements EngineProcess {
     readonly killSignals: Array<string | undefined> = []
     readonly stdout = new FakeStream()
     readonly stderr = new FakeStream()
-    readonly stdin: { writable: boolean; write: (data: string, callback?: (error?: Error | null) => void) => boolean }
+    ended = false
+    readonly stdin: {
+        writable: boolean
+        write: (data: string, callback?: (error?: Error | null) => void) => boolean
+        end: () => void
+    }
     private readonly writeMode: WriteMode
     private readonly writeError: Error | undefined
     private readonly deferred: Array<(error?: Error | null) => void> = []
@@ -47,6 +52,9 @@ class FakeChild extends EventEmitter implements EngineProcess {
         this.stdin = {
             writable: options.writable ?? true,
             write: (data, callback) => this.onWrite(data, callback),
+            end: () => {
+                this.ended = true
+            },
         }
     }
 
@@ -635,7 +643,8 @@ test("ingest does not reset the idle-stop deadline", async (t) => {
     t.mock.timers.tick(1)
 
     // Assert
-    assert.deepEqual(child.killSignals, ["SIGTERM"])
+    assert.equal(child.ended, true)
+    assert.deepEqual(child.killSignals, [])
     assert.equal(spawnCalls.length, 1)
 })
 
@@ -656,7 +665,8 @@ test("stop clears cached capabilities for the replacement child", async () => {
     assert.deepEqual(result, { stored: false, reason: "no_capability" })
     assert.equal(second.writes.length, 1)
     assert.equal(spawnCalls.length, 2)
-    assert.deepEqual(first.killSignals, ["SIGTERM"])
+    assert.equal(first.ended, true)
+    assert.deepEqual(first.killSignals, [])
 })
 
 test("child exit clears cached capabilities for the replacement child", async () => {
@@ -690,7 +700,8 @@ test("ensure restarts an incompatible engine and returns restarted without capab
     assert.equal(ensured.restarted, true)
     assert.equal(Object.hasOwn(ensured, "capabilities"), false)
     assert.equal(spawnCalls.length, 2)
-    assert.deepEqual(first.killSignals, ["SIGTERM"])
+    assert.equal(first.ended, true)
+    assert.deepEqual(first.killSignals, [])
     assert.equal(first.writes.length, 1)
     assert.equal(second.writes.length, 1)
 })
@@ -709,7 +720,8 @@ test("ensure restart clears the old capability when the new ping omits it", asyn
     assert.deepEqual(result, { stored: false, reason: "no_capability" })
     assert.equal(second.writes.length, 1)
     assert.equal(spawnCalls.length, 2)
-    assert.deepEqual(first.killSignals, ["SIGTERM"])
+    assert.equal(first.ended, true)
+    assert.deepEqual(first.killSignals, [])
 })
 
 test("ensure restart caches the new ping capability for ingest", async () => {
@@ -729,7 +741,8 @@ test("ensure restart caches the new ping capability for ingest", async () => {
     assert.equal(request.params.root, root)
     assert.equal(second.writes.length, 2)
     assert.equal(spawnCalls.length, 2)
-    assert.deepEqual(first.killSignals, ["SIGTERM"])
+    assert.equal(first.ended, true)
+    assert.deepEqual(first.killSignals, [])
 })
 
 test("a child exit rejects an in-flight ingest with transport_error without spawning", async () => {
