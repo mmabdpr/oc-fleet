@@ -41,7 +41,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
         self,
         *,
         policy: VmTargetPolicy | None = None,
-        results: list[CommandResult | Exception] | tuple[CommandResult | Exception, ...] = (),
+        results: list[CommandResult | BaseException] | tuple[CommandResult | BaseException, ...] = (),
         host_builder=None,
         audit: RecordingAuditSink | None = None,
         monotonic_times: tuple[float, ...] = (10.0, 10.25),
@@ -146,7 +146,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
 
         # Act
         with self.assertRaises(VmGuardError) as caught:
-            guard_object.dispatch(VmOperation("query", "allowed-two"))
+            guard_object.dispatch(VmOperation("start", "allowed-two"))
 
         # Assert
         self.assertIn("only the selected allowed VM 'selected-vm'", str(caught.exception))
@@ -174,7 +174,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
 
         # Act
         with self.assertRaises(VmGuardError) as caught:
-            guard_object.dispatch(VmOperation("query", "selected-vm"))
+            guard_object.dispatch(VmOperation("start", "selected-vm"))
 
         # Assert
         self.assertIn("only the selected allowed VM", str(caught.exception))
@@ -322,7 +322,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
         guard_object = self.make_guard(results=[ok(payload)])
 
         # Act
-        result = guard_object.dispatch(
+        result = guard_object.probe(
             VmOperation(
                 "query",
                 "selected-vm",
@@ -359,7 +359,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
         self.assertIsNone(outcome["error"])
         self.assertEqual(outcome["stdout"], payload.decode("utf-8"))
         self.assertEqual(outcome["stderr"], "")
-        self.assertEqual(guard_object.power_state, "running")
+        self.assertEqual(guard_object.power_state, "unknown")
         self.assertEqual(
             self.executor.calls[0].argv,
             ("prlctl", "list", "--info", "--json", "selected-vm"),
@@ -485,7 +485,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
 
         # Act
         with self.assertRaises(CommandFailure) as caught:
-            guard_object.dispatch(
+            guard_object.probe(
                 VmOperation(
                     "query",
                     "selected-vm",
@@ -520,7 +520,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
         self.assertIn("transport failed", str(caught.exception))
         outcome = self.audit.records[1]
         self.assertIsNone(outcome["exit_code"])
-        self.assertEqual(outcome["error"], "transport failed")
+        self.assertEqual(outcome["error"], "DriverUnavailableError: transport failed")
         self.assertIsNone(outcome["stdout"])
         self.assertEqual(outcome["post_power"], "unknown")
 
@@ -533,7 +533,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
 
         # Act
         with self.assertRaises(UiVmError) as caught:
-            guard_object.dispatch(
+            guard_object.probe(
                 VmOperation("query", "selected-vm", power_parser=fail_parser)
             )
 
@@ -554,7 +554,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
 
         # Act
         with self.assertRaises(UiVmError) as caught:
-            guard_object.dispatch(
+            guard_object.probe(
                 VmOperation("query", "selected-vm", power_parser=fail_parser)
             )
 
@@ -571,7 +571,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
 
         # Act
         with self.assertRaises(UiVmError) as caught:
-            guard_object.dispatch(
+            guard_object.probe(
                 VmOperation("query", "selected-vm", power_parser=warp_parser)
             )
 
@@ -591,7 +591,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
 
         # Act
         with self.assertRaises(AuditSinkError) as caught:
-            guard_object.dispatch(VmOperation("query", "selected-vm"))
+            guard_object.probe(VmOperation("query", "selected-vm"))
 
         # Assert
         self.assertIn("before VM dispatch", str(caught.exception))
@@ -605,7 +605,7 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
 
         # Act
         with self.assertRaises(AuditSinkError) as caught:
-            guard_object.dispatch(VmOperation("query", "selected-vm"))
+            guard_object.probe(VmOperation("query", "selected-vm"))
 
         # Assert
         self.assertIn("intent 0001", str(caught.exception))
@@ -616,3 +616,101 @@ class ParallelsGuardTests(TempMixin, unittest.TestCase):
             ["intent"],
         )
         self.assertEqual(guard_object.power_state, "unknown")
+
+    def test_validate_host_argv_rejects_non_stop_drop_state(self) -> None:
+        # Act
+        with self.assertRaises(VmGuardError) as caught:
+            guard._validate_host_argv(
+                VmOperation("start", "selected-vm", drop_state=True),
+                ("prlctl", "start", "selected-vm", "--drop-state"),
+                "selected-vm",
+            )
+
+        # Assert
+        self.assertIn("malformed selected-VM stop --drop-state", str(caught.exception))
+
+    def test_probe_rejects_mutation_operation_on_read_only_port(self) -> None:
+        # Arrange
+        guard_object = self.make_guard(results=[ok()])
+
+        # Act
+        with self.assertRaises(VmGuardError) as caught:
+            guard_object.probe(VmOperation("exec", "selected-vm", guest_argv=("true",)))
+
+        # Assert
+        self.assertIn("read-only port", str(caught.exception))
+        self.assertEqual(self.executor.host_calls, [])
+        self.assertEqual(self.executor.calls, [])
+        self.assertEqual(self.audit.records, [])
+
+    def test_dispatch_rejects_query_on_mutation_port(self) -> None:
+        # Arrange
+        guard_object = self.make_guard(results=[ok()])
+
+        # Act
+        with self.assertRaises(VmGuardError) as caught:
+            guard_object.dispatch(VmOperation("query", "selected-vm"))
+
+        # Assert
+        self.assertIn("use the read-only query port", str(caught.exception))
+        self.assertEqual(self.executor.host_calls, [])
+        self.assertEqual(self.executor.calls, [])
+        self.assertEqual(self.audit.records, [])
+
+    def test_target_property_requires_a_bound_policy_snapshot(self) -> None:
+        # Arrange
+        guard_object = self.make_guard()
+
+        # Act
+        with self.assertRaises(VmGuardError) as caught:
+            _ = guard_object.target
+
+        # Assert
+        self.assertIn("no loaded policy snapshot", str(caught.exception))
+        self.assertEqual(self.reader.loads, 0)
+
+    def test_latch_preserves_the_first_blocking_reason(self) -> None:
+        # Arrange
+        guard_object = self.make_guard()
+        guard_object._blocked_reason = "first failure"
+
+        # Act
+        guard_object._latch("second failure")
+
+        # Assert
+        self.assertEqual(guard_object.blocked_reason, "first failure")
+
+    def test_latched_guard_blocks_dispatch_before_policy_or_executor(self) -> None:
+        # Arrange
+        guard_object = self.make_guard(results=[ok()])
+        guard_object._blocked_reason = "audit failure latched"
+
+        # Act
+        with self.assertRaises(VmGuardError) as caught:
+            guard_object.dispatch(VmOperation("start", "selected-vm"))
+
+        # Assert
+        self.assertIn("after guard latch", str(caught.exception))
+        self.assertEqual(self.executor.host_calls, [])
+        self.assertEqual(self.executor.calls, [])
+        self.assertEqual(self.audit.records, [])
+
+    def test_dispatch_records_outcome_for_interrupted_base_exception_before_reraising(self) -> None:
+        # Arrange
+        guard_object = self.make_guard(results=[KeyboardInterrupt("operator stopped")])
+
+        # Act
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            guard_object.dispatch(VmOperation("exec", "selected-vm", guest_argv=("true",)))
+
+        # Assert
+        self.assertIn("operator stopped", str(caught.exception))
+        outcome = self.audit.records[1]
+        self.assertEqual(outcome["event"], "outcome")
+        self.assertIsNone(outcome["exit_code"])
+        self.assertFalse(outcome["timed_out"])
+        self.assertEqual(outcome["post_power"], "unknown")
+        self.assertIn("interrupted during VM dispatch", outcome["error"])
+        self.assertIn("KeyboardInterrupt", outcome["error"])
+        self.assertEqual(guard_object.power_state, "unknown")
+        self.assertIsNone(guard_object.blocked_reason)

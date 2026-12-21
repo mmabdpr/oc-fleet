@@ -95,7 +95,7 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
         guard_object, audit_sink = self.make_cli_guard(script, audit_sink=audit_sink)
 
         # Act
-        result = guard_object.dispatch(
+        result = guard_object.probe(
             VmOperation("query", "selected-vm", timeout=5.0, power_parser=query_power_state)
         )
 
@@ -109,7 +109,7 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
         self.assertEqual(outcome["duration_ms"], 125)
         self.assertEqual(outcome["post_power"], "running")
         self.assertEqual(outcome["stdout"], payload.decode("utf-8"))
-        self.assertEqual(guard_object.power_state, "running")
+        self.assertEqual(guard_object.power_state, "unknown")
 
     def test_fake_prlctl_exec_contract_passes_stdin_and_logs_guest_argv(self) -> None:
         # Arrange
@@ -149,7 +149,7 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
         guard_object, audit_sink = self.make_cli_guard(script)
 
         # Act
-        result = guard_object.dispatch(VmOperation("query", "selected-vm", timeout=5.0))
+        result = guard_object.probe(VmOperation("query", "selected-vm", timeout=5.0))
 
         # Assert
         self.assertEqual(result.returncode, 7)
@@ -173,7 +173,7 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
 
         # Act
         with self.assertRaises(CommandFailure) as caught:
-            guard_object.dispatch(VmOperation("query", "selected-vm", timeout=0.4))
+            guard_object.probe(VmOperation("query", "selected-vm", timeout=0.4))
 
         # Assert
         self.assertTrue(caught.exception.timed_out)
@@ -196,7 +196,7 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
 
         # Act
         with self.assertRaises(UiVmError) as caught:
-            guard_object.dispatch(
+            guard_object.probe(
                 VmOperation("query", "selected-vm", timeout=5.0, power_parser=query_power_state)
             )
 
@@ -216,7 +216,7 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
         guard_object, audit_sink = self.make_cli_guard(script)
 
         # Act
-        result = guard_object.dispatch(
+        result = guard_object.probe(
             VmOperation("query", "selected-vm", timeout=5.0, power_parser=query_power_state)
         )
 
@@ -287,6 +287,64 @@ class FakeParallelsCliContractTests(TempMixin, unittest.TestCase):
         self.assertEqual(audit_sink.records, [])
 
 
+_PRLCTL_TOKEN = re.compile(r"(?<![A-Za-z0-9_])prlctl(?![A-Za-z0-9_])")
+_PRLCTL_SHELL = re.compile(
+    r"(?:shell\s*=\s*True|os\.system|os\.popen|"
+    r"subprocess\.(?:run|Popen|call|check_call|check_output)|"
+    r"\bsh\s+-c[^\n]*prlctl)",
+    re.IGNORECASE,
+)
+_PRIVILEGED_EXECUTOR_METHODS = frozenset({"execute", "host_argv"})
+
+
+def static_vm_dispatch_offenders(relative: str, source: str) -> list[str]:
+    """Return fail-closed guardrail violations for one production source file."""
+    issues: list[str] = []
+    has_prlctl = bool(_PRLCTL_TOKEN.search(source))
+    if relative != "scripts/ui_vm/parallels.py" and has_prlctl:
+        issues.append("prlctl reference outside the guarded Parallels adapter")
+    if has_prlctl and _PRLCTL_SHELL.search(source):
+        issues.append("shell invocation of prlctl is forbidden")
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        if has_prlctl:
+            issues.append("unparseable prlctl invocation or shell script")
+        return issues
+
+    allowed_calls: set[tuple[int, int]] = set()
+    if relative == "scripts/ui_vm/guard.py":
+        for node in tree.body:
+            if not (isinstance(node, ast.ClassDef) and node.name == "ParallelsGuard"):
+                continue
+            for method in node.body:
+                if not (isinstance(method, ast.FunctionDef) and method.name == "_run"):
+                    continue
+                for call in ast.walk(method):
+                    if (
+                        isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Attribute)
+                        and call.func.attr in _PRIVILEGED_EXECUTOR_METHODS
+                        and isinstance(call.func.value, ast.Attribute)
+                        and call.func.value.attr == "_executor"
+                        and isinstance(call.func.value.value, ast.Name)
+                        and call.func.value.value.id == "self"
+                    ):
+                        allowed_calls.add((call.lineno, call.col_offset))
+
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _PRIVILEGED_EXECUTOR_METHODS
+            and (node.lineno, node.col_offset) not in allowed_calls
+        ):
+            issues.append(
+                f"direct ParallelsPrlctlExecutor.{node.func.attr} caller outside guarded _run"
+            )
+    return issues
+
+
 class StaticVmDispatchGuardTests(unittest.TestCase):
     def test_no_production_file_invokes_prlctl_outside_guarded_parallels_adapter(self) -> None:
         # Arrange
@@ -308,22 +366,117 @@ class StaticVmDispatchGuardTests(unittest.TestCase):
             return True
 
         # Act
-        offenders = []
+        offenders: list[str] = []
         scanned_adapter = False
-        command_literal = re.compile(r"""["']prlctl["']""")
         for relative in tracked:
             if not is_production(relative):
                 continue
-            text = (root / relative).read_text(encoding="utf-8", errors="ignore")
-            if command_literal.search(text):
-                if relative == "scripts/ui_vm/parallels.py":
-                    scanned_adapter = True
-                else:
-                    offenders.append(relative)
+            path = root / relative
+            if not path.is_file():
+                continue
+            if relative == "scripts/ui_vm/parallels.py":
+                scanned_adapter = True
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for issue in static_vm_dispatch_offenders(relative, text):
+                offenders.append(f"{relative}: {issue}")
 
         # Assert
         self.assertEqual(offenders, [])
         self.assertTrue(scanned_adapter)
+
+    def test_static_guard_rejects_unquoted_bare_shell_prlctl_invocation_fixture(self) -> None:
+        # Arrange
+        source = "#!/bin/sh\nprlctl list --info --json selected-vm\n"
+
+        # Act
+        offenders = static_vm_dispatch_offenders("scripts/ui_vm/fixture.sh", source)
+
+        # Assert
+        self.assertTrue(offenders)
+        self.assertIn("prlctl", " ".join(offenders))
+
+    def test_static_guard_rejects_shell_true_prlctl_fixture(self) -> None:
+        # Arrange
+        source = "import subprocess\nsubprocess.run('sh -c prlctl list', shell=True)\n"
+
+        # Act
+        offenders = static_vm_dispatch_offenders("scripts/ui_vm/fixture.py", source)
+
+        # Assert
+        self.assertTrue(any("shell invocation" in issue for issue in offenders))
+
+    def test_static_guard_rejects_direct_executor_execute_fixture(self) -> None:
+        # Arrange
+        source = "executor = ParallelsPrlctlExecutor(runner)\nexecutor.execute(('prlctl', 'list'))\n"
+
+        # Act
+        offenders = static_vm_dispatch_offenders("scripts/ui_vm/fixture.py", source)
+
+        # Assert
+        self.assertTrue(any("direct ParallelsPrlctlExecutor.execute" in issue for issue in offenders))
+
+    def test_static_guard_rejects_direct_executor_execute_without_prlctl_literal(self) -> None:
+        # Arrange
+        source = "executor = ParallelsPrlctlExecutor(runner)\nexecutor.execute(argv)\n"
+
+        # Act
+        offenders = static_vm_dispatch_offenders("scripts/ui_vm/fixture.py", source)
+
+        # Assert
+        self.assertTrue(any("direct ParallelsPrlctlExecutor.execute" in issue for issue in offenders))
+
+    def test_static_cqrs_split_separates_read_only_query_from_vm_mutation_port(self) -> None:
+        # Arrange
+        root = Path(__file__).resolve().parents[1]
+        ports_tree = ast.parse((root / "scripts/ui_vm/ports.py").read_text(encoding="utf-8"))
+        parallels_tree = ast.parse((root / "scripts/ui_vm/parallels.py").read_text(encoding="utf-8"))
+        guard_tree = ast.parse((root / "scripts/ui_vm/guard.py").read_text(encoding="utf-8"))
+
+        def protocol_methods(tree: ast.AST, class_name: str) -> set[str]:
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef) and node.name == class_name:
+                    return {
+                        item.name
+                        for item in node.body
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    }
+            return set()
+
+        driver_methods = protocol_methods(ports_tree, "VmDriver")
+        query_methods = protocol_methods(ports_tree, "VmQueryPort")
+        parallels_driver_methods = protocol_methods(parallels_tree, "ParallelsDriver")
+        parallel_query_calls: list[str] = []
+        for class_node in parallels_tree.body:
+            if not (isinstance(class_node, ast.ClassDef) and class_node.name == "ParallelsQuery"):
+                continue
+            for method in class_node.body:
+                if not (isinstance(method, ast.FunctionDef) and method.name == "observe_info"):
+                    continue
+                for node in ast.walk(method):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and isinstance(node.func.value, ast.Attribute)
+                        and node.func.value.attr == "_guard"
+                    ):
+                        parallel_query_calls.append(node.func.attr)
+        guard_methods = protocol_methods(guard_tree, "ParallelsGuard")
+
+        # Act
+        violations: list[str] = []
+        if "check" in driver_methods:
+            violations.append("VmDriver exposes mutation-path check")
+        if "inspect" not in query_methods:
+            violations.append("VmQueryPort lacks read-only inspect")
+        if "check" in parallels_driver_methods:
+            violations.append("ParallelsDriver still exposes check")
+        if "dispatch" in parallel_query_calls or "probe" not in parallel_query_calls:
+            violations.append("ParallelsQuery must use guard.probe, not dispatch")
+        if not {"dispatch", "probe"} <= guard_methods:
+            violations.append("ParallelsGuard must split dispatch and probe")
+
+        # Assert
+        self.assertEqual(violations, [])
 
     def test_parallels_adapter_dispatches_commands_only_in_the_executor_adapter(self) -> None:
         # Arrange

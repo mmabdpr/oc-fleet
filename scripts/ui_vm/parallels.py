@@ -16,21 +16,24 @@ from typing import Callable, Mapping, Sequence
 
 from .archive import extract_tar, tar_directory
 from .audit import utc_timestamp
-from .guard import ParallelsGuard
+from .audit import AuditSinkError
+from .guard import ParallelsGuard, VmGuardError
 from .guest import guest_command
 from .model import (
     CommandFailure,
     CommandResult,
-    DriverStatus,
     DriverUnavailableError,
+    POWER_PAUSED,
     POWER_RUNNING,
     POWER_STOPPED,
     POWER_SUSPENDED,
     POWER_UNKNOWN,
     UiVmError,
+    VmObservation,
     VmOperation,
 )
-from .ports import AuditSink, CommandRunner, PrlctlExecutor, TargetPolicyReader
+from .policy import VmTargetPolicy
+from .ports import AuditSink, CommandRunner, PrlctlExecutor, TargetPolicyReader, VmQueryPort
 
 # Sharing channels and the headless startup view are all applied in one
 # documented ``prlctl set`` call. Every option is part of the prlctl contract;
@@ -66,7 +69,7 @@ _POWER_ALIASES = {
     "running": POWER_RUNNING,
     "stopped": POWER_STOPPED,
     "suspended": POWER_SUSPENDED,
-    "paused": POWER_SUSPENDED,
+    "paused": POWER_PAUSED,
 }
 
 
@@ -185,6 +188,10 @@ class ParallelsPrlctlExecutor:
         if kind == "harden":
             return (self._prlctl, "set", target, *HARDENING_OPTIONS)
         if kind in ("start", "stop", "suspend", "resume"):
+            if operation.drop_state:
+                if kind != "stop":
+                    raise UiVmError("drop_state is supported only for stop operations")
+                return (self._prlctl, "stop", target, "--drop-state")
             return (self._prlctl, kind, target)
         if kind == "exec":
             if not operation.guest_argv:
@@ -212,6 +219,71 @@ class ParallelsPrlctlExecutor:
         return self._commands.run(argv, stdin=stdin, timeout=timeout)
 
 
+class ParallelsQuery:
+    """Read-only selected-VM status port sharing the guarded transport."""
+
+    name = "parallels"
+
+    def __init__(self, guard: ParallelsGuard) -> None:
+        self._guard = guard
+
+    def observe_info(
+        self,
+        action: str = "inspect selected VM availability",
+        *,
+        timeout: float | None = 30,
+    ) -> tuple[dict[str, object], str]:
+        """Run one audited read-only query and return parsed info and power."""
+        target = self._guard.target
+        operation = VmOperation(
+            kind="query",
+            target=target,
+            timeout=timeout,
+            power_parser=query_power_state,
+        )
+        result = self._guard.probe(operation)
+        if not result.succeeded:
+            raise CommandFailure(action, result)
+        info = parse_vm_info(result.stdout, target)
+        return info, power_state(info)
+
+    def inspect(self) -> VmObservation:
+        """Observe availability without mutating VM or guard power state."""
+        try:
+            _, state = self.observe_info()
+        except (AuditSinkError, VmGuardError):
+            raise
+        except UiVmError as error:
+            return VmObservation(
+                self.name,
+                False,
+                POWER_UNKNOWN,
+                str(error),
+            )
+        target = self._guard.target
+        if state == POWER_UNKNOWN:
+            return VmObservation(
+                self.name,
+                False,
+                state,
+                f"selected Parallels VM '{target}' power state is unknown",
+            )
+        if state == POWER_PAUSED:
+            return VmObservation(
+                self.name,
+                False,
+                state,
+                f"selected Parallels VM '{target}' power state is paused; "
+                "resume or stop it outside this runner",
+            )
+        return VmObservation(
+            self.name,
+            True,
+            state,
+            f"selected Parallels VM '{target}' is {state}",
+        )
+
+
 class ParallelsDriver:
     """Selected-VM driver bound to the guarded typed Parallels executor."""
 
@@ -223,6 +295,7 @@ class ParallelsDriver:
         policy_reader: TargetPolicyReader,
         audit_sink: AuditSink,
         *,
+        policy: VmTargetPolicy | None = None,
         run_id: str,
         ready_timeout_seconds: float = 300.0,
         poll_interval_seconds: float = 2.0,
@@ -231,17 +304,20 @@ class ParallelsDriver:
         clock: Callable[[], float] = time.monotonic,
         timestamp: Callable[[], str] = utc_timestamp,
     ) -> None:
-        policy = policy_reader.load()
-        self._target = policy.selected
+        bound_policy = policy if policy is not None else policy_reader.load()
+        self._target = bound_policy.selected
         self._executor = executor
         self._guard = ParallelsGuard(
             policy_reader,
             executor,
             audit_sink,
             run_id,
+            policy=bound_policy,
             timestamp=timestamp,
             monotonic=clock,
         )
+        self._query = ParallelsQuery(self._guard)
+        self.query: VmQueryPort = self._query
         self._ready_timeout_seconds = ready_timeout_seconds
         self._poll_interval_seconds = poll_interval_seconds
         self._command_timeout_seconds = command_timeout_seconds
@@ -250,39 +326,17 @@ class ParallelsDriver:
         self._provisioned = False
         self._initial_power = POWER_UNKNOWN
 
-    def check(self) -> DriverStatus:
-        try:
-            info = self._query_selected("inspect selected VM availability", timeout=30)
-        except UiVmError as error:
-            return DriverStatus(self.name, False, str(error))
-        state = power_state(info)
-        if state == POWER_UNKNOWN:
-            return DriverStatus(
-                self.name,
-                False,
-                f"selected Parallels VM '{self._target}' power state is unknown",
-            )
-        return DriverStatus(
-            self.name,
-            True,
-            f"selected Parallels VM '{self._target}' is {state}",
-        )
-
     def _query_selected(
         self,
         action: str,
         *,
         timeout: float | None = None,
     ) -> dict[str, object]:
-        operation = VmOperation(
-            kind="query",
-            target=self._target,
+        info, _ = self._query.observe_info(
+            action,
             timeout=timeout if timeout is not None else self._command_timeout_seconds,
-            power_parser=query_power_state,
         )
-        result = self._guard.dispatch(operation)
-        self._require(result, action)
-        return parse_vm_info(result.stdout, self._target)
+        return info
 
     def provision(self) -> None:
         if self._provisioned:
@@ -294,6 +348,11 @@ class ParallelsDriver:
         if initial == POWER_UNKNOWN:
             raise UiVmError(
                 f"refusing to operate on selected VM '{self._target}': power state is unknown"
+            )
+        if initial == POWER_PAUSED:
+            raise UiVmError(
+                f"refusing to operate on selected VM '{self._target}': power state is paused; "
+                "resume or stop it outside this runner"
             )
         self._initial_power = initial
         self._harden_and_verify()
@@ -346,6 +405,7 @@ class ParallelsDriver:
         action: str,
         *,
         timeout: float,
+        drop_state: bool = False,
     ) -> None:
         result = self._guard.dispatch(
             VmOperation(
@@ -353,6 +413,7 @@ class ParallelsDriver:
                 target=self._target,
                 timeout=timeout,
                 power_after=power_after,
+                drop_state=drop_state,
             )
         )
         self._require(result, action)
@@ -426,18 +487,42 @@ class ParallelsDriver:
             raise UiVmError(
                 f"refusing to restore selected VM '{self._target}': power state is unknown"
             )
+        if current == POWER_PAUSED:
+            raise UiVmError(
+                f"refusing to restore selected VM '{self._target}': power state is paused; "
+                "resume or stop it outside this runner"
+            )
         if current != self._initial_power:
             self._restore_power(current)
+            self._verify_restored_power()
         self._provisioned = False
+
+    def _verify_restored_power(self) -> None:
+        info = self._query_selected("verify selected VM restored power state")
+        observed = power_state(info)
+        if observed != self._initial_power:
+            raise UiVmError(
+                f"selected VM '{self._target}' power state is {observed!r} after restore; "
+                f"expected {self._initial_power!r}"
+            )
 
     def _restore_power(self, current: str) -> None:
         if self._initial_power == POWER_STOPPED:
-            self._power_command(
-                "stop",
-                POWER_STOPPED,
-                f"restore selected VM '{self._target}' to stopped",
-                timeout=120,
-            )
+            if current == POWER_SUSPENDED:
+                self._power_command(
+                    "stop",
+                    POWER_STOPPED,
+                    f"drop suspended state on selected VM '{self._target}' to restore stopped",
+                    timeout=120,
+                    drop_state=True,
+                )
+            else:
+                self._power_command(
+                    "stop",
+                    POWER_STOPPED,
+                    f"restore selected VM '{self._target}' to stopped",
+                    timeout=120,
+                )
             return
         if self._initial_power == POWER_SUSPENDED:
             if current == POWER_STOPPED:

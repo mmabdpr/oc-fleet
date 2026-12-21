@@ -13,12 +13,14 @@ from .model import (
     POWER_STATES,
     UiVmError,
     VmOperation,
+    redact_text,
 )
+from .policy import VmTargetPolicy
 from .ports import AuditSink, PrlctlExecutor, TargetPolicyReader
 
-ALLOWED_OPERATIONS = frozenset(
-    {"query", "harden", "start", "stop", "suspend", "resume", "exec"}
-)
+MUTATION_OPERATIONS = frozenset({"harden", "start", "stop", "suspend", "resume", "exec"})
+QUERY_OPERATIONS = frozenset({"query"})
+ALLOWED_OPERATIONS = MUTATION_OPERATIONS | QUERY_OPERATIONS
 LIFECYCLE_OPERATIONS = frozenset({"start", "stop", "suspend", "resume"})
 
 
@@ -40,6 +42,10 @@ def _validate_host_argv(operation: VmOperation, argv: Sequence[str], target: str
             raise VmGuardError("refusing a malformed selected-VM hardening command")
         return
     if kind in LIFECYCLE_OPERATIONS:
+        if operation.drop_state:
+            if kind != "stop" or len(argv) != 4 or argv[1] != kind or argv[2] != target or argv[3] != "--drop-state":
+                raise VmGuardError("refusing a malformed selected-VM stop --drop-state command")
+            return
         if len(argv) != 3 or argv[1] != kind or argv[2] != target:
             raise VmGuardError(f"refusing a malformed selected-VM {kind} command")
         return
@@ -68,6 +74,7 @@ class ParallelsGuard:
         audit_sink: AuditSink,
         run_id: str,
         *,
+        policy: VmTargetPolicy | None = None,
         timestamp: Callable[[], str] = utc_timestamp,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -77,21 +84,94 @@ class ParallelsGuard:
         self._executor = executor
         self._audit_sink = audit_sink
         self._run_id = run_id
+        self._bound_policy = policy
         self._timestamp = timestamp
         self._monotonic = monotonic
         self._power = POWER_UNKNOWN
         self._sequence = 0
+        self._blocked_reason: str | None = None
 
     @property
     def power_state(self) -> str:
         return self._power
 
-    def dispatch(self, operation: VmOperation) -> CommandResult:
-        policy = self._policy_reader.load()
-        if operation.kind not in ALLOWED_OPERATIONS:
+    @property
+    def blocked_reason(self) -> str | None:
+        """The latched failure that permanently blocks this guard, if any."""
+        return self._blocked_reason
+
+    @property
+    def target(self) -> str:
+        """The bound selected target name."""
+        if self._bound_policy is None:
+            raise VmGuardError("VM guard has no loaded policy snapshot")
+        return self._bound_policy.selected
+
+    def _latch(self, reason: str) -> None:
+        if self._blocked_reason is None:
+            self._blocked_reason = reason
+
+    def _ensure_operational(self) -> None:
+        if self._blocked_reason is not None:
             raise VmGuardError(
-                f"refusing unallowlisted Parallels operation {operation.kind!r}"
+                f"refusing VM operation after guard latch: {self._blocked_reason}"
             )
+
+    def _check_policy(self) -> VmTargetPolicy:
+        self._ensure_operational()
+        try:
+            current = self._policy_reader.load()
+        except Exception as error:
+            reason = f"policy cannot be reloaded before VM dispatch: {error}"
+            self._latch(reason)
+            raise
+        if self._bound_policy is None:
+            self._bound_policy = current
+        elif current != self._bound_policy:
+            reason = (
+                "VM target policy drifted after the run was bound: "
+                f"bound {self._bound_policy!r}, observed {current!r}"
+            )
+            self._latch(reason)
+            raise VmGuardError(reason)
+        return current
+
+    def _record_or_latch(
+        self,
+        record: dict[str, object],
+        *,
+        phase: str,
+        intent_id: str,
+        after_dispatch: bool,
+    ) -> None:
+        try:
+            self._audit_sink.record(record)
+        except Exception as error:
+            detail = f"could not record audit {phase} for intent {intent_id}"
+            if after_dispatch:
+                detail += "; unmatched intent requires recovery"
+            else:
+                detail += " before VM dispatch"
+            detail += f": {error}"
+            self._latch(detail)
+            raise AuditSinkError(detail) from error
+
+    def _run(self, operation: VmOperation, *, read_only: bool) -> CommandResult:
+        policy = self._check_policy()
+        if read_only:
+            if operation.kind not in QUERY_OPERATIONS:
+                raise VmGuardError(
+                    f"refusing non-query Parallels operation {operation.kind!r} on the read-only port"
+                )
+        else:
+            if operation.kind not in ALLOWED_OPERATIONS:
+                raise VmGuardError(
+                    f"refusing unallowlisted Parallels operation {operation.kind!r}"
+                )
+            if operation.kind in QUERY_OPERATIONS:
+                raise VmGuardError(
+                    "refusing a query operation on the mutation dispatch port; use the read-only query port"
+                )
         if operation.target != policy.selected or operation.target not in policy.allowed:
             raise VmGuardError(
                 f"refusing VM target {operation.target!r}; only the selected allowed VM "
@@ -115,17 +195,15 @@ class ParallelsGuard:
             pre_power=pre_power,
             timeout=operation.timeout,
         )
-        try:
-            self._audit_sink.record(intent)
-        except Exception as error:
-            raise AuditSinkError(
-                f"could not record audit intent {intent_id} before VM dispatch: {error}"
-            ) from error
+        self._record_or_latch(
+            intent, phase="intent", intent_id=intent_id, after_dispatch=False
+        )
 
         started = self._monotonic()
         result: CommandResult | None = None
         command_failure: CommandFailure | None = None
         unexpected: Exception | None = None
+        interrupted: BaseException | None = None
         try:
             result = self._executor.execute(
                 host_argv,
@@ -137,18 +215,25 @@ class ParallelsGuard:
             result = error.result
         except Exception as error:
             unexpected = error
+        except BaseException as error:
+            interrupted = error
+
         duration_ms = max(0, int((self._monotonic() - started) * 1000))
         post_power = POWER_UNKNOWN
         parse_failure: UiVmError | None = None
         exit_code: int | None = None
         timed_out = False
         error_text: str | None = None
-        if command_failure is not None:
+        if interrupted is not None:
+            exit_code = None
+            timed_out = False
+            error_text = f"interrupted during VM dispatch: {type(interrupted).__name__}: {interrupted}"
+        elif command_failure is not None:
             exit_code = command_failure.result.returncode
             timed_out = command_failure.timed_out
             error_text = str(command_failure)
         elif unexpected is not None:
-            error_text = str(unexpected)
+            error_text = f"{type(unexpected).__name__}: {unexpected}"
         else:
             result = cast(CommandResult, result)
             exit_code = result.returncode
@@ -174,7 +259,7 @@ class ParallelsGuard:
                     post_power = pre_power
             else:
                 error_text = f"{operation.kind} exited with code {result.returncode}"
-                if operation.kind == "exec":
+                if operation.kind == "exec" or read_only:
                     post_power = pre_power
 
         outcome = outcome_record(
@@ -192,16 +277,15 @@ class ParallelsGuard:
             duration_ms=duration_ms,
             timed_out=timed_out,
             result=result,
-            error=error_text,
+            error=None if error_text is None else redact_text(error_text),
         )
-        try:
-            self._audit_sink.record(outcome)
-        except Exception as error:
-            raise AuditSinkError(
-                f"could not record audit outcome for intent {intent_id} after VM dispatch; "
-                f"unmatched intent requires recovery: {error}"
-            ) from error
-        self._power = post_power
+        self._record_or_latch(
+            outcome, phase="outcome", intent_id=intent_id, after_dispatch=True
+        )
+        if not read_only:
+            self._power = post_power
+        if interrupted is not None:
+            raise interrupted
         if command_failure is not None:
             raise command_failure
         if unexpected is not None:
@@ -209,3 +293,11 @@ class ParallelsGuard:
         if parse_failure is not None:
             raise parse_failure
         return cast(CommandResult, result)
+
+    def dispatch(self, operation: VmOperation) -> CommandResult:
+        """Dispatch one guard-allowed mutation operation with durable audit."""
+        return self._run(operation, read_only=False)
+
+    def probe(self, operation: VmOperation) -> CommandResult:
+        """Dispatch one audited read-only selected-VM query without mutating state."""
+        return self._run(operation, read_only=True)

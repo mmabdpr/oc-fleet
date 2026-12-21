@@ -6,8 +6,22 @@ drives the locally selected assigned Parallels VM through the owned driver
 ports with fail-closed policy and durable audit logging.
 """
 
-from .model import DriverStatus, DriverUnavailableError, Suite, UiVmConfig, UiVmError
-from .ports import CommandRunner, ProcessHandle, ProcessRunner, VmDriver, VmDriverFactory
+from .model import (
+    DriverStatus,
+    DriverUnavailableError,
+    Suite,
+    UiVmConfig,
+    UiVmError,
+    VmObservation,
+)
+from .ports import (
+    CommandRunner,
+    ProcessHandle,
+    ProcessRunner,
+    VmDriver,
+    VmDriverFactory,
+    VmQueryPort,
+)
 from .runner import GUEST_UI_ENV, UiVmRunner
 
 __all__ = [
@@ -23,4 +37,6 @@ __all__ = [
     "UiVmRunner",
     "VmDriver",
     "VmDriverFactory",
+    "VmObservation",
+    "VmQueryPort",
 ]

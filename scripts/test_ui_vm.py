@@ -55,6 +55,7 @@ from ui_vm.model import (  # noqa: E402
     CommandResult,
     DriverStatus,
     DriverUnavailableError,
+    POWER_PAUSED,
     POWER_RUNNING,
     POWER_STOPPED,
     POWER_SUSPENDED,
@@ -62,6 +63,7 @@ from ui_vm.model import (  # noqa: E402
     Suite,
     UiVmConfig,
     UiVmError,
+    VmObservation,
     VmOperation,
 )
 from ui_vm.parallels import (  # noqa: E402
@@ -88,6 +90,7 @@ from ui_vm.runner import (  # noqa: E402
     UiVmRunner,
     default_run_id,
     guest_ui_env,
+    isolation_channel_cleanup,
     isolation_channel_launch,
 )
 
@@ -259,7 +262,7 @@ class StubExecutor:
         if not self._results:
             raise AssertionError(f"unexpected VM execute: {list(argv)}")
         value = self._results.pop(0)
-        if isinstance(value, Exception):
+        if isinstance(value, BaseException):
             raise value
         return value
 
@@ -358,6 +361,8 @@ class FakeVmDriver:
         exec_hook: Callable[[], None] | None = None,
     ) -> None:
         self._status = DriverStatus(self.name, available, detail)
+        self.query = self
+        self.observation = VmObservation(self.name, available, POWER_UNKNOWN, detail)
         self._exec_results = list(exec_results)
         self._root_results = list(root_results)
         self._check_error = check_error
@@ -373,12 +378,19 @@ class FakeVmDriver:
         self.provisioned = 0
         self.started = 0
         self.ready_waits = 0
+        self.inspections = 0
         self.active = False
 
-    def check(self) -> DriverStatus:
+    def inspect(self) -> VmObservation:
+        self.inspections += 1
         if self._check_error is not None:
             raise self._check_error
-        return self._status
+        return VmObservation(
+            self._status.driver,
+            self._status.available,
+            self.observation.power_state,
+            self._status.detail,
+        )
 
     def provision(self) -> None:
         self.provisioned += 1
@@ -394,7 +406,7 @@ class FakeVmDriver:
         if not queue:
             return ok()
         value = queue.pop(0)
-        if isinstance(value, Exception):
+        if isinstance(value, BaseException):
             raise value
         return value
 
@@ -555,10 +567,10 @@ class DriverContract:
         driver = self.make_unprovisioned()
 
         # Act
-        status = driver.check()
+        status = driver.query.inspect()
 
         # Assert
-        self.assertIsInstance(status, DriverStatus)
+        self.assertIsInstance(status, VmObservation)
         self.assertEqual(status.driver, driver.name)
         self.assertTrue(status.available)
 
@@ -567,7 +579,7 @@ class DriverContract:
         driver = self.make_unavailable()
 
         # Act
-        status = driver.check()
+        status = driver.query.inspect()
 
         # Assert
         self.assertFalse(status.available)
@@ -1492,6 +1504,35 @@ class IsolationChannelLaunchTests(unittest.TestCase):
         self.assertIn("2>&1 & i=0; while", launch)
         self.assertTrue(launch.endswith("done; exit 4"))
 
+    def test_rendered_cleanup_kills_recorded_agent_and_removes_channel_files(self) -> None:
+        # Arrange / Act
+        cleanup = isolation_channel_cleanup()
+
+        # Assert
+        parsed = subprocess.run(["sh", "-n", "-c", cleanup], capture_output=True, text=True)
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        self.assertIn("kill -TERM", cleanup)
+        self.assertIn("kill -KILL", cleanup)
+        self.assertIn("rm -f /var/run/oc-fleet-ui-isolation/agent.pid", cleanup)
+        self.assertIn(
+            "rm -f /var/run/oc-fleet-ui-isolation/attest.sock /var/run/oc-fleet-ui-isolation/ready",
+            cleanup,
+        )
+
+    def test_rendered_launch_records_agent_pid_for_revocation(self) -> None:
+        # Arrange / Act
+        launch = isolation_channel_launch(
+            self.AGENT,
+            self.LOG_PATH,
+            pid_path="/var/run/oc-fleet-ui-isolation/agent.pid",
+        )
+
+        # Assert
+        parsed = subprocess.run(["sh", "-n", "-c", launch], capture_output=True, text=True)
+        self.assertEqual(parsed.returncode, 0, parsed.stderr)
+        self.assertIn("nohup /usr/local/bin/node", launch)
+        self.assertIn(" echo $! > /var/run/oc-fleet-ui-isolation/agent.pid;", launch)
+
 
 # ---------------------------------------------------------------------------
 # Parallels adapter
@@ -1576,6 +1617,7 @@ class ParallelsDriverContractTests(DriverContract, TempMixin, unittest.TestCase)
             ok(),
             ok(vm_info_payload(state="running")),
             ok(),
+            ok(vm_info_payload(state="stopped")),
         )
         driver.provision()
         driver.start()
@@ -1874,6 +1916,8 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver.provision()
         if current is not None:
             commands.queue(ok(vm_info_payload(state=current)), *restore_results)
+            if current != initial:
+                commands.queue(ok(vm_info_payload(state=initial)))
         return driver, commands
 
     # -- executor contract -------------------------------------------------
@@ -2063,7 +2107,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         state = power_state({"State": "paused"})
 
         # Assert
-        self.assertEqual(state, POWER_SUSPENDED)
+        self.assertEqual(state, POWER_PAUSED)
 
     def test_power_state_marks_missing_or_non_string_state_unknown(self) -> None:
         # Act
@@ -2096,7 +2140,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver, commands_double = self.make_driver(ok(vm_info_payload(state="running")))
 
         # Act
-        status = driver.check()
+        status = driver.query.inspect()
 
         # Assert
         self.assertTrue(status.available)
@@ -2111,7 +2155,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver, _ = self.make_driver(ok(vm_info_payload(state="mystery")))
 
         # Act
-        status = driver.check()
+        status = driver.query.inspect()
 
         # Assert
         self.assertFalse(status.available)
@@ -2122,7 +2166,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver, _ = self.make_driver(ok(b"not-json"))
 
         # Act
-        status = driver.check()
+        status = driver.query.inspect()
 
         # Assert
         self.assertFalse(status.available)
@@ -2133,7 +2177,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver, _ = self.make_driver(failed(2, stderr=b"query failed"))
 
         # Act
-        status = driver.check()
+        status = driver.query.inspect()
 
         # Assert
         self.assertFalse(status.available)
@@ -2145,7 +2189,7 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver, _ = self.make_driver(DriverUnavailableError("prlctl missing"))
 
         # Act
-        status = driver.check()
+        status = driver.query.inspect()
 
         # Assert
         self.assertFalse(status.available)
@@ -2506,8 +2550,9 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver.destroy()
 
         # Assert
-        self.assertEqual(commands_double.commands()[-1], ("prlctl", "stop", "selected-vm"))
-        self.assertEqual(commands_double.calls[-1].timeout, 120)
+        self.assertEqual(commands_double.commands()[-2], ("prlctl", "stop", "selected-vm"))
+        self.assertEqual(commands_double.calls[-2].timeout, 120)
+        self.assertEqual(commands_double.commands()[-1], ("prlctl", "list", "--info", "--json", "selected-vm"))
         self.assertFalse(driver._provisioned)
 
     def test_destroy_keeps_provisioned_when_restore_command_fails(self) -> None:
@@ -2534,7 +2579,8 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver.destroy()
 
         # Assert
-        self.assertEqual(commands_double.commands()[-1], ("prlctl", "suspend", "selected-vm"))
+        self.assertEqual(commands_double.commands()[-2], ("prlctl", "suspend", "selected-vm"))
+        self.assertEqual(commands_double.commands()[-1], ("prlctl", "list", "--info", "--json", "selected-vm"))
 
     def test_destroy_starts_then_suspends_stopped_selected_vm_initially_suspended(self) -> None:
         # Arrange
@@ -2549,9 +2595,10 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
 
         # Assert
         self.assertEqual(
-            commands_double.commands()[-2:],
+            commands_double.commands()[-3:-1],
             [("prlctl", "start", "selected-vm"), ("prlctl", "suspend", "selected-vm")],
         )
+        self.assertEqual(commands_double.commands()[-1], ("prlctl", "list", "--info", "--json", "selected-vm"))
 
     def test_destroy_resumes_suspended_selected_vm_initially_running(self) -> None:
         # Arrange
@@ -2561,7 +2608,8 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver.destroy()
 
         # Assert
-        self.assertEqual(commands_double.commands()[-1], ("prlctl", "resume", "selected-vm"))
+        self.assertEqual(commands_double.commands()[-2], ("prlctl", "resume", "selected-vm"))
+        self.assertEqual(commands_double.commands()[-1], ("prlctl", "list", "--info", "--json", "selected-vm"))
 
     def test_destroy_starts_stopped_selected_vm_initially_running(self) -> None:
         # Arrange
@@ -2571,7 +2619,8 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
         driver.destroy()
 
         # Assert
-        self.assertEqual(commands_double.commands()[-1], ("prlctl", "start", "selected-vm"))
+        self.assertEqual(commands_double.commands()[-2], ("prlctl", "start", "selected-vm"))
+        self.assertEqual(commands_double.commands()[-1], ("prlctl", "list", "--info", "--json", "selected-vm"))
 
     def test_destroy_refuses_unknown_current_power_and_keeps_provisioned(self) -> None:
         # Arrange
@@ -2601,6 +2650,102 @@ class ParallelsDriverTests(TempMixin, unittest.TestCase):
 
         # Assert
         self.assertEqual(commands_double.calls, [])
+
+    def test_executor_renders_drop_state_stop_argv(self) -> None:
+        # Arrange
+        executor, _ = self.make_executor()
+
+        # Act
+        argv = executor.host_argv(VmOperation("stop", "selected-vm", drop_state=True))
+
+        # Assert
+        self.assertEqual(argv, ("prlctl", "stop", "selected-vm", "--drop-state"))
+
+    def test_executor_rejects_drop_state_on_non_stop_operation(self) -> None:
+        # Arrange
+        executor, _ = self.make_executor()
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            executor.host_argv(VmOperation("start", "selected-vm", drop_state=True))
+
+        # Assert
+        self.assertIn("drop_state is supported only for stop", str(caught.exception))
+
+    def test_query_reports_paused_selected_vm_unavailable(self) -> None:
+        # Arrange
+        driver, _ = self.make_driver(ok(vm_info_payload(state="paused")))
+
+        # Act
+        observation = driver.query.inspect()
+
+        # Assert
+        self.assertFalse(observation.available)
+        self.assertEqual(observation.power_state, POWER_PAUSED)
+        self.assertIn("power state is paused", observation.detail)
+
+    def test_provision_rejects_paused_selected_vm_before_hardening(self) -> None:
+        # Arrange
+        driver, commands_double = self.make_driver(ok(vm_info_payload(state="paused")))
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            driver.provision()
+
+        # Assert
+        self.assertIn("power state is paused", str(caught.exception))
+        self.assertEqual(len(commands_double.calls), 1)
+        self.assertFalse(driver._provisioned)
+
+    def test_destroy_refuses_paused_current_state_and_keeps_provisioned(self) -> None:
+        # Arrange
+        driver, _ = self.provisioned(initial=POWER_STOPPED, current=POWER_PAUSED)
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            driver.destroy()
+
+        # Assert
+        self.assertIn("power state is paused", str(caught.exception))
+        self.assertTrue(driver._provisioned)
+
+    def test_destroy_restores_suspended_state_to_stopped_with_drop_state_and_verifies(self) -> None:
+        # Arrange
+        driver, commands_double = self.provisioned(
+            initial=POWER_STOPPED,
+            current=POWER_SUSPENDED,
+            restore_results=[ok()],
+        )
+
+        # Act
+        driver.destroy()
+
+        # Assert
+        self.assertEqual(commands_double.commands()[-2], ("prlctl", "stop", "selected-vm", "--drop-state"))
+        self.assertEqual(commands_double.commands()[-1], ("prlctl", "list", "--info", "--json", "selected-vm"))
+        self.assertFalse(driver._provisioned)
+
+    def test_destroy_rejects_mismatched_verified_restore_state(self) -> None:
+        # Arrange
+        driver, commands_double = self.make_driver(
+            ok(vm_info_payload(state="stopped")),
+            ok(),
+            ok(vm_info_payload(state="stopped")),
+        )
+        driver.provision()
+        commands_double.queue(
+            ok(vm_info_payload(state="running")),
+            ok(),
+            ok(vm_info_payload(state="running")),
+        )
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            driver.destroy()
+
+        # Assert
+        self.assertIn("after restore", str(caught.exception))
+        self.assertTrue(driver._provisioned)
 
 
 class QemuSettingTests(unittest.TestCase):
@@ -4278,6 +4423,256 @@ class RunnerTests(TempMixin, unittest.TestCase):
         # Assert
         self.assertIn("not one path component", str(caught.exception))
 
+    def test_run_revokes_guest_channel_even_with_keep(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([ok(), ok()])
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        runner_object.run(make_config(workspace, artifacts, keep=True))
+
+        # Assert
+        self.assertEqual(driver.destroyed, 0)
+        self.assertEqual(driver.root_executed[-1].argv, ("sh", "-c", isolation_channel_cleanup()))
+
+    def test_run_audit_failure_during_suite_latches_and_stops_further_vm_commands(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.append(AuditSinkError("audit unavailable during suite"))
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(AuditSinkError) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("audit unavailable during suite", str(caught.exception))
+        self.assertEqual(len(driver.root_executed), 2)
+        self.assertEqual(driver.copy_outs, [])
+        self.assertEqual(driver.destroyed, 0)
+        log = (artifacts / "run-1" / "run.log").read_text(encoding="utf-8")
+        self.assertIn("audit failure latched", log)
+        self.assertIn("unmatched intent", log)
+
+    def test_run_audit_failure_during_cleanup_stops_collection_and_teardown(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([ok(), ok()])
+        root_results.append(AuditSinkError("audit failure during cleanup"))
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(AuditSinkError) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("audit failure during cleanup", str(caught.exception))
+        self.assertEqual(driver.copy_outs, [])
+        self.assertEqual(driver.destroyed, 0)
+        self.assertEqual(len(driver.root_executed), 3)
+
+    def test_run_audit_failure_in_cleanup_preserves_earlier_suite_failure(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.append(CommandFailure("suite", result(124)))
+        root_results.append(AuditSinkError("audit failure during cleanup"))
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(CommandFailure) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("suite failed", str(caught.exception))
+        self.assertEqual(driver.destroyed, 0)
+        self.assertEqual(driver.copy_outs, [])
+
+    def test_run_audit_failure_during_collection_stops_teardown_and_fails(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([ok(), AuditSinkError("audit failure during collection")])
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(AuditSinkError) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("audit failure during collection", str(caught.exception))
+        self.assertEqual(driver.destroyed, 0)
+        self.assertEqual(len(driver.root_executed), 3)
+
+    def test_run_collection_audit_failure_preserves_earlier_suite_failure(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([CommandFailure("suite", result(124)), AuditSinkError("collection audit failed")])
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(CommandFailure) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("suite failed", str(caught.exception))
+        self.assertEqual(driver.destroyed, 0)
+
+    def test_run_audit_failure_during_teardown_latches_and_fails(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([ok(), ok()])
+        driver = FakeVmDriver(
+            exec_results=exec_results,
+            root_results=root_results,
+            destroy_error=AuditSinkError("audit failure during teardown"),
+        )
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(AuditSinkError) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("audit failure during teardown", str(caught.exception))
+        self.assertEqual(driver.destroyed, 1)
+        log = (artifacts / "run-1" / "run.log").read_text(encoding="utf-8")
+        self.assertIn("audit failure latched during teardown", log)
+
+    def test_run_reports_channel_cleanup_command_failure(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([ok(), ok()])
+        root_results.append(failed(5, stderr=b"kill denied"))
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("could not revoke the root-owned isolation channel", str(caught.exception))
+        self.assertIn("kill denied", str(caught.exception))
+        self.assertEqual(driver.destroyed, 1)
+
+    def test_run_reports_cleanup_and_suite_failures_together(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([failed(3), ok()])
+        root_results.append(failed(5, stderr=b"kill denied"))
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("suite failed with exit code 3; cleanup also failed", str(caught.exception))
+        self.assertEqual(driver.destroyed, 1)
+
+    def test_run_wraps_generic_channel_cleanup_failure(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([ok(), ok()])
+        root_results.append(RuntimeError("cleanup transport broke"))
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(UiVmError) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("isolation channel cleanup failed", str(caught.exception))
+        self.assertIn("cleanup transport broke", str(caught.exception))
+
+    def test_run_propagates_base_exception_during_cleanup(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([ok(), ok()])
+        root_results.append(KeyboardInterrupt("operator interrupted cleanup"))
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("operator interrupted cleanup", str(caught.exception))
+
+    def test_run_propagates_base_exception_during_collection(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([ok(), KeyboardInterrupt("operator interrupted collection")])
+        driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("operator interrupted collection", str(caught.exception))
+
+    def test_run_propagates_base_exception_during_teardown(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.extend([ok(), ok()])
+        driver = FakeVmDriver(
+            exec_results=exec_results,
+            root_results=root_results,
+            destroy_error=KeyboardInterrupt("operator interrupted teardown"),
+        )
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            runner_object.run(make_config(workspace, artifacts))
+
+        # Assert
+        self.assertIn("operator interrupted teardown", str(caught.exception))
+
+    def test_run_teardown_audit_failure_preserves_earlier_suite_failure(self) -> None:
+        # Arrange
+        workspace, artifacts = self.make_paths()
+        exec_results, root_results = channel_queues()
+        exec_results.append(CommandFailure("suite", result(124)))
+        driver = FakeVmDriver(
+            exec_results=exec_results,
+            root_results=root_results,
+            destroy_error=AuditSinkError("audit failure during teardown"),
+        )
+        runner_object = UiVmRunner(driver, run_id_factory=lambda: "run-1")
+
+        # Act
+        with self.assertRaises(CommandFailure) as caught:
+            runner_object.run(make_config(workspace, artifacts, artifact_paths=()))
+
+        # Assert
+        self.assertIn("suite failed", str(caught.exception))
+        self.assertEqual(driver.destroyed, 1)
+
 
 # ---------------------------------------------------------------------------
 # Command-line composition root
@@ -4648,7 +5043,7 @@ class CliTests(TempMixin, unittest.TestCase):
         self.assertIn("selected VM must be one of the allowed VMs", errors[-1])
         self.assertFalse((root / ".fleet" / "logs").exists())
 
-    def test_main_check_uses_default_guarded_driver_and_durable_audit(self) -> None:
+    def test_main_check_default_boundary_audits_selected_vm_before_and_after_query(self) -> None:
         # Arrange
         root = self.make_temp()
         self.write_policy(root)
@@ -4687,9 +5082,9 @@ class CliTests(TempMixin, unittest.TestCase):
         self.assertEqual(records[1]["post_power"], "running")
         self.assertEqual(records[1]["timed_out"], False)
         self.assertIsInstance(records[1]["duration_ms"], int)
-        lock_double = VmRunLock(root / ".fleet" / "locks", "selected-vm")
-        lock_double.acquire()
-        lock_double.release()
+        lock_path = VmRunLock(root / ".fleet" / "locks", "selected-vm").path
+        self.assertTrue(lock_path.is_file())
+        self.assertEqual(stat.S_IMODE(lock_path.stat().st_mode), 0o600)
 
     def test_main_check_returns_two_when_selected_vm_is_unavailable(self) -> None:
         # Arrange
@@ -4763,7 +5158,7 @@ class CliTests(TempMixin, unittest.TestCase):
         self.assertTrue((main_root / ".fleet" / "logs" / "ui-vm" / "linked-run.jsonl").is_file())
         self.assertFalse((worktree / ".fleet").exists())
 
-    def test_main_injects_policy_audit_lock_and_driver_ports(self) -> None:
+    def test_main_check_wires_owned_policy_audit_lock_and_read_only_query_ports(self) -> None:
         # Arrange
         root = self.make_temp()
         reader = StaticPolicyReader()
@@ -4788,11 +5183,13 @@ class CliTests(TempMixin, unittest.TestCase):
 
         # Assert
         self.assertEqual(exit_code, 0)
-        self.assertIn("available", messages[-1])
+        self.assertEqual(messages[-1], "fake: available: selected ready")
         self.assertEqual(reader.loads, 1)
         self.assertEqual(sink.prepared, 1)
         self.assertEqual(lock.acquired, 1)
         self.assertEqual(lock.released, 1)
+        self.assertEqual(driver.inspections, 1)
+        self.assertEqual((driver.provisioned, driver.started, driver.destroyed), (0, 0, 0))
 
     def test_main_releases_lock_when_audit_prepare_fails(self) -> None:
         # Arrange
@@ -4921,54 +5318,157 @@ class CliTests(TempMixin, unittest.TestCase):
         self.assertEqual(sink.prepared, 1)
         self.assertEqual(lock.released, 1)
 
-    def test_main_runs_injected_driver_with_relative_policy_override(self) -> None:
+    def test_main_runs_injected_driver_through_runner_with_owned_ports(self) -> None:
         # Arrange
         root = self.make_temp()
-        self.write_policy(root)
-        (root / "local-targets.json").write_text(
-            json.dumps(
-                {
-                    "driver": "parallels",
-                    "selected": "selected-vm",
-                    "allowed": list(DEFAULT_ALLOWED),
-                }
-            ),
-            encoding="utf-8",
-        )
-        workspace = root / "workspace"
-        artifacts = root / "artifacts"
         exec_results, root_results = channel_queues()
-        exec_results.extend([ok(), ok(), ok(), ok()])
+        exec_results.append(ok())
         driver = FakeVmDriver(exec_results=exec_results, root_results=root_results)
-        messages: list[str] = []
+        sink = RecordingAuditSink()
+        lock = RecordingRunLock()
+        errors: list[str] = []
 
         # Act
         exit_code = main(
             [
                 "--skip-setup",
                 "--workspace",
-                str(workspace),
+                str(root / "workspace"),
                 "--artifacts",
-                str(artifacts),
+                str(root / "artifacts"),
             ],
-            env={"OC_FLEET_VM_TARGETS": "local-targets.json"},
+            env={},
             repo_root=root,
             driver_factory=lambda: driver,
+            policy_reader=StaticPolicyReader(),
+            audit_sink=sink,
+            run_lock=lock,
             run_id_factory=lambda: "run-1",
+            logger=lambda _message: None,
+            error=errors.append,
+        )
+
+        # Assert
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(driver.copy_ins), 1)
+        self.assertEqual(driver.destroyed, 1)
+        self.assertEqual(sink.prepared, 1)
+        self.assertEqual((lock.acquired, lock.released), (1, 1))
+
+    def test_main_rejects_policy_path_override_before_lock_audit_or_driver(self) -> None:
+        # Arrange
+        root = self.make_temp()
+        self.write_policy(root)
+        errors: list[str] = []
+
+        # Act
+        exit_code = main(
+            ["--check"],
+            env={"OC_FLEET_VM_TARGETS": "local-targets.json"},
+            repo_root=root,
+            driver_factory=lambda: (_ for _ in ()).throw(AssertionError("driver must not be created")),
+            error=errors.append,
+        )
+
+        # Assert
+        self.assertEqual(exit_code, 2)
+        self.assertIn("sole VM assignment authority", errors[-1])
+        self.assertFalse((root / ".fleet" / "logs").exists())
+        self.assertFalse((root / ".fleet" / "locks").exists())
+
+    def test_main_rejects_non_parallels_snapshot_drift_before_dispatch(self) -> None:
+        # Arrange
+        root = self.make_temp()
+        commands = CommandScript([ok(vm_info_payload(state="running"))])
+        first_policy = VmTargetPolicy("parallels", "selected-vm", tuple(DEFAULT_ALLOWED))
+        drifted_policy = VmTargetPolicy("parallels", "allowed-two", tuple(DEFAULT_ALLOWED))
+
+        class DriftingPolicyReader:
+            def __init__(self) -> None:
+                self._policies = iter((first_policy, drifted_policy))
+                self.loads = 0
+
+            def load(self) -> VmTargetPolicy:
+                self.loads += 1
+                return next(self._policies)
+
+        reader = DriftingPolicyReader()
+        sink = RecordingAuditSink()
+        messages: list[str] = []
+        errors: list[str] = []
+
+        # Act
+        exit_code = main(
+            ["--check"],
+            env={},
+            repo_root=root,
+            command_runner=commands,
+            policy_reader=reader,
+            audit_sink=sink,
+            run_id_factory=lambda: "drift-run",
+            logger=messages.append,
+            error=errors.append,
+        )
+
+        # Assert
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(reader.loads, 2)
+        self.assertIn("VM target policy drifted", errors[-1])
+        self.assertEqual(commands.calls, [])
+        self.assertEqual(sink.prepared, 1)
+        self.assertEqual(sink.records, [])
+        self.assertTrue(VmRunLock(root / ".fleet" / "locks", "selected-vm").path.is_file())
+        self.assertFalse(VmRunLock(root / ".fleet" / "locks", "allowed-two").path.exists())
+
+    def test_main_check_accepts_driver_exposing_only_query_inspect(self) -> None:
+        # Arrange
+        root = self.make_temp()
+        observation = VmObservation("inspect-only", True, "running", "selected ready")
+        messages: list[str] = []
+
+        class QueryOnlyDriver:
+            name = "inspect-only"
+
+            def inspect(self) -> VmObservation:
+                return observation
+
+        # Act
+        exit_code = main(
+            ["--check"],
+            env={},
+            repo_root=root,
+            driver_factory=lambda: QueryOnlyDriver(),
+            policy_reader=StaticPolicyReader(),
+            audit_sink=RecordingAuditSink(),
+            run_lock=RecordingRunLock(),
             logger=messages.append,
             error=lambda message: self.fail(message),
         )
 
         # Assert
         self.assertEqual(exit_code, 0)
-        self.assertEqual(driver.destroyed, 1)
-        self.assertTrue((artifacts / "run-1" / "run.log").is_file())
-        self.assertTrue((root / ".fleet" / "logs" / "ui-vm" / "run-1.jsonl").is_file())
-        self.assertEqual(
-            (root / ".fleet" / "logs" / "ui-vm" / "run-1.jsonl").read_text(encoding="utf-8"),
-            "",
+        self.assertEqual(messages[-1], "inspect-only: available: selected ready")
+
+    def test_main_rejects_driver_without_a_query_port(self) -> None:
+        # Arrange
+        errors: list[str] = []
+
+        # Act
+        exit_code = main(
+            ["--check"],
+            env={},
+            repo_root=self.make_temp(),
+            driver_factory=lambda: object(),
+            policy_reader=StaticPolicyReader(),
+            audit_sink=RecordingAuditSink(),
+            run_lock=RecordingRunLock(),
+            error=errors.append,
         )
-        self.assertTrue((root / ".fleet" / "locks").is_dir())
+
+        # Assert
+        self.assertEqual(exit_code, 2)
+        self.assertIn("does not expose a read-only query port", errors[-1])
 
     def test_every_runner_module_is_declared_in_the_coverage_manifest(self) -> None:
         # Arrange
@@ -5016,12 +5516,12 @@ class EntryPointTests(TempMixin, unittest.TestCase):
     def test_the_entry_point_fails_closed_when_local_policy_is_missing(self) -> None:
         # Arrange
         script = Path(__file__).with_name("run_ui_tests_vm.py")
-        missing_policy = self.make_temp() / "missing-vm-targets.json"
+        missing_root = self.make_temp()
         stderr = io.StringIO()
 
         # Act
-        with mock.patch.object(sys, "argv", [str(script)]), mock.patch.dict(
-            os.environ, {"OC_FLEET_VM_TARGETS": str(missing_policy)}, clear=False
+        with mock.patch.object(sys, "argv", [str(script)]), mock.patch(
+            "ui_vm.cli.main_checkout_root", return_value=missing_root
         ), redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
             runpy.run_path(str(script), run_name="__main__")
 

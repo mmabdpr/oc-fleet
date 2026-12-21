@@ -29,8 +29,16 @@ from typing import Callable, Mapping, Sequence
 
 from .archive import extract_tar, tar_directory
 from .guest import guest_shell_command
-from .model import CommandFailure, CommandResult, DriverStatus, DriverUnavailableError, UiVmError
-from .ports import CommandRunner, ProcessHandle, ProcessRunner
+from .model import (
+    CommandFailure,
+    CommandResult,
+    DriverStatus,
+    DriverUnavailableError,
+    POWER_UNKNOWN,
+    UiVmError,
+    VmObservation,
+)
+from .ports import CommandRunner, ProcessHandle, ProcessRunner, VmQueryPort
 
 _ALLOWED_SETTING = re.compile(r"^[A-Za-z0-9._=,+\-/]+$")
 
@@ -62,6 +70,19 @@ def validate_qemu_setting(name: str, value: str | None) -> str | None:
             f"--qemu-{name} contains characters that are not allowed in a structured QEMU setting: {value}"
         )
     return candidate
+
+
+class QemuQuery:
+    """Read-only query port wrapper for the rejected legacy QEMU adapter."""
+
+    name = "qemu"
+
+    def __init__(self, driver: "QemuDriver") -> None:
+        self._driver = driver
+
+    def inspect(self) -> VmObservation:
+        status = self._driver.check()
+        return VmObservation(status.driver, status.available, POWER_UNKNOWN, status.detail)
 
 
 class QemuDriver:
@@ -127,6 +148,7 @@ class QemuDriver:
         self._provisioned = False
         self._started = False
         self._process: ProcessHandle | None = None
+        self.query: VmQueryPort = QemuQuery(self)
 
     def check(self) -> DriverStatus:
         if not self._base_image.is_file():

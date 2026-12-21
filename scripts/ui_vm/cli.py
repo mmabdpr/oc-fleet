@@ -19,7 +19,7 @@ from .policy import (
     main_checkout_root,
     resolve_policy_path,
 )
-from .ports import AuditSink, CommandRunner, RunLock, TargetPolicyReader, VmDriver
+from .ports import AuditSink, CommandRunner, RunLock, TargetPolicyReader, VmDriver, VmQueryPort
 from .runner import UiVmRunner, default_run_id
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -241,6 +241,9 @@ def main(
         lock = run_lock if run_lock is not None else VmRunLock(
             main_root / ".fleet" / "locks", policy.selected
         )
+        # Bind the lock and the driver/query guard to the exact snapshot loaded
+        # once at the composition root; the guard rereads the policy before
+        # every dispatch and latches any drift.
         lock.acquire()
         try:
             audit.prepare()
@@ -252,16 +255,27 @@ def main(
                     executor,
                     reader,
                     audit,
+                    policy=policy,
                     run_id=run_id,
                     ready_timeout_seconds=args.ready_timeout,
                 )
+            query: VmQueryPort | None = getattr(driver, "query", None)
+            if query is None and hasattr(driver, "inspect"):
+                query = driver  # test double implementing both ports directly
+            if query is None:
+                raise UiVmError("selected VM driver does not expose a read-only query port")
             if args.check:
-                status = driver.check()
-                availability = "available" if status.available else "unavailable"
-                logger(f"{status.driver}: {availability}: {status.detail}")
-                return 0 if status.available else 2
+                observation = query.inspect()
+                availability = "available" if observation.available else "unavailable"
+                logger(f"{observation.driver}: {availability}: {observation.detail}")
+                return 0 if observation.available else 2
             config = build_config(args, repo_root=repo_root)
-            runner = UiVmRunner(driver, run_id_factory=lambda: run_id, logger=logger)
+            runner = UiVmRunner(
+                driver,
+                query,
+                run_id_factory=lambda: run_id,
+                logger=logger,
+            )
             return runner.run(config)
         finally:
             lock.release()

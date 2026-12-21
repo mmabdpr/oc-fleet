@@ -2,25 +2,28 @@
 
 The runner prepares the selected assigned VM, copies the worktree in, starts a
 root-owned live isolation channel inside the guest, runs the real UI suites as
-a non-root user, collects evidence, and restores the VM power state on teardown. The channel is
-the run binding the host-execution guard requires: it is a Unix socket created
-by a root process that the ordinary test user cannot create or replace, it
-answers a fresh nonce, and it names the run and the guest repository. A marker
-file, environment variable, or self-issued proof file alone never authorizes a
-launch.
+a non-root user, revokes the guest attestation channel on suite exit even with
+``--keep``, collects evidence, and restores the VM power state on teardown. The
+channel is the run binding the host-execution guard requires: it is a Unix
+socket created by a root process that the ordinary test user cannot create or
+replace, it answers a fresh nonce, and it names the run and the guest
+repository. A marker file, environment variable, or self-issued proof file
+alone never authorizes a launch.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shlex
 import time
 from pathlib import Path, PurePosixPath
 from typing import Callable, Sequence
 
+from .audit import AuditSinkError, safe_stream_bytes
 from .guest import background_shell_command
-from .model import CommandFailure, DriverUnavailableError, Suite, UiVmConfig, UiVmError
-from .ports import VmDriver
+from .model import CommandFailure, DriverUnavailableError, Suite, UiVmConfig, UiVmError, redact_text
+from .ports import VmDriver, VmQueryPort
 
 # Host-only state never leaves the machine; dependencies are reinstalled inside
 # the guest and evidence directories are copied back explicitly. `.fleet` is
@@ -50,6 +53,7 @@ GUEST_UI_ENV = {
 CHANNEL_DIRECTORY = "/var/run/oc-fleet-ui-isolation"
 CHANNEL_SOCKET = f"{CHANNEL_DIRECTORY}/attest.sock"
 CHANNEL_READY = f"{CHANNEL_DIRECTORY}/ready"
+CHANNEL_PID = f"{CHANNEL_DIRECTORY}/agent.pid"
 AGENT_RELATIVE_PATH = "plugin/test/e2e/harness/isolation-agent.ts"
 
 BASELINES_RELATIVE_PATH = "plugin/test/e2e/visual/baselines"
@@ -68,7 +72,9 @@ def default_run_id() -> str:
     return f"run-{os.getpid()}-{int(time.time())}"
 
 
-def isolation_channel_launch(agent: Sequence[str], log_path: str) -> str:
+def isolation_channel_launch(
+    agent: Sequence[str], log_path: str, *, pid_path: str | None = None
+) -> str:
     """Render the guest shell that starts the root-owned isolation channel.
 
     The channel-directory setup runs synchronously before the agent is
@@ -82,45 +88,71 @@ def isolation_channel_launch(agent: Sequence[str], log_path: str) -> str:
         f"mkdir -p {CHANNEL_DIRECTORY} && chmod 0755 {CHANNEL_DIRECTORY} && "
         f"rm -f {CHANNEL_SOCKET} {CHANNEL_READY}"
     )
+    background = background_shell_command(agent, log_path)
+    if pid_path is not None:
+        setup += f" && rm -f {shlex.quote(pid_path)}"
+        background += f" echo $! > {shlex.quote(pid_path)};"
     return (
         f"{setup}; "
-        f"{background_shell_command(agent, log_path)} "
+        f"{background} "
         "i=0; while [ \"$i\" -lt 60 ]; do "
         f"if [ -S {CHANNEL_SOCKET} ] && [ -f {CHANNEL_READY} ]; then exit 0; fi; "
         "sleep 1; i=$((i+1)); done; exit 4"
     )
 
 
+def isolation_channel_cleanup(*, pid_path: str = CHANNEL_PID) -> str:
+    """Render the root guest shell that revokes the live attestation channel."""
+    pid = shlex.quote(pid_path)
+    return (
+        f"if [ -f {pid} ]; then "
+        f"pid=$(cat {pid}); "
+        "case \"$pid\" in ''|*[!0-9]*) ;; *) "
+        "kill -TERM \"$pid\" 2>/dev/null || true; "
+        "i=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$i\" -lt 20 ]; do sleep 1; i=$((i+1)); done; "
+        "kill -KILL \"$pid\" 2>/dev/null || true ;; esac; "
+        f"rm -f {pid}; fi; rm -f {CHANNEL_SOCKET} {CHANNEL_READY}"
+    )
+
+
 class UiVmRunner:
-    """Provision, copy, run, collect, and tear down one isolated UI run."""
+    """Provision, copy, run, revoke, collect, and tear down one isolated UI run."""
 
     def __init__(
         self,
         driver: VmDriver,
+        query: VmQueryPort | None = None,
         *,
         guest_root: str = "/tmp/oc-fleet-ui",
         run_id_factory: Callable[[], str] = default_run_id,
         logger: Callable[[str], None] = print,
     ) -> None:
         self._driver = driver
+        resolved_query = query if query is not None else getattr(driver, "query", driver)
+        self._query: VmQueryPort = resolved_query
         self._guest_root = guest_root.rstrip("/")
         self._run_id_factory = run_id_factory
         self._logger = logger
         self._lines: list[str] = []
 
     def run(self, config: UiVmConfig) -> int:
-        status = self._driver.check()
-        if not status.available:
-            raise DriverUnavailableError(f"{status.driver} is unavailable: {status.detail}")
-        self._log(f"using {status.detail}")
+        observation = self._query.inspect()
+        if not observation.available:
+            raise DriverUnavailableError(
+                f"{observation.driver} is unavailable: {observation.detail}"
+            )
+        self._log(f"using {observation.detail}")
 
         run_id = self._run_id_factory()
         workspace = self._canonical_path(config.workspace)
         repo = f"{self._guest_root}/{run_id}/repo"
         evidence_root = self._evidence_root(config, run_id)
         copied = False
+        channel_started = False
+        audit_failed = False
         exit_code = 0
         error: BaseException | None = None
+        cleanup_error: Exception | None = None
         destroy_error: Exception | None = None
         collect_error: Exception | None = None
         log_error: Exception | None = None
@@ -132,6 +164,7 @@ class UiVmRunner:
             self._driver.copy_in(workspace, repo, excludes=COPY_EXCLUDES)
             copied = True
             self._start_isolation_channel(run_id, repo)
+            channel_started = True
             for index, suite in enumerate((*config.setup_suites, *config.test_suites)):
                 self._log(f"running {suite.name}: {' '.join(suite.argv)}")
                 try:
@@ -157,30 +190,94 @@ class UiVmRunner:
                 self._log("copied reviewed visual baselines back to the worktree")
         except BaseException as caught:
             error = caught
+            if isinstance(caught, AuditSinkError):
+                audit_failed = True
         finally:
-            if copied:
+            # Revoke the live guest attestation on every suite exit, including
+            # --keep. A failed audit latches the guard and stops all further VM
+            # commands, including cleanup, collection, and teardown.
+            if channel_started and not audit_failed:
                 try:
-                    self._collect_artifacts(evidence_root, config, repo)
-                except Exception as caught:
-                    collect_error = caught
-                    self._log(f"artifact collection failed: {caught}")
-            if not config.keep:
+                    self._revoke_isolation_channel()
+                    self._log("revoked guest isolation channel attestation")
+                except BaseException as caught:
+                    if isinstance(caught, AuditSinkError):
+                        audit_failed = True
+                        if error is None:
+                            error = caught
+                    elif isinstance(caught, Exception):
+                        cleanup_error = caught
+                    else:
+                        error = caught
+                    self._log(f"isolation channel cleanup failed: {caught}")
+            if copied:
+                if audit_failed:
+                    self._log(
+                        "audit failure latched; skipping artifact collection and VM teardown "
+                        "because the unmatched audit intent blocks further VM commands"
+                    )
+                else:
+                    try:
+                        self._collect_artifacts(evidence_root, config, repo)
+                    except BaseException as caught:
+                        if isinstance(caught, AuditSinkError):
+                            audit_failed = True
+                            if error is None:
+                                error = caught
+                            self._log(
+                                "audit failure latched during collection; stopping VM teardown"
+                            )
+                        elif isinstance(caught, Exception):
+                            collect_error = caught
+                            self._log(f"artifact collection failed: {caught}")
+                        else:
+                            error = caught
+            if not config.keep and not audit_failed:
                 try:
                     self._driver.destroy()
                     self._log("restored selected VM teardown power state")
-                except Exception as caught:
-                    destroy_error = caught
-                    self._log(f"teardown failed: {caught}")
+                except BaseException as caught:
+                    if isinstance(caught, AuditSinkError):
+                        audit_failed = True
+                        if error is None:
+                            error = caught
+                        self._log("audit failure latched during teardown; skipping VM teardown")
+                    elif isinstance(caught, Exception):
+                        destroy_error = caught
+                        self._log(f"teardown failed: {caught}")
+                    else:
+                        error = caught
+            if audit_failed:
+                self._log(
+                    "audit failure flagged an unmatched intent; guest attestation is expired "
+                    "for this run and requires recovery"
+                )
             try:
                 self._write_log(evidence_root)
             except UiVmError as caught:
                 log_error = caught
                 self._log(f"could not write run.log: {caught}")
 
+        first_failure = cleanup_error or destroy_error or collect_error
         if error is not None:
-            if destroy_error is not None:
-                raise UiVmError(f"{error}; teardown also failed: {destroy_error}") from error
+            if first_failure is not None:
+                label = (
+                    "cleanup"
+                    if cleanup_error is not None
+                    else "teardown"
+                    if destroy_error is not None
+                    else "artifact collection"
+                )
+                raise UiVmError(f"{error}; {label} also failed: {first_failure}") from error
             raise error
+        if cleanup_error is not None:
+            if exit_code != 0:
+                raise UiVmError(
+                    f"suite failed with exit code {exit_code}; cleanup also failed: {cleanup_error}"
+                ) from cleanup_error
+            if isinstance(cleanup_error, UiVmError):
+                raise cleanup_error
+            raise UiVmError(f"isolation channel cleanup failed: {cleanup_error}") from cleanup_error
         if destroy_error is not None:
             if exit_code != 0:
                 raise UiVmError(
@@ -239,7 +336,7 @@ class UiVmRunner:
         # agent: if setup were part of the backgrounded `&&` list, the
         # readiness poll could accept a stale socket and ready file from the
         # base image before the new run's files are removed and recreated.
-        launch = isolation_channel_launch(agent, log_path)
+        launch = isolation_channel_launch(agent, log_path, pid_path=CHANNEL_PID)
         result = self._driver.exec_root(["sh", "-c", launch], timeout=120)
         if not result.succeeded:
             detail = result.stderr_text.strip() or result.stdout_text.strip()
@@ -248,6 +345,18 @@ class UiVmRunner:
                 f"{detail or f'exit code {result.returncode}'}; inspect the guest log at {log_path}"
             )
         self._log("started root-owned isolation channel for this run")
+
+    def _revoke_isolation_channel(self) -> None:
+        """Stop the root-owned channel and remove its live attestation files."""
+        result = self._driver.exec_root(
+            ["sh", "-c", isolation_channel_cleanup()], timeout=60
+        )
+        if not result.succeeded:
+            detail = result.stderr_text.strip() or result.stdout_text.strip()
+            raise UiVmError(
+                "could not revoke the root-owned isolation channel in the selected guest: "
+                f"{detail or f'exit code {result.returncode}'}"
+            )
 
     def _canonical_path(self, path: Path) -> Path:
         return Path(os.path.realpath(path))
@@ -292,13 +401,17 @@ class UiVmRunner:
             handle.write(payload)
 
     def _record_command(self, root: Path, index: int, suite: Suite, result) -> None:
-        """Persist one command's output before teardown can hide diagnostics."""
+        """Persist one command's safe output before teardown can hide diagnostics."""
         try:
             command_dir = self._evidence_directory(root, "commands")
             slug = re.sub(r"[^a-z0-9]+", "-", suite.name.lower()).strip("-") or "command"
             prefix = command_dir / f"{index:02d}-{slug}"
-            self._write_evidence(Path(f"{prefix}.stdout.txt"), result.stdout)
-            self._write_evidence(Path(f"{prefix}.stderr.txt"), result.stderr)
+            self._write_evidence(
+                Path(f"{prefix}.stdout.txt"), safe_stream_bytes(result.stdout)
+            )
+            self._write_evidence(
+                Path(f"{prefix}.stderr.txt"), safe_stream_bytes(result.stderr)
+            )
         except OSError as error:
             raise UiVmError(
                 f"could not publish command evidence for {suite.name}: {error}"
@@ -340,5 +453,6 @@ class UiVmRunner:
             raise UiVmError(f"could not publish the run log: {error}") from error
 
     def _log(self, message: str) -> None:
-        self._lines.append(message)
-        self._logger(message)
+        safe = redact_text(message)
+        self._lines.append(safe)
+        self._logger(safe)

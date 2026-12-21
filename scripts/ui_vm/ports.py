@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Mapping, Protocol, Sequence
 
-from .model import CommandResult, DriverStatus, VmOperation
+from .model import CommandResult, VmObservation, VmOperation
 
 if TYPE_CHECKING:
     from .policy import VmTargetPolicy
@@ -96,14 +96,27 @@ class ProcessRunner(Protocol):
         ...
 
 
+class VmQueryPort(Protocol):
+    """Read-only status port for the selected assigned VM.
+
+    ``inspect`` returns an immutable observation and must never change VM
+    power state, hardening state, or run control state. Probes are audited by
+    the adapter at the transport boundary.
+    """
+
+    def inspect(self) -> VmObservation:
+        """Observe the selected assigned VM without changing its state."""
+        ...
+
+
 class VmDriver(Protocol):
-    """One selected assigned guest bound to a prepared run."""
+    """Mutation-capable port for one selected assigned guest.
+
+    This port intentionally has no availability/status check; status belongs
+    exclusively to ``VmQueryPort`` so read paths cannot invoke mutation logic.
+    """
 
     name: str
-
-    def check(self) -> DriverStatus:
-        """Report whether the selected assigned VM can be inspected."""
-        ...
 
     def provision(self) -> None:
         """Inspect and harden the existing selected assigned VM."""

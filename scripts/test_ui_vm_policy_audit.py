@@ -391,36 +391,93 @@ class VmPolicyTests(TempMixin, unittest.TestCase):
         # Assert
         self.assertEqual(path, (main / ".fleet" / "vm-targets.json").resolve())
 
-    def test_resolve_policy_path_treats_whitespace_override_as_default(self) -> None:
+    def test_resolve_policy_path_rejects_relative_environment_override(self) -> None:
         # Arrange
         main = self.make_temp()
 
         # Act
-        path = resolve_policy_path(main, {"OC_FLEET_VM_TARGETS": "   "})
+        with self.assertRaises(VmPolicyError) as caught:
+            resolve_policy_path(main, {"OC_FLEET_VM_TARGETS": "local/policy.json"})
 
         # Assert
-        self.assertEqual(path, (main / ".fleet" / "vm-targets.json").resolve())
+        self.assertIn("sole VM assignment authority", str(caught.exception))
 
-    def test_resolve_policy_path_resolves_relative_override_against_main_root(self) -> None:
-        # Arrange
-        main = self.make_temp()
-
-        # Act
-        path = resolve_policy_path(main, {"OC_FLEET_VM_TARGETS": "local/policy.json"})
-
-        # Assert
-        self.assertEqual(path, (main / "local" / "policy.json").resolve())
-
-    def test_resolve_policy_path_uses_absolute_override(self) -> None:
+    def test_resolve_policy_path_rejects_absolute_environment_override(self) -> None:
         # Arrange
         main = self.make_temp()
         override = self.make_temp() / "policy.json"
 
         # Act
-        path = resolve_policy_path(main, {"OC_FLEET_VM_TARGETS": str(override)})
+        with self.assertRaises(VmPolicyError) as caught:
+            resolve_policy_path(main, {"OC_FLEET_VM_TARGETS": str(override)})
 
         # Assert
-        self.assertEqual(path, override.resolve())
+        self.assertIn("sole VM assignment authority", str(caught.exception))
+
+    def test_resolve_policy_path_rejects_whitespace_environment_override(self) -> None:
+        # Arrange
+        main = self.make_temp()
+
+        # Act
+        with self.assertRaises(VmPolicyError) as caught:
+            resolve_policy_path(main, {"OC_FLEET_VM_TARGETS": "   "})
+
+        # Assert
+        self.assertIn("sole VM assignment authority", str(caught.exception))
+
+    def test_resolve_policy_path_accepts_empty_environment_override_as_unset(self) -> None:
+        # Arrange
+        main = self.make_temp()
+
+        # Act
+        path = resolve_policy_path(main, {"OC_FLEET_VM_TARGETS": ""})
+
+        # Assert
+        self.assertEqual(path, (main / ".fleet" / "vm-targets.json").resolve())
+
+    def test_parse_policy_rejects_option_like_selected_name(self) -> None:
+        # Arrange
+        document = {"driver": "parallels", "selected": "--list", "allowed": list(DEFAULT_ALLOWED)}
+
+        # Act
+        with self.assertRaises(VmPolicyError) as caught:
+            parse_policy(document)
+
+        # Assert
+        self.assertIn("option-like VM name", str(caught.exception))
+
+    def test_parse_policy_rejects_surrounding_whitespace_in_name(self) -> None:
+        # Arrange
+        document = {"driver": "parallels", "selected": " selected-vm ", "allowed": list(DEFAULT_ALLOWED)}
+
+        # Act
+        with self.assertRaises(VmPolicyError) as caught:
+            parse_policy(document)
+
+        # Assert
+        self.assertIn("whitespace or control characters", str(caught.exception))
+
+    def test_parse_policy_rejects_embedded_whitespace_in_name(self) -> None:
+        # Arrange
+        document = {"driver": "parallels", "selected": "selected VM", "allowed": list(DEFAULT_ALLOWED)}
+
+        # Act
+        with self.assertRaises(VmPolicyError) as caught:
+            parse_policy(document)
+
+        # Assert
+        self.assertIn("rejects whitespace in VM name", str(caught.exception))
+
+    def test_parse_policy_rejects_template_name(self) -> None:
+        # Arrange
+        document = {"driver": "parallels", "selected": "selected-vm", "allowed": ["base-template", "allowed-two", "allowed-three"]}
+
+        # Act
+        with self.assertRaises(VmPolicyError) as caught:
+            parse_policy(document)
+
+        # Assert
+        self.assertIn("template VM name", str(caught.exception))
 
     def test_policy_file_reader_loads_valid_file(self) -> None:
         # Arrange
@@ -545,27 +602,71 @@ class AuditRecordTests(TempMixin, unittest.TestCase):
 
     def test_encode_stream_keeps_utf8_text_without_nul(self) -> None:
         # Act
-        text, encoded = audit._encode_stream(b"safe text")
+        text, withheld, redacted = audit._encode_stream(b"safe text")
 
         # Assert
         self.assertEqual(text, "safe text")
-        self.assertIsNone(encoded)
+        self.assertFalse(withheld)
+        self.assertFalse(redacted)
 
-    def test_encode_stream_base64_encodes_invalid_utf8(self) -> None:
+    def test_encode_stream_withholds_opaque_invalid_utf8_bytes(self) -> None:
         # Act
-        text, encoded = audit._encode_stream(b"\xff\x00raw")
+        text, withheld, redacted = audit._encode_stream(b"\xff\x00raw")
 
         # Assert
         self.assertIsNone(text)
-        self.assertEqual(base64.b64decode(encoded), b"\xff\x00raw")
+        self.assertTrue(withheld)
+        self.assertFalse(redacted)
 
-    def test_encode_stream_base64_encodes_nul_text(self) -> None:
+    def test_encode_stream_withholds_nul_text(self) -> None:
         # Act
-        text, encoded = audit._encode_stream(b"a\x00b")
+        text, withheld, redacted = audit._encode_stream(b"a\x00b")
 
         # Assert
         self.assertIsNone(text)
-        self.assertEqual(base64.b64decode(encoded), b"a\x00b")
+        self.assertTrue(withheld)
+        self.assertFalse(redacted)
+
+    def test_encode_stream_redacts_credentials_before_logging(self) -> None:
+        # Act
+        text, withheld, redacted = audit._encode_stream(
+            b"password=hunter2 Authorization: Bearer abc.def token: top-secret"
+        )
+
+        # Assert
+        self.assertFalse(withheld)
+        self.assertTrue(redacted)
+        self.assertNotIn("hunter2", text or "")
+        self.assertNotIn("abc.def", text or "")
+        self.assertNotIn("top-secret", text or "")
+
+    def test_safe_stream_bytes_withholds_opaque_metadata(self) -> None:
+        # Act
+        safe = audit.safe_stream_bytes(b"\xffraw")
+
+        # Assert
+        self.assertEqual(safe, b"[withheld opaque output: 4 bytes]\n")
+
+    def test_safe_stream_bytes_redacts_text(self) -> None:
+        # Act
+        safe = audit.safe_stream_bytes(b"token=secret-value")
+
+        # Assert
+        self.assertEqual(safe, b"token=<redacted>")
+
+    def test_redact_argv_masks_flag_values_and_embedded_secrets(self) -> None:
+        # Act
+        redacted = audit.redact_argv(
+            ["prlctl", "--password", "hunter2", "--api-key=abc", "https://user:pass@example.test/?token=xyz"]
+        )
+
+        # Assert
+        self.assertEqual(redacted[0], "prlctl")
+        self.assertEqual(redacted[1], "--password")
+        self.assertEqual(redacted[2], "<redacted>")
+        self.assertNotIn("abc", redacted[3])
+        self.assertNotIn("pass", redacted[4])
+        self.assertNotIn("xyz", redacted[4])
 
     def test_intent_record_contains_full_command_context(self) -> None:
         # Act
@@ -674,9 +775,44 @@ class AuditRecordTests(TempMixin, unittest.TestCase):
         # Assert
         self.assertIsNone(record["stdout"])
         self.assertIsNone(record["stderr"])
-        self.assertEqual(base64.b64decode(record["stdout_base64"]), b"\xff\x00out")
-        self.assertEqual(base64.b64decode(record["stderr_base64"]), b"e\x00rr")
+        self.assertIsNone(record["stdout_base64"])
+        self.assertIsNone(record["stderr_base64"])
+        self.assertTrue(record["stdout_withheld"])
+        self.assertTrue(record["stderr_withheld"])
+        self.assertEqual(record["stdout_bytes"], 5)
+        self.assertEqual(record["stderr_bytes"], 4)
         self.assertEqual(record["error"], "exec exited with code 3")
+
+    def test_outcome_record_redacts_credentials_in_streams_and_error(self) -> None:
+        # Arrange
+        result = CommandResult(("prlctl",), 0, b"password=hunter2", b"Authorization: Bearer token-value")
+
+        # Act
+        record = outcome_record(
+            timestamp="2026-01-01T00:00:00.000Z",
+            run_id="run-1",
+            intent_id="0001",
+            vm="selected-vm",
+            operation="query",
+            host_argv=("prlctl", "--password", "hunter2", "--token=abc"),
+            guest_argv=("curl", "https://user:pass@example.test/?api_key=xyz"),
+            timeout=None,
+            pre_power="unknown",
+            post_power="running",
+            exit_code=0,
+            duration_ms=1,
+            timed_out=False,
+            result=result,
+            error="failed with password=hunter2",
+        )
+
+        # Assert
+        text = json.dumps(record)
+        for secret in ("hunter2", "token-value", "user:pass", "xyz", "abc"):
+            self.assertNotIn(secret, text)
+        self.assertTrue(record["stdout_redacted"])
+        self.assertTrue(record["stderr_redacted"])
+        self.assertIn("<redacted>", record["error"])
 
     def test_outcome_record_records_missing_result_as_null_streams(self) -> None:
         # Act
@@ -844,6 +980,63 @@ class JsonlAuditLogTests(TempMixin, unittest.TestCase):
         # Assert
         self.assertIn("could not durably append audit log", str(caught.exception))
         self.assertIn("disk full", str(caught.exception))
+
+
+    def test_prepare_fsyncs_new_parent_directories_and_containing_directory(self) -> None:
+        # Arrange
+        root = self.make_temp()
+        log = JsonlAuditLog(root / "nested" / "audit" / "run-1.jsonl")
+        synced: list[Path] = []
+        real_fsync_directory = JsonlAuditLog._fsync_directory
+
+        def record(directory: Path) -> None:
+            synced.append(directory)
+            real_fsync_directory(directory)
+
+        # Act
+        with mock.patch.object(JsonlAuditLog, "_fsync_directory", side_effect=record):
+            log.prepare()
+
+        # Assert
+        self.assertEqual(synced, [root, root / "nested", root / "nested" / "audit"])
+        self.assertTrue(log.path.is_file())
+
+    def test_prepare_fsync_failure_closes_descriptor_and_fails_closed(self) -> None:
+        # Arrange
+        log = JsonlAuditLog(self.make_temp() / "run-1.jsonl")
+
+        # Act
+        with mock.patch("ui_vm.audit.os.fsync", side_effect=OSError("fsync failed")), mock.patch(
+            "ui_vm.audit.os.close", side_effect=OSError("close failed")
+        ):
+            with self.assertRaises(AuditSinkError) as caught:
+                log.prepare()
+
+        # Assert
+        self.assertIn("cannot create fresh audit log", str(caught.exception))
+        self.assertIsNone(log._fd)
+
+    def test_record_sanitizes_credentials_at_the_sink_boundary(self) -> None:
+        # Arrange
+        log = JsonlAuditLog(self.make_temp() / "run-1.jsonl")
+        log.prepare()
+
+        # Act
+        log.record(
+            {
+                "event": "intent",
+                "host_argv": ["prlctl", "--password", "hunter2", "--token=abc"],
+                "error": "Authorization: Bearer secret-token password=swordfish",
+            }
+        )
+
+        # Assert
+        raw = log.path.read_text(encoding="utf-8")
+        for secret in ("hunter2", "abc", "secret-token", "swordfish"):
+            self.assertNotIn(secret, raw)
+        parsed = json.loads(raw)
+        self.assertEqual(parsed["host_argv"][2], "<redacted>")
+        self.assertIn("<redacted>", parsed["error"])
 
 
 class VmRunLockTests(TempMixin, unittest.TestCase):

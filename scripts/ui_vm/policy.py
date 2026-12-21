@@ -36,6 +36,28 @@ class VmTargetPolicy:
     allowed: tuple[str, ...]
 
 
+def _validate_vm_name(name: object, label: str) -> str:
+    if not isinstance(name, str) or not name.strip():
+        raise VmPolicyError(f"VM target policy {label} must be a non-empty string")
+    if name.startswith("-"):
+        raise VmPolicyError(
+            f"VM target policy {label} rejects option-like VM name {name!r}"
+        )
+    if name != name.strip() or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        raise VmPolicyError(
+            f"VM target policy {label} rejects whitespace or control characters in VM name {name!r}"
+        )
+    if any(char.isspace() for char in name):
+        raise VmPolicyError(
+            f"VM target policy {label} rejects whitespace in VM name {name!r}"
+        )
+    if "template" in name.lower():
+        raise VmPolicyError(
+            f"VM target policy {label} rejects template VM name {name!r}"
+        )
+    return name
+
+
 def parse_policy(data: object) -> VmTargetPolicy:
     """Validate a decoded policy object fail-closed."""
     if not isinstance(data, dict):
@@ -50,21 +72,28 @@ def parse_policy(data: object) -> VmTargetPolicy:
         raise VmPolicyError(
             f"VM target policy driver must be {POLICY_DRIVER!r}, got {driver!r}"
         )
-    selected = data["selected"]
-    if not isinstance(selected, str) or not selected.strip():
-        raise VmPolicyError("VM target policy selected must be a non-empty string")
+    selected = _validate_vm_name(data["selected"], "selected")
     allowed = data["allowed"]
     if not isinstance(allowed, list) or len(allowed) != ASSIGNED_VM_COUNT:
         raise VmPolicyError(
             f"VM target policy allowed must list exactly {ASSIGNED_VM_COUNT} assigned VMs"
         )
-    if any(not isinstance(name, str) or not name.strip() for name in allowed):
-        raise VmPolicyError("VM target policy allowed entries must be non-empty strings")
-    if len(set(allowed)) != ASSIGNED_VM_COUNT:
+    allowed_names: list[str] = []
+    for entry in allowed:
+        try:
+            allowed_names.append(_validate_vm_name(entry, "allowed entries"))
+        except VmPolicyError as error:
+            # Preserve the stable diagnostic for blank/non-string entries.
+            if not isinstance(entry, str) or not entry.strip():
+                raise VmPolicyError(
+                    "VM target policy allowed entries must be non-empty strings"
+                ) from error
+            raise
+    if len(set(allowed_names)) != ASSIGNED_VM_COUNT:
         raise VmPolicyError("VM target policy allowed VM names must be distinct")
-    if selected not in allowed:
+    if selected not in allowed_names:
         raise VmPolicyError("VM target policy selected VM must be one of the allowed VMs")
-    return VmTargetPolicy(driver=driver, selected=selected, allowed=tuple(allowed))
+    return VmTargetPolicy(driver=driver, selected=selected, allowed=tuple(allowed_names))
 
 
 def _git_file_path(marker: Path) -> Path:
@@ -118,18 +147,19 @@ def main_checkout_root(start: Path) -> Path:
 
 
 def resolve_policy_path(main_root: Path, environment: Mapping[str, str]) -> Path:
-    """Resolve the local policy path in the main checkout or documented override.
+    """Return the sole authoritative local policy path in the main checkout.
 
-    ``OC_FLEET_VM_TARGETS`` selects an alternate local file path; policy
-    validation is never bypassed for the override.
+    The main checkout's ``.fleet/vm-targets.json`` is the only assignment
+    authority. Environment overrides, including alternate relative or
+    absolute paths, are rejected before any policy load or VM dispatch.
     """
-    override = environment.get(POLICY_PATH_ENV, "").strip()
-    if not override:
-        return (main_root / POLICY_RELATIVE_PATH).resolve()
-    candidate = Path(override).expanduser()
-    if not candidate.is_absolute():
-        candidate = main_root / candidate
-    return candidate.resolve()
+    override = environment.get(POLICY_PATH_ENV)
+    if override is not None and override != "":
+        raise VmPolicyError(
+            f"{POLICY_PATH_ENV} overrides are not allowed; the main checkout's "
+            f"{POLICY_RELATIVE_PATH.as_posix()} file is the sole VM assignment authority"
+        )
+    return (main_root / POLICY_RELATIVE_PATH).resolve()
 
 
 class PolicyFileReader:

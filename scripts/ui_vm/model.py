@@ -2,9 +2,60 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
+
+_SECRET_NAMES = r"(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization|auth)"
+_FLAG_SECRET = re.compile(
+    rf"(?i)(--?[a-z0-9_-]*{_SECRET_NAMES}[a-z0-9_-]*(?:=|\s+))([^\s]+)"
+)
+_ENV_SECRET = re.compile(
+    rf"(?i)(\b[a-z0-9_]*{_SECRET_NAMES}[a-z0-9_]*\s*=\s*)([^\s'\"&;]+)"
+)
+_JSON_SECRET = re.compile(
+    rf"(?i)(\"[^\"]*{_SECRET_NAMES}[^\"]*\"\s*:\s*)(\"[^\"]*\"|[^,}}\s]+)"
+)
+_QUERY_SECRET = re.compile(
+    rf"(?i)([?&]{_SECRET_NAMES}=)([^&\s]+)"
+)
+_LABEL_SECRET = re.compile(
+    rf"(?i)(\b[a-z0-9_-]*{_SECRET_NAMES}[a-z0-9_-]*\s*:\s*)([^\s,;}}\]]+)"
+)
+_URL_USERINFO = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@")
+_BEARER = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+")
+_OPTION_SECRET_NAME = re.compile(
+    rf"(?i)^-{{1,2}}[a-z0-9_-]*{_SECRET_NAMES}[a-z0-9_-]*$"
+)
+REDACTED = "<redacted>"
+
+
+def redact_text(text: str) -> str:
+    """Mask credential-bearing values before text enters logs or errors."""
+    redacted = _URL_USERINFO.sub(rf"\1{REDACTED}@", text)
+    redacted = _BEARER.sub(rf"\1 {REDACTED}", redacted)
+    redacted = _JSON_SECRET.sub(rf'\1"{REDACTED}"', redacted)
+    redacted = _ENV_SECRET.sub(rf"\1{REDACTED}", redacted)
+    redacted = _LABEL_SECRET.sub(rf"\1{REDACTED}", redacted)
+    redacted = _QUERY_SECRET.sub(rf"\1{REDACTED}", redacted)
+    redacted = _FLAG_SECRET.sub(rf"\1{REDACTED}", redacted)
+    return redacted
+
+
+def redact_argv(argv: Sequence[str]) -> list[str]:
+    """Redact credential-bearing arguments while preserving command shape."""
+    result: list[str] = []
+    redact_next = False
+    for argument in argv:
+        if redact_next:
+            result.append(REDACTED)
+            redact_next = False
+            continue
+        redacted = redact_text(argument)
+        result.append(redacted)
+        redact_next = bool(_OPTION_SECRET_NAME.fullmatch(argument))
+    return result
 
 
 class UiVmError(RuntimeError):
@@ -22,7 +73,7 @@ class CommandFailure(UiVmError):
         self.action = action
         self.result = result
         self.timed_out = timed_out
-        detail = (result.stderr_text or result.stdout_text).strip()
+        detail = redact_text(result.stderr_text or result.stdout_text).strip()
         message = f"{action} failed with exit code {result.returncode}"
         super().__init__(f"{message}: {detail}" if detail else message)
 
@@ -64,6 +115,16 @@ class DriverStatus:
 
 
 @dataclass(frozen=True)
+class VmObservation:
+    """Immutable selected-VM status returned by the read-only query port."""
+
+    driver: str
+    available: bool
+    power_state: str
+    detail: str
+
+
+@dataclass(frozen=True)
 class Suite:
     """One command sequence the runner executes inside the guest.
 
@@ -93,8 +154,9 @@ class UiVmConfig:
 POWER_RUNNING = "running"
 POWER_STOPPED = "stopped"
 POWER_SUSPENDED = "suspended"
+POWER_PAUSED = "paused"
 POWER_UNKNOWN = "unknown"
-POWER_STATES = (POWER_RUNNING, POWER_STOPPED, POWER_SUSPENDED, POWER_UNKNOWN)
+POWER_STATES = (POWER_RUNNING, POWER_STOPPED, POWER_SUSPENDED, POWER_PAUSED, POWER_UNKNOWN)
 
 
 @dataclass(frozen=True)
@@ -108,3 +170,4 @@ class VmOperation:
     timeout: float | None = None
     power_after: str | None = None
     power_parser: Callable[[CommandResult, str], str] | None = None
+    drop_state: bool = False

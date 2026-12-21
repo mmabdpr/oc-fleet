@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from .model import CommandResult, UiVmError
+from .model import CommandResult, UiVmError, redact_argv, redact_text
 
 
 class AuditSinkError(UiVmError):
@@ -28,32 +27,58 @@ def run_audit_path(root: Path, run_id: str) -> Path:
     return root / f"{run_id}.jsonl"
 
 
-def _encode_stream(payload: bytes) -> tuple[str | None, str | None]:
+def _encode_stream(payload: bytes) -> tuple[str | None, bool, bool]:
+    """Return safe text, withheld flag, and redacted flag for one stream.
+
+    Opaque bytes (invalid UTF-8 or NUL-containing output) are never copied into
+    the durable log, not even base64-encoded; only byte-count metadata is
+    retained. Text is credential-redacted before logging.
+    """
+    if b"\x00" in payload:
+        return None, True, False
     try:
         text = payload.decode("utf-8")
     except UnicodeDecodeError:
-        return None, base64.b64encode(payload).decode("ascii")
-    if "\x00" in text:
-        return None, base64.b64encode(payload).decode("ascii")
-    return text, None
+        return None, True, False
+    safe = redact_text(text)
+    return safe, False, safe != text
+
+
+def _empty_stream_fields() -> dict[str, object]:
+    return {
+        "stdout": None,
+        "stdout_base64": None,
+        "stdout_withheld": False,
+        "stdout_bytes": 0,
+        "stdout_redacted": False,
+        "stderr": None,
+        "stderr_base64": None,
+        "stderr_withheld": False,
+        "stderr_bytes": 0,
+        "stderr_redacted": False,
+    }
+
+
+def safe_stream_bytes(payload: bytes) -> bytes:
+    """Return log-safe bytes for evidence files; opaque bytes become metadata."""
+    text, withheld, _ = _encode_stream(payload)
+    if withheld:
+        return f"[withheld opaque output: {len(payload)} bytes]\n".encode("utf-8")
+    return (text or "").encode("utf-8")
 
 
 def _stream_fields(result: CommandResult | None) -> dict[str, object]:
     if result is None:
-        return {
-            "stdout": None,
-            "stdout_base64": None,
-            "stderr": None,
-            "stderr_base64": None,
-        }
-    stdout, stdout_base64 = _encode_stream(result.stdout)
-    stderr, stderr_base64 = _encode_stream(result.stderr)
-    return {
-        "stdout": stdout,
-        "stdout_base64": stdout_base64,
-        "stderr": stderr,
-        "stderr_base64": stderr_base64,
-    }
+        return _empty_stream_fields()
+    fields: dict[str, object] = {}
+    for name, payload in (("stdout", result.stdout), ("stderr", result.stderr)):
+        text, withheld, redacted = _encode_stream(payload)
+        fields[name] = text
+        fields[f"{name}_base64"] = None
+        fields[f"{name}_withheld"] = withheld
+        fields[f"{name}_bytes"] = len(payload)
+        fields[f"{name}_redacted"] = redacted
+    return fields
 
 
 def intent_record(
@@ -69,15 +94,15 @@ def intent_record(
     timeout: float | None,
 ) -> dict[str, object]:
     """Build the synchronous pre-dispatch intent record."""
-    return {
+    record: dict[str, object] = {
         "event": "intent",
         "timestamp": timestamp,
         "run_id": run_id,
         "intent_id": intent_id,
         "vm": vm,
         "operation": operation,
-        "host_argv": list(host_argv),
-        "guest_argv": None if guest_argv is None else list(guest_argv),
+        "host_argv": redact_argv(host_argv),
+        "guest_argv": None if guest_argv is None else redact_argv(guest_argv),
         "timeout_seconds": timeout,
         "pre_power": pre_power,
         "post_power": None,
@@ -85,11 +110,9 @@ def intent_record(
         "duration_ms": None,
         "timed_out": False,
         "error": None,
-        "stdout": None,
-        "stdout_base64": None,
-        "stderr": None,
-        "stderr_base64": None,
     }
+    record.update(_empty_stream_fields())
+    return record
 
 
 def outcome_record(
@@ -110,7 +133,7 @@ def outcome_record(
     result: CommandResult | None,
     error: str | None,
 ) -> dict[str, object]:
-    """Build the post-dispatch outcome record with full safe streams."""
+    """Build the post-dispatch outcome record with safe streams."""
     record: dict[str, object] = {
         "event": "outcome",
         "timestamp": timestamp,
@@ -118,18 +141,31 @@ def outcome_record(
         "intent_id": intent_id,
         "vm": vm,
         "operation": operation,
-        "host_argv": list(host_argv),
-        "guest_argv": None if guest_argv is None else list(guest_argv),
+        "host_argv": redact_argv(host_argv),
+        "guest_argv": None if guest_argv is None else redact_argv(guest_argv),
         "timeout_seconds": timeout,
         "pre_power": pre_power,
         "post_power": post_power,
         "exit_code": exit_code,
         "duration_ms": duration_ms,
         "timed_out": timed_out,
-        "error": error,
+        "error": None if error is None else redact_text(error),
     }
     record.update(_stream_fields(result))
     return record
+
+
+def _sanitize_record(record: Mapping[str, object]) -> dict[str, object]:
+    """Defense-in-depth sanitization at the durable sink boundary."""
+    sanitized: dict[str, object] = {}
+    for key, value in record.items():
+        if key in ("host_argv", "guest_argv") and isinstance(value, (list, tuple)):
+            sanitized[key] = redact_argv([str(part) for part in value])
+        elif isinstance(value, str):
+            sanitized[key] = redact_text(value)
+        else:
+            sanitized[key] = value
+    return sanitized
 
 
 class JsonlAuditLog:
@@ -143,11 +179,39 @@ class JsonlAuditLog:
     def path(self) -> Path:
         return self._path
 
+    @staticmethod
+    def _fsync_directory(directory: Path) -> None:
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(directory, flags)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    def _ensure_parent_directories(self) -> None:
+        parent = self._path.parent
+        missing: list[Path] = []
+        candidate = parent
+        while not candidate.exists():
+            missing.append(candidate)
+            candidate = candidate.parent
+        for directory in reversed(missing):
+            directory.mkdir(mode=0o700)
+            # Persist the new directory entry in its parent before any child
+            # file or record can be considered durable.
+            self._fsync_directory(directory.parent)
+
     def prepare(self) -> None:
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if self._path.parent.exists() and not self._path.parent.is_dir():
+                raise NotADirectoryError(
+                    f"audit log parent {self._path.parent} is not a directory"
+                )
+            self._ensure_parent_directories()
         except OSError as error:
-            raise AuditSinkError(f"cannot create audit log directory {self._path.parent}: {error}") from error
+            raise AuditSinkError(
+                f"cannot create audit log directory {self._path.parent}: {error}"
+            ) from error
         flags = (
             os.O_WRONLY
             | os.O_CREAT
@@ -157,7 +221,17 @@ class JsonlAuditLog:
         )
         try:
             self._fd = os.open(self._path, flags, 0o600)
+            # Make the new file's own inode/data and its directory entry durable
+            # before the caller is allowed to dispatch the first VM command.
+            os.fsync(self._fd)
+            self._fsync_directory(self._path.parent)
         except OSError as error:
+            if self._fd is not None:
+                try:
+                    os.close(self._fd)
+                except OSError:
+                    pass
+                self._fd = None
             raise AuditSinkError(
                 f"cannot create fresh audit log {self._path}: {error}"
             ) from error
@@ -167,7 +241,7 @@ class JsonlAuditLog:
             raise AuditSinkError("audit log must be prepared before recording")
         try:
             line = json.dumps(
-                dict(record),
+                _sanitize_record(record),
                 sort_keys=True,
                 separators=(",", ":"),
                 ensure_ascii=False,
