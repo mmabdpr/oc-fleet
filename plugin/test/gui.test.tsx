@@ -229,6 +229,7 @@ function clickableCard(container: HTMLElement, text: string) {
 
 function createHarness(handlers: Record<string, Handler> = {}) {
     const calls: Array<{ method: string; input: Record<string, unknown> }> = []
+    const logs: Array<{ root: string; records: Array<{ event: string; attrs: Record<string, unknown> }> }> = []
     const bridge = {
         call: vi.fn(async (input: Record<string, unknown>) => {
             calls.push({ method: String(input.method), input })
@@ -254,6 +255,11 @@ function createHarness(handlers: Record<string, Handler> = {}) {
             calls.push({ method: "loop", input })
             const handler = handlers.loop
             return handler ? await handler(input) : null
+        }),
+        log: vi.fn(async (input: Record<string, unknown>) => {
+            logs.push(input as { root: string; records: Array<{ event: string; attrs: Record<string, unknown> }> })
+            const handler = handlers.log
+            return handler ? await handler(input) : { accepted: (input.records as unknown[])?.length ?? 0 }
         }),
     }
 
@@ -357,7 +363,7 @@ function createHarness(handlers: Record<string, Handler> = {}) {
         },
     }
 
-    return { bridge, calls, toasts, tabs, dialogs, handles, layout, view, registrations, setup, shell, tabList }
+    return { bridge, calls, logs, toasts, tabs, dialogs, handles, layout, view, registrations, setup, shell, tabList }
 }
 
 function registration(harness: ReturnType<typeof createHarness>, token: unknown) {
@@ -493,7 +499,15 @@ describe("gui shell", () => {
         // Assert
         expect(provided).toHaveLength(1)
         expect(provided[0].token).toBe(FleetGui)
-        expect(Object.keys(provided[0].value).sort()).toEqual(["call", "ensure", "loop", "pause", "resume", "tick"])
+        expect(Object.keys(provided[0].value).sort()).toEqual([
+            "call",
+            "ensure",
+            "log",
+            "loop",
+            "pause",
+            "resume",
+            "tick",
+        ])
     })
 
     it("forwards ensure through the host IPC bridge", async () => {
@@ -549,6 +563,18 @@ describe("gui shell", () => {
             force: false,
             parent: "ses_parent",
         })
+    })
+
+    it("forwards log batches through the host IPC bridge", async () => {
+        // Arrange
+        const { host, bridge } = providedBridge()
+        const records = [{ event: "ui.view.open", attrs: { view: "board" } }]
+
+        // Act
+        await bridge.log({ root: "/repo", records })
+
+        // Assert
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "gui_log", { records })
     })
 
     it("forwards resume through the host IPC bridge", async () => {
@@ -2608,6 +2634,82 @@ describe("gui board column sorting (collaboration and state-based render tests)"
                 Array(SORTABLE_COLUMNS.length).fill(null),
             )
             expect(store.set).toHaveBeenLastCalledWith({ sync: true, active: undefined, columns: {} })
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+// Collaboration tests for GUI logging producers: the board talks to the host
+// logging port, never the legacy call("log") command, and log failures are swallowed.
+describe("gui logging producers (collaboration tests)", () => {
+    it("emits catalog ui events for board view, refresh, action, and swallowed failure", async () => {
+        // Arrange
+        const harness = boardHarness()
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "board.run").click()
+            await flush()
+
+            // Assert
+            expect(
+                harness.logs.some(
+                    (entry) =>
+                        entry.root === "/repo" &&
+                        entry.records.some(
+                            (record) => record.event === "ui.view.open" && record.attrs.view === "board",
+                        ),
+                ),
+            ).toBe(true)
+            expect(
+                harness.logs.some((entry) =>
+                    entry.records.some(
+                        (record) => record.event === "ui.action.invoke" && record.attrs.action === "refresh",
+                    ),
+                ),
+            ).toBe(true)
+            expect(
+                harness.logs.some((entry) =>
+                    entry.records.some(
+                        (record) => record.event === "ui.action.invoke" && record.attrs.action === "run",
+                    ),
+                ),
+            ).toBe(true)
+            expect(harness.calls.some((entry) => entry.method === "log")).toBe(false)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("emits a catalog ui error when a refresh fails", async () => {
+        // Arrange
+        const harness = createHarness({
+            ensure: () => ({ result: { ok: true, initialized: true } }),
+            board_tasks: () => Promise.reject(new Error("board down")),
+            status: () => Promise.reject(new Error("status down")),
+            loop: () => null,
+        })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            await flush()
+
+            // Assert
+            expect(
+                harness.logs.some((entry) =>
+                    entry.records.some(
+                        (record) =>
+                            record.event === "ui.error" &&
+                            record.attrs.operation === "refresh" &&
+                            record.attrs.code === "failed",
+                    ),
+                ),
+            ).toBe(true)
         } finally {
             mounted.dispose()
         }

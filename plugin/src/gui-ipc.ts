@@ -2,6 +2,57 @@ import { Ipc } from "@opencode/plugin/gui"
 import { Schema } from "effect"
 import { FORCE_TICK_PROMPT, TICK_PROMPT } from "./loop-session.ts"
 
+const logRecordFields = new Set([
+    "event",
+    "level",
+    "outcome",
+    "dur_us",
+    "corr",
+    "span",
+    "parent",
+    "task",
+    "session",
+    "attrs",
+])
+
+const logAttrs = Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number, Schema.Boolean])).check(
+    Schema.makeFilter((attrs) => (!Object.hasOwn(attrs, "origin") ? undefined : "origin is assigned by the server")),
+)
+
+const logRecord = Schema.StructWithRest(
+    Schema.Struct({
+        event: Schema.String,
+        level: Schema.optional(Schema.String),
+        outcome: Schema.optional(Schema.String),
+        dur_us: Schema.optional(Schema.Number),
+        corr: Schema.optional(Schema.String),
+        span: Schema.optional(Schema.String),
+        parent: Schema.optional(Schema.String),
+        task: Schema.optional(Schema.String),
+        session: Schema.optional(Schema.String),
+        attrs: logAttrs,
+    }),
+    [Schema.Record(Schema.String, Schema.Unknown)],
+).check(
+    Schema.makeFilter((record) =>
+        Object.keys(record).every((key) => logRecordFields.has(key)) ? undefined : "log record has unknown fields",
+    ),
+)
+
+const logInput = Schema.StructWithRest(
+    Schema.Struct({
+        root: Schema.String,
+        records: Schema.Array(logRecord).check(Schema.isMaxLength(64)),
+    }),
+    [Schema.Record(Schema.String, Schema.Unknown)],
+).check(
+    Schema.makeFilter((input) =>
+        Object.keys(input).every((key) => key === "root" || key === "records")
+            ? undefined
+            : "log input has unknown fields",
+    ),
+)
+
 /**
  * GUI bridge to the local OpenCode server.
  *
@@ -18,6 +69,10 @@ export const FleetGui = Ipc.define({
                 method: Schema.String,
                 params: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
             }),
+            output: Schema.Unknown,
+        },
+        log: {
+            input: logInput,
             output: Schema.Unknown,
         },
         ensure: {
@@ -84,7 +139,7 @@ export const bridgeHttp: BridgeHttp = {
 export async function callServer(
     ctx: BridgeContext,
     root: string,
-    path: "ensure" | "call" | "tick" | "pause" | "resume" | "loop",
+    path: "ensure" | "call" | "tick" | "pause" | "resume" | "loop" | "gui_log",
     input: Record<string, unknown>,
     http: BridgeHttp = bridgeHttp,
 ): Promise<unknown> {

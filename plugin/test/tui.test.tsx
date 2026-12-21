@@ -103,6 +103,10 @@ type PluginSetupContext = Parameters<typeof plugin.setup>[0]
 
 type Engine = {
     calls: Array<{ method: string; params?: Record<string, unknown> }>
+    tuiLogs: Array<{
+        input: { root: string; records: Array<{ event: string; attrs: Record<string, unknown> }> }
+        options?: Record<string, unknown>
+    }>
     on: (method: string, handler: (params?: Record<string, unknown>) => unknown) => void
     call: (input: { root: string; method: string; params?: Record<string, unknown> }) => Promise<{ result: unknown }>
     ensure: () => Promise<unknown>
@@ -110,11 +114,16 @@ type Engine = {
     tick: (input: { force: boolean; parent?: string }) => Promise<unknown>
     pause: () => Promise<unknown>
     resume: () => Promise<unknown>
+    tui_log: (
+        input: { root: string; records: Array<{ event: string; attrs: Record<string, unknown> }> },
+        options?: { location?: { directory: string } },
+    ) => Promise<{ accepted: number }>
 }
 
 function createEngine(): Engine {
     const handlers = new Map<string, (params?: Record<string, unknown>) => unknown>()
     const calls: Engine["calls"] = []
+    const tuiLogs: Engine["tuiLogs"] = []
     const run = async (method: string, params?: Record<string, unknown>) => {
         calls.push({ method, params })
         const handler = handlers.get(method)
@@ -129,6 +138,11 @@ function createEngine(): Engine {
         tick: (input) => run("tick", input),
         pause: () => run("pause"),
         resume: () => run("resume"),
+        tuiLogs,
+        tui_log: async (input, options) => {
+            tuiLogs.push({ input, options })
+            return { accepted: input.records.length }
+        },
     }
 }
 
@@ -3780,6 +3794,55 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
             expect(textLines(mounted.container)).toContain(
                 "esc / backspace / b back · ↑↓ scroll · a actions · [ ] select attachment · u add · o open · x remove · wheel scroll",
             )
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+// Collaboration tests for TUI logging producers: UI events go through the
+// tui_log RPC path with catalog records and never block or alter UI control flow.
+describe("TUI logging producers (collaboration tests)", () => {
+    it("emits catalog view and action records through tui_log", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("tick", () => ({ started: false, reason: "no work" }))
+        const mounted = await mount(harness)
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.tick").run()
+            await settle()
+
+            // Assert
+            const records = harness.engine.tuiLogs.flatMap((entry) => entry.input.records)
+            expect(harness.engine.tuiLogs[0]?.options).toEqual({ location: { directory: "/sessions/repo" } })
+            expect(records).toContainEqual({ event: "ui.view.open", attrs: { view: "board" } })
+            expect(records).toContainEqual({ event: "ui.action.invoke", attrs: { action: "tick" } })
+            expect(harness.engine.calls.some((call) => call.method === "log")).toBe(false)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("emits catalog ui errors and keeps UI control working when logging rejects", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("tick", () => {
+            throw new Error("tick down")
+        })
+        harness.engine.tui_log = async () => {
+            throw new Error("log down")
+        }
+        const mounted = await mount(harness)
+        try {
+            // Act
+            await command(harness, "oc-fleet.board.tick").run()
+            await settle()
+
+            // Assert
+            expect(harness.toasts).toContainEqual({ message: "tick down", variant: "error" })
         } finally {
             mounted.dispose()
         }

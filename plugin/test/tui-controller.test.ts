@@ -1,6 +1,14 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import type { BoardStatus, BoardTask, LoopInfo } from "../src/tui-types.ts"
+import {
+    uiActionRecord,
+    uiErrorRecord,
+    uiViewRecord,
+    withUiActionLogging,
+    type BoardStatus,
+    type BoardTask,
+    type LoopInfo,
+} from "../src/tui-types.ts"
 import { laneCounts } from "../src/tui-format.ts"
 import { BOARD_COLUMNS } from "../src/gui-board.ts"
 import {
@@ -2240,4 +2248,86 @@ test("board controller lane list is the board lanes without all", () => {
         BOARD_LANES.map((item) => item.id),
         ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"],
     )
+})
+
+// Collaboration/contract tests for the shared UI log record builders used by
+// both the GUI and TUI producers.
+test("UI log builders normalize tokens into catalog-shaped records", () => {
+    // Arrange
+    const action = "Run Tick!"
+    const view = "board"
+    const operation = ""
+    const code = "FAILED"
+
+    // Act
+    const records = [uiActionRecord(action), uiViewRecord(view), uiErrorRecord(operation, code), uiActionRecord("!!!")]
+
+    // Assert
+    assert.deepEqual(records, [
+        { event: "ui.action.invoke", attrs: { action: "run_tick" } },
+        { event: "ui.view.open", attrs: { view: "board" } },
+        { event: "ui.error", attrs: { operation: "action", code: "failed" } },
+        { event: "ui.action.invoke", attrs: { action: "action" } },
+    ])
+})
+
+test("withUiActionLogging emits before delegating without mutating the target", async () => {
+    // Arrange
+    const calls: string[] = []
+    const target = {
+        run: (value: number) => {
+            calls.push(`run:${value}`)
+            return value * 2
+        },
+        pause: async () => "paused",
+        label: "original",
+    }
+    const emitted: string[] = []
+    const wrapped = withUiActionLogging(target, { run: "run", pause: "pause", missing: "missing" }, (record) =>
+        emitted.push(record.event === "ui.action.invoke" ? record.attrs.action : record.event),
+    )
+
+    // Act
+    const result = wrapped.run(21)
+    const paused = await wrapped.pause()
+
+    // Assert
+    assert.equal(result, 42)
+    assert.equal(paused, "paused")
+    assert.deepEqual(emitted, ["run", "pause"])
+    assert.deepEqual(calls, ["run:21"])
+    assert.equal(wrapped.label, "original")
+    assert.equal("missing" in wrapped, false)
+    assert.equal(Object.hasOwn(target, "run"), true)
+})
+
+test("withUiActionLogging preserves thrown errors from the wrapped action", () => {
+    // Arrange
+    const target = {
+        fail(): never {
+            throw new Error("boom")
+        },
+    }
+    const wrapped = withUiActionLogging(target, { fail: "fail" }, () => {})
+
+    // Act
+    const act = () => wrapped.fail()
+
+    // Assert
+    assert.throws(act, /boom/)
+})
+
+test("wrapped fleet actions emit one action record per invocation", async () => {
+    // Arrange
+    const actions = createFleetActions(actionPorts({ routeIsSession: false }).ports)
+    const emitted: string[] = []
+    const logged = withUiActionLogging(actions, { help: "help", init: "init" }, (record) => {
+        if (record.event === "ui.action.invoke") emitted.push(record.attrs.action)
+    })
+
+    // Act
+    await logged.help()
+
+    // Assert
+    assert.deepEqual(emitted, ["help"])
 })

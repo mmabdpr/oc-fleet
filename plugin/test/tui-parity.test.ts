@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import type { BoardTask } from "../src/tui-types.ts"
+import { uiActionRecord, uiErrorRecord, uiViewRecord, type BoardTask } from "../src/tui-types.ts"
+import { validatePluginLogRecord } from "../src/plugin-log.ts"
 import {
     bar,
     deliveryBar,
@@ -197,4 +198,23 @@ test("task actions are conditional and never expose dead transitions", () => {
 
     const archived = availableTaskActions(task({ status: "done", archived_at: "2026-01-02T00:00:00Z" }))
     assert.deepEqual(archived, ["show", "restore", "rules"])
+})
+
+// Contract/parity tests: both surfaces use the same catalog-shaped UI records.
+test("UI log records produced by both surfaces are valid catalog records", () => {
+    // Arrange
+    const records = [uiActionRecord("refresh"), uiViewRecord("board"), uiErrorRecord("refresh", "failed")]
+
+    // Act
+    const validated = records.map((record) => validatePluginLogRecord(record))
+
+    // Assert
+    assert.equal(
+        validated.every((entry) => entry !== null),
+        true,
+    )
+    assert.deepEqual(
+        records.map((record) => record.event),
+        ["ui.action.invoke", "ui.view.open", "ui.error"],
+    )
 })
