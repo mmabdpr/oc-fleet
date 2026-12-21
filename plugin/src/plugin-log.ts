@@ -69,6 +69,7 @@ export interface PluginLogTransport {
     ingest(
         records: readonly PluginLogRecord[],
         origin: PluginLogOrigin,
+        root: string,
     ): PluginLogTransportResult | Promise<PluginLogTransportResult>
 }
 
@@ -89,6 +90,7 @@ export interface PluginLogStats {
 
 interface QueueEntry {
     readonly origin: PluginLogOrigin
+    readonly root: string
     readonly record: PluginLogRecord
     readonly bytes: number
     readonly telemetry: boolean
@@ -96,12 +98,14 @@ interface QueueEntry {
 
 interface PendingDrop {
     readonly origin: PluginLogOrigin
+    readonly root: string
     readonly reason: PluginLogDropReason
     count: number
 }
 
 interface Batch {
     readonly origin: PluginLogOrigin
+    readonly root: string
     readonly entries: readonly QueueEntry[]
     readonly userCount: number
 }
@@ -264,16 +268,18 @@ export class PluginLog {
         this.transport = options.transport
     }
 
-    enqueue(origin: PluginLogOrigin, record: unknown): boolean {
+    enqueue(origin: PluginLogOrigin, record: unknown, root = ""): boolean {
         let validated: ValidatedPluginLogRecord | null
         try {
             validated = validatePluginLogRecord(record)
         } catch {
-            this.recordDrop(origin, "rejected", 1)
+            this.recordDrop(root, origin, "rejected", 1)
+            this.schedulePendingDrops()
             return false
         }
         if (validated === null) {
-            this.recordDrop(origin, "rejected", 1)
+            this.recordDrop(root, origin, "rejected", 1)
+            this.schedulePendingDrops()
             return false
         }
 
@@ -284,11 +290,12 @@ export class PluginLog {
         const maxRecords = reserved ? PLUGIN_LOG_RESERVED_MAX_RECORDS : PLUGIN_LOG_NORMAL_MAX_RECORDS
         const maxBytes = reserved ? PLUGIN_LOG_RESERVED_MAX_BYTES : PLUGIN_LOG_NORMAL_MAX_BYTES
         if (laneRecords >= maxRecords || laneBytes + validated.bytes > maxBytes) {
-            this.recordDrop(origin, "queue_full", 1)
+            this.recordDrop(root, origin, "queue_full", 1)
+            this.schedulePendingDrops()
             return false
         }
 
-        lane.push({ origin, record: validated.record, bytes: validated.bytes, telemetry: false })
+        lane.push({ origin, root, record: validated.record, bytes: validated.bytes, telemetry: false })
         if (reserved) this.reservedBytes += validated.bytes
         else this.normalBytes += validated.bytes
         this.accepted += 1
@@ -338,17 +345,22 @@ export class PluginLog {
         }
     }
 
-    private recordDrop(origin: PluginLogOrigin, reason: PluginLogDropReason, count: number): void {
+    private recordDrop(root: string, origin: PluginLogOrigin, reason: PluginLogDropReason, count: number): void {
         if (count <= 0) return
         this.dropped += count
         this.droppedByReason[reason] += count
-        const key = `${origin}\u0000${reason}`
+        const key = `${root}\u0000${origin}\u0000${reason}`
         const pending = this.pendingDrops.get(key)
         if (pending === undefined) {
-            this.pendingDrops.set(key, { origin, reason, count })
+            this.pendingDrops.set(key, { root, origin, reason, count })
         } else {
             pending.count += count
         }
+    }
+
+    private schedulePendingDrops(): void {
+        this.materializeDrops()
+        this.schedule(this.queuedCount() >= PLUGIN_LOG_BATCH_MAX_RECORDS ? 0 : PLUGIN_LOG_FLUSH_MS)
     }
 
     private queuedCount(): number {
@@ -379,20 +391,23 @@ export class PluginLog {
             result = await this.transport.ingest(
                 batch.entries.map((entry) => entry.record),
                 batch.origin,
+                batch.root,
             )
         } catch {
-            this.recordDrop(batch.origin, "transport_error", batch.userCount)
+            this.recordDrop(batch.root, batch.origin, "transport_error", batch.userCount)
             return
         }
         if (result.stored) {
             this.backoffMs = 0
             this.backoffUntil = 0
             const dropped = result.dropped ?? 0
-            if (dropped > 0) this.recordDrop(batch.origin, "rejected", Math.min(dropped, batch.userCount))
+            if (dropped > 0) {
+                this.recordDrop(batch.root, batch.origin, "rejected", Math.min(dropped, batch.userCount))
+            }
             return
         }
         const reason = result.reason ?? "store_unavailable"
-        this.recordDrop(batch.origin, reason, batch.userCount)
+        this.recordDrop(batch.root, batch.origin, reason, batch.userCount)
         this.backoffMs =
             this.backoffMs === 0 ? PLUGIN_LOG_BACKOFF_MIN_MS : Math.min(this.backoffMs * 2, PLUGIN_LOG_BACKOFF_MAX_MS)
         this.backoffUntil = this.clock.now() + this.backoffMs
@@ -402,8 +417,14 @@ export class PluginLog {
         const reserved = this.reserved.length > 0
         const lane = reserved ? this.reserved : this.normal
         const origin = lane[0].origin
+        const root = lane[0].root
         let count = 0
-        while (count < lane.length && count < PLUGIN_LOG_BATCH_MAX_RECORDS && lane[count].origin === origin) {
+        while (
+            count < lane.length &&
+            count < PLUGIN_LOG_BATCH_MAX_RECORDS &&
+            lane[count].origin === origin &&
+            lane[count].root === root
+        ) {
             count += 1
         }
         const entries = lane.splice(0, count)
@@ -415,7 +436,7 @@ export class PluginLog {
         }
         if (reserved) this.reservedBytes -= bytes
         else this.normalBytes -= bytes
-        return { origin, entries, userCount }
+        return { origin, root, entries, userCount }
     }
 
     private materializeDrops(): void {
@@ -433,6 +454,7 @@ export class PluginLog {
             }
             this.reserved.push({
                 origin: pending.origin,
+                root: pending.root,
                 record,
                 bytes,
                 telemetry: true,

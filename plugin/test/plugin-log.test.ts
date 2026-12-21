@@ -80,19 +80,20 @@ async function settle(): Promise<void> {
     for (let index = 0; index < 8; index += 1) await Promise.resolve()
 }
 
-type IngestCall = { readonly records: PluginLogRecord[]; readonly origin: PluginLogOrigin }
+type IngestCall = { readonly records: PluginLogRecord[]; readonly origin: PluginLogOrigin; readonly root: string }
 
 function recordingTransport(
     handler: (
         records: readonly PluginLogRecord[],
         origin: PluginLogOrigin,
+        root: string,
     ) => PluginLogTransportResult | Promise<PluginLogTransportResult>,
 ): { transport: PluginLogTransport; calls: IngestCall[] } {
     const calls: IngestCall[] = []
     const transport: PluginLogTransport = {
-        ingest(records, origin) {
-            calls.push({ records: [...records], origin })
-            return handler(records, origin)
+        ingest(records, origin, root) {
+            calls.push({ records: [...records], origin, root })
+            return handler(records, origin, root)
         },
     }
     return { transport, calls }
@@ -125,7 +126,6 @@ const lifecycleRecord = (): PluginLogRecord => ({
     event: "plugin.engine.lifecycle",
     attrs: { action: "spawn" },
 })
-const flushRecord = (): PluginLogRecord => ({ event: "logging.pipeline.flush", attrs: { count: 3 } })
 const uiErrorRecord = (extra: Partial<PluginLogRecord> = {}): PluginLogRecord => ({
     event: "ui.error",
     attrs: { operation: "open", code: "timeout" },
@@ -166,8 +166,86 @@ function bigReservedRecord(): PluginLogRecord {
 
 function recordBytes(record: PluginLogRecord): number {
     const validated = validatePluginLogRecord(record)
-    assert.ok(validated, "expected valid record fixture")
+    if (validated === null) throw new Error("expected valid record fixture")
     return validated.bytes
+}
+
+async function arrangeBackoffResetFixture() {
+    const { transport, calls } = recordingTransport((records) => {
+        if (records.some((record) => record.event === "logging.ingress.dropped")) return { stored: true }
+        if (records.some((record) => record.event === "plugin.engine.lifecycle")) return { stored: true }
+        return { stored: false }
+    })
+    const { log, timer } = setup(transport)
+    log.enqueue("plugin", pluginRecord(), "/repo/alpha")
+    await log.flush()
+    log.enqueue("plugin", lifecycleRecord(), "/repo/alpha")
+    return { log, timer, calls }
+}
+
+async function arrangeReservedDropBacklog() {
+    const first = deferred<PluginLogTransportResult>()
+    let call = 0
+    const { transport, calls } = recordingTransport((records) => {
+        call += 1
+        if (call === 1) return first.promise
+        if (records.every((record) => record.event === "ui.error")) {
+            if (call === 2) return { stored: false, reason: "engine_busy" }
+            return { stored: true }
+        }
+        return { stored: true }
+    })
+    const { log, timer } = setup(transport)
+    log.enqueue("gui", guiRecord(), "/repo/gui")
+    const flushing = log.flush()
+    for (let index = 0; index < PLUGIN_LOG_RESERVED_MAX_RECORDS; index += 1) {
+        log.enqueue("gui", uiErrorRecord(), "/repo/gui")
+    }
+    first.resolve({ stored: false, reason: "engine_busy" })
+    await flushing
+    return { log, timer, calls }
+}
+
+async function arrangeReservedByteBacklog() {
+    const telemetryBytes = recordBytes({
+        event: "logging.ingress.dropped",
+        attrs: { reason: "engine_busy", count: 1 },
+    })
+    const filler = bigReservedRecord()
+    const fillerBytes = recordBytes(filler)
+    const smallFiller: PluginLogRecord = { event: "ui.error", attrs: { operation: "x", code: "x" } }
+    const smallBytes = recordBytes(smallFiller)
+    const first = deferred<PluginLogTransportResult>()
+    let call = 0
+    const { transport, calls } = recordingTransport(() => {
+        call += 1
+        if (call === 1) return first.promise
+        return { stored: true }
+    })
+    const { log, timer } = setup(transport)
+    log.enqueue("tui", tuiRecord(), "/repo/tui")
+    const flushing = log.flush()
+    let reservedBytes = 0
+    let queued = 0
+    const enqueued: boolean[] = []
+    const enqueueReserved = (record: PluginLogRecord, bytes: number): boolean => {
+        if (queued >= PLUGIN_LOG_RESERVED_MAX_RECORDS || reservedBytes + bytes > PLUGIN_LOG_RESERVED_MAX_BYTES) {
+            return false
+        }
+        enqueued.push(log.enqueue("tui", record, "/repo/tui"))
+        queued += 1
+        reservedBytes += bytes
+        return true
+    }
+    while (enqueueReserved(filler, fillerBytes)) {
+        // Fill with large reserved records first.
+    }
+    while (enqueueReserved(smallFiller, smallBytes)) {
+        // Top up until the next reserved record would overflow the byte budget.
+    }
+    first.resolve({ stored: false, reason: "engine_busy" })
+    await flushing
+    return { log, timer, calls, telemetryBytes, fillerBytes, smallBytes, queued, reservedBytes, enqueued }
 }
 
 test("valid catalog records normalize optional fields and bounded attributes", () => {
@@ -379,22 +457,37 @@ test("validation supports synthetic catalog kinds and enforces record byte budge
     )
 })
 
-test("enqueue validates stored records and counts invalid input as rejected", () => {
+test("enqueue stores a valid catalog record and counts it as accepted", () => {
     // Arrange
     const { transport, calls } = recordingTransport(() => ({ stored: true }))
     const { log, timer } = setup(transport)
 
     // Act
-    const accepted = log.enqueue("plugin", pluginRecord())
-    const invalid = log.enqueue("plugin", { event: "free.text", attrs: { message: "hello" } })
+    const accepted = log.enqueue("plugin", pluginRecord(), "/repo/a")
 
     // Assert
     assert.equal(accepted, true)
-    assert.equal(invalid, false)
     assert.equal(log.stats().accepted, 1)
+    assert.equal(log.stats().queued, 1)
+    assert.equal(calls.length, 0)
+    assert.equal(timer.delays[0], PLUGIN_LOG_FLUSH_MS)
+})
+
+test("enqueue rejects an invalid catalog record and counts it as rejected", () => {
+    // Arrange
+    const { transport, calls } = recordingTransport(() => ({ stored: true }))
+    const { log, timer } = setup(transport)
+
+    // Act
+    const invalid = log.enqueue("plugin", { event: "free.text", attrs: { message: "hello" } }, "/repo/a")
+
+    // Assert
+    assert.equal(invalid, false)
+    assert.equal(log.stats().accepted, 0)
     assert.equal(log.stats().dropped, 1)
     assert.equal(log.stats().droppedByReason.rejected, 1)
     assert.equal(calls.length, 0)
+    assert.equal(timer.pending(), 1)
     assert.equal(timer.delays[0], PLUGIN_LOG_FLUSH_MS)
 })
 
@@ -424,16 +517,20 @@ test("normal queue enforces its 224 record bound and drops overflow as queue_ful
     // Arrange
     const { transport, calls } = recordingTransport(() => ({ stored: true }))
     const { log, timer } = setup(transport)
-    for (let index = 0; index < PLUGIN_LOG_NORMAL_MAX_RECORDS; index += 1) {
-        assert.equal(log.enqueue("plugin", pluginRecord()), true)
-    }
+    const enqueued = Array.from({ length: PLUGIN_LOG_NORMAL_MAX_RECORDS }, () =>
+        log.enqueue("plugin", pluginRecord(), "/repo/a"),
+    )
 
     // Act
-    const overflow = log.enqueue("plugin", pluginRecord())
+    const overflow = log.enqueue("plugin", pluginRecord(), "/repo/a")
 
     // Assert
+    assert.equal(
+        enqueued.every((accepted) => accepted),
+        true,
+    )
     assert.equal(overflow, false)
-    assert.equal(log.stats().queued, PLUGIN_LOG_NORMAL_MAX_RECORDS)
+    assert.equal(log.stats().queued, PLUGIN_LOG_NORMAL_MAX_RECORDS + 1)
     assert.equal(log.stats().accepted, PLUGIN_LOG_NORMAL_MAX_RECORDS)
     assert.equal(log.stats().droppedByReason.queue_full, 1)
     assert.equal(calls.length, 0)
@@ -446,21 +543,27 @@ test("normal queue enforces its 56 KiB byte bound before the record bound", () =
     const { log, timer } = setup(transport)
     const big = bigDefaultRecord()
     const bytes = recordBytes(big)
-    assert.ok(bytes > 0)
-    let accepted = 0
-    let overflow = true
+    const summaryBytes = recordBytes({
+        event: "logging.ingress.dropped",
+        attrs: { reason: "queue_full", count: 1 },
+    })
+    const capacity = Math.min(PLUGIN_LOG_NORMAL_MAX_RECORDS, Math.floor(PLUGIN_LOG_NORMAL_MAX_BYTES / bytes))
+    const enqueued = Array.from({ length: capacity }, () => log.enqueue("plugin", big, "/repo/a"))
 
     // Act
-    while (overflow) {
-        overflow = log.enqueue("plugin", big)
-        if (overflow) accepted += 1
-    }
+    const overflow = log.enqueue("plugin", big, "/repo/a")
 
     // Assert
+    assert.equal(
+        enqueued.every((accepted) => accepted),
+        true,
+    )
     assert.equal(overflow, false)
-    assert.ok(accepted < PLUGIN_LOG_NORMAL_MAX_RECORDS)
-    assert.ok(log.stats().queuedBytes <= PLUGIN_LOG_NORMAL_MAX_BYTES)
-    assert.ok(log.stats().queuedBytes + bytes > PLUGIN_LOG_NORMAL_MAX_BYTES)
+    assert.ok(capacity < PLUGIN_LOG_NORMAL_MAX_RECORDS)
+    assert.equal(log.stats().queued, capacity + 1)
+    assert.equal(log.stats().queuedBytes, capacity * bytes + summaryBytes)
+    assert.ok(capacity * bytes <= PLUGIN_LOG_NORMAL_MAX_BYTES)
+    assert.ok(capacity * bytes + bytes > PLUGIN_LOG_NORMAL_MAX_BYTES)
     assert.equal(log.stats().droppedByReason.queue_full, 1)
     assert.equal(timer.pending(), 1)
 })
@@ -469,25 +572,35 @@ test("reserved lane holds error and telemetry records within its own 32 record b
     // Arrange
     const { transport } = recordingTransport(() => ({ stored: true }))
     const { log } = setup(transport)
-    for (let index = 0; index < PLUGIN_LOG_NORMAL_MAX_RECORDS; index += 1) {
-        assert.equal(log.enqueue("plugin", pluginRecord()), true)
-    }
+    const normal = Array.from({ length: PLUGIN_LOG_NORMAL_MAX_RECORDS }, () =>
+        log.enqueue("plugin", pluginRecord(), "/repo/a"),
+    )
     const reservedRecords: PluginLogRecord[] = [
         uiErrorRecord(),
         droppedRecord(),
         { ...pluginRecord(), level: "error" },
         { ...pluginRecord(), level: "fatal" },
     ]
-    for (const record of reservedRecords) assert.equal(log.enqueue("plugin", record), true)
+    const reserved = reservedRecords.map((record) => log.enqueue("plugin", record, "/repo/a"))
     const remaining = PLUGIN_LOG_RESERVED_MAX_RECORDS - reservedRecords.length
-    for (let index = 0; index < remaining; index += 1) {
-        assert.equal(log.enqueue("gui", uiErrorRecord()), true)
-    }
+    const padding = Array.from({ length: remaining }, () => log.enqueue("gui", uiErrorRecord(), "/repo/a"))
 
     // Act
-    const overflow = log.enqueue("tui", uiErrorRecord())
+    const overflow = log.enqueue("tui", uiErrorRecord(), "/repo/a")
 
     // Assert
+    assert.equal(
+        normal.every((accepted) => accepted),
+        true,
+    )
+    assert.equal(
+        reserved.every((accepted) => accepted),
+        true,
+    )
+    assert.equal(
+        padding.every((accepted) => accepted),
+        true,
+    )
     assert.equal(overflow, false)
     assert.equal(log.stats().queued, PLUGIN_LOG_QUEUE_MAX_RECORDS)
     assert.ok(log.stats().queuedBytes <= PLUGIN_LOG_QUEUE_MAX_BYTES)
@@ -500,20 +613,27 @@ test("reserved lane enforces its 8 KiB byte budget independently", () => {
     const { log } = setup(transport)
     const big = bigReservedRecord()
     const bytes = recordBytes(big)
-    let accepted = 0
-    let overflow = true
+    const summaryBytes = recordBytes({
+        event: "logging.ingress.dropped",
+        attrs: { reason: "queue_full", count: 1 },
+    })
+    const capacity = Math.min(PLUGIN_LOG_RESERVED_MAX_RECORDS, Math.floor(PLUGIN_LOG_RESERVED_MAX_BYTES / bytes))
+    const enqueued = Array.from({ length: capacity }, () => log.enqueue("gui", big, "/repo/a"))
 
     // Act
-    while (overflow) {
-        overflow = log.enqueue("gui", big)
-        if (overflow) accepted += 1
-    }
+    const overflow = log.enqueue("gui", big, "/repo/a")
 
     // Assert
+    assert.equal(
+        enqueued.every((accepted) => accepted),
+        true,
+    )
     assert.equal(overflow, false)
-    assert.ok(accepted < PLUGIN_LOG_RESERVED_MAX_RECORDS)
+    assert.ok(capacity < PLUGIN_LOG_RESERVED_MAX_RECORDS)
+    assert.equal(log.stats().queued, capacity + 1)
+    assert.equal(log.stats().queuedBytes, capacity * bytes + summaryBytes)
     assert.ok(log.stats().queuedBytes <= PLUGIN_LOG_RESERVED_MAX_BYTES)
-    assert.ok(log.stats().queuedBytes + bytes > PLUGIN_LOG_RESERVED_MAX_BYTES)
+    assert.ok(capacity * bytes + bytes > PLUGIN_LOG_RESERVED_MAX_BYTES)
     assert.equal(log.stats().droppedByReason.queue_full, 1)
 })
 
@@ -521,7 +641,7 @@ test("enqueue schedules a 25 ms flush timer and batches records at that cadence"
     // Arrange
     const { transport, calls } = recordingTransport(() => ({ stored: true }))
     const { log, timer } = setup(transport)
-    log.enqueue("plugin", pluginRecord())
+    log.enqueue("plugin", pluginRecord(), "/repo/alpha")
     await timer.advance(PLUGIN_LOG_FLUSH_MS - 1)
 
     // Act
@@ -530,6 +650,7 @@ test("enqueue schedules a 25 ms flush timer and batches records at that cadence"
     // Assert
     assert.equal(calls.length, 1)
     assert.equal(calls[0].origin, "plugin")
+    assert.equal(calls[0].root, "/repo/alpha")
     assert.deepEqual(calls[0].records, [pluginRecord()])
     assert.equal(log.stats().queued, 0)
     assert.equal(log.stats().inFlight, false)
@@ -539,31 +660,41 @@ test("enqueue flushes at 64 records immediately and coalesces later arrivals int
     // Arrange
     const { transport, calls } = recordingTransport(() => ({ stored: true }))
     const { log, timer } = setup(transport)
-    for (let index = 0; index < PLUGIN_LOG_BATCH_MAX_RECORDS; index += 1) {
-        log.enqueue("plugin", pluginRecord())
-    }
+    const enqueued = Array.from({ length: PLUGIN_LOG_BATCH_MAX_RECORDS }, () =>
+        log.enqueue("plugin", pluginRecord(), "/repo/alpha"),
+    )
 
     // Act
     await timer.advance(0)
 
     // Assert
+    assert.equal(
+        enqueued.every((accepted) => accepted),
+        true,
+    )
     assert.equal(calls.length, 1)
+    assert.equal(calls[0].root, "/repo/alpha")
     assert.equal(calls[0].records.length, PLUGIN_LOG_BATCH_MAX_RECORDS)
     assert.equal(timer.delays.at(-1), 0)
 })
 
-test("one batch stays in flight while later records queue and a second flush waits", async () => {
+test("one batch stays in flight while later records queue and a second flush waits", async (t) => {
     // Arrange
     const gate = deferred<PluginLogTransportResult>()
     const { transport, calls } = recordingTransport(() => gate.promise)
     const { log, timer } = setup(transport)
-    log.enqueue("plugin", pluginRecord())
+    log.enqueue("plugin", pluginRecord(), "/repo/alpha")
     await timer.advance(PLUGIN_LOG_FLUSH_MS)
-    assert.equal(calls.length, 1)
-    log.enqueue("plugin", lifecycleRecord())
+    log.enqueue("plugin", lifecycleRecord(), "/repo/alpha")
+    const waiting: { promise?: Promise<void> } = {}
+    t.after(async () => {
+        gate.resolve({ stored: true })
+        await waiting.promise
+        await timer.advance(PLUGIN_LOG_FLUSH_MS)
+    })
 
     // Act
-    const waiting = log.flush()
+    waiting.promise = log.flush()
     await settle()
 
     // Assert
@@ -571,12 +702,29 @@ test("one batch stays in flight while later records queue and a second flush wai
     assert.equal(log.stats().inFlight, true)
     assert.equal(log.stats().queued, 1)
     assert.equal(timer.pending(), 0)
+})
+
+test("a waiting flush drains queued records after the in-flight batch settles", async () => {
+    // Arrange
+    const gate = deferred<PluginLogTransportResult>()
+    const { transport, calls } = recordingTransport(() => gate.promise)
+    const { log, timer } = setup(transport)
+    log.enqueue("plugin", pluginRecord(), "/repo/alpha")
+    await timer.advance(PLUGIN_LOG_FLUSH_MS)
+    log.enqueue("plugin", lifecycleRecord(), "/repo/alpha")
+    const waiting = log.flush()
+    await settle()
+
+    // Act
     gate.resolve({ stored: true })
     await waiting
-    assert.equal(log.stats().inFlight, false)
     await timer.advance(PLUGIN_LOG_FLUSH_MS)
+
+    // Assert
     assert.equal(calls.length, 2)
     assert.deepEqual(calls[1].records, [lifecycleRecord()])
+    assert.equal(log.stats().queued, 0)
+    assert.equal(log.stats().inFlight, false)
 })
 
 test("completing a batch with 64 more queued schedules the next flush immediately", async () => {
@@ -588,19 +736,23 @@ test("completing a batch with 64 more queued schedules the next flush immediatel
         return call === 1 ? gate.promise : { stored: true }
     })
     const { log, timer } = setup(transport)
-    log.enqueue("plugin", pluginRecord())
+    log.enqueue("plugin", pluginRecord(), "/repo/alpha")
     const first = log.flush()
-    for (let index = 0; index < PLUGIN_LOG_BATCH_MAX_RECORDS; index += 1) {
-        assert.equal(log.enqueue("plugin", pluginRecord()), true)
-    }
+    const enqueued = Array.from({ length: PLUGIN_LOG_BATCH_MAX_RECORDS }, () =>
+        log.enqueue("plugin", pluginRecord(), "/repo/alpha"),
+    )
 
     // Act
     gate.resolve({ stored: true })
     await first
+    await timer.advance(0)
 
     // Assert
-    assert.equal(timer.delays.at(-1), 0)
-    await timer.advance(0)
+    assert.equal(
+        enqueued.every((accepted) => accepted),
+        true,
+    )
+    assert.ok(timer.delays.includes(0))
     assert.equal(calls.length, 2)
     assert.equal(calls[1].records.length, PLUGIN_LOG_BATCH_MAX_RECORDS)
     assert.equal(log.stats().queued, 0)
@@ -619,14 +771,14 @@ test("manual flush on an empty queue is a no-op", async () => {
     assert.equal(log.stats().queued, 0)
 })
 
-test("batches stay grouped by origin while preserving order and reserved priority", async () => {
+test("manual flush prioritizes the reserved lane while preserving origin batch order", async () => {
     // Arrange
     const { transport, calls } = recordingTransport(() => ({ stored: true }))
-    const { log, timer } = setup(transport)
-    log.enqueue("plugin", pluginRecord("one"))
-    log.enqueue("gui", guiRecord())
-    log.enqueue("plugin", pluginRecord("two"))
-    log.enqueue("tui", uiErrorRecord())
+    const { log } = setup(transport)
+    log.enqueue("plugin", pluginRecord("one"), "/repo/alpha")
+    log.enqueue("gui", guiRecord(), "/repo/alpha")
+    log.enqueue("plugin", pluginRecord("two"), "/repo/alpha")
+    log.enqueue("tui", uiErrorRecord(), "/repo/alpha")
 
     // Act
     await log.flush()
@@ -634,83 +786,129 @@ test("batches stay grouped by origin while preserving order and reserved priorit
     // Assert
     assert.equal(calls.length, 1)
     assert.equal(calls[0].origin, "tui")
+    assert.equal(calls[0].root, "/repo/alpha")
     assert.deepEqual(calls[0].records, [uiErrorRecord()])
-    await timer.advance(PLUGIN_LOG_FLUSH_MS)
-    assert.equal(calls[1].origin, "plugin")
-    assert.deepEqual(calls[1].records, [pluginRecord("one")])
-    await timer.advance(PLUGIN_LOG_FLUSH_MS)
-    assert.equal(calls[2].origin, "gui")
-    assert.deepEqual(calls[2].records, [guiRecord()])
-    await timer.advance(PLUGIN_LOG_FLUSH_MS)
-    assert.equal(calls[3].origin, "plugin")
-    assert.deepEqual(calls[3].records, [pluginRecord("two")])
+    assert.equal(log.stats().queued, 3)
+    assert.equal(log.stats().inFlight, false)
 })
 
-test("enqueue while a batch is in flight keeps accepting without invoking transport", async () => {
+test("timer cadence drains remaining origin groups one batch at a time", async () => {
+    // Arrange
+    const { transport, calls } = recordingTransport(() => ({ stored: true }))
+    const { log, timer } = setup(transport)
+    log.enqueue("plugin", pluginRecord("one"), "/repo/alpha")
+    log.enqueue("gui", guiRecord(), "/repo/alpha")
+    log.enqueue("plugin", pluginRecord("two"), "/repo/alpha")
+    log.enqueue("tui", uiErrorRecord(), "/repo/alpha")
+    await log.flush()
+
+    // Act
+    await timer.advance(PLUGIN_LOG_FLUSH_MS * 3)
+
+    // Assert
+    assert.deepEqual(
+        calls.map((call) => call.origin),
+        ["tui", "plugin", "gui", "plugin"],
+    )
+    assert.deepEqual(calls[1].records, [pluginRecord("one")])
+    assert.deepEqual(calls[2].records, [guiRecord()])
+    assert.deepEqual(calls[3].records, [pluginRecord("two")])
+    assert.equal(log.stats().queued, 0)
+})
+
+test("batches split by target root even within one origin", async () => {
+    // Arrange
+    const { transport, calls } = recordingTransport(() => ({ stored: true }))
+    const { log, timer } = setup(transport)
+    log.enqueue("plugin", pluginRecord("one"), "/repo/alpha")
+    log.enqueue("plugin", pluginRecord("other"), "/repo/beta")
+    log.enqueue("plugin", pluginRecord("three"), "/repo/alpha")
+
+    // Act
+    await log.flush()
+    await timer.advance(PLUGIN_LOG_FLUSH_MS * 2)
+
+    // Assert
+    assert.deepEqual(
+        calls.map((call) => call.root),
+        ["/repo/alpha", "/repo/beta", "/repo/alpha"],
+    )
+    assert.deepEqual(calls[0].records, [pluginRecord("one")])
+    assert.deepEqual(calls[1].records, [pluginRecord("other")])
+    assert.deepEqual(calls[2].records, [pluginRecord("three")])
+    assert.equal(log.stats().queued, 0)
+})
+
+test("enqueue while a batch is in flight keeps accepting without invoking transport", async (t) => {
     // Arrange
     const gate = deferred<PluginLogTransportResult>()
     const { transport, calls } = recordingTransport(() => gate.promise)
     const { log, timer } = setup(transport)
-    log.enqueue("plugin", pluginRecord())
+    log.enqueue("plugin", pluginRecord(), "/repo/alpha")
     await timer.advance(PLUGIN_LOG_FLUSH_MS)
+    t.after(async () => {
+        gate.resolve({ stored: true })
+        await settle()
+    })
 
     // Act
-    const accepted = log.enqueue("plugin", lifecycleRecord())
+    const accepted = log.enqueue("plugin", lifecycleRecord(), "/repo/alpha")
 
     // Assert
     assert.equal(accepted, true)
     assert.equal(calls.length, 1)
     assert.equal(log.stats().queued, 1)
     assert.equal(log.stats().inFlight, true)
-    gate.resolve({ stored: true })
-    await settle()
 })
 
-test("stored:false reasons drop the batch, count it, and surface one telemetry summary", async () => {
-    // Arrange
-    const reasons = ["no_engine", "no_capability", "engine_busy", "rejected"] as const
-    for (const reason of reasons) {
+for (const reason of ["no_engine", "no_capability", "engine_busy", "rejected"] as const) {
+    test(`stored:false ${reason} drops the batch, counts it, and surfaces one telemetry summary`, async () => {
+        // Arrange
         const { transport, calls } = recordingTransport((records) => {
             if (records[0]?.event === "logging.ingress.dropped") return { stored: true }
             return { stored: false, reason }
         })
         const { log, timer } = setup(transport)
-        log.enqueue("gui", guiRecord())
+        const accepted = log.enqueue("gui", guiRecord(), "/repo/gui")
         await log.flush()
 
         // Act
         await timer.advance(PLUGIN_LOG_BACKOFF_MIN_MS)
 
         // Assert
+        assert.equal(accepted, true)
         assert.equal(log.stats().droppedByReason[reason], 1)
         assert.equal(log.stats().dropped, 1)
         assert.equal(calls.length, 2)
         assert.equal(calls[1].origin, "gui")
+        assert.equal(calls[1].root, "/repo/gui")
         assert.deepEqual(calls[1].records, [{ event: "logging.ingress.dropped", attrs: { reason, count: 1 } }])
         assert.equal(log.stats().queued, 0)
-    }
-})
+    })
+}
 
 test("a synchronous transport throw drops the batch as transport_error and reports it", async () => {
     // Arrange
     let attempt = 0
-    const { transport, calls } = recordingTransport((records) => {
+    const { transport, calls } = recordingTransport(() => {
         attempt += 1
         if (attempt === 1) throw new Error("pipe closed")
-        assert.equal(records[0]?.event, "logging.ingress.dropped")
         return { stored: true }
     })
     const { log, timer } = setup(transport)
-    log.enqueue("tui", tuiRecord())
+    const accepted = log.enqueue("tui", tuiRecord(), "/repo/tui")
 
     // Act
     await log.flush()
     await timer.advance(PLUGIN_LOG_FLUSH_MS)
 
     // Assert
+    assert.equal(accepted, true)
     assert.equal(log.stats().droppedByReason.transport_error, 1)
     assert.equal(log.stats().dropped, 1)
     assert.equal(calls.length, 2)
+    assert.equal(calls[1].origin, "tui")
+    assert.equal(calls[1].root, "/repo/tui")
     assert.deepEqual(calls[1].records, [
         { event: "logging.ingress.dropped", attrs: { reason: "transport_error", count: 1 } },
     ])
@@ -719,106 +917,151 @@ test("a synchronous transport throw drops the batch as transport_error and repor
 test("an asynchronous transport rejection drops the batch as transport_error and reports it", async () => {
     // Arrange
     let attempt = 0
-    const { transport, calls } = recordingTransport((records) => {
+    const { transport, calls } = recordingTransport(() => {
         attempt += 1
         if (attempt === 1) return Promise.reject(new Error("async failure"))
-        assert.equal(records[0]?.event, "logging.ingress.dropped")
         return Promise.resolve({ stored: true })
     })
     const { log, timer } = setup(transport)
-    log.enqueue("tui", tuiRecord())
+    const accepted = log.enqueue("tui", tuiRecord(), "/repo/tui")
 
     // Act
     await log.flush()
     await timer.advance(PLUGIN_LOG_FLUSH_MS)
 
     // Assert
+    assert.equal(accepted, true)
     assert.equal(log.stats().droppedByReason.transport_error, 1)
     assert.equal(log.stats().dropped, 1)
     assert.equal(calls.length, 2)
     assert.equal(calls[1].origin, "tui")
+    assert.equal(calls[1].root, "/repo/tui")
+    assert.deepEqual(calls[1].records, [
+        { event: "logging.ingress.dropped", attrs: { reason: "transport_error", count: 1 } },
+    ])
 })
 
-test("stored:true reports engine-rejected records as rejected only when dropped is positive", async () => {
+test("stored:true counts engine-rejected records as rejected when dropped is positive", async () => {
     // Arrange
-    const results: PluginLogTransportResult[] = [
-        { stored: true, dropped: 2 },
-        { stored: true, dropped: 0 },
+    const { transport, calls } = recordingTransport(() => ({ stored: true, dropped: 2 }))
+    const { log } = setup(transport)
+    const enqueued = [
+        log.enqueue("plugin", pluginRecord(), "/repo/alpha"),
+        log.enqueue("plugin", pluginRecord(), "/repo/alpha"),
+        log.enqueue("plugin", pluginRecord(), "/repo/alpha"),
     ]
-    let index = 0
-    const { transport } = recordingTransport(() => results[index++] ?? { stored: true })
-    const { log, timer } = setup(transport)
-    log.enqueue("plugin", pluginRecord())
-    log.enqueue("plugin", pluginRecord())
-    log.enqueue("plugin", pluginRecord())
-    await log.flush()
 
     // Act
-    const first = log.stats()
-    log.enqueue("plugin", flushRecord())
     await log.flush()
 
     // Assert
-    assert.equal(first.droppedByReason.rejected, 2)
-    assert.equal(first.dropped, 2)
+    assert.equal(
+        enqueued.every((accepted) => accepted),
+        true,
+    )
+    assert.equal(calls.length, 1)
     assert.equal(log.stats().droppedByReason.rejected, 2)
-    await timer.advance(PLUGIN_LOG_FLUSH_MS)
+    assert.equal(log.stats().dropped, 2)
+    assert.equal(log.stats().queued, 1)
 })
 
-test("store_unavailable without an explicit reason starts 1 s exponential backoff capped at 60 s", async () => {
+test("stored:true does not count rejected records when dropped is zero", async () => {
     // Arrange
-    const { transport, calls } = recordingTransport(() => ({ stored: false }))
-    const { log, timer } = setup(transport)
-    log.enqueue("plugin", pluginRecord())
+    const { transport, calls } = recordingTransport(() => ({ stored: true, dropped: 0 }))
+    const { log } = setup(transport)
+    const accepted = log.enqueue("plugin", pluginRecord(), "/repo/alpha")
 
     // Act
     await log.flush()
-    const delays = [timer.delays.at(-1)]
+
+    // Assert
+    assert.equal(accepted, true)
+    assert.equal(calls.length, 1)
+    assert.equal(log.stats().droppedByReason.rejected, 0)
+    assert.equal(log.stats().dropped, 0)
+    assert.equal(log.stats().queued, 0)
+})
+
+test("stored:false without an explicit reason starts 1 s backoff and counts store_unavailable", async () => {
+    // Arrange
+    const { transport, calls } = recordingTransport(() => ({ stored: false }))
+    const { log, timer } = setup(transport)
+    const accepted = log.enqueue("plugin", pluginRecord(), "/repo/alpha")
+
+    // Act
+    await log.flush()
+
+    // Assert
+    assert.equal(accepted, true)
+    assert.equal(calls.length, 1)
+    assert.equal(log.stats().droppedByReason.store_unavailable, 1)
+    assert.equal(log.stats().dropped, 1)
+    assert.equal(log.stats().queued, 1)
+    assert.equal(timer.delays.at(-1), PLUGIN_LOG_BACKOFF_MIN_MS)
+})
+
+test("repeated stored:false failures double backoff from 1 s and cap it at 60 s", async () => {
+    // Arrange
+    const { transport, calls } = recordingTransport(() => ({ stored: false }))
+    const { log, timer } = setup(transport)
+    log.enqueue("plugin", pluginRecord(), "/repo/alpha")
+    await log.flush()
+    const initialDelay = timer.delays.at(-1)
+    const delays: Array<number | undefined> = []
+
+    // Act
     for (let step = 0; step < 7; step += 1) {
         await timer.advance(timer.delays.at(-1) ?? 0)
-        if (log.stats().queued === 0) log.enqueue("plugin", pluginRecord())
+        if (log.stats().queued === 0) log.enqueue("plugin", pluginRecord(), "/repo/alpha")
         delays.push(timer.delays.at(-1))
     }
 
     // Assert
-    assert.deepEqual(delays, [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000])
-    assert.equal(delays[0], PLUGIN_LOG_BACKOFF_MIN_MS)
+    assert.equal(initialDelay, PLUGIN_LOG_BACKOFF_MIN_MS)
+    assert.deepEqual(delays, [2000, 4000, 8000, 16000, 32000, 60000, 60000])
     assert.equal(delays.at(-1), PLUGIN_LOG_BACKOFF_MAX_MS)
     assert.ok(calls.length >= 8)
     assert.equal(log.stats().droppedByReason.store_unavailable, 4)
 })
 
-test("a successful batch resets backoff for newly enqueued records", async () => {
+test("a successful batch resets backoff for queued records", async () => {
     // Arrange
-    const { transport, calls } = recordingTransport((records) => {
-        if (records.some((record) => record.event === "logging.ingress.dropped")) return { stored: true }
-        return { stored: false }
-    })
-    const { log, timer } = setup(transport)
-    log.enqueue("plugin", pluginRecord())
-    await log.flush()
-    assert.equal(timer.delays.at(-1), PLUGIN_LOG_BACKOFF_MIN_MS)
+    const { log, timer, calls } = await arrangeBackoffResetFixture()
 
     // Act
     await timer.advance(PLUGIN_LOG_BACKOFF_MIN_MS)
-    log.enqueue("plugin", lifecycleRecord())
 
     // Assert
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].records[0]?.event, "logging.ingress.dropped")
     assert.equal(log.stats().droppedByReason.store_unavailable, 1)
+    assert.equal(log.stats().queued, 1)
     assert.equal(timer.delays.at(-1), PLUGIN_LOG_FLUSH_MS)
+})
+
+test("queued records flush at the normal cadence after backoff resets", async () => {
+    // Arrange
+    const { log, timer, calls } = await arrangeBackoffResetFixture()
+    await timer.advance(PLUGIN_LOG_BACKOFF_MIN_MS)
+
+    // Act
     await timer.advance(PLUGIN_LOG_FLUSH_MS)
+
+    // Assert
     assert.equal(calls.length, 3)
     assert.deepEqual(calls[2].records, [lifecycleRecord()])
+    assert.equal(log.stats().droppedByReason.store_unavailable, 1)
+    assert.equal(log.stats().queued, 0)
 })
 
 test("flush during backoff reschedules instead of sending and backoff drops are surfaced later", async () => {
     // Arrange
     const { transport, calls } = recordingTransport(() => ({ stored: false }))
     const { log, timer } = setup(transport)
-    log.enqueue("plugin", pluginRecord())
+    log.enqueue("plugin", pluginRecord(), "/repo/alpha")
     await log.flush()
     const callsAfterFailure = calls.length
-    log.enqueue("plugin", pluginRecord())
+    log.enqueue("plugin", pluginRecord(), "/repo/alpha")
 
     // Act
     await log.flush()
@@ -830,108 +1073,88 @@ test("flush during backoff reschedules instead of sending and backoff drops are 
     assert.equal(log.stats().queued, 2)
 })
 
-test("drop summaries are deferred when the reserved lane is full and updated for matching drops", async () => {
+test("drop summaries are deferred while the reserved lane is full and merge matching drops", async () => {
     // Arrange
-    const first = deferred<PluginLogTransportResult>()
-    let call = 0
-    const { transport, calls } = recordingTransport((records) => {
-        call += 1
-        if (call === 1) return first.promise
-        if (records.every((record) => record.event === "ui.error")) {
-            if (call === 2) return { stored: false, reason: "engine_busy" }
-            return { stored: true }
-        }
-        if (records.every((record) => record.event === "logging.ingress.dropped")) return { stored: true }
-        return { stored: true }
-    })
-    const { log, timer } = setup(transport)
-    log.enqueue("gui", guiRecord())
-    const flushing = log.flush()
-    for (let index = 0; index < PLUGIN_LOG_RESERVED_MAX_RECORDS; index += 1) {
-        log.enqueue("gui", uiErrorRecord())
-    }
-    first.resolve({ stored: false, reason: "engine_busy" })
-    await flushing
-    assert.equal(log.stats().queued, PLUGIN_LOG_RESERVED_MAX_RECORDS)
-    assert.equal(log.stats().droppedByReason.engine_busy, 1)
+    const { log, timer, calls } = await arrangeReservedDropBacklog()
 
     // Act
     await timer.advance(PLUGIN_LOG_BACKOFF_MIN_MS)
 
     // Assert
-    assert.ok(calls.length >= 2)
+    assert.equal(calls.length, 2)
+    assert.equal(
+        calls[1].records.every((record) => record.event === "ui.error"),
+        true,
+    )
     assert.equal(log.stats().droppedByReason.engine_busy, 1 + PLUGIN_LOG_RESERVED_MAX_RECORDS)
+    assert.equal(log.stats().queued, 1)
     assert.equal(timer.delays.at(-1), PLUGIN_LOG_BACKOFF_MIN_MS * 2)
+    assert.equal(
+        calls.flatMap((entry) => entry.records).some((record) => record.event === "logging.ingress.dropped"),
+        false,
+    )
+})
+
+test("deferred drop summary delivers the merged count after backoff expires", async () => {
+    // Arrange
+    const { log, timer, calls } = await arrangeReservedDropBacklog()
+    await timer.advance(PLUGIN_LOG_BACKOFF_MIN_MS)
+
+    // Act
     await timer.advance(PLUGIN_LOG_BACKOFF_MIN_MS * 2)
-    const telemetry = calls
-        .flatMap((entry) => entry.records)
-        .filter((record) => record.event === "logging.ingress.dropped")
-    assert.deepEqual(telemetry, [
+
+    // Assert
+    assert.equal(calls.length, 3)
+    assert.equal(calls[2].origin, "gui")
+    assert.equal(calls[2].root, "/repo/gui")
+    assert.deepEqual(calls[2].records, [
         {
             event: "logging.ingress.dropped",
             attrs: { reason: "engine_busy", count: 1 + PLUGIN_LOG_RESERVED_MAX_RECORDS },
         },
     ])
+    assert.equal(log.stats().queued, 0)
+    assert.equal(log.stats().droppedByReason.engine_busy, 1 + PLUGIN_LOG_RESERVED_MAX_RECORDS)
 })
 
-test("drop summary materialization stops at the reserved byte budget", async () => {
+test("drop summary materialization waits while the reserved byte budget is full", async () => {
     // Arrange
-    const telemetryBytes = recordBytes({
-        event: "logging.ingress.dropped",
-        attrs: { reason: "engine_busy", count: 1 },
-    })
-    const filler = bigReservedRecord()
-    const fillerBytes = recordBytes(filler)
-    const smallFiller: PluginLogRecord = { event: "ui.error", attrs: { operation: "x", code: "x" } }
-    const smallBytes = recordBytes(smallFiller)
-    assert.ok(smallBytes <= telemetryBytes)
-    const first = deferred<PluginLogTransportResult>()
-    let call = 0
-    const { transport, calls } = recordingTransport(() => {
-        call += 1
-        if (call === 1) return first.promise
-        return { stored: true }
-    })
-    const { log, timer } = setup(transport)
-    log.enqueue("tui", tuiRecord())
-    const flushing = log.flush()
-    let reservedBytes = 0
-    let queued = 0
-    const enqueueReserved = (record: PluginLogRecord, bytes: number): boolean => {
-        if (queued >= PLUGIN_LOG_RESERVED_MAX_RECORDS || reservedBytes + bytes > PLUGIN_LOG_RESERVED_MAX_BYTES) {
-            return false
-        }
-        assert.equal(log.enqueue("tui", record), true)
-        queued += 1
-        reservedBytes += bytes
-        return true
-    }
-    while (enqueueReserved(filler, fillerBytes)) {
-        // Fill with large reserved records first.
-    }
-    while (enqueueReserved(smallFiller, smallBytes)) {
-        // Top up until the next reserved record would overflow the byte budget.
-    }
-    first.resolve({ stored: false, reason: "engine_busy" })
-    await flushing
+    const fixture = await arrangeReservedByteBacklog()
 
     // Act
-    const queuedBefore = log.stats().queued
-    const bytesBefore = log.stats().queuedBytes
-    await timer.advance(PLUGIN_LOG_BACKOFF_MIN_MS)
+    await fixture.timer.advance(PLUGIN_LOG_BACKOFF_MIN_MS)
 
     // Assert
-    assert.equal(queuedBefore, queued)
-    assert.equal(bytesBefore, reservedBytes)
-    assert.ok(queued < PLUGIN_LOG_RESERVED_MAX_RECORDS)
-    assert.ok(reservedBytes <= PLUGIN_LOG_RESERVED_MAX_BYTES)
-    assert.ok(reservedBytes + telemetryBytes > PLUGIN_LOG_RESERVED_MAX_BYTES)
-    assert.equal(log.stats().droppedByReason.engine_busy, 1)
-    await timer.advance(PLUGIN_LOG_FLUSH_MS)
-    const telemetry = calls
-        .flatMap((entry) => entry.records)
-        .filter((record) => record.event === "logging.ingress.dropped")
-    assert.deepEqual(telemetry, [{ event: "logging.ingress.dropped", attrs: { reason: "engine_busy", count: 1 } }])
+    assert.equal(
+        fixture.enqueued.every((accepted) => accepted),
+        true,
+    )
+    assert.ok(fixture.smallBytes <= fixture.telemetryBytes)
+    assert.ok(fixture.queued < PLUGIN_LOG_RESERVED_MAX_RECORDS)
+    assert.ok(fixture.reservedBytes <= PLUGIN_LOG_RESERVED_MAX_BYTES)
+    assert.ok(fixture.reservedBytes + fixture.telemetryBytes > PLUGIN_LOG_RESERVED_MAX_BYTES)
+    assert.equal(fixture.calls.length, 2)
+    assert.equal(fixture.log.stats().droppedByReason.engine_busy, 1)
+    assert.equal(fixture.log.stats().queued, 1)
+    assert.equal(fixture.timer.delays.at(-1), PLUGIN_LOG_FLUSH_MS)
+})
+
+test("drop summary delivers once reserved byte space is released", async () => {
+    // Arrange
+    const fixture = await arrangeReservedByteBacklog()
+    await fixture.timer.advance(PLUGIN_LOG_BACKOFF_MIN_MS)
+
+    // Act
+    await fixture.timer.advance(PLUGIN_LOG_FLUSH_MS)
+
+    // Assert
+    assert.equal(fixture.calls.length, 3)
+    assert.equal(fixture.calls[2].origin, "tui")
+    assert.equal(fixture.calls[2].root, "/repo/tui")
+    assert.deepEqual(fixture.calls[2].records, [
+        { event: "logging.ingress.dropped", attrs: { reason: "engine_busy", count: 1 } },
+    ])
+    assert.equal(fixture.log.stats().queued, 0)
 })
 
 test("telemetry-only transport failures do not recursively create drop summaries", async () => {

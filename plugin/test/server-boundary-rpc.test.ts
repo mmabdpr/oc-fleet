@@ -118,6 +118,7 @@ test("ensure returns the engine payload with the plugin version and rethrows fai
 function capturedRecords(h: Awaited<ReturnType<typeof harness>>) {
     return h.pluginRecords.map((entry) => ({
         origin: entry.origin,
+        root: entry.root,
         record: entry.record as {
             event: string
             attrs?: Record<string, unknown>
@@ -171,6 +172,94 @@ for (const [method, origin, spoofedOrigin] of [
         }
     })
 }
+
+test("gui_log and tui_log retain validated target roots across workspaces", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        const otherRoot = "/repo-other"
+
+        // Act
+        const results = await Promise.all([
+            h.handlers().gui_log({
+                root: ` ${ROOT} `,
+                records: [{ event: "ui.action.invoke", attrs: { action: "claim" } }],
+            }),
+            h.handlers().tui_log({
+                root: otherRoot,
+                records: [{ event: "ui.view.open", attrs: { view: "board" } }],
+            }),
+        ])
+
+        // Assert
+        assert.deepEqual(results, [{ accepted: 1 }, { accepted: 1 }])
+        const userLogs = capturedRecords(h).filter(
+            (entry) => entry.record.event === "ui.action.invoke" || entry.record.event === "ui.view.open",
+        )
+        assert.deepEqual(
+            userLogs.map((entry) => ({
+                origin: entry.origin,
+                root: entry.root,
+                event: entry.record.event,
+            })),
+            [
+                { origin: "gui", root: ROOT, event: "ui.action.invoke" },
+                { origin: "tui", root: otherRoot, event: "ui.view.open" },
+            ],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("production PluginLog wiring transports gui_log and tui_log batches with validated roots", async () => {
+    // Arrange
+    const h = await harness({ realPluginLog: true })
+    try {
+        const otherRoot = "/repo-other"
+
+        // Act
+        const results = await Promise.all([
+            h.handlers().gui_log({
+                root: ` ${ROOT} `,
+                records: [{ event: "ui.action.invoke", attrs: { action: "claim" } }],
+            }),
+            h.handlers().tui_log({
+                root: otherRoot,
+                records: [{ event: "ui.view.open", attrs: { view: "board" } }],
+            }),
+        ])
+        await h.drainLogTimers()
+
+        // Assert
+        assert.deepEqual(results, [{ accepted: 1 }, { accepted: 1 }])
+        assert.equal(h.pluginRecords.length, 0)
+        const userBatches = h.engineIngestCalls
+            .filter((call) => call.origin !== "plugin")
+            .map((call) => ({
+                origin: call.origin,
+                root: call.root,
+                events: call.records.map((record) => record.event),
+            }))
+        assert.deepEqual(userBatches, [
+            { origin: "gui", root: ROOT, events: ["ui.action.invoke"] },
+            { origin: "tui", root: otherRoot, events: ["ui.view.open"] },
+        ])
+        assert.equal(
+            h.engineIngestCalls.some(
+                (call) =>
+                    call.origin === "plugin" &&
+                    call.root === ROOT &&
+                    call.records.some((record) => record.event === "plugin.rpc.call"),
+            ),
+            true,
+        )
+        assert.ok(h.engineRoots.includes(ROOT))
+        assert.ok(h.engineRoots.includes(otherRoot))
+    } finally {
+        h.runCleanup()
+    }
+})
 
 for (const method of ["gui_log", "tui_log"] as const) {
     for (const [label, input, error] of [

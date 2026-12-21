@@ -9,7 +9,7 @@ import type {
     MaintenanceLease,
 } from "../../src/server.ts"
 import { validatePluginLogRecord } from "../../src/plugin-log.ts"
-import type { PluginLogOrigin } from "../../src/plugin-log.ts"
+import type { PluginLogOrigin, PluginLogRecord, PluginLogTimer } from "../../src/plugin-log.ts"
 import type { SessionModel } from "../../src/ports.ts"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../../src/engine.ts"
 import { LOOP_AGENT, LOOP_TITLE } from "../../src/loop-session.ts"
@@ -90,6 +90,8 @@ export type HarnessOptions = {
     lease?: MaintenanceLease
     /** Raw `.fleet/config.json`; defaults to a complete synthetic routing. */
     config?: string
+    /** Omit the fake plugin log so setup wires the real PluginLog through the injected timer. */
+    realPluginLog?: boolean
 }
 
 export function memoryMaintenanceLease(): MaintenanceLease {
@@ -133,7 +135,34 @@ export function createHarness(options: HarnessOptions = {}) {
     }
     const engineCalls: Array<{ method: string; params: Record<string, unknown>; root: string | undefined }> = []
     const engineRoots: string[] = []
-    const pluginRecords: Array<{ origin: PluginLogOrigin; record: unknown }> = []
+    const engineIngestCalls: Array<{
+        origin: PluginLogOrigin
+        records: readonly PluginLogRecord[]
+        root: string
+    }> = []
+    const pluginRecords: Array<{ origin: PluginLogOrigin; record: unknown; root: string }> = []
+    const logTimers = new Map<number, () => void>()
+    let nextLogTimer = 0
+    const logTimer: PluginLogTimer = {
+        setTimeout: (callback) => {
+            nextLogTimer += 1
+            logTimers.set(nextLogTimer, callback)
+            return nextLogTimer
+        },
+        clearTimeout: (handle) => {
+            logTimers.delete(handle as number)
+        },
+    }
+    async function drainLogTimers(turns = 20): Promise<void> {
+        for (let turn = 0; turn < turns; turn += 1) {
+            await flush(2)
+            if (logTimers.size === 0) return
+            const callbacks = [...logTimers.values()]
+            logTimers.clear()
+            for (const callback of callbacks) callback()
+            await flush(4)
+        }
+    }
     const engineHandlers = new Map<string, EngineHandler>([
         [
             "loop_ticker",
@@ -221,6 +250,10 @@ export function createHarness(options: HarnessOptions = {}) {
         call: engineCall,
         ping: async (callRoot) => await engineCall("ping", {}, callRoot),
         ensure: async (callRoot) => await engineCall("ensure", {}, callRoot),
+        ingest: async (records, origin, batchRoot) => {
+            engineIngestCalls.push({ origin, records, root: batchRoot })
+            return { stored: true, accepted: records.length, filtered: 0, dropped: 0 }
+        },
     }
 
     const registrations = {
@@ -350,9 +383,9 @@ export function createHarness(options: HarnessOptions = {}) {
     }
 
     const pluginLog: FleetPluginLog = {
-        enqueue: (origin, record) => {
+        enqueue: (origin, record, logRoot) => {
             if (validatePluginLogRecord(record) === null) return false
-            pluginRecords.push({ origin, record })
+            pluginRecords.push({ origin, record, root: logRoot })
             return true
         },
     }
@@ -365,7 +398,7 @@ export function createHarness(options: HarnessOptions = {}) {
         loading: (projectRoot, event, data) => {
             loading.push({ root: projectRoot, event, data })
         },
-        pluginLog,
+        ...(options.realPluginLog ? { logTimer } : { pluginLog }),
         loadingLogPath: (projectRoot) => `${projectRoot}/.fleet/logs/loading.jsonl`,
         config: () => options.config ?? AGENT_MODEL_CONFIG,
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
@@ -417,7 +450,9 @@ export function createHarness(options: HarnessOptions = {}) {
         behavior,
         engineCalls,
         engineRoots,
+        engineIngestCalls,
         pluginRecords,
+        drainLogTimers,
         setEngine,
         logs,
         loading,

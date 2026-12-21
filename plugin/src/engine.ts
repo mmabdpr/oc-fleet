@@ -228,7 +228,11 @@ export class EngineClient {
      * Send one bounded log batch to the attached engine without spawning, touching
      * the idle timer, or going through the unknown-method restart path.
      */
-    async ingest(records: readonly PluginLogRecord[], origin: PluginLogOrigin): Promise<EngineIngestResult> {
+    async ingest(
+        records: readonly PluginLogRecord[],
+        origin: PluginLogOrigin,
+        root: string = this.root,
+    ): Promise<EngineIngestResult> {
         const child = this.child
         if (!child || child.killed) return { stored: false, reason: "no_engine" }
         if (!this.capabilities?.has("log_ingest")) return { stored: false, reason: "no_capability" }
@@ -241,7 +245,7 @@ export class EngineClient {
             const payload = `${JSON.stringify({
                 id,
                 method: "log_ingest",
-                params: { root: this.root, origin, records },
+                params: { root, origin, records },
             })}\n`
             const result = await new Promise<unknown>((resolve, reject) => {
                 const timer = setTimeout(() => {
@@ -249,15 +253,22 @@ export class EngineClient {
                     reject(new Error("oc-fleet engine timed out on log_ingest"))
                 }, ENGINE_INGEST_TIMEOUT_MS)
 
-                this.pending.set(id, { resolve, reject, timer })
-                child.stdin.write(payload, (error) => {
-                    if (!error) return
-                    const item = this.pending.get(id)
-                    if (!item) return
-                    clearTimeout(item.timer)
+                const item = { resolve, reject, timer }
+                this.pending.set(id, item)
+                try {
+                    child.stdin.write(payload, (error) => {
+                        if (!error) return
+                        const pending = this.pending.get(id)
+                        if (!pending) return
+                        clearTimeout(pending.timer)
+                        this.pending.delete(id)
+                        reject(error)
+                    })
+                } catch (error) {
+                    clearTimeout(timer)
                     this.pending.delete(id)
-                    reject(error)
-                })
+                    throw error
+                }
             })
             return parseIngestResult(result)
         } catch (error) {
