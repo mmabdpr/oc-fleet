@@ -14,6 +14,7 @@ import defaultPlugin from "../src/server.ts"
 import { ENGINE_PROTOCOL, ENGINE_VERSION, engineBuildId, resolveEngine } from "../src/engine.ts"
 import type { PluginLogOrigin, PluginLogRecord } from "../src/plugin-log.ts"
 import { nodeEnvironment } from "../src/ports.ts"
+import { withTimeout } from "./contracts/contract-suite.ts"
 import { defineSessionClientContracts } from "./contracts/session-client.ts"
 import { ROOT, createHarness, engineMethods, flush, harness } from "./support/server-boundary.ts"
 
@@ -248,6 +249,8 @@ test("refuses tick admission while unloading", async () => {
 // Composition root
 // ---------------------------------------------------------------------------
 
+// Test kind: collaboration test between the plugin composition root, the
+// shared engine instance, and the PluginLog transport.
 test("default plugin definition wires the real composition root", async () => {
     const root = mkdtempSync(join(tmpdir(), "oc-fleet-server-"))
     // A dedicated engine target fixes the resolved build identity: the stub and
@@ -259,7 +262,11 @@ test("default plugin definition wires the real composition root", async () => {
     process.env.OC_FLEET_ENGINE = engineTarget
     const registry = globalThis as { __ocFleetEngine?: unknown }
     const calls: string[] = []
-    const ingestCalls: Array<{ origin: PluginLogOrigin; records: readonly PluginLogRecord[]; root: string }> = []
+    type IngestBatch = { origin: PluginLogOrigin; records: readonly PluginLogRecord[]; root: string }
+    let resolveIngest!: (batch: IngestBatch) => void
+    const firstIngest = new Promise<IngestBatch>((resolve) => {
+        resolveIngest = resolve
+    })
     registry.__ocFleetEngine = {
         clientProtocol: ENGINE_PROTOCOL,
         clientVersion: ENGINE_VERSION,
@@ -268,7 +275,7 @@ test("default plugin definition wires the real composition root", async () => {
             calls.push(`ensure:${projectRoot}`)
         },
         ingest: async (records: readonly PluginLogRecord[], origin: PluginLogOrigin, batchRoot: string) => {
-            ingestCalls.push({ records, origin, root: batchRoot })
+            resolveIngest({ origin, records, root: batchRoot })
             return { stored: true as const, accepted: records.length, filtered: 0, dropped: 0 }
         },
         call: async (method: string) => {
@@ -299,13 +306,8 @@ test("default plugin definition wires the real composition root", async () => {
         // implements only the narrow FleetServerHost contract that setup uses.
         const cleanup = await defaultPlugin.setup(h.host as unknown as Parameters<typeof defaultPlugin.setup>[0])
         assert.equal(typeof cleanup, "function")
-        const deadline = Date.now() + 1_000
-        while (ingestCalls.length === 0 && Date.now() < deadline) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 10))
-        }
+        const batch = await withTimeout(firstIngest, "composition root log ingest")
         assert.deepEqual(calls, [`ensure:${root}`])
-        assert.equal(ingestCalls.length > 0, true)
-        const batch = ingestCalls[0]
         assert.equal(batch.origin, "plugin")
         assert.equal(batch.root, root)
         assert.ok(

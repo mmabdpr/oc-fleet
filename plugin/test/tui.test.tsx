@@ -3803,6 +3803,7 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
 // Collaboration tests for TUI logging producers: UI events go through the
 // tui_log RPC path with catalog records and never block or alter UI control flow.
 describe("TUI logging producers (collaboration tests)", () => {
+    // Test kind: collaboration test between board mount and the tui_log RPC port.
     it("emits a catalog ui view record through tui_log when the board mounts", async () => {
         // Arrange
         const harness = createHarness()
@@ -3824,6 +3825,7 @@ describe("TUI logging producers (collaboration tests)", () => {
         }
     })
 
+    // Test kind: collaboration test between the tick command and the tui_log RPC port.
     it("emits a catalog ui action record when the tick command runs", async () => {
         // Arrange
         const harness = createHarness()
@@ -3847,6 +3849,8 @@ describe("TUI logging producers (collaboration tests)", () => {
         }
     })
 
+    // Test kind: collaboration test between a failing tick command, the error
+    // toast, and the tui_log RPC port.
     it("emits a catalog ui error record when a tick action fails", async () => {
         // Arrange
         const harness = createHarness()
@@ -3874,6 +3878,8 @@ describe("TUI logging producers (collaboration tests)", () => {
         }
     })
 
+    // Test kind: collaboration test between a rejected tui_log write, a failing
+    // tick command, and the error toast.
     it("keeps the error toast when tick fails and tui_log rejects", async () => {
         // Arrange
         const harness = createHarness()

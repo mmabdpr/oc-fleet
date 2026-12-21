@@ -198,6 +198,7 @@ for (const [method, origin, spoofedOrigin] of [
     ["gui_log", "gui", "tui"],
     ["tui_log", "tui", "gui"],
 ] as const) {
+    // Test kind: contract test for dedicated log ingress origins and closed-record filtering.
     test(`${method} counts only valid closed records at the hardcoded ${origin} origin`, async () => {
         // Arrange
         const h = await harness()
@@ -239,6 +240,7 @@ for (const [method, origin, spoofedOrigin] of [
     })
 }
 
+// Test kind: collaboration test between the UI log RPCs, root validation, and PluginLog.
 test("gui_log and tui_log retain validated target roots across workspaces", async () => {
     // Arrange
     const h = await harness()
@@ -278,6 +280,7 @@ test("gui_log and tui_log retain validated target roots across workspaces", asyn
     }
 })
 
+// Test kind: collaboration test between the UI log RPCs, PluginLog transport, and engine ingest port.
 test("production PluginLog wiring transports gui_log and tui_log batches with validated roots", async () => {
     // Arrange
     const h = await harness({ realPluginLog: true })
@@ -327,9 +330,9 @@ test("production PluginLog wiring transports gui_log and tui_log batches with va
     }
 })
 
+// Test kind: collaboration test across the server, PluginLog, and engine port boundary.
 test("production log transport without an engine ingest port drops as no_capability without failing the request", async () => {
     // Arrange
-    // Boundary kind (R-0003): collaboration test across the server/PluginLog/engine port boundary.
     const h = await harness({ realPluginLog: true, withoutEngineIngest: true })
     try {
         const engineResolutionsBefore = h.engineRoots.length
@@ -352,9 +355,9 @@ test("production log transport without an engine ingest port drops as no_capabil
     }
 })
 
+// Test kind: boundary wiring test for the production node timer adapter.
 test("production log timer replaces a pending timer when 64 queued records trigger an immediate flush", async () => {
     // Arrange
-    // Boundary kind (R-0003): boundary wiring test for the production node timer adapter.
     const h = await harness({ realPluginLog: true, realLogTimer: true })
     try {
         const batch = Array.from({ length: 63 }, () => ({
@@ -391,6 +394,7 @@ for (const method of ["gui_log", "tui_log"] as const) {
             /fleet log batch requires an array/,
         ],
     ] as const) {
+        // Test kind: contract test for dedicated log input validation before engine or PluginLog side effects.
         test(`${method} rejects ${label} before touching the engine`, async () => {
             // Arrange
             const h = await harness()
@@ -411,6 +415,7 @@ for (const method of ["gui_log", "tui_log"] as const) {
 }
 
 for (const method of ["log_ingest", "gui_log", "tui_log"] as const) {
+    // Test kind: contract test for rejecting write-only methods through the read call bridge before side effects.
     test(`call rejects ${method} before touching the engine or logging writes`, async () => {
         // Arrange
         const h = await harness()
@@ -443,6 +448,7 @@ for (const method of ["log_ingest", "gui_log", "tui_log"] as const) {
     })
 }
 
+// Test kind: contract test for direct ping additive capability stripping.
 test("direct ping strips additive capabilities and undeclared fields", async () => {
     // Arrange
     const h = await harness()
@@ -470,6 +476,7 @@ test("direct ping strips additive capabilities and undeclared fields", async () 
     }
 })
 
+// Test kind: contract test for ping additive capability stripping through the read call bridge.
 test("packed ping through call strips additive capabilities", async () => {
     // Arrange
     const h = await harness()
@@ -524,6 +531,7 @@ test("direct ensure strips additive capabilities while keeping plugin fields", a
     }
 })
 
+// Test kind: contract test for ensure additive capability stripping through the read call bridge.
 test("packed ensure through call strips additive capabilities while keeping plugin fields", async () => {
     // Arrange
     const h = await harness()
@@ -612,6 +620,7 @@ for (const [method, expectedToken] of [
     ["  Weird/Method!  ", "weird_method_"],
     ["///", "unknown"],
 ] as const) {
+    // Test kind: contract test for closed method-token instrumentation through the call bridge.
     test(`call instrumentation maps method ${JSON.stringify(method)} to closed token ${expectedToken}`, async () => {
         // Arrange
         const h = await harness()
@@ -680,6 +689,7 @@ test("call log tombstone accepts a request without params", async () => {
     }
 })
 
+// Test kind: contract test for the ensure response wrapped through call.
 test("call ensure returns the engine payload with the plugin version", async () => {
     // Arrange
     const h = await harness()

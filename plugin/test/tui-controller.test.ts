@@ -2250,8 +2250,7 @@ test("board controller lane list is the board lanes without all", () => {
     )
 })
 
-// Collaboration/contract tests for the shared UI log record builders used by
-// both the GUI and TUI producers.
+// Test kind: state-based unit test for the shared UI log record builders.
 test("UI log builders normalize tokens into catalog-shaped records", () => {
     // Arrange
     const action = "Run Tick!"
@@ -2271,6 +2270,8 @@ test("UI log builders normalize tokens into catalog-shaped records", () => {
     ])
 })
 
+// Test kind: state-based unit test for the UI action logging wrapper preserving
+// synchronous results without mutating the target.
 test("withUiActionLogging emits before delegating without mutating the target", async () => {
     // Arrange
     const calls: string[] = []
@@ -2319,6 +2320,8 @@ test("withUiActionLogging preserves async results from wrapped actions", async (
     assert.deepEqual(emitted, ["pause"])
 })
 
+// Test kind: state-based unit test for the action-logging wrapper preserving
+// thrown errors.
 test("withUiActionLogging preserves thrown errors from the wrapped action", () => {
     // Arrange
     const target = {
@@ -2335,6 +2338,8 @@ test("withUiActionLogging preserves thrown errors from the wrapped action", () =
     assert.throws(act, /boom/)
 })
 
+// Test kind: collaboration test between the UI action logging wrapper and the
+// fleet action ports.
 test("wrapped fleet actions emit one action record per invocation", async () => {
     // Arrange
     const actions = createFleetActions(actionPorts({ routeIsSession: false }).ports)

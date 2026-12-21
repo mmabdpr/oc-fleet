@@ -837,7 +837,7 @@ test("engine lifecycle events are emitted through the configured log sink", asyn
 
 // Test kind: state-based unit test for the lifecycle logging guard when the
 // sink is absent.
-test("engine lifecycle logging is silent when logging is enabled without a sink", async () => {
+test("engine ensure succeeds when logging is enabled without a lifecycle sink", async () => {
     // Arrange
     const child = new FakeChild()
     const { client } = makeClient({ children: [child], logging: true })

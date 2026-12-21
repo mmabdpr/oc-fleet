@@ -200,7 +200,7 @@ test("task actions are conditional and never expose dead transitions", () => {
     assert.deepEqual(archived, ["show", "restore", "rules"])
 })
 
-// Contract/parity tests: both surfaces use the same catalog-shaped UI records.
+// Test kind: contract test pinning that both UI surfaces emit catalog-valid log records.
 test("UI log records produced by both surfaces are valid catalog records", () => {
     // Arrange
     const records = [uiActionRecord("refresh"), uiViewRecord("board"), uiErrorRecord("refresh", "failed")]

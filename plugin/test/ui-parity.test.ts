@@ -224,7 +224,7 @@ test("the shared sync menu drives every sync option into sync_plan", async () =>
     }
 })
 
-// Contract/parity tests for the GUI/TUI UI action producers.
+// Test kind: contract test pinning shared GUI and TUI command ids to catalog-valid action records.
 test("every shared command action maps to a valid catalog action record", () => {
     // Arrange
     const ids = commandsForSurface("gui").map((command) => command.id)
