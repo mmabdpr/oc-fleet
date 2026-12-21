@@ -493,19 +493,24 @@ internal sealed class EngineLog : IEngineLog
 /// </summary>
 internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuotaDiagnosticsLog
 {
+    internal const int MaxPendingEntries = 64;
     private const long MaxLogBytes = 5 * 1024 * 1024;
     private static readonly JsonSerializerOptions LineJson = new(FleetJson.Options)
     {
         WriteIndented = false,
     };
     private readonly FleetRedactor redactor = new();
+    private readonly object gate = new();
+    private readonly Queue<(string Target, string Line)> pending = new();
+    private bool draining;
 
     public void Record(string root, QuotaProbeDiagnostics diagnostics)
     {
+        string target;
+        string line;
         try
         {
-            var target = Path.Combine(root, FleetRoot.FleetDir, "logs", "loading.jsonl");
-            files.CreateDirectory(Path.GetDirectoryName(target)!);
+            target = Path.Combine(root, FleetRoot.FleetDir, "logs", "loading.jsonl");
             var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["ts"] = diagnostics.Plan.GeneratedAt,
@@ -532,7 +537,75 @@ internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuota
                     })
                     .ToArray(),
             };
-            var line = JsonSerializer.Serialize(entry, LineJson) + files.NewLine;
+            line = JsonSerializer.Serialize(entry, LineJson) + files.NewLine;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Diagnostics must never fail the quota probe or board operation.
+            _ = exception;
+            return;
+        }
+
+        var startWorker = false;
+        lock (gate)
+        {
+            if (pending.Count >= MaxPendingEntries)
+            {
+                return;
+            }
+
+            pending.Enqueue((target, line));
+            if (!draining)
+            {
+                draining = true;
+                startWorker = true;
+            }
+        }
+
+        if (startWorker)
+        {
+            _ = Task.Run(Drain);
+        }
+    }
+
+    internal void Flush()
+    {
+        lock (gate)
+        {
+            while (pending.Count > 0 || draining)
+            {
+                Monitor.Wait(gate);
+            }
+        }
+    }
+
+    private void Drain()
+    {
+        while (true)
+        {
+            string target;
+            string line;
+            lock (gate)
+            {
+                if (pending.Count == 0)
+                {
+                    draining = false;
+                    Monitor.PulseAll(gate);
+                    return;
+                }
+
+                (target, line) = pending.Dequeue();
+            }
+
+            WriteLine(target, line);
+        }
+    }
+
+    private void WriteLine(string target, string line)
+    {
+        try
+        {
+            files.CreateDirectory(Path.GetDirectoryName(target)!);
             if (files.FileExists(target) && files.GetFileLength(target) + line.Length > MaxLogBytes)
             {
                 var rotated = target + ".1";

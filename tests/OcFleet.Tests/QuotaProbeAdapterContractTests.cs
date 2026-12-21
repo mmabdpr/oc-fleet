@@ -15,6 +15,37 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
 
     public QuotaProbeAdapterContractTests() => Directory.CreateDirectory(_root);
 
+    // Test kind: contract test for the external probe process adapter's
+    // timeout translation with partial JSON output and command forwarding.
+    [Fact]
+    public void TimedOutProbeProcessPreservesPartialModelDiagnosticsAsTransient()
+    {
+        // Arrange
+        const string partial =
+            """{"models":{"primary":{"status":"unknown","error":"claude_timeout","warnings":["slow window"]},"secondary":{"status":"ok"}}}""";
+        var runner = new RecordingProcessRunner(
+            new ProcessResult(-1, partial, "cleanup stalled", TimedOut: true));
+        var source = new QuotaProbeProcessSource(runner);
+
+        // Act
+        var result = source.Execute(_root, ["mock-probe", "--json"], 30_000);
+
+        // Assert
+        var call = Assert.Single(runner.RunCalls);
+        Assert.Equal("mock-probe", call.FileName);
+        Assert.Equal(["--json"], call.Arguments);
+        Assert.Equal(_root, call.WorkingDirectory);
+        Assert.Equal(30_000, call.TimeoutMilliseconds);
+        Assert.NotNull(result.Report);
+        Assert.Equal("quota probe timed out", result.Error);
+        Assert.True(result.TransientFailure);
+        var primary = result.Report!.Models["primary"];
+        Assert.Equal("unknown", primary.Status);
+        Assert.Equal("claude_timeout", primary.Error);
+        Assert.Equal(["slow window"], primary.Warnings);
+        Assert.Equal("ok", result.Report.Models["secondary"].Status);
+    }
+
     // Test kind: contract test for the external probe JSON adapter.
     [Fact]
     public void NonObjectRootJsonIsReportedAsAnEmptyProbeOutput()
@@ -279,6 +310,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         var diagnostics = new FakeQuotaDiagnosticsLog();
         var command = new FleetQuotaProbeCommand(
             clock,
+            new TestMonotonicClock(),
             configs,
             probe,
             cacheReader,
@@ -289,7 +321,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
-        Assert.Equal([45_000, 45_000], probe.Timeouts);
+        Assert.Equal([30_000, 43_000], probe.Timeouts);
         Assert.Equal(2, probe.Commands.Count);
         Assert.All(probe.Commands, item => Assert.Equal(["mock-probe"], item));
         Assert.Equal(2, plan.ProbeAttempts);
@@ -318,6 +350,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         var diagnostics = new FakeQuotaDiagnosticsLog();
         var command = new FleetQuotaProbeCommand(
             clock,
+            new TestMonotonicClock(),
             configs,
             probe,
             new FakeQuotaPlanCacheReader(null),
@@ -328,7 +361,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
-        Assert.Equal([45_000, 45_000], probe.Timeouts);
+        Assert.Equal([30_000, 43_000], probe.Timeouts);
         Assert.Equal(2, plan.ProbeAttempts);
         Assert.Contains("claude_timeout", plan.Reason, StringComparison.Ordinal);
         var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
@@ -342,21 +375,24 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
     }
 
     // Test kind: collaboration test between the probe command, the injected
-    // clock, and its owned probe, cache, and diagnostics ports.
+    // monotonic deadline, and its owned probe, cache, and diagnostics ports.
     [Fact]
     public void ExhaustedSharedDeadlineSkipsTheRetry()
     {
         // Arrange
         var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        var monotonic = new TestMonotonicClock();
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(QuotaProbeTestData.TransientTimeoutExecution())
         {
-            OnExecute = _ => clock.Advance(TimeSpan.FromSeconds(45)),
+            OnExecute = _ => monotonic.Advance(
+                TimeSpan.FromMilliseconds(FleetQuotaProbeCommand.AttemptBudgetMilliseconds)),
         };
         var cacheWriter = new FakeQuotaPlanCacheWriter();
         var diagnostics = new FakeQuotaDiagnosticsLog();
         var command = new FleetQuotaProbeCommand(
             clock,
+            monotonic,
             configs,
             probe,
             new FakeQuotaPlanCacheReader(null),
@@ -367,7 +403,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
-        Assert.Equal([45_000], probe.Timeouts);
+        Assert.Equal([30_000], probe.Timeouts);
         Assert.Single(probe.Commands);
         Assert.Equal(1, plan.ProbeAttempts);
         Assert.Contains("claude_timeout", plan.Reason, StringComparison.Ordinal);
@@ -381,23 +417,25 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
     }
 
     // Test kind: collaboration test between the probe command, the injected
-    // clock, and its owned probe, cache, and diagnostics ports.
+    // monotonic deadline, and its owned probe, cache, and diagnostics ports.
     [Fact]
     public void PartialElapsedBudgetCapsTheSingleRetryTimeout()
     {
         // Arrange
         var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        var monotonic = new TestMonotonicClock();
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(
             QuotaProbeTestData.TransientTimeoutExecution(),
             QuotaProbeTestData.HealthyExecution())
         {
-            OnExecute = _ => clock.Advance(TimeSpan.FromSeconds(10)),
+            OnExecute = _ => monotonic.Advance(TimeSpan.FromSeconds(10)),
         };
         var cacheWriter = new FakeQuotaPlanCacheWriter();
         var diagnostics = new FakeQuotaDiagnosticsLog();
         var command = new FleetQuotaProbeCommand(
             clock,
+            monotonic,
             configs,
             probe,
             new FakeQuotaPlanCacheReader(null),
@@ -408,7 +446,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
-        Assert.Equal([45_000, 35_000], probe.Timeouts);
+        Assert.Equal([30_000, 33_000], probe.Timeouts);
         Assert.Equal(2, plan.ProbeAttempts);
         Assert.True(plan.ProbeOk);
         Assert.Equal(["primary", "secondary"], plan.Healthy.Select(item => item.Family));

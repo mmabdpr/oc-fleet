@@ -8,7 +8,7 @@ public sealed class ProcessRunnerTests
 {
     private static readonly string[] Arguments = ["a", "b"];
     private static readonly int[] SuccessWaitCalls = [5_000];
-    private static readonly int[] TimeoutWaitCalls = [250, 5_000];
+    private static readonly int[] TimeoutWaitCalls = [250, 250];
     private static readonly string[] Sample = ["a.cs"];
     private static readonly string[] ListPathsArguments = ["-C", "/repo", "ls-files", "-z"];
     private static readonly string[] ReadmeSample = ["README.md"];
@@ -62,6 +62,86 @@ public sealed class ProcessRunnerTests
         Assert.Equal("err", result.StdErr);
         Assert.True(session.Killed);
         Assert.Equal(TimeoutWaitCalls, session.WaitCalls);
+    }
+
+    // Test kind: contract test for the process adapter's bounded cleanup when
+    // the killed process never reports exit within the cleanup window.
+    [Fact]
+    public void RunTimeoutBoundsCleanupWhenTheProcessStillDoesNotReportExit()
+    {
+        // Arrange
+        var session = new FakeProcessSession(
+            Encoding.UTF8.GetBytes("partial"),
+            "err",
+            exitCode: 9,
+            exitResults: [false, false]);
+        var starter = new FakeProcessStarter(_ => session);
+
+        // Act
+        var result = ProcessRunner.Run("tool", [], "/work", 250, null, 1_000, starter);
+
+        // Assert
+        Assert.True(result.TimedOut);
+        Assert.Equal(-1, result.ExitCode);
+        Assert.Equal("partial", result.StdOut);
+        Assert.Equal("err", result.StdErr);
+        Assert.True(session.Killed);
+        Assert.Equal([250, 250], session.WaitCalls);
+    }
+
+    // Test kind: contract test for the process adapter's bounded pipe drain
+    // returning partial output while a pipe remains open.
+    [Fact]
+    public void RunBoundsPipeDrainAndReturnsPartialOutput()
+    {
+        // Arrange
+        var stream = new StallingStream("partial");
+        var session = new FakeProcessSession(stream, exitResults: [true]);
+        var starter = new FakeProcessStarter(_ => session);
+        using var leakGuard = new Timer(
+            _ => stream.Release(),
+            null,
+            TimeSpan.FromSeconds(3),
+            Timeout.InfiniteTimeSpan);
+
+        try
+        {
+            // Act
+            var stopwatch = Stopwatch.StartNew();
+            var result = ProcessRunner.Run("tool", [], "/work", 1_000, null, 1_000, starter);
+            stopwatch.Stop();
+
+            // Assert
+            Assert.Equal("partial", result.StdOut);
+            Assert.Equal(0, result.ExitCode);
+            Assert.False(result.TimedOut);
+            Assert.True(
+                stopwatch.Elapsed < TimeSpan.FromSeconds(2),
+                $"drain exceeded its bound: {stopwatch.Elapsed}");
+        }
+        finally
+        {
+            stream.Release();
+        }
+    }
+
+    // Test kind: contract test for the process adapter preserving partial
+    // output when a pipe read fails during cleanup.
+    [Fact]
+    public void RunRetainsCapturedOutputWhenAPipeReadFails()
+    {
+        // Arrange
+        var stream = new FailingReadStream("partial");
+        var session = new FakeProcessSession(stream, exitResults: [true]);
+        var starter = new FakeProcessStarter(_ => session);
+
+        // Act
+        var result = ProcessRunner.Run("tool", [], "/work", 1_000, null, 1_000, starter);
+
+        // Assert
+        Assert.Equal("partial", result.StdOut);
+        Assert.Equal(0, result.ExitCode);
+        Assert.False(result.TimedOut);
     }
 
     [Fact]
@@ -384,14 +464,137 @@ public sealed class ProcessRunnerTests
         }
     }
 
+    private sealed class StallingStream(string prefix) : Stream
+    {
+        private readonly byte[] _prefix = Encoding.UTF8.GetBytes(prefix);
+        private readonly TaskCompletionSource<int> _stalled =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _offset;
+
+        public void Release() => _stalled.TrySetResult(0);
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            if (_offset < _prefix.Length)
+            {
+                var count = Math.Min(buffer.Length, _prefix.Length - _offset);
+                _prefix.AsMemory(_offset, count).CopyTo(buffer);
+                _offset += count;
+                return count;
+            }
+
+            return await _stalled.Task.ConfigureAwait(false);
+        }
+
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class FailingReadStream(string prefix) : Stream
+    {
+        private readonly byte[] _prefix = Encoding.UTF8.GetBytes(prefix);
+        private int _offset;
+
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            if (_offset < _prefix.Length)
+            {
+                var count = Math.Min(buffer.Length, _prefix.Length - _offset);
+                _prefix.AsMemory(_offset, count).CopyTo(buffer);
+                _offset += count;
+                return ValueTask.FromResult(count);
+            }
+
+            throw new IOException("simulated pipe failure");
+        }
+
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     private sealed class FakeProcessSession : IProcessSession
     {
         private readonly Queue<bool> _exitResults;
 
         public FakeProcessSession(byte[] stdout, string stderr = "", int exitCode = 0, params bool[] exitResults)
+            : this(
+                new MemoryStream(stdout),
+                new MemoryStream(Encoding.UTF8.GetBytes(stderr)),
+                exitCode,
+                exitResults)
         {
-            Output = new StreamReader(new MemoryStream(stdout));
-            Error = new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes(stderr)));
+        }
+
+        public FakeProcessSession(Stream stdout, Stream? stderr = null, int exitCode = 0, params bool[] exitResults)
+        {
+            Output = new StreamReader(stdout);
+            Error = new StreamReader(stderr ?? new MemoryStream());
             ExitCode = exitCode;
             _exitResults = new Queue<bool>(exitResults.Length == 0 ? SingleTrueResult : exitResults);
         }

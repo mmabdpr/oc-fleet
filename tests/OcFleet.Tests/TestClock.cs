@@ -35,6 +35,13 @@ internal sealed class TestClock(DateTimeOffset utcNow) : IClock
     public void Advance(TimeSpan duration) => UtcNow += duration;
 }
 
+internal sealed class TestMonotonicClock : IMonotonicClock
+{
+    public TimeSpan Elapsed { get; set; }
+
+    public void Advance(TimeSpan duration) => Elapsed += duration;
+}
+
 /// <summary>
 /// Test kind: state-based unit test of the deterministic clock
 /// test helper. A fixed clock that does not move on sleep would spin any

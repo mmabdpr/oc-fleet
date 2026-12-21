@@ -51,6 +51,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         Assert.Equal(
             [
                 typeof(IClock),
+                typeof(IMonotonicClock),
                 typeof(IQuotaConfigReader),
                 typeof(IQuotaProbeSource),
                 typeof(IQuotaPlanCacheReader),
@@ -59,6 +60,27 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
             ],
             dependencies);
         Assert.DoesNotContain(typeof(IProcessRunner), dependencies);
+    }
+
+    // Test kind: state-based unit test of the probe budget guardrail relative
+    // to the engine tool deadline and bounded process cleanup.
+    [Fact]
+    public void ProbeBudgetStaysWithinTheEngineToolDeadline()
+    {
+        // Arrange
+        const int total = FleetQuotaProbeCommand.TotalProbeBudgetMilliseconds;
+        const int attemptBudget = FleetQuotaProbeCommand.AttemptBudgetMilliseconds;
+        const int firstAttempt = FleetQuotaProbeCommand.FirstAttemptTimeoutMilliseconds;
+        var cleanup = ProcessRunner.CleanupWaitMilliseconds + ProcessRunner.DrainWaitMilliseconds;
+
+        // Act
+        var worstCaseElapsed = attemptBudget + cleanup;
+        var replyHeadroom = total - worstCaseElapsed;
+
+        // Assert
+        Assert.True(firstAttempt < attemptBudget);
+        Assert.True(worstCaseElapsed < total);
+        Assert.True(replyHeadroom >= 1_000);
     }
 
     // Test kind: state-based guardrail test over production source sections.
@@ -118,6 +140,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         var diagnostics = new FakeDiagnosticsLog();
         var command = new FleetQuotaProbeCommand(
             clock,
+            new TestMonotonicClock(),
             configs,
             probe,
             cacheReader,
@@ -130,7 +153,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         // Assert
         Assert.Single(configs.Loads);
         Assert.Empty(cacheReader.Reads);
-        Assert.Equal([45_000], probe.Timeouts);
+        Assert.Equal([30_000], probe.Timeouts);
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
         var entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
@@ -157,6 +180,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         var diagnostics = new FakeDiagnosticsLog();
         var command = new FleetQuotaProbeCommand(
             clock,
+            new TestMonotonicClock(),
             configs,
             probe,
             cacheReader,
@@ -188,6 +212,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         var diagnostics = new FakeDiagnosticsLog();
         var command = new FleetQuotaProbeCommand(
             TestClocks.Fixed("2026-12-08T00:00:00Z"),
+            new TestMonotonicClock(),
             configs,
             probe,
             cacheReader,
@@ -244,6 +269,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         var diagnostics = new FakeDiagnosticsLog();
         var command = new FleetQuotaProbeCommand(
             TestClocks.Fixed("2026-12-08T00:00:00Z"),
+            new TestMonotonicClock(),
             configs,
             new FakeProbe(HealthyExecution()),
             cacheReader,
@@ -281,6 +307,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         var cacheReader = new FakeCacheReader(cached);
         var command = new FleetQuotaProbeCommand(
             clock,
+            new TestMonotonicClock(),
             configs,
             new FakeProbe(),
             cacheReader,

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 
 namespace OcFleet.Core;
@@ -50,6 +51,20 @@ public interface IQuotaPlanCacheWriter
 public interface IQuotaDiagnosticsLog
 {
     void Record(string root, QuotaProbeDiagnostics diagnostics);
+}
+
+/// <summary>Monotonic elapsed-time port used for shared probe deadlines.</summary>
+public interface IMonotonicClock
+{
+    TimeSpan Elapsed { get; }
+}
+
+/// <summary>System monotonic clock adapter backed by <see cref="Stopwatch"/>.</summary>
+public sealed class SystemMonotonicClock : IMonotonicClock
+{
+    private readonly long _origin = Stopwatch.GetTimestamp();
+
+    public TimeSpan Elapsed => Stopwatch.GetElapsedTime(_origin);
 }
 
 /// <summary>Configuration adapter over the owned filesystem port.</summary>
@@ -281,11 +296,13 @@ public sealed class QuotaProbeProcessSource(IProcessRunner processes) : IQuotaPr
 
 /// <summary>
 /// Quota probe command: refreshes or reads a fresh cache, performs at most one
-/// bounded transient retry within the shared process budget, persists the plan
-/// through the cache write port, and records diagnostics through the log port.
+/// bounded transient retry within the shared monotonic process budget, persists
+/// the plan through the cache write port, and records diagnostics through the
+/// log port.
 /// </summary>
 public sealed class FleetQuotaProbeCommand(
     IClock clock,
+    IMonotonicClock monotonic,
     IQuotaConfigReader configs,
     IQuotaProbeSource probe,
     IQuotaPlanCacheReader cacheReader,
@@ -293,9 +310,13 @@ public sealed class FleetQuotaProbeCommand(
     IQuotaDiagnosticsLog diagnostics)
 {
     public const int TotalProbeBudgetMilliseconds = 45_000;
+    public const int ReplyHeadroomMilliseconds = 2_000;
+    public const int AttemptBudgetMilliseconds = TotalProbeBudgetMilliseconds - ReplyHeadroomMilliseconds;
+    public const int FirstAttemptTimeoutMilliseconds = 30_000;
 
     public QuotaPlan Execute(string root, bool refresh = false, int? maxAgeSeconds = null)
     {
+        var started = monotonic.Elapsed;
         var config = configs.Load(root);
         if (!config.ReviewModels.IsConfigured)
         {
@@ -324,15 +345,20 @@ public sealed class FleetQuotaProbeCommand(
         else
         {
             attempts = 1;
-            var started = clock.UtcNow;
-            var first = probe.Execute(root, command, TotalProbeBudgetMilliseconds);
+            var elapsedBeforeProbe = (monotonic.Elapsed - started).TotalMilliseconds;
+            var firstTimeout = (int)Math.Max(
+                1,
+                Math.Min(
+                    FirstAttemptTimeoutMilliseconds,
+                    AttemptBudgetMilliseconds - elapsedBeforeProbe));
+            var first = probe.Execute(root, command, firstTimeout);
             final = first;
             if (first.TransientFailure)
             {
-                var elapsedMilliseconds = (clock.UtcNow - started).TotalMilliseconds;
-                if (elapsedMilliseconds < TotalProbeBudgetMilliseconds)
+                var elapsedMilliseconds = (monotonic.Elapsed - started).TotalMilliseconds;
+                if (elapsedMilliseconds < AttemptBudgetMilliseconds)
                 {
-                    var remaining = (int)Math.Max(1, TotalProbeBudgetMilliseconds - elapsedMilliseconds);
+                    var remaining = (int)Math.Max(1, AttemptBudgetMilliseconds - elapsedMilliseconds);
                     var retry = probe.Execute(root, command, remaining);
                     attempts = 2;
                     final = SelectFinalAttempt(first, retry);
@@ -559,6 +585,7 @@ public static class FleetQuota
         var configs = new FleetQuotaConfigReader(files);
         var command = new FleetQuotaProbeCommand(
             clock,
+            new SystemMonotonicClock(),
             configs,
             new QuotaProbeProcessSource(processes),
             cache,

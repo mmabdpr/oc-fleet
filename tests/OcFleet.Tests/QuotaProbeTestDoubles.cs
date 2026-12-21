@@ -65,9 +65,12 @@ internal sealed class FakeQuotaConfigReader(FleetConfig config) : IQuotaConfigRe
 {
     public List<string> Loads { get; } = [];
 
+    public Action<string>? OnLoad { get; init; }
+
     public FleetConfig Load(string root)
     {
         Loads.Add(root);
+        OnLoad?.Invoke(root);
         return config;
     }
 }

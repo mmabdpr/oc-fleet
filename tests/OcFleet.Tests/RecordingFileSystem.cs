@@ -22,6 +22,9 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
     /// <summary>Runs before the read is delegated, to simulate a racing delete.</summary>
     public Action<string>? BeforeReadAllText { get; init; }
 
+    /// <summary>Runs before an append is delegated, to simulate a stalled sink.</summary>
+    public Action<string>? BeforeAppendAllText { get; init; }
+
     public bool FileExists(string path)
     {
         Calls.Add($"exists:{path}");
@@ -68,6 +71,7 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
 
     public void AppendAllText(string path, string contents, Encoding encoding)
     {
+        BeforeAppendAllText?.Invoke(path);
         Calls.Add($"append:{path}");
         _inner.AppendAllText(path, contents, encoding);
     }

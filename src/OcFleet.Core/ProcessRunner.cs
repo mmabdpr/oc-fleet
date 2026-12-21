@@ -66,6 +66,9 @@ public sealed class SystemProcessRunner : IProcessRunner
 
 public static class ProcessRunner
 {
+    internal const int CleanupWaitMilliseconds = 250;
+    internal const int DrainWaitMilliseconds = 750;
+
     public static ProcessResult Run(
         string fileName,
         IEnumerable<string> arguments,
@@ -101,8 +104,8 @@ public static class ProcessRunner
                 throw new FleetException($"cannot start {fileName}", "process_failed");
             }
 
-            var stdout = ReadCappedAsync(process.Output, maxOutputChars);
-            var stderr = ReadCappedAsync(process.Error, maxOutputChars);
+            var stdout = new CappedOutputCapture(process.Output, maxOutputChars);
+            var stderr = new CappedOutputCapture(process.Error, maxOutputChars);
             var exited = process.WaitForExit(timeoutMilliseconds);
             if (!exited)
             {
@@ -115,11 +118,13 @@ public static class ProcessRunner
                     // The process exited between the timeout check and the kill.
                 }
 
-                process.WaitForExit(5_000);
-                return new ProcessResult(-1, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult(), true);
+                process.WaitForExit(CleanupWaitMilliseconds);
+                var (timedOutStdOut, timedOutStdErr) = Drain(stdout, stderr);
+                return new ProcessResult(-1, timedOutStdOut, timedOutStdErr, true);
             }
 
-            return new ProcessResult(process.ExitCode, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult());
+            var (stdOut, stdErr) = Drain(stdout, stderr);
+            return new ProcessResult(process.ExitCode, stdOut, stdErr);
         }
         catch (Exception exception) when (exception is not FleetException)
         {
@@ -159,43 +164,90 @@ public static class ProcessRunner
         return startInfo;
     }
 
-    private static async Task<string> ReadCappedAsync(StreamReader reader, int maxChars)
+    private static (string StdOut, string StdErr) Drain(
+        CappedOutputCapture stdout,
+        CappedOutputCapture stderr)
     {
-        var buffer = ArrayPool<char>.Shared.Rent(16 * 1024);
-        var builder = new StringBuilder(Math.Min(maxChars, 16 * 1024));
-        var truncated = false;
-        try
-        {
-            while (true)
-            {
-                var read = await reader.ReadAsync(buffer).ConfigureAwait(false);
-                if (read == 0)
-                {
-                    break;
-                }
+        var started = Stopwatch.GetTimestamp();
+        stdout.Join(DrainWaitMilliseconds);
+        var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        var remaining = (int)Math.Max(0, DrainWaitMilliseconds - elapsed);
+        stderr.Join(remaining);
+        return (stdout.Snapshot(), stderr.Snapshot());
+    }
 
-                var remaining = maxChars - builder.Length;
-                if (remaining > 0)
-                {
-                    builder.Append(buffer, 0, Math.Min(read, remaining));
-                }
-                else
-                {
-                    truncated = true;
-                }
+    private sealed class CappedOutputCapture
+    {
+        private const string TruncatedSuffix = "\n… output truncated";
+        private readonly StreamReader _reader;
+        private readonly int _maxChars;
+        private readonly StringBuilder _builder;
+        private readonly object _gate = new();
+        private readonly Thread _thread;
+        private bool _truncated;
+
+        public CappedOutputCapture(StreamReader reader, int maxChars)
+        {
+            _reader = reader;
+            _maxChars = maxChars;
+            _builder = new StringBuilder(Math.Min(maxChars, 16 * 1024));
+            _thread = new Thread(Capture)
+            {
+                IsBackground = true,
+            };
+            _thread.Start();
+        }
+
+        public bool Join(int milliseconds) => _thread.Join(milliseconds);
+
+        public string Snapshot()
+        {
+            lock (_gate)
+            {
+                var text = _builder.ToString();
+                return _truncated ? text + TruncatedSuffix : text;
             }
         }
-        finally
-        {
-            ArrayPool<char>.Shared.Return(buffer);
-        }
 
-        if (truncated)
+        private void Capture()
         {
-            builder.Append("\n… output truncated");
-        }
+            var buffer = ArrayPool<char>.Shared.Rent(16 * 1024);
+            try
+            {
+                while (true)
+                {
+                    var read = _reader.Read(buffer, 0, buffer.Length);
+                    if (read == 0)
+                    {
+                        break;
+                    }
 
-        return builder.ToString();
+                    lock (_gate)
+                    {
+                        var remaining = Math.Max(0, _maxChars - _builder.Length);
+                        var appended = Math.Min(read, remaining);
+                        if (appended > 0)
+                        {
+                            _builder.Append(buffer, 0, appended);
+                        }
+
+                        if (read > appended)
+                        {
+                            _truncated = true;
+                        }
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                // A pipe may close or fail during process cleanup; keep captured output.
+                _ = exception;
+            }
+            finally
+            {
+                ArrayPool<char>.Shared.Return(buffer);
+            }
+        }
     }
 
     public static ProcessResult RunShell(

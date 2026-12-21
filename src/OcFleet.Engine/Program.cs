@@ -514,6 +514,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         var quotaPort = new FleetQuotaPort(
             new FleetQuotaProbeCommand(
                 _clock,
+                new SystemMonotonicClock(),
                 quotaConfigs,
                 new QuotaProbeProcessSource(_processRunner),
                 quotaCache,
@@ -3092,6 +3093,7 @@ internal sealed class FleetQuotaPort : IEngineQuotaPort
         var configs = new FleetQuotaConfigReader(files);
         _probe = new FleetQuotaProbeCommand(
             clock,
+            new SystemMonotonicClock(),
             configs,
             new QuotaProbeProcessSource(processes),
             cache,
