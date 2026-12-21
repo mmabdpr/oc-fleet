@@ -179,7 +179,7 @@ export default tseslint.config(
     // shape view models. They must not import Node, host, UI, or framework
     // packages and must not touch effectful globals. I/O belongs in the
     // adapters listed in boundary-manifest.json (engine.ts, gui-attachments.ts,
-    // gui-ipc.ts, gui-shell.ts, gui.tsx, loading-log.ts, ports.ts, rpc.ts,
+    // gui-ipc.ts, gui-shell.ts, gui.tsx, ports.ts, rpc.ts,
     // server.ts, tui.tsx, and version.ts); core code receives a port instead.
     //
     // The classification lives in boundary-manifest.json so the ESLint config

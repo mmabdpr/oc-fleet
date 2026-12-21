@@ -161,6 +161,7 @@ function createHarness(handlers: Record<string, Handler> = {}) {
             const handler = handlers.resume
             return handler ? await handler(input) : {}
         }),
+        log: vi.fn(async () => ({ accepted: 0 })),
         loop: vi.fn(async (input: Record<string, unknown>) => {
             calls.push({ method: "loop", input })
             const handler = handlers.loop

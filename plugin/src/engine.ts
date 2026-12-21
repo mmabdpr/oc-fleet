@@ -1,5 +1,3 @@
-import { createLoadingLog } from "./loading-log.ts"
-import type { LoadingLog } from "./loading-log.ts"
 import type { PluginLogDropReason, PluginLogOrigin, PluginLogRecord } from "./plugin-log.ts"
 import {
     type EngineClock,
@@ -26,9 +24,14 @@ export type EngineCommand = {
 
 export type EngineStat = (path: string) => { mtimeMs: number } | null
 
+export type EngineLogSink = {
+    enqueue(origin: PluginLogOrigin, record: unknown, root: string): boolean
+}
+
 export type EngineClientOptions = {
     dotnet?: string
     logging?: boolean
+    pluginLog?: EngineLogSink
     ports: EnginePorts
     engineCommand?: () => EngineCommand | null
     statMtime?: EngineStat
@@ -40,6 +43,7 @@ export type EngineForOptions = {
     ports: EnginePorts
     engineCommand?: () => EngineCommand | null
     statMtime?: EngineStat
+    pluginLog?: EngineLogSink
 }
 
 export type EngineResolveOptions = {
@@ -76,6 +80,7 @@ export function engineFor(root: string, options: EngineForOptions): EngineClient
         existing.clientVersion === ENGINE_VERSION &&
         existing.buildId === buildId
     ) {
+        if (options.pluginLog && existing instanceof EngineClient) existing.attachLogSink(options.pluginLog)
         return existing
     }
     if (existing) {
@@ -117,7 +122,7 @@ export class EngineClient {
     private readonly root: string
     private readonly dotnet: string
     private readonly logging: boolean
-    private readonly loading: LoadingLog
+    private pluginLog: EngineLogSink | undefined
     private readonly clock: EngineClock
     private readonly environment: EngineEnvironment
     private readonly spawnProcess: EngineSpawn
@@ -141,7 +146,7 @@ export class EngineClient {
         this.root = root
         this.lastRoot = root
         this.logging = options.logging ?? true
-        this.loading = createLoadingLog(options.ports.filesystem)
+        this.pluginLog = options.pluginLog
         this.clock = options.ports.clock
         this.environment = options.ports.environment
         this.spawnProcess = options.ports.spawn
@@ -166,20 +171,19 @@ export class EngineClient {
             }
             // A plugin hot reload can keep an engine child from an older build alive.
             // Restart it and retry once so new methods are not permanently unavailable.
-            this.log("engine_restart", { reason: "unknown_method", method, trigger_root: root })
+            this.logLifecycle("restart", root)
             this.stop("unknown_method")
             return await this.callOnce<T>(method, params, root)
         }
     }
 
-    private log(event: string, data: Record<string, unknown> = {}, root = this.lastRoot): void {
-        if (!this.logging) return
-        this.loading.append(root, event, {
-            ...data,
-            root,
-            owner_root: this.root,
-            pid: this.child?.pid,
-        })
+    attachLogSink(sink: EngineLogSink): void {
+        this.pluginLog = sink
+    }
+
+    private logLifecycle(action: "spawn" | "ready" | "exit" | "restart" | "stop", root = this.lastRoot): void {
+        if (!this.logging || !this.pluginLog) return
+        this.pluginLog.enqueue("plugin", { event: "plugin.engine.lifecycle", attrs: { action } }, root)
     }
 
     private async callOnce<T = unknown>(method: string, params: Record<string, unknown>, root: string): Promise<T> {
@@ -295,9 +299,7 @@ export class EngineClient {
      * published engine version. A stale or missing child is replaced exactly once.
      */
     async ensure(root: string = this.root): Promise<EngineEnsure> {
-        const started = this.clock.now()
         this.lastRoot = root
-        this.log("ensure_start", { method: "ensure", trigger_root: root })
         let info: EnginePing | undefined
         try {
             info = await this.ping(root)
@@ -311,21 +313,12 @@ export class EngineClient {
         const staleBuild = initialMismatch === null && this.buildIsStale()
         let restarted = false
         if (initialMismatch !== null || staleBuild) {
-            this.log("engine_restart", {
-                reason: initialMismatch ?? "stale_build",
-                trigger_root: root,
-            })
+            this.logLifecycle("restart", root)
             this.stop(initialMismatch ?? "stale_build")
             restarted = true
             try {
                 info = await this.ping(root)
             } catch (error) {
-                this.log("ensure_end", {
-                    method: "ensure",
-                    ok: false,
-                    duration_ms: this.clock.now() - started,
-                    error: errorMessage(error),
-                })
                 throw new Error(`oc-fleet engine is not available after restart for ${root}: ${errorMessage(error)}`, {
                     cause: error,
                 })
@@ -336,27 +329,10 @@ export class EngineClient {
         const finalInfo = info as EnginePing
         const reason = mismatch(finalInfo)
         if (reason) {
-            this.log("ensure_end", {
-                method: "ensure",
-                ok: false,
-                duration_ms: this.clock.now() - started,
-                error: reason,
-            })
             throw new Error(`oc-fleet engine ${reason}; rebuild the engine or update the plugin so they match`)
         }
 
-        this.log("engine_ready", {
-            version: finalInfo.version,
-            protocol: finalInfo.protocol,
-        })
-        this.log("ensure_end", {
-            method: "ensure",
-            ok: true,
-            duration_ms: this.clock.now() - started,
-            version: finalInfo.version,
-            protocol: finalInfo.protocol,
-            restarted,
-        })
+        this.logLifecycle("ready", root)
         return {
             ok: true,
             root: finalInfo.root || root,
@@ -371,14 +347,14 @@ export class EngineClient {
         await this.ensure(root)
     }
 
-    stop(reason = "requested"): void {
+    stop(_reason = "requested"): void {
         if (this.idleTimer) {
             clearTimeout(this.idleTimer)
             this.idleTimer = null
         }
         const child = this.child
         if (child) {
-            this.log("engine_stop", { reason, pid: child.pid }, this.lastRoot)
+            this.logLifecycle("stop", this.lastRoot)
         }
         this.child = null
         this.spawnedBuildId = null
@@ -438,7 +414,6 @@ export class EngineClient {
         // that lands meanwhile must leave this older id recorded so the next
         // ensure() still replaces the child.
         const buildId = engineBuildId(command, this.statMtime)
-        this.log("engine_spawn_start", { command: command.label, trigger_root: root }, root)
         const child = this.spawnProcess(command.command, command.args, {
             // The root travels with every request; the process cwd is only a neutral fallback.
             cwd: this.environment.home(),
@@ -455,7 +430,7 @@ export class EngineClient {
         this.stdout = ""
         this.stderr = ""
         this.lastError = null
-        this.log("engine_spawn", { trigger_root: root, pid: child.pid }, root)
+        this.logLifecycle("spawn", root)
 
         child.stdout.setEncoding("utf8")
         child.stderr.setEncoding("utf8")
@@ -466,7 +441,6 @@ export class EngineClient {
         })
         child.on("error", (error) => {
             this.lastError = `${command.label}: ${error.message}`
-            this.log("engine_error", { error: error.message }, root)
             this.failAll(new Error(this.lastError))
         })
         child.on("exit", (code, signal) => {
@@ -476,7 +450,6 @@ export class EngineClient {
             if (this.child !== child) {
                 return
             }
-            const pid = child.pid
             this.child = null
             this.spawnedBuildId = null
             this.capabilities = null
@@ -487,17 +460,7 @@ export class EngineClient {
             const detail = this.stderr.trim()
             const message = `oc-fleet engine exited (${code ?? signal ?? "unknown"})${detail ? `: ${detail}` : ""}`
             this.lastError = message
-            this.log(
-                "engine_exit",
-                {
-                    trigger_root: root,
-                    pid,
-                    code,
-                    signal,
-                    error: detail ? detail.slice(-300) : undefined,
-                },
-                root,
-            )
+            this.logLifecycle("exit", root)
             this.failAll(new Error(message))
         })
     }

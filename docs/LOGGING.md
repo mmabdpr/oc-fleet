@@ -7,21 +7,21 @@ the budgets auditable next to the tests that enforce them.
 
 ## Pipeline limits
 
-| Limit | Value | Source |
-| --- | --- | --- |
-| Record cap | 2,048 bytes | `LogLimits.RecordMaxBytes` |
-| Frame cap | 65,536 bytes | `LogLimits.FrameMaxBytes` |
-| Batch records | 64 | `LogLimits.BatchMaxRecords` |
-| Batch delay | 25 ms | `LogLimits.BatchMaxDelayMilliseconds` |
-| Producer queue | 512 records / 1 MiB | `LogQueueLimits.Producer` |
-| Producer reserved lane | 64 records / 128 KiB | `LogQueueLimits.Producer` |
-| Collector queue | 2,048 records / 4 MiB | `LogQueueLimits.Collector` |
-| Collector reserved lane | 256 records / 512 KiB | `LogQueueLimits.Collector` |
-| Retry attempts | 20 | `LogPipelineOptions.SinkRetryAttempts` |
-| Retry delay | 50 ms | `LogPipelineOptions.SinkRetryDelay` |
-| Retry budget | 1 s | `LogPipelineOptions.SinkRetryBudget` |
-| Shutdown drain | 1 s | `LogPipelineOptions.DrainTimeout` |
-| Pending flush generations | 4 | `LogPipeline.MaxPendingFlushGenerations` |
+| Limit                     | Value                 | Source                                   |
+| ------------------------- | --------------------- | ---------------------------------------- |
+| Record cap                | 2,048 bytes           | `LogLimits.RecordMaxBytes`               |
+| Frame cap                 | 65,536 bytes          | `LogLimits.FrameMaxBytes`                |
+| Batch records             | 64                    | `LogLimits.BatchMaxRecords`              |
+| Batch delay               | 25 ms                 | `LogLimits.BatchMaxDelayMilliseconds`    |
+| Producer queue            | 512 records / 1 MiB   | `LogQueueLimits.Producer`                |
+| Producer reserved lane    | 64 records / 128 KiB  | `LogQueueLimits.Producer`                |
+| Collector queue           | 2,048 records / 4 MiB | `LogQueueLimits.Collector`               |
+| Collector reserved lane   | 256 records / 512 KiB | `LogQueueLimits.Collector`               |
+| Retry attempts            | 20                    | `LogPipelineOptions.SinkRetryAttempts`   |
+| Retry delay               | 50 ms                 | `LogPipelineOptions.SinkRetryDelay`      |
+| Retry budget              | 1 s                   | `LogPipelineOptions.SinkRetryBudget`     |
+| Shutdown drain            | 1 s                   | `LogPipelineOptions.DrainTimeout`        |
+| Pending flush generations | 4                     | `LogPipeline.MaxPendingFlushGenerations` |
 
 The reserved lane keeps warning and above records moving when the normal lane
 is full. A flush freezes an ordinal boundary per lane; draining honors that
@@ -39,19 +39,19 @@ multi-record batch stays within the cap.
 `LoggingBenchmarkTests` asserts a CI-safe ceiling by default and a strict budget
 when `OC_FLEET_STRICT_PERF=1` is set on the dedicated performance runner.
 
-| Path | Budget | Notes |
-| --- | --- | --- |
-| Disabled admission | zero allocations; at most 20 ms for 200,000 calls | strict run, 100 ns per call; 2 s ceiling otherwise |
-| Enabled admission | accepted p99 at most 20 µs | strict run; 20 ms CI ceiling otherwise |
-| Filtered admission | p99 at most 20 µs | strict run; 20 ms CI ceiling otherwise |
-| Sink throughput | at least 2,000 records per second | asserted on every run; sustained batches with a flush per batch |
-| Producer CPU | at most 250 µs per record in a strict run; 5 ms CI ceiling | `Process.TotalProcessorTime` over 20,000 records with chunked flushes |
-| Drained managed memory | at most 512 KiB retained in a strict run; 8 MiB CI ceiling | `GC.GetTotalMemory(true)` after warmup and flush with the no-op sink |
-| Stalled-sink retention | queue hard-capped at 512 records / 1 MiB; retained managed heap at most 2 MiB strict, 16 MiB CI | blocked sink; excess admissions are counted drops |
-| Store append CPU | at most 5 ms per record in a strict run; 20 ms CI ceiling | `Process.TotalProcessorTime` over 2,048 records in 64 KiB segments |
-| Store retained bytes | at most 768 KiB in a strict run; 2 MiB accounted ceiling in CI | append, idle seal, and retention with at most 4 sealed segments |
-| Store retained managed memory | at most 2 MiB in a strict run; 16 MiB CI ceiling | `GC.GetTotalMemory(true)` after seal and retention |
-| Store segment bound | no open segment and at most 4 sealed segments after retention | 64 KiB policy with a 512 KiB sealed-byte budget and 2 MiB accounted budget |
+| Path                          | Budget                                                                                          | Notes                                                                      |
+| ----------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Disabled admission            | zero allocations; at most 20 ms for 200,000 calls                                               | strict run, 100 ns per call; 2 s ceiling otherwise                         |
+| Enabled admission             | accepted p99 at most 20 µs                                                                      | strict run; 20 ms CI ceiling otherwise                                     |
+| Filtered admission            | p99 at most 20 µs                                                                               | strict run; 20 ms CI ceiling otherwise                                     |
+| Sink throughput               | at least 2,000 records per second                                                               | asserted on every run; sustained batches with a flush per batch            |
+| Producer CPU                  | at most 250 µs per record in a strict run; 5 ms CI ceiling                                      | `Process.TotalProcessorTime` over 20,000 records with chunked flushes      |
+| Drained managed memory        | at most 512 KiB retained in a strict run; 8 MiB CI ceiling                                      | `GC.GetTotalMemory(true)` after warmup and flush with the no-op sink       |
+| Stalled-sink retention        | queue hard-capped at 512 records / 1 MiB; retained managed heap at most 2 MiB strict, 16 MiB CI | blocked sink; excess admissions are counted drops                          |
+| Store append CPU              | at most 5 ms per record in a strict run; 20 ms CI ceiling                                       | `Process.TotalProcessorTime` over 2,048 records in 64 KiB segments         |
+| Store retained bytes          | at most 768 KiB in a strict run; 2 MiB accounted ceiling in CI                                  | append, idle seal, and retention with at most 4 sealed segments            |
+| Store retained managed memory | at most 2 MiB in a strict run; 16 MiB CI ceiling                                                | `GC.GetTotalMemory(true)` after seal and retention                         |
+| Store segment bound           | no open segment and at most 4 sealed segments after retention                                   | 64 KiB policy with a 512 KiB sealed-byte budget and 2 MiB accounted budget |
 
 The queue hard limit is always 512 records and 1 MiB for the producer lane, with
 64 reserved records and 128 KiB reserved bytes; the stalled-sink test asserts
@@ -128,16 +128,16 @@ starting point is recorded in `docs/CQRS.md`.
 
 The host records these cataloged events:
 
-| Event | Level | Content |
-| --- | --- | --- |
-| `logging.pipeline.start` / `logging.pipeline.stop` | info | engine process identity |
-| `engine.host.start` / `engine.host.stop` | info | protocol version and bounded uptime |
-| `engine.command.dispatch` | info | method token, outcome, duration, closed error code |
-| `engine.query.dispatch` | debug | method token, outcome, duration, closed error code |
-| `engine.user.action` | info | successful or failed command method token and outcome |
-| `engine.request.rejected` | warn | closed request-shape reason and optional method token |
-| `engine.logging.fallback` | warn | store busy or store unavailable |
-| `logging.pipeline.dropped` | warn | new nonzero drop count per reason during the request loop and at shutdown |
+| Event                                              | Level | Content                                                                   |
+| -------------------------------------------------- | ----- | ------------------------------------------------------------------------- |
+| `logging.pipeline.start` / `logging.pipeline.stop` | info  | engine process identity                                                   |
+| `engine.host.start` / `engine.host.stop`           | info  | protocol version and bounded uptime                                       |
+| `engine.command.dispatch`                          | info  | method token, outcome, duration, closed error code                        |
+| `engine.query.dispatch`                            | debug | method token, outcome, duration, closed error code                        |
+| `engine.user.action`                               | info  | successful or failed command method token and outcome                     |
+| `engine.request.rejected`                          | warn  | closed request-shape reason and optional method token                     |
+| `engine.logging.fallback`                          | warn  | store busy or store unavailable                                           |
+| `logging.pipeline.dropped`                         | warn  | new nonzero drop count per reason during the request loop and at shutdown |
 
 Each request starts one correlation context, and every dispatch, rejection, and
 user-action event recorded for that request shares it; lifecycle events use a
@@ -220,11 +220,11 @@ batches to an older engine.
 
 `log_ingest` parameters are a closed object:
 
-| Field | Rule |
-| --- | --- |
-| `root` | optional string workspace root; resolved against the request root or engine default |
-| `origin` | required closed string `plugin`, `gui`, or `tui` |
-| `records` | required array of at most 64 records |
+| Field     | Rule                                                                                |
+| --------- | ----------------------------------------------------------------------------------- |
+| `root`    | optional string workspace root; resolved against the request root or engine default |
+| `origin`  | required closed string `plugin`, `gui`, or `tui`                                    |
+| `records` | required array of at most 64 records                                                |
 
 The parameters payload is capped at 65,532 bytes and each raw record at 2,048
 bytes. Each record is a closed object with `event` (required catalog event
@@ -321,11 +321,23 @@ origin field. Channel `origin` is diagnostic attribution, not authentication
 or a security boundary. The generic `call` handler rejects `log_ingest`,
 `gui_log`, and `tui_log` with a closed `method_not_allowed` error before any
 engine call. Outward `ping` and `ensure` replies keep the strict protocol-12
-schema and strip the additive `capabilities` field. During this migration the
-server emits closed `plugin.rpc.call`, `plugin.port.call`,
-`plugin.engine.lifecycle`, and `plugin.tick` events through `PluginLog` while
-still dual-writing existing legacy `loading(...)` entries, including the legacy
-`call('log')` diagnostic; no legacy loading path is removed yet.
+schema and strip the additive `capabilities` field. The server emits closed
+`plugin.rpc.call`, `plugin.port.call`, `plugin.engine.lifecycle`, and
+`plugin.tick` events through `PluginLog`; the engine client emits
+`plugin.engine.lifecycle` (`spawn`, `ready`, `restart`, `stop`, `exit`) through
+the same port. The plugin no longer writes `.fleet/logs/loading.jsonl` and
+`ping`, `ensure`, and `status` replies no longer include the legacy
+`loading_log` field (the server, GUI, and TUI ship together, so this is an
+intentional removal from the RPC output contract).
+
+The GUI main process forwards `FleetGui.log` batches through the distinct
+`gui_log` RPC path, and both the GUI and TUI emit closed `ui.action.invoke`,
+`ui.view.open`, and `ui.error` events fire-and-forget without blocking or
+altering their read/control paths. The legacy `call` method value `log` is a
+side-effect-free tombstone: it returns `{result: {ok: true}}` without writing a
+log record, calling the engine, or mutating board/session state. The tombstone
+stays for one release so a stale GUI does not send `log` to the engine as an
+unknown method and trigger an engine restart.
 
 ### Catalog v1.1 closed events
 
@@ -393,11 +405,10 @@ operation. Probe error strings, config errors, and reviewer warnings pass
 through the shared redactor; raw probe stdout, stderr, command lines, prompts,
 and secrets are never logged. The CLI's compatibility quota wrapper uses the
 default no-op diagnostics sink, so structured `quota_probe` log entries are
-emitted by the engine composition root. The plugin's `tool_end` loading entry
-adds a whitelisted `quota` summary for `fleet_quota` with the same diagnostic
-fields (including model error codes and warnings) without embedding raw tool
-content. The closed engine event catalog is unchanged; cached query reads emit
-neither a cache write nor a quota diagnostics entry.
+emitted by the engine composition root. The plugin no longer mirrors `fleet_quota` results into a
+legacy `tool_end` loading entry; the engine remains the owner of the
+`quota_probe` diagnostics file. The closed engine event catalog is unchanged;
+cached query reads emit neither a cache write nor a quota diagnostics entry.
 
 ## Persistent segmented JSONL store
 
@@ -405,11 +416,11 @@ The collector persists accepted records as canonical JSON lines in
 owner-only, user-local storage outside the repository, the board directory,
 backups, and sync state. The default root is:
 
-| Platform | Root |
-| --- | --- |
-| macOS | `$HOME/Library/Application Support/oc-fleet/logging/` |
-| Linux | `$XDG_STATE_HOME/oc-fleet/logging/` or `$HOME/.local/state/oc-fleet/logging/` |
-| Windows | the local application data equivalent |
+| Platform | Root                                                                          |
+| -------- | ----------------------------------------------------------------------------- |
+| macOS    | `$HOME/Library/Application Support/oc-fleet/logging/`                         |
+| Linux    | `$XDG_STATE_HOME/oc-fleet/logging/` or `$HOME/.local/state/oc-fleet/logging/` |
+| Windows  | the local application data equivalent                                         |
 
 `LogStoreLayout` owns path resolution; an explicit root may be supplied by
 the embedding host. The store contains `collector.lock`, `segments/`,
@@ -518,19 +529,19 @@ or active position; a published position is never reused.
 
 ### Rotation and retention budgets
 
-| Limit | Default |
-| --- | --- |
-| Segment size | 4 MiB |
-| Active identities | 32 |
-| Active segment bytes | 128 MiB |
-| Sealed segments | 24 |
-| Sealed segment bytes | 96 MiB |
-| Accounted retained bytes | 224 MiB |
-| Transient headroom | 32 MiB |
-| Hard store cap | 256 MiB |
-| Maximum receipt age | 7 days |
-| Idle seal | 10 minutes |
-| Query page size | 1..500 |
+| Limit                    | Default    |
+| ------------------------ | ---------- |
+| Segment size             | 4 MiB      |
+| Active identities        | 32         |
+| Active segment bytes     | 128 MiB    |
+| Sealed segments          | 24         |
+| Sealed segment bytes     | 96 MiB     |
+| Accounted retained bytes | 224 MiB    |
+| Transient headroom       | 32 MiB     |
+| Hard store cap           | 256 MiB    |
+| Maximum receipt age      | 7 days     |
+| Idle seal                | 10 minutes |
+| Query page size          | 1..500     |
 
 Rotation seals a segment when the next record would exceed 4 MiB, when the UTC
 receipt date changes, or when the segment has been idle for ten minutes.

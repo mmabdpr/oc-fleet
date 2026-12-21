@@ -10,7 +10,8 @@ import {
     type ActionApi,
 } from "../src/ui-actions.ts"
 import { TASK_DETAIL_SECTIONS, detailSectionIds, renderTaskDetail } from "../src/ui-model.ts"
-import type { SyncPlan, SyncStatus } from "../src/tui-types.ts"
+import { uiActionRecord, type SyncPlan, type SyncStatus } from "../src/tui-types.ts"
+import { validatePluginLogRecord } from "../src/plugin-log.ts"
 
 // @opencode/plugin does not expose a public TUI render harness in this package.
 // These tests exercise the shared command registry and render model used by both
@@ -220,5 +221,21 @@ test("the shared sync menu drives every sync option into sync_plan", async () =>
     assert.equal(request.params.conflict_policy, "skip")
     for (const key of SYNC_MAPPING_KEYS) {
         assert.ok(prompts.includes(`Mapping: ${key}`), `missing ${key} mapping prompt`)
+    }
+})
+
+// Test kind: contract test pinning shared GUI and TUI command ids to catalog-valid action records.
+test("every shared command action maps to a valid catalog action record", () => {
+    // Arrange
+    const ids = commandsForSurface("gui").map((command) => command.id)
+    const tuiIds = commandsForSurface("tui").map((command) => command.id)
+
+    // Act
+    const records = ids.map((id) => uiActionRecord(id))
+
+    // Assert
+    assert.deepEqual(ids, tuiIds)
+    for (const record of records) {
+        assert.ok(validatePluginLogRecord(record))
     }
 })
