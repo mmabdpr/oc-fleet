@@ -2,7 +2,7 @@
 
 Audience: oc-fleet contributors and maintainers of its CI. This guide explains
 the 100% coverage gates for the .NET assemblies and the OpenCode plugin, how to
-run them locally, and the limited generated-code exclusions.
+run them locally, and the limited generated-code and test-support exclusions.
 
 Coverage is enforced at 100% in CI for both the .NET assemblies and the plugin.
 The CI workflow runs both gates on every pull request and on every push to
@@ -142,27 +142,57 @@ guest. Running `npm run test:coverage` directly on the host is refused by the UI
 execution guard.
 
 The plugin gate runs the Vitest V8 report for the JSX/TUI surfaces and the c8
-all-source report for the `node:test` suite, then merges them in
+report for the `node:test` suite, then merges them in
 `plugin/scripts/coverage-merge.mjs`. Both runners are restricted to the
 hand-written product roots `plugin/src` and `plugin/gui` with explicit include
-patterns, so the merged report has a complete, closed source boundary rather
-than admitting whichever tooling files a runner happened to load. The merge
-fails when a product source file is absent from both authoritative reports and
-when any file outside the two product roots leaks into the merged report. Each
-file is taken from the runner that exercised it; ties fall back to c8 because
-it carries the complete `src/**/*.ts(x)` denominator. Harness and isolation
-tooling under `plugin/test/e2e/harness` has separate complete boundaries in
-`npm run test:harness:coverage` and `npm run test:guard:coverage`, each
-enforced at 100% on all four metrics.
+patterns, so the merged report has a complete, closed product source boundary
+rather than admitting whichever tooling or test-support files a runner happened
+to load. The merge fails when a product source file is absent from both
+authoritative reports and when any file outside the two product roots leaks
+into the merged report. Each file is taken from the runner that exercised it;
+ties fall back to c8 because it carries the complete `src/**/*.ts(x)`
+denominator. Harness and isolation tooling under `plugin/test/e2e/harness` has
+separate complete boundaries in `npm run test:harness:coverage` and
+`npm run test:guard:coverage`, each enforced at 100% on all four metrics.
 
-The merged all-source report is enforced at 100% statements, branches,
-functions, and lines. The check compares covered counts to totals rather than
-rounded percentages, so a value that displays as 100% still fails when even one
-statement, branch, function, or line is uncovered. Every included file and the
-total must reach 100%; otherwise the coverage gate exits nonzero. The
-threshold logic has Arrange-Act-Assert regression tests in
-`plugin/test/coverage-merge.test.ts`: a below-100 report fails, an at-100 report
-passes, and a missing-file report fails.
+### Test-support coverage boundary
+
+The merged 100% gate measures hand-written product code only. The following
+hand-written test-support sources under `plugin/test` are intentionally outside
+the merged product denominator and have no metric coverage threshold:
+
+- `plugin/test/e2e/fixtures/socket-peer.ts`
+- `plugin/test/contracts/*.ts`
+- `plugin/test/setup.ts`
+- `plugin/test/support/*.ts`
+
+These modules are test-only fixtures, contract suites, shared helpers and test
+doubles, and the Vitest DOM setup hook. They are not shipped in the plugin
+package (its `files` list publishes `src`, `dist`, `gui`, and
+`boundary-manifest.json`), and they are not part of the product boundary that
+`plugin/scripts/coverage-merge.mjs` declares. Keeping them out of the merged
+denominator makes that product boundary complete and closed: a test-support
+module cannot enter the merged report and be mistaken for product code, and
+the merge rejects it if it leaks into either runner's report. Their behavior
+remains exercised by the host-safe `npm test` suite and the headless Vitest
+suites, and the real UI suites and their assertions still execute inside the
+disposable VM gate described above; typecheck, lint, and format checks still
+apply to them. Before the product roots were declared explicitly, the merged
+report counted whatever test-support modules a runner happened to load, so
+test-support metric accounting depended on runner discovery and could change
+when suites changed. This exclusion is intentional and documented rather than
+a coverage gap: the 100% guarantee applies to the declared hand-written
+product roots, the harness modules, and the isolation tooling, not to these
+test-support sources.
+
+Within the declared product boundary, the merged all-source report is enforced
+at 100% statements, branches, functions, and lines. The check compares covered
+counts to totals rather than rounded percentages, so a value that displays as
+100% still fails when even one statement, branch, function, or line is
+uncovered. Every included file and the total must reach 100%; otherwise the
+coverage gate exits nonzero. The threshold logic has Arrange-Act-Assert
+regression tests in `plugin/test/coverage-merge.test.ts`: a below-100 report
+fails, an at-100 report passes, and a missing-file report fails.
 
 A module is treated as declaration-only only when both conditions hold:
 
@@ -176,6 +206,7 @@ Declaration-only modules are printed as omitted, with the reason `no executable
 statements emitted`, and are removed from the merged denominator. They are
 reported as omitted, never as covered: they contribute no statements, branches,
 functions, or lines to the totals. A module that emits even one runtime
-statement stays in the denominator and must be covered. This is the only plugin
-omission, it is limited to modules with no executable code, and it is not a
-per-file ignore pragma or a reduction of hand-written runtime coverage.
+statement stays in the denominator and must be covered. Within the merged
+product report, this is the only omission, it is limited to modules with no
+executable code, and it is not a per-file ignore pragma or a reduction of
+hand-written runtime coverage.

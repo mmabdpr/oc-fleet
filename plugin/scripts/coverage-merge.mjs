@@ -11,10 +11,14 @@ const pluginRoot = path.resolve(path.dirname(modulePath), "..")
 const vitestReport = path.join(pluginRoot, "coverage/vitest/coverage-final.json")
 const nodeReport = path.join(pluginRoot, "coverage/node/coverage-final.json")
 const outputDir = path.join(pluginRoot, "coverage")
-// Test-harness tooling (the UI execution guard and its runtime attestation
-// module) lives under test/ and is enforced by `npm run test:guard:coverage`,
-// which applies the same 100% statement, branch, function, and line floor.
-// The merged production report below covers only these two product roots.
+// Hand-written test-harness tooling (the UI execution guard and its runtime
+// attestation module) and the isolation channel modules live under test/ and
+// are enforced by `npm run test:guard:coverage`, which applies the same 100%
+// statement, branch, function, and line floor. Other hand-written test-support
+// sources under test/ (contracts, support helpers, setup.ts, and
+// e2e/fixtures/socket-peer.ts) are intentionally outside the merged product
+// denominator and are documented in docs/COVERAGE.md. The merged production
+// report below covers only these two product roots.
 const sourceRoots = [path.join(pluginRoot, "src"), path.join(pluginRoot, "gui")]
 const REQUIRED_COVERAGE = 100
 const COVERAGE_METRICS = ["statements", "branches", "functions", "lines"]
