@@ -23,6 +23,8 @@ const RPC_KINDS = {
     ping: "query",
     loop: "query",
     ensure: "command",
+    gui_log: "command",
+    tui_log: "command",
     tick: "command",
     pause: "command",
     resume: "command",
@@ -360,9 +362,9 @@ function assertNoToolCall(h: Harness): void {
 
 test("the RPC surface classifies every method as a query, command, or bridge", () => {
     // Arrange
-    const expected = ["call", "ensure", "loop", "pause", "ping", "resume", "tick"]
+    const expected = ["call", "ensure", "gui_log", "loop", "pause", "ping", "resume", "tick", "tui_log"]
     const query = ["loop", "ping"]
-    const command = ["ensure", "pause", "resume", "tick"]
+    const command = ["ensure", "gui_log", "pause", "resume", "tick", "tui_log"]
 
     // Act
     const methods = Object.keys(FleetRpc.methods).sort()

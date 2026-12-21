@@ -1,5 +1,6 @@
 import { createLoadingLog } from "./loading-log.ts"
 import type { LoadingLog } from "./loading-log.ts"
+import type { PluginLogDropReason, PluginLogOrigin, PluginLogRecord } from "./plugin-log.ts"
 import {
     type EngineClock,
     type EngineEnvironment,
@@ -88,6 +89,7 @@ export function engineFor(root: string, options: EngineForOptions): EngineClient
 }
 
 const IDLE_STOP_MS = 10 * 60_000
+export const ENGINE_INGEST_TIMEOUT_MS = 1_000
 export const ENGINE_PROTOCOL = 12
 export const ENGINE_VERSION = "0.8.1"
 
@@ -97,11 +99,16 @@ export type EnginePing = {
     initialized: boolean
     version: string
     protocol: number
+    capabilities?: string[]
 }
 
 export type EngineEnsure = EnginePing & {
     restarted: boolean
 }
+
+export type EngineIngestResult =
+    | { stored: true; accepted: number; filtered: number; dropped: number }
+    | { stored: false; reason: PluginLogDropReason }
 
 export class EngineClient {
     readonly clientProtocol = ENGINE_PROTOCOL
@@ -127,6 +134,8 @@ export class EngineClient {
     private stderr = ""
     private lastError: string | null = null
     private idleTimer: ReturnType<typeof setTimeout> | null = null
+    private capabilities: ReadonlySet<string> | null = null
+    private ingestInFlight = false
 
     constructor(root: string, options: EngineClientOptions) {
         this.root = root
@@ -210,7 +219,75 @@ export class EngineClient {
     }
 
     async ping(root: string = this.root): Promise<EnginePing> {
-        return await this.call("ping", {}, root)
+        const info = await this.call<EnginePing>("ping", {}, root)
+        this.rememberCapabilities(info)
+        return info
+    }
+
+    /**
+     * Send one bounded log batch to the attached engine without spawning, touching
+     * the idle timer, or going through the unknown-method restart path.
+     */
+    async ingest(
+        records: readonly PluginLogRecord[],
+        origin: PluginLogOrigin,
+        root: string = this.root,
+    ): Promise<EngineIngestResult> {
+        const child = this.child
+        if (!child || child.killed) return { stored: false, reason: "no_engine" }
+        if (!this.capabilities?.has("log_ingest")) return { stored: false, reason: "no_capability" }
+        if (this.ingestInFlight) return { stored: false, reason: "engine_busy" }
+        if (!child.stdin.writable) return { stored: false, reason: "transport_error" }
+
+        this.ingestInFlight = true
+        try {
+            const id = `req-${++this.sequence}`
+            const payload = `${JSON.stringify({
+                id,
+                method: "log_ingest",
+                params: { root, origin, records },
+            })}\n`
+            const result = await new Promise<unknown>((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    this.pending.delete(id)
+                    reject(new Error("oc-fleet engine timed out on log_ingest"))
+                }, ENGINE_INGEST_TIMEOUT_MS)
+
+                const item = { resolve, reject, timer }
+                this.pending.set(id, item)
+                try {
+                    child.stdin.write(payload, (error) => {
+                        if (!error) return
+                        const pending = this.pending.get(id)
+                        if (!pending) return
+                        clearTimeout(pending.timer)
+                        this.pending.delete(id)
+                        reject(error)
+                    })
+                } catch (error) {
+                    clearTimeout(timer)
+                    this.pending.delete(id)
+                    throw error
+                }
+            })
+            return this.finishIngest(parseIngestResult(result))
+        } catch (error) {
+            if (isUnknownMethod(error)) {
+                this.capabilities = new Set()
+                return this.finishIngest({ stored: false, reason: "rejected" })
+            }
+            if (isEngineError(error)) return this.finishIngest({ stored: false, reason: "rejected" })
+            return this.finishIngest({ stored: false, reason: "transport_error" })
+        }
+    }
+
+    private finishIngest(result: EngineIngestResult): EngineIngestResult {
+        this.ingestInFlight = false
+        return result
+    }
+
+    private rememberCapabilities(info: EnginePing): void {
+        this.capabilities = new Set(Array.isArray(info.capabilities) ? info.capabilities : [])
     }
 
     /**
@@ -305,6 +382,7 @@ export class EngineClient {
         }
         this.child = null
         this.spawnedBuildId = null
+        this.capabilities = null
         if (child && !child.killed) {
             child.kill("SIGTERM")
         }
@@ -373,6 +451,7 @@ export class EngineClient {
         })
         this.child = child
         this.spawnedBuildId = buildId
+        this.capabilities = null
         this.stdout = ""
         this.stderr = ""
         this.lastError = null
@@ -400,6 +479,7 @@ export class EngineClient {
             const pid = child.pid
             this.child = null
             this.spawnedBuildId = null
+            this.capabilities = null
             if (this.idleTimer) {
                 clearTimeout(this.idleTimer)
                 this.idleTimer = null
@@ -456,8 +536,9 @@ export class EngineClient {
             clearTimeout(item.timer)
             this.pending.delete(response.id)
             if ("error" in response) {
-                const error = new Error(response.error.message) as Error & { code?: string }
+                const error = new Error(response.error.message) as Error & { code?: string; engineError?: boolean }
                 error.code = response.error.code
+                error.engineError = true
                 item.reject(error)
             } else {
                 item.resolve(response.result)
@@ -533,6 +614,23 @@ function mismatch(info: EnginePing): string | null {
 
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error)
+}
+
+function parseIngestResult(result: unknown): EngineIngestResult {
+    if (typeof result !== "object" || result === null) return { stored: false, reason: "transport_error" }
+    const ack = result as { stored?: unknown; accepted?: unknown; filtered?: unknown; dropped?: unknown }
+    if (ack.stored === false) return { stored: false, reason: "store_unavailable" }
+    if (ack.stored !== true) return { stored: false, reason: "transport_error" }
+    return {
+        stored: true,
+        accepted: typeof ack.accepted === "number" ? ack.accepted : 0,
+        filtered: typeof ack.filtered === "number" ? ack.filtered : 0,
+        dropped: typeof ack.dropped === "number" ? ack.dropped : 0,
+    }
+}
+
+function isEngineError(error: unknown): boolean {
+    return error instanceof Error && "engineError" in error
 }
 
 export function isUnknownMethod(error: unknown): boolean {
