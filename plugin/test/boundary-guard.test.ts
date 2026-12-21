@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, sep } from "node:path"
+import { join, posix, sep } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { Linter } from "eslint"
@@ -50,6 +50,50 @@ function verifyBoundarySpecifier(source: string): Linter.LintMessage[] {
     return linter.verify(source, {
         languageOptions: { sourceType: "module" },
         rules: pureCoreBoundaryRules,
+    })
+}
+
+type SourceFile = { module: string; source: string }
+type RuntimeCoupling = { module: string; specifier: string; resolved: string }
+
+function runtimeImportSpecifiers(source: string): string[] {
+    // Type-only imports name the port abstraction without importing runtime
+    // behavior. Strip those declarations before walking runtime imports.
+    const runtimeSource = source.replace(/\b(?:import|export)\s+type\b[\s\S]*?\bfrom\s*["'][^"']+["']/g, "")
+    const specifiers: string[] = []
+    for (const match of runtimeSource.matchAll(/\bfrom\s*["']([^"']+)["']/g)) {
+        specifiers.push(match[1])
+    }
+    for (const match of runtimeSource.matchAll(/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g)) {
+        specifiers.push(match[1])
+    }
+    for (const match of runtimeSource.matchAll(/^\s*import\s+["']([^"']+)["']/gm)) {
+        specifiers.push(match[1])
+    }
+    return specifiers
+}
+
+function resolveRuntimeImport(fromModule: string, specifier: string, pureCore: ReadonlySet<string>): string {
+    const base = posix.normalize(posix.join(posix.dirname(fromModule), specifier))
+    const candidates = [base]
+    if (base.endsWith(".js")) {
+        candidates.push(`${base.slice(0, -3)}.ts`, `${base.slice(0, -3)}.tsx`)
+    } else {
+        candidates.push(`${base}.ts`, `${base}.tsx`, `${base}.js`)
+    }
+    return candidates.find((candidate) => pureCore.has(candidate)) ?? base
+}
+
+function pureCoreRuntimeCoupling(files: readonly SourceFile[], pureCore: ReadonlySet<string>): RuntimeCoupling[] {
+    return files.flatMap((file) => {
+        if (!pureCore.has(file.module)) return []
+        return runtimeImportSpecifiers(file.source).flatMap((specifier) => {
+            if (!specifier.startsWith(".")) {
+                return [{ module: file.module, specifier, resolved: specifier }]
+            }
+            const resolved = resolveRuntimeImport(file.module, specifier, pureCore)
+            return pureCore.has(resolved) ? [] : [{ module: file.module, specifier, resolved }]
+        })
     })
 }
 
@@ -227,4 +271,53 @@ test("a host package import is rejected", () => {
     // Assert
     assert.equal(messages.length, 1)
     assert.equal(messages[0]?.ruleId, "no-restricted-syntax")
+})
+
+// Boundary kind (R-0003): contract guardrail for direct unowned coupling. A
+// pure-core module may depend on another pure-core module or type-import a
+// port, but runtime imports of adapters or unowned packages are forbidden.
+test("pure-core runtime imports stay inside the pure-core boundary", () => {
+    // Arrange
+    const pluginRoot = fileURLToPath(new URL("../", import.meta.url))
+    const pureCore = new Set(manifest.pureCore)
+    const files = manifest.pureCore
+        .filter((module) => module.startsWith("src/"))
+        .map((module) => ({
+            module,
+            source: readFileSync(join(pluginRoot, module), "utf8"),
+        }))
+
+    // Act
+    const violations = pureCoreRuntimeCoupling(files, pureCore)
+
+    // Assert
+    assert.deepEqual(violations, [])
+})
+
+// Boundary kind (R-0003): state-based unit negative probe proving the coupling
+// guard rejects runtime adapter and unowned imports while allowing type-only
+// port imports and pure-core collaborators.
+test("the coupling guard rejects runtime adapter and unowned imports", () => {
+    // Arrange
+    const pureCore = new Set(["src/probe.ts", "src/reader.ts"])
+    const files: SourceFile[] = [
+        {
+            module: "src/probe.ts",
+            source: [
+                'import { read } from "./reader.ts"',
+                'import { write } from "./ports.ts"',
+                'import type { Port } from "./ports.ts"',
+                'import { client } from "unowned-sdk"',
+            ].join("\n"),
+        },
+    ]
+
+    // Act
+    const violations = pureCoreRuntimeCoupling(files, pureCore)
+
+    // Assert
+    assert.deepEqual(violations, [
+        { module: "src/probe.ts", specifier: "./ports.ts", resolved: "src/ports.ts" },
+        { module: "src/probe.ts", specifier: "unowned-sdk", resolved: "unowned-sdk" },
+    ])
 })

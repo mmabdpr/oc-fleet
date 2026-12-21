@@ -42,6 +42,54 @@ export interface ValidatedPluginLogRecord {
     readonly bytes: number
 }
 
+export type TracedPortMethod = string | ((args: readonly unknown[]) => string)
+
+export interface TracedPortOptions {
+    readonly port: string
+    readonly trace: (record: PluginLogRecord) => void
+}
+
+/** Normalize an interaction-boundary label to the closed catalog token grammar. */
+export function pluginLogToken(value: string, fallback: string): string {
+    const token = value
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_.:-]+/g, "_")
+        .replace(/^[^a-z0-9]+/, "")
+        .slice(0, PLUGIN_LOG_TOKEN_MAX_LENGTH)
+    return token.length > 0 ? token : fallback
+}
+
+/**
+ * Decorate the named owned port methods at a composition seam. Each call emits
+ * one trace-level port record before delegating with the original receiver,
+ * arguments, result, and thrown error; the target object is never mutated.
+ */
+export function tracedPort<T extends object>(
+    target: T,
+    methods: Readonly<Record<string, TracedPortMethod>>,
+    options: TracedPortOptions,
+): T {
+    const wrapped = Object.create(target) as Record<string, unknown>
+    for (const [name, method] of Object.entries(methods)) {
+        const original = (target as Record<string, unknown>)[name]
+        if (typeof original !== "function") continue
+        wrapped[name] = (...args: unknown[]) => {
+            const label = typeof method === "function" ? method(args) : method
+            options.trace({
+                event: "plugin.port.call",
+                level: "trace",
+                attrs: {
+                    port: pluginLogToken(options.port, "port"),
+                    method: pluginLogToken(label, "unknown"),
+                },
+            })
+            return original.apply(target, args)
+        }
+    }
+    return wrapped as T
+}
+
 export interface PluginLogTransportResultSuccess {
     readonly stored: true
     readonly dropped?: number

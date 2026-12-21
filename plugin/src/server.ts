@@ -4,7 +4,7 @@ import { captureAttachment } from "./attachment-capture.ts"
 import type { BoardAttachmentCommand } from "./attachment-capture.ts"
 import { assertFleetToolAllowed } from "./fleet-guard.ts"
 import { engineFor } from "./engine.ts"
-import { PluginLog } from "./plugin-log.ts"
+import { PluginLog, pluginLogToken, tracedPort } from "./plugin-log.ts"
 import type { PluginLogOrigin, PluginLogRecord, PluginLogTimer, PluginLogTransportResult } from "./plugin-log.ts"
 import {
     classifyTickDecision,
@@ -211,16 +211,6 @@ const nodeLogTimer: PluginLogTimer = {
     },
 }
 
-function catalogToken(value: string, fallback = "unknown"): string {
-    const token = value
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9_.:-]+/g, "_")
-        .replace(/^[^a-z0-9]+/, "")
-        .slice(0, 64)
-    return token.length > 0 ? token : fallback
-}
-
 function stripCapabilities(value: object): Record<string, unknown> {
     const copy: Record<string, unknown> = { ...value }
     delete copy.capabilities
@@ -260,23 +250,28 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
     const enginePort = (projectRoot: string): FleetEnginePort => {
         const target = deps.engine(projectRoot)
+        const traced = tracedPort(
+            target,
+            {
+                ensureCompatible: "ensure_compatible",
+                call: (args) => String(args[0]),
+                ping: "ping",
+                ensure: "ensure",
+            },
+            {
+                port: "engine",
+                trace: (record) => emit(projectRoot, record.event, record.attrs, { level: "trace" }),
+            },
+        )
         return {
             ensureCompatible: async (callRoot) => {
-                emit(projectRoot, "plugin.port.call", { port: "engine", method: "ensure_compatible" })
-                await target.ensureCompatible(callRoot)
+                await traced.ensureCompatible(callRoot)
                 emit(projectRoot, "plugin.engine.lifecycle", { action: "ready" })
             },
-            call: async <T = unknown>(method: string, params?: Record<string, unknown>, callRoot?: string) => {
-                emit(projectRoot, "plugin.port.call", { port: "engine", method: catalogToken(method) })
-                return await target.call<T>(method, params, callRoot)
-            },
-            ping: async (callRoot) => {
-                emit(projectRoot, "plugin.port.call", { port: "engine", method: "ping" })
-                return await target.ping(callRoot)
-            },
+            call: traced.call,
+            ping: traced.ping,
             ensure: async (callRoot) => {
-                emit(projectRoot, "plugin.port.call", { port: "engine", method: "ensure" })
-                const result = await target.ensure(callRoot)
+                const result = await traced.ensure(callRoot)
                 emit(projectRoot, "plugin.engine.lifecycle", { action: result.restarted ? "restart" : "ready" })
                 return result
             },
@@ -1268,7 +1263,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 emit(
                     logRoot,
                     "plugin.rpc.call",
-                    { method: catalogToken(method) },
+                    { method: pluginLogToken(method, "unknown") },
                     {
                         outcome: "ok",
                         dur_us: Math.max(0, Math.round((deps.clock.now() - started) * 1000)),
@@ -1279,7 +1274,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 emit(
                     logRoot,
                     "plugin.rpc.call",
-                    { method: catalogToken(method) },
+                    { method: pluginLogToken(method, "unknown") },
                     {
                         outcome: "error",
                         dur_us: Math.max(0, Math.round((deps.clock.now() - started) * 1000)),

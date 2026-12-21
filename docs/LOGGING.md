@@ -339,6 +339,34 @@ log record, calling the engine, or mutating board/session state. The tombstone
 stays for one release so a stale GUI does not send `log` to the engine as an
 unknown method and trigger an engine restart.
 
+Interaction-boundary coverage is pinned by a checked manifest. Every registered
+RPC method (`FleetRpc.methods`) maps to `plugin.rpc.call`, and every registered
+shared UI command or emitted GUI/TUI action token maps to `ui.action.invoke`. A
+contract test derives the registered methods and actions from the live RPC,
+command, and GUI/TUI registries, rejects any missing or stale manifest entry,
+and validates every manifest target against the closed catalog. Adding an RPC
+method or UI action without a catalog event therefore fails the test suite. The
+manifest records interaction-boundary events; it is not literal per-function
+instrumentation.
+
+`tracedPort` is the owned port decorator used at composition seams. It emits one
+trace-level `plugin.port.call` record carrying normalized `port` and `method`
+tokens before delegating to the original method, without mutating the target or
+changing its receiver, arguments, return value, or thrown error. The engine
+composition seam wraps `ensure_compatible`, `call`, `ping`, and `ensure` through
+this decorator; raw engine ingest stays on the transport path to avoid recursive
+logging. Query paths emit logs only through the owned `PluginLog` write port and
+never mutate board, session, or host-storage state. Guardrail tests verify that
+read-only RPCs and query tools leave those states untouched, reject manual
+`plugin.port.call` emissions and direct engine port calls that bypass the
+decorator, and keep pure-core runtime imports inside the pure-core boundary so
+unowned coupling is rejected.
+
+CLI, daemon, and standalone board-application logging are not part of catalog
+v1.1. They are deferred to a separate follow-up collector/spool owner; no
+`board.*` events are defined, and `FatalSpool` and other unused limits remain
+outside the v1.1 logging scope until that owner defines them.
+
 ### Catalog v1.1 closed events
 
 The shared catalog at `spec/logging/catalog.v1.json` and the compiled
