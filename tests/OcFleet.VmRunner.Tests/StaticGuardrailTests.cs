@@ -15,6 +15,7 @@ public sealed class StaticGuardrailTests
         "scripts/check_dotnet_coverage.py",
         "scripts/check_ui_vm_coverage.sh",
         "scripts/requirements-ui-vm-test.txt",
+        "scripts/start_ci_isolation_channel.sh",
         "scripts/ui_vm",
         "apps/board-prototype/scripts/isolation_guard.py",
         "apps/board-prototype/scripts/measure.py",
@@ -24,6 +25,23 @@ public sealed class StaticGuardrailTests
     ];
 
     private static readonly string[] ForbiddenAdapterTokens = ["\"clone\"", "\"delete\"", "\"create\"", "\"--all\"", "qemu"];
+
+    private static readonly string[] HostedGuardTokens =
+    [
+        "\"ci\"",
+        "GITHUB_ACTIONS",
+        "RUNNER_ENVIRONMENT",
+        "GITHUB_RUN_ID",
+        "GITHUB_WORKSPACE",
+        "start_ci_isolation_channel",
+    ];
+
+    private static readonly string[] GuardSourcePaths =
+    [
+        "src/OcFleet.VmRunner/GuestGuard.cs",
+        "plugin/test/e2e/harness/runtime-isolation.ts",
+        "plugin/test/e2e/harness/ui-execution-guard.ts",
+    ];
 
     // Test kind: state-based unit test over repository source text.
     [Fact]
@@ -102,6 +120,31 @@ public sealed class StaticGuardrailTests
         Assert.DoesNotContain("ProcessRequest(\"prlctl\"", sources.Single(source => source.Path == "Cli.cs").Text, StringComparison.Ordinal);
     }
 
+    // Test kind: state-based unit test over active VM guard source.
+    [Fact]
+    public void ActiveVmGuardsDoNotAuthorizeHostedCiMarkerOrBootstrap()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var sources = GuardSourcePaths
+            .Select(relative => (Path: relative, Text: File.ReadAllText(Path.Combine(root, relative))))
+            .ToArray();
+        var hostedTokens = HostedGuardTokens;
+
+        // Act
+        var violations = sources
+            .SelectMany(source => hostedTokens
+                .Where(token => source.Text.Contains(token, StringComparison.Ordinal))
+                .Select(token => $"{source.Path}:{token}"))
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+        var bootstrapExists = File.Exists(Path.Combine(root, "scripts", "start_ci_isolation_channel.sh"));
+
+        // Assert
+        Assert.False(bootstrapExists);
+        Assert.Empty(violations);
+    }
+
     // Test kind: state-based unit test for board shell wrappers.
     [Fact]
     public void BoardWrappersInvokeOnlyTheCSharpVmTool()
@@ -138,7 +181,8 @@ public sealed class StaticGuardrailTests
             || lowered.Contains("run_ui_tests_vm", StringComparison.Ordinal)
             || lowered.Contains("isolation_guard.py", StringComparison.Ordinal)
             || lowered.Contains("check_dotnet_coverage", StringComparison.Ordinal)
-            || lowered.Contains("check_ui_vm_coverage", StringComparison.Ordinal);
+            || lowered.Contains("check_ui_vm_coverage", StringComparison.Ordinal)
+            || lowered.Contains("start_ci_isolation_channel", StringComparison.Ordinal);
     }
 
     private static bool IsIgnoredPath(string path)

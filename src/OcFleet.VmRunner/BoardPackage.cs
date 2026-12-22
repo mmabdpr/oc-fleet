@@ -167,10 +167,19 @@ internal sealed class BoardPackage(
             return parsed;
         }
 
-        var result = commands.Run(
-            ["git", "log", "-1", "--format=%ct", "HEAD"],
-            repoRoot,
-            label: "read commit timestamp");
+        ProcessResult result;
+        try
+        {
+            result = commands.Run(
+                ["git", "log", "-1", "--format=%ct", "HEAD"],
+                repoRoot,
+                label: "read commit timestamp");
+        }
+        catch (BoardException)
+        {
+            return 0;
+        }
+
         return long.TryParse(result.StdOut.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var epoch)
             ? epoch
             : 0;

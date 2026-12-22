@@ -300,11 +300,19 @@ internal sealed class FakeAuditLog : IAuditLog
 
     public int FailAfter { get; set; } = -1;
 
+    public bool FailOnce { get; set; }
+
     public void Append(AuditRecord record)
     {
         if (AppendError is not null && (FailAfter < 0 || Records.Count >= FailAfter))
         {
-            throw AppendError;
+            var error = AppendError;
+            if (FailOnce)
+            {
+                AppendError = null;
+            }
+
+            throw error;
         }
 
         Records.Add(record);

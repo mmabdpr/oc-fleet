@@ -40,6 +40,18 @@ internal sealed class VmPolicyParser
                 return PolicyResult.Denied("VM policy must name exactly one selected VM");
             }
 
+            if (!root.TryGetProperty("selectedId", out var selectedIdElement)
+                || selectedIdElement.ValueKind != JsonValueKind.String
+                || string.IsNullOrWhiteSpace(selectedIdElement.GetString()))
+            {
+                return PolicyResult.Denied("VM policy must bind the selected VM UUID in selectedId");
+            }
+
+            if (!Guid.TryParse(selectedIdElement.GetString(), out var selectedId))
+            {
+                return PolicyResult.Denied("VM policy selectedId must be a UUID");
+            }
+
             if (!root.TryGetProperty("allowed", out var allowedElement)
                 || allowedElement.ValueKind != JsonValueKind.Array
                 || allowedElement.GetArrayLength() != AllowlistCount)
@@ -72,7 +84,7 @@ internal sealed class VmPolicyParser
                 return PolicyResult.Denied("the selected VM is not in the three-name allowlist");
             }
 
-            return PolicyResult.Success(new VmPolicy("parallels", selected, allowed));
+            return PolicyResult.Success(new VmPolicy("parallels", selected, selectedId.ToString("D"), allowed));
         }
     }
 }

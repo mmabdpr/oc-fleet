@@ -266,6 +266,191 @@ public sealed class ArchiveTests
         Assert.Equal("unsafe_archive", error.Code);
     }
 
+    // Test kind: contract test at the archive extraction boundary for legacy v7 entries.
+    [Fact]
+    public void WorkspaceTarExtractAcceptsV7RegularFileEntry()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var destination = workspace.PathFor("v7");
+        var tar = BuildTar(new V7TarEntry(TarEntryType.V7RegularFile, "v7.txt")
+        {
+            DataStream = new MemoryStream(Encoding.UTF8.GetBytes("v7")),
+        });
+
+        // Act
+        WorkspaceTar.Extract(tar, destination, skipModes: true);
+
+        // Assert
+        Assert.Equal("v7", File.ReadAllText(Path.Combine(destination, "v7.txt")));
+    }
+
+    // Test kind: contract test at the archive extraction boundary for malformed tar bytes.
+    [Theory]
+    [InlineData("short")]
+    [InlineData("corrupt")]
+    public void WorkspaceTarExtractRejectsMalformedTarBeforeCreatingDestination(string mode)
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var destination = workspace.PathFor("invalid");
+        var payload = mode == "short"
+            ? Encoding.UTF8.GetBytes("not a tar archive")
+            : Enumerable.Repeat((byte)'x', 1024).ToArray();
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() =>
+            WorkspaceTar.Extract(payload, destination, skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+        Assert.Contains("not a valid tar", error.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(destination));
+    }
+
+    // Test kind: contract test at the archive extraction boundary for staged publication.
+    [Fact]
+    public void WorkspaceTarExtractRejectsLaterInvalidMemberWithoutPartialPublication()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var destination = workspace.PathFor("baselines");
+        Directory.CreateDirectory(destination);
+        File.WriteAllText(Path.Combine(destination, "existing.png"), "original");
+        var tar = BuildTar(
+            new UstarTarEntry(TarEntryType.RegularFile, "existing.png")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("replacement")),
+            },
+            new UstarTarEntry(TarEntryType.SymbolicLink, "hostile") { LinkName = "/etc/passwd" });
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() => WorkspaceTar.Extract(tar, destination, skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+        Assert.Equal("original", File.ReadAllText(Path.Combine(destination, "existing.png")));
+        Assert.Equal(["existing.png"], Directory.GetFileSystemEntries(destination).Select(path => Path.GetFileName(path)!).ToArray());
+    }
+
+    // Test kind: contract test at the archive extraction boundary for linked destinations.
+    [Fact]
+    public void WorkspaceTarExtractRejectsLinkedDestinationRoot()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var outside = workspace.PathFor("outside");
+        Directory.CreateDirectory(outside);
+        var destination = workspace.PathFor("dest");
+        Directory.CreateSymbolicLink(destination, outside);
+        var tar = BuildTar(
+            new UstarTarEntry(TarEntryType.RegularFile, "file.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("bad")),
+            });
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() => WorkspaceTar.Extract(tar, destination, skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+        Assert.Contains("destination is a link", error.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(outside));
+    }
+
+    // Test kind: contract test at the archive extraction boundary for linked nested directories.
+    [Fact]
+    public void WorkspaceTarExtractRejectsLinkedDestinationDirectoryWithinRoot()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var outside = workspace.PathFor("outside");
+        Directory.CreateDirectory(outside);
+        var destination = workspace.PathFor("dest");
+        Directory.CreateDirectory(destination);
+        Directory.CreateSymbolicLink(Path.Combine(destination, "nested"), outside);
+        var tar = BuildTar(
+            new UstarTarEntry(TarEntryType.RegularFile, "nested/evil.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("evil")),
+            });
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() => WorkspaceTar.Extract(tar, destination, skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+        Assert.Contains("destination path is a link", error.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(outside, "evil.txt")));
+    }
+
+    // Test kind: contract test at the archive extraction boundary for linked existing files.
+    [Fact]
+    public void WorkspaceTarExtractRejectsLinkedExistingFileTarget()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var outside = workspace.PathFor("outside.txt");
+        File.WriteAllText(outside, "host-original");
+        var destination = workspace.PathFor("dest");
+        Directory.CreateDirectory(destination);
+        File.CreateSymbolicLink(Path.Combine(destination, "baseline.txt"), outside);
+        var tar = BuildTar(
+            new UstarTarEntry(TarEntryType.RegularFile, "baseline.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("replacement")),
+            });
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() => WorkspaceTar.Extract(tar, destination, skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+        Assert.Contains("destination path is a link", error.Message, StringComparison.Ordinal);
+        Assert.Equal("host-original", File.ReadAllText(outside));
+        Assert.Equal(["baseline.txt"], Directory.GetFileSystemEntries(destination).Select(path => Path.GetFileName(path)!).ToArray());
+    }
+
+    // Test kind: contract test for replacing an existing regular file safely.
+    [Fact]
+    public void WorkspaceTarExtractReplacesExistingRegularFile()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var destination = workspace.PathFor("dest");
+        Directory.CreateDirectory(destination);
+        File.WriteAllText(Path.Combine(destination, "baseline.txt"), "old");
+        var tar = BuildTar(
+            new UstarTarEntry(TarEntryType.RegularFile, "baseline.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("new")),
+            });
+
+        // Act
+        WorkspaceTar.Extract(tar, destination, skipModes: true);
+
+        // Assert
+        Assert.Equal("new", File.ReadAllText(Path.Combine(destination, "baseline.txt")));
+    }
+
+    // Test kind: contract test at the zip extraction boundary for malformed archives.
+    [Fact]
+    public void WorkspaceTarExtractZipRejectsMalformedArchiveBeforeCreatingDestination()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var destination = workspace.PathFor("bad-zip");
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() =>
+            WorkspaceTar.ExtractZip(Encoding.UTF8.GetBytes("not a zip"), destination, skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+        Assert.Contains("not a valid zip", error.Message, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(destination));
+    }
+
     // Test kind: contract test at the archive extraction boundary.
     [Fact]
     public void WorkspaceTarRejectsTraversalArchiveEntry()

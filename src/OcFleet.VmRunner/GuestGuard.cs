@@ -65,9 +65,9 @@ internal sealed class GuestGuard(
         string workingDirectory)
     {
         var marker = Value(environment, MarkerEnvironment);
-        if (marker is not ("vm" or "ci"))
+        if (marker != "vm")
         {
-            return "the isolation marker must be vm or ci";
+            return "the isolation marker must be vm";
         }
 
         var virtualization = DetectVirtualization();
@@ -144,46 +144,6 @@ internal sealed class GuestGuard(
             {
                 return "the test process is not running inside the attested repository";
             }
-
-            if (marker == "ci")
-            {
-                var ciProblem = CiProblem(environment, run, repo);
-                if (ciProblem is not null)
-                {
-                    return ciProblem;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private string? CiProblem(
-        IReadOnlyDictionary<string, string?> environment,
-        string run,
-        string repo)
-    {
-        if (Value(environment, "CI") != "true"
-            || Value(environment, "GITHUB_ACTIONS") != "true"
-            || Value(environment, "RUNNER_ENVIRONMENT") != "github-hosted")
-        {
-            return "the runtime is not a GitHub-hosted disposable runner";
-        }
-
-        if (Value(environment, "GITHUB_RUN_ID") != run)
-        {
-            return "the isolation channel does not match the GitHub run id";
-        }
-
-        var workspace = Value(environment, "GITHUB_WORKSPACE");
-        if (workspace.Length == 0)
-        {
-            return "the isolation channel does not match GITHUB_WORKSPACE";
-        }
-
-        if (!string.Equals(Canonical(workspace), Canonical(repo), StringComparison.Ordinal))
-        {
-            return "the isolation channel does not match GITHUB_WORKSPACE";
         }
 
         return null;
@@ -395,11 +355,29 @@ internal sealed class SystemGuestHostProbe : IGuestHostProbe
     public SystemGuestHostProbe(IProcessPort process, string? systemName = null)
     {
         _process = process;
-        SystemName = systemName ?? RuntimeInformation.OSDescription.Split(' ')[0];
+        SystemName = systemName ?? CurrentSystemName(
+            OperatingSystem.IsMacOS(),
+            OperatingSystem.IsLinux(),
+            RuntimeInformation.OSDescription);
         _darwin = SystemName == "Darwin";
     }
 
     public string SystemName { get; }
+
+    internal static string CurrentSystemName(bool isMacOS, bool isLinux, string description)
+    {
+        if (isMacOS)
+        {
+            return "Darwin";
+        }
+
+        if (isLinux)
+        {
+            return "Linux";
+        }
+
+        return description.Split(' ')[0];
+    }
 
     public string? ReadMacVirtualization()
     {

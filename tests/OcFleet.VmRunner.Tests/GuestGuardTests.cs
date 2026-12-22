@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
@@ -58,37 +59,20 @@ public sealed class GuestGuardTests
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void GuestGuardAcceptsVerifiedCiIsolation()
-    {
-        // Arrange
-        var fixture = new Fixture();
-        fixture.Environment["OC_FLEET_UI_ISOLATION"] = "ci";
-        fixture.Environment["CI"] = "true";
-        fixture.Environment["GITHUB_ACTIONS"] = "true";
-        fixture.Environment["RUNNER_ENVIRONMENT"] = "github-hosted";
-        fixture.Environment["GITHUB_RUN_ID"] = "run-1";
-        fixture.Environment["GITHUB_WORKSPACE"] = "/workspace";
-        fixture.Paths.Map["/workspace"] = "/repo";
-        var guard = fixture.Build();
-
-        // Act
-        var result = guard.Verify("package-smoke", fixture.Environment, "/repo/sub");
-
-        // Assert
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains("verified disposable-VM isolation for package-smoke", result.StandardOutput, StringComparison.Ordinal);
-    }
-
-    // Test kind: state-based unit test.
     [Theory]
     [InlineData(null, "isolation marker")]
     [InlineData("bad", "isolation marker")]
+    [InlineData("ci", "isolation marker must be vm")]
     public void GuestGuardRefusesMissingOrInvalidMarker(string? marker, string expected)
     {
         // Arrange
         var fixture = new Fixture();
         fixture.Environment["OC_FLEET_UI_ISOLATION"] = marker;
+        fixture.Environment["CI"] = "true";
+        fixture.Environment["GITHUB_ACTIONS"] = "true";
+        fixture.Environment["RUNNER_ENVIRONMENT"] = "github-hosted";
+        fixture.Environment["GITHUB_RUN_ID"] = "run-1";
+        fixture.Environment["GITHUB_WORKSPACE"] = "/repo";
         var guard = fixture.Build();
 
         // Act
@@ -343,12 +327,22 @@ public sealed class GuestGuardTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void GuestGuardRefusesCiWithMissingProviderFacts()
+    public void GuestGuardRefusesHostedCiMarkerBeforeChannelAccess()
     {
         // Arrange
         var fixture = new Fixture();
         fixture.Environment["OC_FLEET_UI_ISOLATION"] = "ci";
         fixture.Environment["CI"] = "true";
+        fixture.Environment["GITHUB_ACTIONS"] = "true";
+        fixture.Environment["RUNNER_ENVIRONMENT"] = "github-hosted";
+        fixture.Environment["GITHUB_RUN_ID"] = "run-1";
+        fixture.Environment["GITHUB_WORKSPACE"] = "/repo";
+        var accessed = false;
+        fixture.Client.Handler = (_, _) =>
+        {
+            accessed = true;
+            return null;
+        };
         var guard = fixture.Build();
 
         // Act
@@ -356,49 +350,8 @@ public sealed class GuestGuardTests
 
         // Assert
         Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
-        Assert.Contains("not a GitHub-hosted disposable runner", result.StandardError, StringComparison.Ordinal);
-    }
-
-    // Test kind: state-based unit test.
-    [Theory]
-    [InlineData("false", "true", "github-hosted", "not a GitHub-hosted")]
-    [InlineData("true", "false", "github-hosted", "not a GitHub-hosted")]
-    [InlineData("true", "true", "self-hosted", "not a GitHub-hosted")]
-    [InlineData("true", "true", "github-hosted", "does not match the GitHub run id")]
-    [InlineData("true", "true", "github-hosted", "does not match GITHUB_WORKSPACE")]
-    [InlineData("true", "true", "github-hosted", "does not match GITHUB_WORKSPACE", "/other-workspace")]
-    public void GuestGuardRefusesUnverifiedCiProviderFacts(
-        string ci,
-        string actions,
-        string runner,
-        string expected,
-        string workspace = "")
-    {
-        // Arrange
-        var fixture = new Fixture();
-        fixture.Environment["OC_FLEET_UI_ISOLATION"] = "ci";
-        fixture.Environment["CI"] = ci;
-        fixture.Environment["GITHUB_ACTIONS"] = actions;
-        fixture.Environment["RUNNER_ENVIRONMENT"] = runner;
-        fixture.Environment["GITHUB_RUN_ID"] = expected.Contains("run id", StringComparison.Ordinal) ? "other" : "run-1";
-        if (workspace.Length > 0)
-        {
-            fixture.Environment["GITHUB_WORKSPACE"] = workspace;
-            fixture.Paths.Map[workspace] = workspace;
-        }
-        else if (expected.Contains("GITHUB_WORKSPACE", StringComparison.Ordinal))
-        {
-            fixture.Environment["GITHUB_WORKSPACE"] = "";
-        }
-
-        var guard = fixture.Build();
-
-        // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
-
-        // Assert
-        Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
-        Assert.Contains(expected, result.StandardError, StringComparison.Ordinal);
+        Assert.Contains("isolation marker must be vm", result.StandardError, StringComparison.Ordinal);
+        Assert.False(accessed);
     }
 
     // Test kind: state-based unit test.
@@ -610,17 +563,42 @@ public sealed class GuestGuardTests
     }
 
     // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(true, false, "macOS 15.0", "Darwin")]
+    [InlineData(false, true, "Ubuntu 24.04.1 LTS", "Linux")]
+    [InlineData(false, false, "Windows 11 Pro", "Windows")]
+    public void SystemGuestHostProbeMapsOperatingSystemChecksToGuestSystemName(
+        bool isMacOS,
+        bool isLinux,
+        string description,
+        string expected)
+    {
+        // Arrange
+
+        // Act
+        var name = SystemGuestHostProbe.CurrentSystemName(isMacOS, isLinux, description);
+
+        // Assert
+        Assert.Equal(expected, name);
+    }
+
+    // Test kind: state-based unit test.
     [Fact]
-    public void SystemGuestHostProbeReportsSystemNameFromRuntimeWhenOmitted()
+    public void SystemGuestHostProbeReportsDefaultOperatingSystemNameWhenOmitted()
     {
         // Arrange
         var process = new FakeProcessPort();
+        var expected = OperatingSystem.IsMacOS()
+            ? "Darwin"
+            : OperatingSystem.IsLinux()
+                ? "Linux"
+                : RuntimeInformation.OSDescription.Split(' ')[0];
 
         // Act
         var probe = new SystemGuestHostProbe(process);
 
         // Assert
-        Assert.NotEqual(string.Empty, probe.SystemName);
+        Assert.Equal(expected, probe.SystemName);
     }
 
     // Test kind: state-based unit test.

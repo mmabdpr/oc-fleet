@@ -2,7 +2,7 @@ using System.Text;
 
 namespace OcFleet.VmRunner;
 
-internal sealed record VmPolicy(string Driver, string Selected, IReadOnlyList<string> Allowed);
+internal sealed record VmPolicy(string Driver, string Selected, string SelectedId, IReadOnlyList<string> Allowed);
 
 internal sealed record PolicyResult(VmPolicy? Policy, string? Problem)
 {

@@ -99,40 +99,109 @@ internal sealed class WorkspaceTar
 
     public static void Extract(byte[] payload, string destination, bool skipModes)
     {
-        Directory.CreateDirectory(destination);
         using var input = new MemoryStream(payload, writable: false);
-        using var reader = new TarReader(input);
+        ValidateTar(input);
+        var fullDestination = Path.GetFullPath(destination);
+        var staging = CreateStagingDirectory(fullDestination);
+        try
+        {
+            input.Position = 0;
+            WriteTarToStaging(input, staging, skipModes);
+            PublishStaging(staging, fullDestination);
+        }
+        finally
+        {
+            Directory.Delete(staging, recursive: true);
+        }
+    }
+
+    public static void ExtractZip(byte[] payload, string destination, bool skipModes)
+    {
+        using var input = new MemoryStream(payload, writable: false);
+        ValidateZip(input);
+        var fullDestination = Path.GetFullPath(destination);
+        var staging = CreateStagingDirectory(fullDestination);
+        try
+        {
+            input.Position = 0;
+            WriteZipToStaging(input, staging, skipModes);
+            PublishStaging(staging, fullDestination);
+        }
+        finally
+        {
+            Directory.Delete(staging, recursive: true);
+        }
+    }
+
+    private static void ValidateTar(Stream input)
+    {
+        try
+        {
+            using var reader = new TarReader(input, leaveOpen: true);
+            while (reader.GetNextEntry(copyData: true) is { } entry)
+            {
+                _ = ValidateEntry(
+                    entry.Name,
+                    entry.EntryType is TarEntryType.Directory,
+                    entry.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile);
+            }
+        }
+        catch (InvalidDataException error)
+        {
+            throw new ArchiveException("unsafe_archive", $"the archive is not a valid tar: {error.Message}");
+        }
+        catch (EndOfStreamException error)
+        {
+            throw new ArchiveException("unsafe_archive", $"the archive is not a valid tar: {error.Message}");
+        }
+    }
+
+    private static void ValidateZip(Stream input)
+    {
+        try
+        {
+            using var archive = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
+            foreach (var entry in archive.Entries)
+            {
+                _ = ValidateEntry(entry.FullName, IsZipDirectory(entry), true);
+            }
+        }
+        catch (InvalidDataException error)
+        {
+            throw new ArchiveException("unsafe_archive", $"the archive is not a valid zip: {error.Message}");
+        }
+    }
+
+    private static void WriteTarToStaging(Stream input, string staging, bool skipModes)
+    {
+        using var reader = new TarReader(input, leaveOpen: true);
         while (reader.GetNextEntry(copyData: false) is { } entry)
         {
-            var relative = SafeArchivePath.Validate(entry.Name);
+            var isDirectory = entry.EntryType is TarEntryType.Directory;
+            var relative = ValidateEntry(
+                entry.Name,
+                isDirectory,
+                entry.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile);
             if (relative.Length == 0)
             {
-                if (entry.EntryType is TarEntryType.Directory)
-                {
-                    continue;
-                }
-
-                throw new ArchiveException("unsafe_archive", $"archive member is not a directory at the archive root: {entry.Name}");
+                continue;
             }
 
-            var target = SafeArchivePath.Resolve(destination, relative);
-            if (entry.EntryType is TarEntryType.Directory)
+            var target = SafeArchivePath.Resolve(staging, relative);
+            if (isDirectory)
             {
                 Directory.CreateDirectory(target);
                 continue;
             }
 
-            if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
-            {
-                throw new ArchiveException("unsafe_archive", $"archive member is not a regular file: {entry.Name}");
-            }
-
             var parent = Path.GetDirectoryName(target)!;
             Directory.CreateDirectory(parent);
-            using var file = File.Create(target);
-            if (entry.DataStream is not null)
+            using (var file = File.Create(target))
             {
-                entry.DataStream.CopyTo(file);
+                if (entry.DataStream is not null)
+                {
+                    entry.DataStream.CopyTo(file);
+                }
             }
 
             if (!skipModes)
@@ -142,26 +211,19 @@ internal sealed class WorkspaceTar
         }
     }
 
-    public static void ExtractZip(byte[] payload, string destination, bool skipModes)
+    private static void WriteZipToStaging(Stream input, string staging, bool skipModes)
     {
-        Directory.CreateDirectory(destination);
-        using var input = new MemoryStream(payload, writable: false);
-        using var archive = new ZipArchive(input, ZipArchiveMode.Read);
+        using var archive = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
         foreach (var entry in archive.Entries)
         {
-            var isDirectory = entry.FullName.EndsWith('/', StringComparison.Ordinal);
-            var relative = SafeArchivePath.Validate(entry.FullName);
+            var isDirectory = IsZipDirectory(entry);
+            var relative = ValidateEntry(entry.FullName, isDirectory, true);
             if (relative.Length == 0)
             {
-                if (isDirectory)
-                {
-                    continue;
-                }
-
-                throw new ArchiveException("unsafe_archive", $"archive member is not a directory at the archive root: {entry.FullName}");
+                continue;
             }
 
-            var target = SafeArchivePath.Resolve(destination, relative);
+            var target = SafeArchivePath.Resolve(staging, relative);
             if (isDirectory)
             {
                 Directory.CreateDirectory(target);
@@ -170,15 +232,120 @@ internal sealed class WorkspaceTar
 
             var parent = Path.GetDirectoryName(target)!;
             Directory.CreateDirectory(parent);
-            using var source = entry.Open();
-            using var file = File.Create(target);
-            source.CopyTo(file);
+            using (var source = entry.Open())
+            using (var file = File.Create(target))
+            {
+                source.CopyTo(file);
+            }
+
             if (!skipModes)
             {
                 File.SetUnixFileMode(target, ToUnixMode(entry.ExternalAttributes));
             }
         }
     }
+
+    private static string ValidateEntry(string name, bool isDirectory, bool isRegularFile)
+    {
+        var relative = SafeArchivePath.Validate(name);
+        if (relative.Length == 0)
+        {
+            if (isDirectory)
+            {
+                return relative;
+            }
+
+            throw new ArchiveException("unsafe_archive", $"archive member is not a directory at the archive root: {name}");
+        }
+
+        if (!isDirectory && !isRegularFile)
+        {
+            throw new ArchiveException("unsafe_archive", $"archive member is not a regular file: {name}");
+        }
+
+        return relative;
+    }
+
+    private static bool IsZipDirectory(ZipArchiveEntry entry) =>
+        entry.FullName.EndsWith('/', StringComparison.Ordinal);
+
+    private static string CreateStagingDirectory(string fullDestination)
+    {
+        EnsureNotLink(fullDestination);
+        Directory.CreateDirectory(fullDestination);
+        var staging = Path.Combine(fullDestination, $".oc-fleet-staging-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        return staging;
+    }
+
+    private static void PublishStaging(string staging, string fullDestination)
+    {
+        var directories = Directory.EnumerateDirectories(staging, "*", SearchOption.AllDirectories)
+            .Select(path => RelativePath(staging, path))
+            .ToArray();
+        Array.Sort(directories, StringComparer.Ordinal);
+        var files = Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories)
+            .Select(path => RelativePath(staging, path))
+            .ToArray();
+        Array.Sort(files, StringComparer.Ordinal);
+        foreach (var relative in directories)
+        {
+            EnsurePathHasNoLinks(fullDestination, relative);
+        }
+
+        foreach (var relative in files)
+        {
+            EnsurePathHasNoLinks(fullDestination, relative);
+        }
+
+        foreach (var relative in directories)
+        {
+            Directory.CreateDirectory(SafeArchivePath.Resolve(fullDestination, relative));
+        }
+
+        foreach (var relative in files)
+        {
+            var source = SafeArchivePath.Resolve(staging, relative);
+            var target = SafeArchivePath.Resolve(fullDestination, relative);
+            // The preflight above rejected any existing link on the target path.
+            // Removing an existing regular target before copying replaces the
+            // directory entry instead of writing through any other hard link.
+            if (File.Exists(target))
+            {
+                File.Delete(target);
+            }
+
+            File.Copy(source, target);
+            File.Delete(source);
+        }
+    }
+
+    private static string RelativePath(string root, string path) =>
+        Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/');
+
+    private static void EnsurePathHasNoLinks(string root, string relative)
+    {
+        var current = root;
+        foreach (var part in relative.Split('/'))
+        {
+            current = Path.Combine(current, part);
+            if (IsLink(current))
+            {
+                throw new ArchiveException("unsafe_archive", $"archive destination path is a link: {relative}");
+            }
+        }
+    }
+
+    private static void EnsureNotLink(string path)
+    {
+        if (IsLink(path))
+        {
+            throw new ArchiveException("unsafe_archive", $"archive destination is a link: {path}");
+        }
+    }
+
+    private static bool IsLink(string path) =>
+        new FileInfo(path).LinkTarget is not null;
 
     public static int ToExternalAttributes(UnixFileMode mode) => (int)((0x8000 | (int)mode) << 16);
 

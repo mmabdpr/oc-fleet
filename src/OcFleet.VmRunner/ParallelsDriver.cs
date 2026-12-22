@@ -68,7 +68,7 @@ internal static class ParallelsIsolation
     private const string Off = "off";
     private const string False = "false";
 
-    public static IReadOnlyList<string> Problems(string json, string expectedName)
+    public static IReadOnlyList<string> Problems(string json, string expectedName, string expectedId)
     {
         JsonDocument document;
         try
@@ -89,10 +89,15 @@ internal static class ParallelsIsolation
                 return ["the VM information is not a JSON object array"];
             }
 
+            if (document.RootElement.GetArrayLength() != 1)
+            {
+                return ["the VM information lists more than one VM"];
+            }
+
             var root = document.RootElement[0];
             var problems = new List<string>();
             RequireString(root, "Name", expectedName, "the VM identity does not match the selected VM", problems);
-            RequireIdentityId(root, problems);
+            RequireIdentityId(root, expectedId, problems);
             RequireString(GetSection(root, "Startup and Shutdown"), "Startup view", "headless", "the VM does not start headless", problems);
             RequireBool(GetSection(root, "Host Shared Folders"), "enabled", false, "host shared folders are enabled", problems);
             RequireString(root, "Host defined sharing", Off, "host-defined sharing is enabled", problems);
@@ -106,20 +111,20 @@ internal static class ParallelsIsolation
         }
     }
 
-    public static string IdentityId(string json)
+    private static void RequireIdentityId(JsonElement root, string expectedId, List<string> problems)
     {
-        using var document = JsonDocument.Parse(json);
-        return document.RootElement[0].GetProperty("ID").GetString()!;
-    }
-
-    private static void RequireIdentityId(JsonElement root, List<string> problems)
-    {
-        var valid = root.TryGetProperty("ID", out var value)
-            && value.ValueKind == JsonValueKind.String
-            && !string.IsNullOrWhiteSpace(value.GetString());
-        if (!valid)
+        if (!root.TryGetProperty("ID", out var value)
+            || value.ValueKind != JsonValueKind.String
+            || string.IsNullOrWhiteSpace(value.GetString()))
         {
             problems.Add("the VM identity ID is missing");
+            return;
+        }
+
+        if (!Guid.TryParse(value.GetString(), out var actualId)
+            || !string.Equals(actualId.ToString("D"), expectedId, StringComparison.Ordinal))
+        {
+            problems.Add("the VM identity does not match the assigned VM UUID");
         }
     }
 
@@ -217,21 +222,16 @@ internal sealed class ParallelsDriver(
 
     public void VerifyIsolation()
     {
+        _pinnedIdentity = null;
         var info = RunChecked("isolation", ["list", "--info", "--json", policy.Selected], workingDirectory);
-        var problems = ParallelsIsolation.Problems(info.StdOut, policy.Selected);
+        var problems = ParallelsIsolation.Problems(info.StdOut, policy.Selected, policy.SelectedId);
         if (problems.Count > 0)
         {
             throw new DriverUnavailableException(
                 "refusing to boot the selected VM because isolation is unverified: " + string.Join("; ", problems));
         }
 
-        var identity = ParallelsIsolation.IdentityId(info.StdOut);
-        if (_pinnedIdentity is not null && !string.Equals(_pinnedIdentity, identity, StringComparison.Ordinal))
-        {
-            throw new DriverUnavailableException("the selected VM identity changed after verification");
-        }
-
-        _pinnedIdentity = identity;
+        _pinnedIdentity = policy.SelectedId;
     }
 
     public void Start()

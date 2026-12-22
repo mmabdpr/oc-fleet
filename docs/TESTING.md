@@ -820,21 +820,23 @@ Commands:
 
 The VM policy is local, gitignored configuration at the main project root:
 `.fleet/vm-targets.json`. It has the shape
-`{"driver":"parallels","selected":"<assigned VM>","allowed":["<assigned VM>","<assigned VM>","<assigned VM>"]}`.
+`{"driver":"parallels","selected":"<assigned VM>","selectedId":"<assigned VM UUID>","allowed":["<assigned VM>","<assigned VM>","<assigned VM>"]}`.
 The tool loads the file without an existence probe; a missing, unreadable, or
 invalid policy is a denial. The selected entry must match exactly one of the
-three allowlisted assigned VM names, and the driver must be `parallels`. No
-other VM name, target override, clone, provisioning, deletion, discovery
-listing, alternate backend, or host UI process can reach the Parallels adapter.
-Target-selection options such as `--driver`, `--base`, `--vm`, `--target`,
-`--clone`, `--provision`, `--delete`, and host UI flags are refused before any
-configuration or process dispatch.
+three allowlisted assigned VM names, the driver must be `parallels`, and
+`selectedId` must be the UUID assigned to that VM. No other VM name, target
+override, clone, provisioning, deletion, discovery listing, alternate backend,
+or host UI process can reach the Parallels adapter. Target-selection options
+such as `--driver`, `--base`, `--vm`, `--target`, `--clone`, `--provision`,
+`--delete`, and host UI flags are refused before any configuration or process
+dispatch.
 
 The runner drives only the already-provisioned selected assigned VM. It never
 creates, clones, hardens, or destroys VMs. Before boot it verifies the
-Parallels identity and headless/no-sharing settings from structured
-`prlctl list --info --json` output and refuses to start when any sharing
-channel, host location, or non-headless startup view is enabled.
+Parallels identity, the exact assigned UUID, and the headless/no-sharing
+settings from structured `prlctl list --info --json` output; a missing or
+mismatched UUID, duplicate same-name result, or any enabled sharing channel,
+host location, or non-headless startup view is refused before boot.
 
 ### Owned ports, audit trail, and guest attestation
 
@@ -855,14 +857,15 @@ values, tokens, and URL user info are redacted. If an audit append fails, the
 VM operation is not dispatched. The audit path and evidence contain no product
 state writes.
 
-The guest-side isolation guard requires the `OC_FLEET_UI_ISOLATION=vm` marker,
-kernel-reported virtualization, an absolute root-owned Unix isolation channel
-socket in a directory the non-root user cannot write, and a live nonce
-handshake whose attestation matches the fresh challenge, run id, and physical
-repository path. The runner starts the root-owned channel in the guest and
-proves it with the same guard before any suite runs. Real UI suites and the
-full plugin coverage gate run only through this selected-VM gate; generic
-hosted CI jobs run the headless suites and headless coverage command instead.
+The guest-side isolation guard requires the `OC_FLEET_UI_ISOLATION=vm` marker
+(no other marker value is accepted), kernel-reported virtualization, an
+absolute root-owned Unix isolation channel socket in a directory the non-root
+user cannot write, and a live nonce handshake whose attestation matches the
+fresh challenge, run id, and physical repository path. The runner starts the
+root-owned channel in the guest and proves it with the same guard before any
+suite runs. Real UI suites and the full plugin coverage gate run only through
+this selected-VM gate; generic hosted CI jobs run the headless suites and
+headless coverage command instead and never authorize a hosted UI route.
 
 ### Suites, evidence, and baseline updates
 

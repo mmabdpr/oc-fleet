@@ -5,8 +5,9 @@ namespace OcFleet.VmRunner.Tests;
 
 public sealed class VmPolicyAuditTests
 {
+    private const string SelectedId = "11111111-2222-3333-4444-555555555555";
     private const string ValidPolicy =
-        "{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",\"other-vm-a\",\"other-vm-b\"]}";
+        "{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"other-vm-a\",\"other-vm-b\"]}";
 
     // Test kind: state-based unit test.
     [Fact]
@@ -22,6 +23,7 @@ public sealed class VmPolicyAuditTests
         Assert.True(result.Ok);
         Assert.Equal("parallels", result.Policy!.Driver);
         Assert.Equal("selected-vm", result.Policy.Selected);
+        Assert.Equal(SelectedId, result.Policy.SelectedId);
         Assert.Equal(["selected-vm", "other-vm-a", "other-vm-b"], result.Policy.Allowed);
     }
 
@@ -35,13 +37,17 @@ public sealed class VmPolicyAuditTests
     [InlineData("{\"driver\":\"parallels\"}", "selected VM")]
     [InlineData("{\"driver\":\"parallels\",\"selected\":3}", "selected VM")]
     [InlineData("{\"driver\":\"parallels\",\"selected\":\"  \"}", "selected VM")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\"}", "exactly 3 VM names")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",\"a\"]}", "exactly 3 VM names")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",\"a\",\"b\",\"c\"]}", "exactly 3 VM names")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",1,\"b\"]}", "non-empty names")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",\"\",\"b\"]}", "non-empty names")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",\"a\",\"a\"]}", "repeats")]
-    [InlineData("{\"driver\":\"parallels\",\"selected\":\"outside\",\"allowed\":[\"selected-vm\",\"a\",\"b\"]}", "not in the three-name allowlist")]
+    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\"}", "selectedId")]
+    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":3}", "selectedId")]
+    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"  \"}", "selectedId")]
+    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"not-a-uuid\"}", "must be a UUID")]
+    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\"}", "exactly 3 VM names")]
+    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"a\"]}", "exactly 3 VM names")]
+    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"a\",\"b\",\"c\"]}", "exactly 3 VM names")]
+    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",1,\"b\"]}", "non-empty names")]
+    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"\",\"b\"]}", "non-empty names")]
+    [InlineData("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"a\",\"a\"]}", "repeats")]
+    [InlineData("{\"driver\":\"parallels\",\"selected\":\"outside\",\"selectedId\":\"11111111-2222-3333-4444-555555555555\",\"allowed\":[\"selected-vm\",\"a\",\"b\"]}", "not in the three-name allowlist")]
     public void PolicyParserDeniesInvalidPolicy(string json, string message)
     {
         // Arrange
@@ -110,7 +116,7 @@ public sealed class VmPolicyAuditTests
     public void PolicyGuardReturnsAllowedPolicy()
     {
         // Arrange
-        var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
         var guard = new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy)));
 
         // Act
@@ -155,6 +161,23 @@ public sealed class VmPolicyAuditTests
         Assert.Contains("token: [REDACTED]", result, StringComparison.Ordinal);
         Assert.Contains("Bearer [REDACTED]", result, StringComparison.Ordinal);
         Assert.Contains("https://[REDACTED]@example.test", result, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("Authorization: Bearer abc123", "Authorization: [REDACTED]", "abc123")]
+    [InlineData("authorization=Basic dXNlcjpwYXNz", "authorization=[REDACTED]", "dXNlcjpwYXNz")]
+    [InlineData("Proxy-Authorization: \"Bearer quoted-token\"", "Proxy-Authorization: [REDACTED]", "quoted-token")]
+    public void SecretRedactorRedactsAuthorizationHeaderValues(string input, string expected, string secret)
+    {
+        // Arrange
+
+        // Act
+        var result = SecretRedactor.Redact(input);
+
+        // Assert
+        Assert.Equal(expected, result);
+        Assert.DoesNotContain(secret, result, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test.
@@ -484,7 +507,7 @@ public sealed class VmPolicyAuditTests
     public void PolicyResultExposesSuccessAndDenial()
     {
         // Arrange
-        var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
 
         // Act
         var success = PolicyResult.Success(policy);

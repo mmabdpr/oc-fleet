@@ -11,11 +11,6 @@
  * environment variable, or self-issued proof cannot authorize a launch on a
  * persistent virtualized workstation.
  *
- * The CI path additionally checks the provider facts of a GitHub-hosted
- * disposable runner. Those environment variables are caller-writable, so they
- * are defense in depth, not the binding: the live channel is required for both
- * markers.
- *
  * Paths are compared by their physical canonical form so macOS aliases such as
  * `/tmp` -> `/private/tmp` do not make a real guest working directory look
  * outside its own attested repository.
@@ -28,10 +23,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 
 import { type IsolationChannel } from "./isolation-channel.ts"
 
-export type IsolationMarker = "vm" | "ci"
+export type IsolationMarker = "vm"
 
-/** The only runtime environments the guard trusts after verification. */
-export const ISOLATION_MARKERS: readonly IsolationMarker[] = ["vm", "ci"]
+/** The only runtime environment the guard trusts after verification. */
+export const ISOLATION_MARKERS: readonly IsolationMarker[] = ["vm"]
 
 /** Names the runner-owned Unix socket for the current run. */
 export const UI_ISOLATION_CHANNEL_ENV = "OC_FLEET_UI_ISOLATION_CHANNEL"
@@ -153,14 +148,13 @@ function isInside(child: string, parent: string): boolean {
 }
 
 /**
- * Builds the verifier at a composition root. Every marker requires the kernel
- * virtualization signal, a root-owned live channel, and a matching nonce, run,
- * and repository. `ci` additionally requires the provider facts of a
- * disposable GitHub-hosted runner.
+ * Builds the verifier at a composition root. The marker requires the kernel
+ * virtualization signal, a root-owned live channel, and a matching nonce,
+ * run, and repository.
  */
 export function createRuntimeIsolationVerifier(runtime: IsolationRuntime): IsolationVerifier {
     return {
-        async verify(marker) {
+        async verify() {
             const { env, cwd, probe, channel } = runtime
             const virtualization = probe.virtualization()
             if (!virtualization) {
@@ -181,15 +175,6 @@ export function createRuntimeIsolationVerifier(runtime: IsolationRuntime): Isola
             }
             if (!isInside(cwd, attestation.repo))
                 return "the test process is not running inside the attested repository"
-            if (marker === "ci") {
-                if (env.CI !== "true" || env.GITHUB_ACTIONS !== "true" || env.RUNNER_ENVIRONMENT !== "github-hosted") {
-                    return "the runtime is not a GitHub-hosted disposable runner"
-                }
-                if (env.GITHUB_RUN_ID !== run) return "the isolation channel does not match the GitHub run id"
-                if (!env.GITHUB_WORKSPACE || canonicalPath(env.GITHUB_WORKSPACE) !== canonicalPath(attestation.repo)) {
-                    return "the isolation channel does not match GITHUB_WORKSPACE"
-                }
-            }
             return null
         },
     }

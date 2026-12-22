@@ -8,8 +8,12 @@ namespace OcFleet.VmRunner;
 
 internal sealed class SecretRedactor
 {
+    private static readonly Regex AuthorizationValue = new(
+        @"(?i)\b(authorization|proxy-authorization)(\s*[=:]\s*)(?:(?:bearer|basic|token|digest|negotiate|ntlm)\s+)?('[^']*'|""[^""]*""|[^\s'""]+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     private static readonly Regex SecretAssignment = new(
-        @"(?i)\b(password|passwd|token|secret|api[_-]?key|authorization|credential)(\s*[=:]\s*)('[^']*'|""[^""]*""|[^\s'""]+)",
+        @"(?i)\b(password|passwd|token|secret|api[_-]?key|credential)(\s*[=:]\s*)('[^']*'|""[^""]*""|[^\s'""]+)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex BearerToken = new(
@@ -22,7 +26,8 @@ internal sealed class SecretRedactor
 
     public static string Redact(string value)
     {
-        var redacted = SecretAssignment.Replace(value, "$1$2[REDACTED]");
+        var redacted = AuthorizationValue.Replace(value, "$1$2[REDACTED]");
+        redacted = SecretAssignment.Replace(redacted, "$1$2[REDACTED]");
         redacted = BearerToken.Replace(redacted, "Bearer [REDACTED]");
         return UrlUserInfo.Replace(redacted, "$1[REDACTED]@");
     }

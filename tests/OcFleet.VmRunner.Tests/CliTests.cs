@@ -10,7 +10,7 @@ public sealed class CliTests
         public TestWorkspace Workspace { get; } = new();
         public FakeProcessPort Process { get; } = new();
         public FakeVmDriver Driver { get; } = new();
-        public FakePolicyStore PolicyStore { get; } = new(PolicyResult.Success(new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"])));
+        public FakePolicyStore PolicyStore { get; } = new(PolicyResult.Success(new VmPolicy("parallels", "selected-vm", "11111111-2222-3333-4444-555555555555", ["selected-vm", "a", "b"])));
         public FakeClock Clock { get; } = new();
         public FakeRunIdSource RunIds { get; } = new() { Value = "run-cli" };
         public FakeWaiter Waiter { get; } = new();
@@ -143,7 +143,7 @@ public sealed class CliTests
             }
 
             return new ProcessResult(0, Encoding.UTF8.GetBytes(
-                "[{\"ID\":\"vm-id\",\"Name\":\"selected-vm\",\"Startup and Shutdown\":{\"Startup view\":\"headless\"},"
+                "[{\"ID\":\"11111111-2222-3333-4444-555555555555\",\"Name\":\"selected-vm\",\"Startup and Shutdown\":{\"Startup view\":\"headless\"},"
                 + "\"Host Shared Folders\":{\"enabled\":false},\"Host defined sharing\":\"off\","
                 + "\"Shared Profile\":{\"enabled\":false},\"SmartMount\":{\"enabled\":false},"
                 + "\"Shared Applications\":{\"Host-to-guest apps sharing\":\"off\",\"Guest-to-host apps sharing\":\"off\"},"

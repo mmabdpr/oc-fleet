@@ -130,6 +130,7 @@ internal sealed class VmRunnerService(
         string? teardownError = null;
         string? collectError = null;
         var verified = false;
+        var startDispatched = false;
         var started = false;
         var logLines = new List<string>
         {
@@ -142,6 +143,8 @@ internal sealed class VmRunnerService(
             driver.Check();
             driver.VerifyIsolation();
             verified = true;
+            startDispatched = true;
+            logLines.Add("start_dispatched=true");
             driver.Start();
             started = true;
             WaitForReady(driver);
@@ -168,7 +171,7 @@ internal sealed class VmRunnerService(
         {
             try
             {
-                if (verified)
+                if (verified && started)
                 {
                     try
                     {
@@ -186,8 +189,9 @@ internal sealed class VmRunnerService(
             }
             finally
             {
-                if (started && !request.Keep)
+                if (startDispatched && !request.Keep)
                 {
+                    logLines.Add("cleanup=stop");
                     try
                     {
                         driver.Stop();

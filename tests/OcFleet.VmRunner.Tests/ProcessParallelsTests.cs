@@ -5,6 +5,9 @@ namespace OcFleet.VmRunner.Tests;
 
 public sealed class ProcessParallelsTests
 {
+    private const string SelectedId = "11111111-2222-3333-4444-555555555555";
+    private const string OtherId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
     // Test kind: contract test for the real OS process adapter.
     [Fact]
     public void SystemProcessPortRunsProcessCapturesOutputAndEnvironment()
@@ -228,7 +231,7 @@ public sealed class ProcessParallelsTests
         var json = ValidIsolationJson("selected-vm");
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm");
+        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Empty(problems);
@@ -245,7 +248,7 @@ public sealed class ProcessParallelsTests
             StringComparison.Ordinal);
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm");
+        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Empty(problems);
@@ -261,7 +264,7 @@ public sealed class ProcessParallelsTests
     {
         // Arrange
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm");
+        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Contains(problems, problem => problem.Contains(expected, StringComparison.Ordinal));
@@ -271,9 +274,11 @@ public sealed class ProcessParallelsTests
     [InlineData("\"Name\": \"selected-vm\"", "\"Name\": \"other-vm\"", "identity")]
     [InlineData("\"Name\": \"selected-vm\"", "\"Name\": 1", "identity")]
     [InlineData("\"Name\": \"selected-vm\"", "\"Other\": \"selected-vm\"", "identity")]
-    [InlineData("\"ID\": \"vm-id\"", "\"ID\": \"  \"", "identity ID")]
-    [InlineData("\"ID\": \"vm-id\"", "\"ID\": 7", "identity ID")]
-    [InlineData("\"ID\": \"vm-id\",", "", "identity ID")]
+    [InlineData("\"ID\": \"11111111-2222-3333-4444-555555555555\"", "\"ID\": \"  \"", "identity ID")]
+    [InlineData("\"ID\": \"11111111-2222-3333-4444-555555555555\"", "\"ID\": 7", "identity ID")]
+    [InlineData("\"ID\": \"11111111-2222-3333-4444-555555555555\",", "", "identity ID")]
+    [InlineData("\"ID\": \"11111111-2222-3333-4444-555555555555\"", "\"ID\": \"not-a-uuid\"", "assigned VM UUID")]
+    [InlineData("\"ID\": \"11111111-2222-3333-4444-555555555555\"", "\"ID\": \"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"", "assigned VM UUID")]
     [InlineData("\"Startup view\": \"headless\"", "\"Startup view\": \"window\"", "headless")]
     [InlineData("\"Startup view\": \"headless\"", "\"Startup view\": 1", "headless")]
     [InlineData("\"Host defined sharing\": \"off\"", "\"Host defined sharing\": \"on\"", "host-defined")]
@@ -293,7 +298,7 @@ public sealed class ProcessParallelsTests
         var json = ValidIsolationJson("selected-vm").Replace(oldValue, newValue, StringComparison.Ordinal);
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm");
+        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Contains(problems, problem => problem.Contains(expected, StringComparison.Ordinal));
@@ -310,7 +315,7 @@ public sealed class ProcessParallelsTests
         var json = ValidIsolationJson("selected-vm").Replace("\"Advanced\"", section + ", \"Advanced\"", StringComparison.Ordinal);
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm");
+        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Contains(problems, problem => problem.Contains(expected, StringComparison.Ordinal));
@@ -327,24 +332,24 @@ public sealed class ProcessParallelsTests
             StringComparison.Ordinal);
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm");
+        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Contains(problems, problem => problem.Contains("does not start headless", StringComparison.Ordinal));
     }
 
-    // Test kind: state-based unit test for isolation identity extraction.
+    // Test kind: state-based unit test for ambiguous same-name VM lookup.
     [Fact]
-    public void ParallelsIsolationIdentityIdReturnsVerifiedId()
+    public void ParallelsIsolationRejectsAmbiguousSameNameVmList()
     {
         // Arrange
-        var json = ValidIsolationJson("selected-vm");
+        const string json = "[{},{}]";
 
         // Act
-        var identity = ParallelsIsolation.IdentityId(json);
+        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
-        Assert.Equal("vm-id", identity);
+        Assert.Contains(problems, problem => problem.Contains("more than one VM", StringComparison.Ordinal));
     }
 
     // Test kind: collaboration test between Parallels adapter and fake process port.
@@ -358,7 +363,7 @@ public sealed class ProcessParallelsTests
                 ? new ProcessResult(0, Encoding.UTF8.GetBytes("prlctl"), [])
                 : new ProcessResult(0, Encoding.UTF8.GetBytes(ValidIsolationJson("selected-vm")), []),
         };
-        var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
         var driver = new ParallelsDriver(policy, process, "prlctl-custom", null, "/repo");
 
         // Act
@@ -384,7 +389,7 @@ public sealed class ProcessParallelsTests
         {
             RunHandler = _ => throw new ProcessUnavailableException("missing prlctl"),
         };
-        var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
         var driver = new ParallelsDriver(policy, process);
 
         // Act
@@ -417,7 +422,7 @@ public sealed class ProcessParallelsTests
     {
         // Arrange
         var process = new FakeProcessPort();
-        var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
         var driver = new ParallelsDriver(policy, process);
 
         // Act
@@ -428,9 +433,9 @@ public sealed class ProcessParallelsTests
         Assert.Empty(process.Requests);
     }
 
-    // Test kind: collaboration test for same-name identity drift after verification.
+    // Test kind: collaboration test for exact assigned UUID enforcement on re-verification.
     [Fact]
-    public void ParallelsDriverRefusesSameNameIdentityDriftAfterVerification()
+    public void ParallelsDriverRefusesChangedIdentityOnReverification()
     {
         // Arrange
         var verifyCount = 0;
@@ -439,14 +444,14 @@ public sealed class ProcessParallelsTests
             RunHandler = _ =>
             {
                 verifyCount++;
-                var id = verifyCount == 1 ? "vm-id" : "other-id";
+                var id = verifyCount == 1 ? SelectedId : OtherId;
                 return new ProcessResult(
                     0,
-                    Encoding.UTF8.GetBytes(ValidIsolationJson("selected-vm").Replace("\"vm-id\"", $"\"{id}\"", StringComparison.Ordinal)),
+                    Encoding.UTF8.GetBytes(ValidIsolationJson("selected-vm", id)),
                     []);
             },
         };
-        var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
         var driver = new ParallelsDriver(policy, process);
         driver.VerifyIsolation();
 
@@ -454,7 +459,7 @@ public sealed class ProcessParallelsTests
         var error = Assert.Throws<DriverUnavailableException>(() => driver.VerifyIsolation());
 
         // Assert
-        Assert.Contains("identity changed after verification", error.Message, StringComparison.Ordinal);
+        Assert.Contains("does not match the assigned VM UUID", error.Message, StringComparison.Ordinal);
         Assert.Equal(2, process.Requests.Count);
     }
 
@@ -467,7 +472,7 @@ public sealed class ProcessParallelsTests
         {
             RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes(ValidIsolationJson("selected-vm")), []),
         };
-        var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
         var driver = new ParallelsDriver(policy, process);
         driver.VerifyIsolation();
 
@@ -487,7 +492,7 @@ public sealed class ProcessParallelsTests
         {
             RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes("{}"), []),
         };
-        var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
         var driver = new ParallelsDriver(policy, process);
 
         // Act
@@ -510,8 +515,8 @@ public sealed class ProcessParallelsTests
         driver.Stop();
 
         // Assert
-        Assert.Equal(["start", "vm-id"], process.Requests[0].Arguments);
-        Assert.Equal(["stop", "vm-id"], process.Requests[1].Arguments);
+        Assert.Equal(["start", SelectedId], process.Requests[0].Arguments);
+        Assert.Equal(["stop", SelectedId], process.Requests[1].Arguments);
         Assert.Equal("start", process.Requests[0].AuditAction);
         Assert.Equal("stop", process.Requests[1].AuditAction);
     }
@@ -531,7 +536,7 @@ public sealed class ProcessParallelsTests
         // Assert
         Assert.Equal("ok", result.StdOut);
         var request = process.Requests[0];
-        Assert.Equal(["exec", "vm-id", "--user", "guest-user"], request.Arguments.Take(4));
+        Assert.Equal(["exec", SelectedId, "--user", "guest-user"], request.Arguments.Take(4));
         Assert.Equal("sh -c 'cd /repo && exec \"$@\"' oc-fleet-ui npm run test:e2e", request.Arguments[4]);
         Assert.Equal("exec", request.AuditAction);
     }
@@ -547,7 +552,7 @@ public sealed class ProcessParallelsTests
         _ = driver.Execute(new ExecCommand(["true"], ""));
 
         // Assert
-        Assert.Equal(["exec", "vm-id", "--current-user", "true"], process.Requests[0].Arguments);
+        Assert.Equal(["exec", SelectedId, "--current-user", "true"], process.Requests[0].Arguments);
     }
 
     // Test kind: collaboration test for copy in through the typed adapter.
@@ -581,7 +586,7 @@ public sealed class ProcessParallelsTests
         }
 
         Assert.Equal(["keep.txt"], names);
-        Assert.Equal(["exec", "vm-id", "--current-user"], process.Requests[0].Arguments.Take(3));
+        Assert.Equal(["exec", SelectedId, "--current-user"], process.Requests[0].Arguments.Take(3));
         Assert.Contains("mkdir -p", process.Requests[0].Arguments[3], StringComparison.Ordinal);
         Assert.Contains("tar -C", process.Requests[0].Arguments[3], StringComparison.Ordinal);
         Assert.Equal("copy-in", process.Requests[0].AuditAction);
@@ -622,7 +627,7 @@ public sealed class ProcessParallelsTests
 
         // Assert
         Assert.Equal("evidence", File.ReadAllText(workspace.PathFor("out/evidence.txt")));
-        Assert.Equal(["exec", "vm-id", "--current-user"], process.Requests[0].Arguments.Take(3));
+        Assert.Equal(["exec", SelectedId, "--current-user"], process.Requests[0].Arguments.Take(3));
         Assert.Contains("tar -C /guest -c -f - .", process.Requests[0].Arguments[3], StringComparison.Ordinal);
         Assert.Equal("copy-out", process.Requests[0].AuditAction);
     }
@@ -656,7 +661,7 @@ public sealed class ProcessParallelsTests
 
         // Assert
         Assert.Equal(expected, exists);
-        Assert.Equal(["exec", "vm-id", "--current-user", "test -e /guest/file"], process.Requests[0].Arguments);
+        Assert.Equal(["exec", SelectedId, "--current-user", "test -e /guest/file"], process.Requests[0].Arguments);
         Assert.Equal("path-exists", process.Requests[0].AuditAction);
     }
 
@@ -685,18 +690,18 @@ public sealed class ProcessParallelsTests
             request.Arguments.Count > 0 && request.Arguments[0] == "list"
                 ? new ProcessResult(0, Encoding.UTF8.GetBytes(ValidIsolationJson("selected-vm")), [])
                 : (targetHandler is null ? new ProcessResult(0, [], []) : targetHandler(request));
-        var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
         var driver = new ParallelsDriver(policy, process, prlctl, vmUser, workingDirectory);
         driver.VerifyIsolation();
         process.Requests.Clear();
         return (driver, process);
     }
 
-    private static string ValidIsolationJson(string name) =>
+    private static string ValidIsolationJson(string name, string id = SelectedId) =>
         $$"""
         [
           {
-            "ID": "vm-id",
+            "ID": "{{id}}",
             "Name": "{{name}}",
             "Startup and Shutdown": {"Startup view": "headless"},
             "Host Shared Folders": {"enabled": false},

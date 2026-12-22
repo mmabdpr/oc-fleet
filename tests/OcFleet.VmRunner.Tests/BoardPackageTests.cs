@@ -345,6 +345,35 @@ public sealed class BoardPackageTests
         }
     }
 
+    // Test kind: state-based unit test for packaged guest copies without git metadata.
+    [Fact]
+    public void PackageFallsBackToEpochZeroWhenGitLogIsUnavailable()
+    {
+        // Arrange
+        using var fixture = new PackageFixture { GitLogFails = true };
+        var package = fixture.Build();
+        var previous = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
+        Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", null);
+        try
+        {
+            // Act
+            var exit = package.Run(fixture.Options(rids: "osx-arm64", epoch: null));
+
+            // Assert
+            Assert.Equal(0, exit);
+            using var stream = File.OpenRead(Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz"));
+            using var gzip = new GZipStream(stream, CompressionMode.Decompress);
+            using var reader = new TarReader(gzip);
+            var entry = reader.GetNextEntry();
+            Assert.NotNull(entry);
+            Assert.Equal(0, entry.ModificationTime.ToUnixTimeSeconds());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", previous);
+        }
+    }
+
     // Test kind: state-based unit test for git commit metadata branches.
     [Theory]
     [InlineData("dirty", " M file\n", "abc123-dirty")]

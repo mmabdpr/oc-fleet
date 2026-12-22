@@ -41,7 +41,7 @@ public sealed class VmRunnerServiceTests
 
         public VmRunnerService Build(int readyAttempts = 5, int channelAttempts = 5)
         {
-            var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
+            var policy = new VmPolicy("parallels", "selected-vm", "11111111-2222-3333-4444-555555555555", ["selected-vm", "a", "b"]);
             return new VmRunnerService(
                 new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy))),
                 (seen, runId, audit) =>
@@ -325,6 +325,81 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("sharing enabled", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.Equal(["check", "verify-isolation"], fixture.Driver.Operations);
         Assert.True(File.Exists(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log")));
+    }
+
+    // Test kind: collaboration test for stop cleanup after a start dispatch failure.
+    [Fact]
+    public void RunStopsVmWhenStartFailsAfterDispatch()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.StartError = new AuditFailedException("start result audit failed");
+        var service = fixture.Build();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Equal(["check", "verify-isolation", "start", "stop"], fixture.Driver.Operations);
+        Assert.Contains("start result audit failed", fixture.Error.ToString(), StringComparison.Ordinal);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("start_dispatched=true", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for audited stop recovery after a transient result audit failure.
+    [Fact]
+    public void RunAuditsStopRecoveryWhenStartResultAppendFailsOnce()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Audit.AppendError = new AuditFailedException("transient audit failure");
+        fixture.Audit.FailAfter = 5;
+        fixture.Audit.FailOnce = true;
+        var service = fixture.Build();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Equal(["check", "verify-isolation", "start", "stop"], fixture.Driver.Operations);
+        Assert.Contains("transient audit failure", fixture.Error.ToString(), StringComparison.Ordinal);
+        var stopIntent = fixture.Audit.Records.FindIndex(record =>
+            record.Phase == "intent" && record.Action == "stop");
+        var stopResult = fixture.Audit.Records.FindIndex(record =>
+            record.Phase == "result" && record.Action == "stop");
+        Assert.True(stopIntent >= 0);
+        Assert.True(stopResult > stopIntent);
+        Assert.Equal(0, fixture.Audit.Records[stopResult].ExitCode);
+    }
+
+    // Test kind: collaboration test for persistent audit failure during teardown recovery.
+    [Fact]
+    public void RunRecordsTeardownAuditFailureAfterStartResultAppendFailure()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Audit.AppendError = new AuditFailedException("audit disk full");
+        fixture.Audit.FailAfter = 5;
+        var service = fixture.Build();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Equal(["check", "verify-isolation", "start"], fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("cleanup=stop", log, StringComparison.Ordinal);
+        Assert.Contains("teardown_error=audit disk full", log, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test for ordinary I/O errors after boot still tearing down the VM.
