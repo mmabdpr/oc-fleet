@@ -13,6 +13,7 @@ public sealed class BoardMeasureTests
         public FakeWaiter Waiter { get; } = new();
         public FakeClock Clock { get; } = new();
         public FakeHostGuard Guard { get; } = new();
+        public Dictionary<string, string?> Environment { get; } = new(StringComparer.Ordinal);
         public StringWriter Output { get; } = new();
         public List<string> PublishDestinations { get; } = [];
         public bool CreateApp { get; set; } = true;
@@ -32,6 +33,7 @@ public sealed class BoardMeasureTests
             new BoardCommandRunner(Process),
             new BoardAppLauncher(Process, Waiter, Clock, pollAttempts: 3),
             Guard,
+            Environment,
             Output);
 
         public string OutputPath => Path.Combine(Workspace.Root, "out", "measurements.json");
@@ -87,13 +89,21 @@ public sealed class BoardMeasureTests
         // Arrange
         using var fixture = new MeasureFixture();
         var measure = fixture.Build();
+        var artifactsRoot = Path.Combine(fixture.Workspace.Root, "apps", "board-prototype", "artifacts");
 
         // Act
         var exit = measure.Run(fixture.OutputPath, startupRuns: 2);
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Equal(2, fixture.PublishDestinations.Count);
+        Assert.Equal(
+            [
+                Path.Combine(artifactsRoot, "publish-framework-dependent"),
+                Path.Combine(artifactsRoot, "publish-self-contained"),
+            ],
+            fixture.PublishDestinations);
+        Assert.True(File.Exists(Path.Combine(artifactsRoot, "publish-framework-dependent", "BoardPrototype")));
+        Assert.True(File.Exists(Path.Combine(artifactsRoot, "publish-self-contained", "BoardPrototype")));
         Assert.True(File.Exists(fixture.OutputPath));
         using var report = JsonDocument.Parse(File.ReadAllText(fixture.OutputPath));
         var root = report.RootElement;
@@ -108,6 +118,73 @@ public sealed class BoardMeasureTests
         Assert.True(root.GetProperty("startup").GetProperty("medianMs").GetDouble() > 0);
         Assert.Equal("measure", fixture.Guard.Surface);
         Assert.Contains("board measurements written", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for configured publish artifact directory.
+    [Theory]
+    [InlineData("relative")]
+    [InlineData("rooted")]
+    [InlineData("whitespace")]
+    public void MeasureUsesConfiguredPublishArtifactDirectory(string mode)
+    {
+        // Arrange
+        using var fixture = new MeasureFixture();
+        var configured = mode switch
+        {
+            "relative" => "artifacts/configured",
+            "rooted" => fixture.Workspace.PathFor("rooted-artifacts"),
+            _ => "   ",
+        };
+        fixture.Environment["BOARD_PROTOTYPE_ARTIFACTS"] = configured;
+        var expectedRoot = mode switch
+        {
+            "relative" => fixture.Workspace.PathFor("artifacts/configured"),
+            "rooted" => fixture.Workspace.PathFor("rooted-artifacts"),
+            _ => Path.Combine(fixture.Workspace.Root, "apps", "board-prototype", "artifacts"),
+        };
+        var measure = fixture.Build();
+
+        // Act
+        var exit = measure.Run(fixture.OutputPath, 1);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(
+            [
+                Path.Combine(expectedRoot, "publish-framework-dependent"),
+                Path.Combine(expectedRoot, "publish-self-contained"),
+            ],
+            fixture.PublishDestinations);
+        Assert.True(File.Exists(Path.Combine(expectedRoot, "publish-framework-dependent", "BoardPrototype")));
+        Assert.True(File.Exists(Path.Combine(expectedRoot, "publish-self-contained", "BoardPrototype")));
+    }
+
+    // Test kind: collaboration test for stale publish output cleanup.
+    [Fact]
+    public void MeasureClearsStalePublishOutputsBeforePublishing()
+    {
+        // Arrange
+        using var fixture = new MeasureFixture();
+        var artifactsRoot = Path.Combine(fixture.Workspace.Root, "apps", "board-prototype", "artifacts");
+        var frameworkDirectory = Path.Combine(artifactsRoot, "publish-framework-dependent");
+        var selfContainedDirectory = Path.Combine(artifactsRoot, "publish-self-contained");
+        Directory.CreateDirectory(frameworkDirectory);
+        Directory.CreateDirectory(selfContainedDirectory);
+        var frameworkMarker = Path.Combine(frameworkDirectory, "stale.txt");
+        var selfContainedMarker = Path.Combine(selfContainedDirectory, "stale.txt");
+        File.WriteAllText(frameworkMarker, "stale");
+        File.WriteAllText(selfContainedMarker, "stale");
+        var measure = fixture.Build();
+
+        // Act
+        var exit = measure.Run(fixture.OutputPath, 1);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.False(File.Exists(frameworkMarker));
+        Assert.False(File.Exists(selfContainedMarker));
+        Assert.True(File.Exists(Path.Combine(frameworkDirectory, "BoardPrototype")));
+        Assert.True(File.Exists(Path.Combine(selfContainedDirectory, "BoardPrototype")));
     }
 
     // Test kind: state-based unit test for guard refusal.

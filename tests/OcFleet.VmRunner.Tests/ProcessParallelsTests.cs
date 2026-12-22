@@ -375,9 +375,24 @@ public sealed class ProcessParallelsTests
         Assert.Equal("prlctl-custom", process.Requests[0].FileName);
         Assert.Equal(["--version"], process.Requests[0].Arguments);
         Assert.Equal("check", process.Requests[0].AuditAction);
-        Assert.Equal(["list", "--info", "--json", "selected-vm"], process.Requests[1].Arguments);
+        Assert.Equal(["list", "--info", "--json", SelectedId], process.Requests[1].Arguments);
         Assert.Equal("isolation", process.Requests[1].AuditAction);
         Assert.DoesNotContain("--all", process.Requests.SelectMany(request => request.Arguments));
+        Assert.DoesNotContain("selected-vm", process.Requests.SelectMany(request => request.Arguments));
+    }
+
+    // Test kind: state-based unit test for ordinal VM name verification.
+    [Fact]
+    public void ParallelsIsolationRejectsCaseVariantName()
+    {
+        // Arrange
+        var json = ValidIsolationJson("Selected-VM");
+
+        // Act
+        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
+
+        // Assert
+        Assert.Contains("the VM identity does not match the selected VM", problems);
     }
 
     // Test kind: state-based unit test for control command failures.
@@ -500,7 +515,7 @@ public sealed class ProcessParallelsTests
 
         // Assert
         Assert.Contains("isolation is unverified", error.Message, StringComparison.Ordinal);
-        Assert.Equal(["list", "--info", "--json", "selected-vm"], process.Requests[0].Arguments);
+        Assert.Equal(["list", "--info", "--json", SelectedId], process.Requests[0].Arguments);
     }
 
     // Test kind: collaboration test for typed start and stop operations.
@@ -623,7 +638,7 @@ public sealed class ProcessParallelsTests
         var (driver, process) = CreateVerifiedDriver(_ => new ProcessResult(0, tar, []));
 
         // Act
-        driver.CopyOut("/guest", workspace.PathFor("out"));
+        driver.CopyOut("/guest", workspace.PathFor("out"), workspace.Root);
 
         // Assert
         Assert.Equal("evidence", File.ReadAllText(workspace.PathFor("out/evidence.txt")));
@@ -641,7 +656,7 @@ public sealed class ProcessParallelsTests
         var (driver, _) = CreateVerifiedDriver(_ => new ProcessResult(6, [], []));
 
         // Act
-        var error = Assert.Throws<CommandPolicyException>(() => driver.CopyOut("/guest", workspace.PathFor("out")));
+        var error = Assert.Throws<CommandPolicyException>(() => driver.CopyOut("/guest", workspace.PathFor("out"), workspace.Root));
 
         // Assert
         Assert.Contains("copy from the selected VM failed", error.Message, StringComparison.Ordinal);

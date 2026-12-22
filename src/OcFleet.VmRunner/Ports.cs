@@ -61,7 +61,7 @@ internal interface IVmDriver
 
     void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes);
 
-    void CopyOut(string guestDirectory, string hostDirectory);
+    void CopyOut(string guestDirectory, string hostDirectory, string approvedRoot);
 
     bool PathExists(string guestPath);
 }

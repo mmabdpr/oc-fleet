@@ -168,6 +168,10 @@ public sealed class VmPolicyAuditTests
     [InlineData("Authorization: Bearer abc123", "Authorization: [REDACTED]", "abc123")]
     [InlineData("authorization=Basic dXNlcjpwYXNz", "authorization=[REDACTED]", "dXNlcjpwYXNz")]
     [InlineData("Proxy-Authorization: \"Bearer quoted-token\"", "Proxy-Authorization: [REDACTED]", "quoted-token")]
+    [InlineData("Authorization: Bearer abc def", "Authorization: [REDACTED]", "abc def")]
+    [InlineData("Authorization: Digest username=\"alice\", realm=\"internal\", nonce=\"abc def\"", "Authorization: [REDACTED]", "nonce")]
+    [InlineData("Proxy-Authorization: Basic dXNlcjpwYXNz extra=1", "Proxy-Authorization: [REDACTED]", "extra=1")]
+    [InlineData("Authorization: Bearer abc def\nnext line", "Authorization: [REDACTED]\nnext line", "abc def")]
     public void SecretRedactorRedactsAuthorizationHeaderValues(string input, string expected, string secret)
     {
         // Arrange
@@ -306,7 +310,67 @@ public sealed class VmPolicyAuditTests
 
         // Assert
         Assert.Equal("disk full", error.Message);
+        Assert.False(error.Dispatched);
         Assert.Empty(inner.Requests);
+    }
+
+    // Test kind: collaboration test for redacting whole authorization header values in audit records.
+    [Fact]
+    public void AuditingProcessPortRedactsWholeAuthorizationHeaderInCommandAndOutput()
+    {
+        // Arrange
+        var inner = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(
+                0,
+                Encoding.UTF8.GetBytes("Authorization: Digest username=\"alice\", nonce=\"abc def\"\nnext line"),
+                []),
+        };
+        var audit = new FakeAuditLog();
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest(
+            "prlctl",
+            ["exec", "vm-id", "Authorization: Bearer abc def"],
+            "/repo",
+            AuditAction: "exec");
+
+        // Act
+        _ = port.Run(request);
+
+        // Assert
+        Assert.DoesNotContain("abc", audit.Records[0].Command, StringComparison.Ordinal);
+        Assert.DoesNotContain("def", audit.Records[0].Command, StringComparison.Ordinal);
+        Assert.Contains("Authorization: [REDACTED]", audit.Records[0].Command, StringComparison.Ordinal);
+        Assert.Equal("Authorization: [REDACTED]\nnext line", audit.Records[1].Output);
+        Assert.DoesNotContain("alice", audit.Records[1].Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("nonce", audit.Records[1].Output, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for redacting whole authorization header values in failures.
+    [Fact]
+    public void AuditingProcessPortRedactsWholeAuthorizationHeaderInFailure()
+    {
+        // Arrange
+        var inner = new FakeProcessPort
+        {
+            RunHandler = _ => throw new ProcessUnavailableException("Authorization: Bearer abc def\naccess denied"),
+        };
+        var audit = new FakeAuditLog();
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest(
+            "prlctl",
+            ["exec", "vm-id", "Authorization: Bearer abc def"],
+            "/repo",
+            AuditAction: "exec");
+
+        // Act
+        var error = Assert.Throws<ProcessUnavailableException>(() => port.Run(request));
+
+        // Assert
+        Assert.Equal("Authorization: Bearer abc def\naccess denied", error.Message);
+        Assert.Equal("Authorization: [REDACTED]\naccess denied", audit.Records[1].Failure);
+        Assert.DoesNotContain("abc", audit.Records[1].Command, StringComparison.Ordinal);
+        Assert.DoesNotContain("def", audit.Records[1].Command, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test for result audit failure after dispatch.
@@ -324,8 +388,123 @@ public sealed class VmPolicyAuditTests
 
         // Assert
         Assert.Equal("full", error.Message);
+        Assert.True(error.Dispatched);
         Assert.Single(inner.Requests);
         Assert.Single(audit.Records);
+    }
+
+    // Test kind: collaboration test for start result audit failure after dispatch.
+    [Fact]
+    public void AuditingProcessPortMarksStartResultAuditFailureAsDispatched()
+    {
+        // Arrange
+        var inner = new FakeProcessPort();
+        var audit = new FakeAuditLog { AppendError = new AuditFailedException("full"), FailAfter = 1 };
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest("service", ["start"], "/repo");
+
+        // Act
+        var error = Assert.Throws<AuditFailedException>(() => port.Start(request));
+
+        // Assert
+        Assert.Equal("full", error.Message);
+        Assert.True(error.Dispatched);
+        Assert.Single(inner.Requests);
+        Assert.Single(audit.Records);
+    }
+
+    // Test kind: collaboration test for failure result audit failure without dispatch.
+    [Fact]
+    public void AuditingProcessPortDoesNotMarkFailureResultAuditFailureAsDispatched()
+    {
+        // Arrange
+        var inner = new FakeProcessPort
+        {
+            RunHandler = _ => throw new ProcessUnavailableException("cannot run"),
+        };
+        var audit = new FakeAuditLog { AppendError = new AuditFailedException("result full"), FailAfter = 1 };
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest("prlctl", ["exec", "vm-id", "true"], "/repo", AuditAction: "exec");
+
+        // Act
+        var error = Assert.Throws<AuditFailedException>(() => port.Run(request));
+
+        // Assert
+        Assert.Equal("result full", error.Message);
+        Assert.False(error.Dispatched);
+        Assert.Single(inner.Requests);
+        Assert.Single(audit.Records);
+    }
+
+    // Test kind: state-based unit test for recovery audit fallback behavior.
+    [Fact]
+    public void RecoveryAuditLogDelegatesToPrimaryWhenItSucceeds()
+    {
+        // Arrange
+        var primary = new FakeAuditLog();
+        var recovery = new FakeAuditLog();
+        var log = new RecoveryAuditLog(primary, recovery);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "stop", "prlctl stop id", null, null, null, null);
+
+        // Act
+        log.Append(record);
+
+        // Assert
+        Assert.Equal([record], primary.Records);
+        Assert.Empty(recovery.Records);
+    }
+
+    // Test kind: state-based unit test for recovery audit fallback on primary failure.
+    [Fact]
+    public void RecoveryAuditLogWritesStopRecordsToRecoveryWhenPrimaryFails()
+    {
+        // Arrange
+        var primary = new FakeAuditLog { AppendError = new AuditFailedException("primary down") };
+        var recovery = new FakeAuditLog();
+        var log = new RecoveryAuditLog(primary, recovery);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "result", "stop", "prlctl stop id", 0, null, null, null);
+
+        // Act
+        log.Append(record);
+
+        // Assert
+        Assert.Empty(primary.Records);
+        Assert.Equal([record], recovery.Records);
+    }
+
+    // Test kind: state-based unit test for recovery audit propagation on non-stop failure.
+    [Fact]
+    public void RecoveryAuditLogPropagatesPrimaryFailureForNonStopRecords()
+    {
+        // Arrange
+        var primary = new FakeAuditLog { AppendError = new AuditFailedException("primary down") };
+        var recovery = new FakeAuditLog();
+        var log = new RecoveryAuditLog(primary, recovery);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "result", "start", "prlctl start id", 0, null, null, null);
+
+        // Act
+        var error = Assert.Throws<AuditFailedException>(() => log.Append(record));
+
+        // Assert
+        Assert.Equal("primary down", error.Message);
+        Assert.Empty(recovery.Records);
+    }
+
+    // Test kind: state-based unit test for recovery audit failure propagation.
+    [Fact]
+    public void RecoveryAuditLogPropagatesRecoveryFailureForStopRecords()
+    {
+        // Arrange
+        var primary = new FakeAuditLog { AppendError = new AuditFailedException("primary down") };
+        var recovery = new FakeAuditLog { AppendError = new AuditFailedException("recovery down") };
+        var log = new RecoveryAuditLog(primary, recovery);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "stop", "prlctl stop id", null, null, null, null);
+
+        // Act
+        var error = Assert.Throws<AuditFailedException>(() => log.Append(record));
+
+        // Assert
+        Assert.Equal("recovery down", error.Message);
     }
 
     // Test kind: collaboration test for nonzero process result auditing.

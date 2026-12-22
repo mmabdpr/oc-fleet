@@ -276,7 +276,7 @@ internal sealed class CliApplication(
         return subcommand switch
         {
             "launch-check" => RunLaunchCheck(rest, currentDirectory, commands, launcher, hostGuard),
-            "measure" => RunMeasure(rest, currentDirectory, commands, launcher, hostGuard),
+            "measure" => RunMeasure(rest, currentDirectory, commands, launcher, hostGuard, environment),
             "package" => RunPackage(rest, currentDirectory, commands, launcher, hostGuard),
             _ => throw new UsageException($"unknown board command '{subcommand}'"),
         };
@@ -312,7 +312,8 @@ internal sealed class CliApplication(
         string currentDirectory,
         BoardCommandRunner commands,
         BoardAppLauncher launcher,
-        IHostGuard guard)
+        IHostGuard guard,
+        IReadOnlyDictionary<string, string?> environment)
     {
         string? outputPath = null;
         var startupRuns = 5;
@@ -347,7 +348,7 @@ internal sealed class CliApplication(
             throw new UsageException("board measure requires an output path");
         }
 
-        return new BoardMeasure(currentDirectory, commands, launcher, guard, output)
+        return new BoardMeasure(currentDirectory, commands, launcher, guard, environment, output)
             .Run(outputPath, startupRuns);
     }
 

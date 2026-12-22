@@ -9,7 +9,7 @@ namespace OcFleet.VmRunner;
 internal sealed class SecretRedactor
 {
     private static readonly Regex AuthorizationValue = new(
-        @"(?i)\b(authorization|proxy-authorization)(\s*[=:]\s*)(?:(?:bearer|basic|token|digest|negotiate|ntlm)\s+)?('[^']*'|""[^""]*""|[^\s'""]+)",
+        @"(?i)\b(authorization|proxy-authorization)(\s*[=:]\s*)[^\r\n]*",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex SecretAssignment = new(
@@ -30,6 +30,21 @@ internal sealed class SecretRedactor
         redacted = SecretAssignment.Replace(redacted, "$1$2[REDACTED]");
         redacted = BearerToken.Replace(redacted, "Bearer [REDACTED]");
         return UrlUserInfo.Replace(redacted, "$1[REDACTED]@");
+    }
+}
+
+internal sealed class RecoveryAuditLog(IAuditLog primary, IAuditLog recovery) : IAuditLog
+{
+    public void Append(AuditRecord record)
+    {
+        try
+        {
+            primary.Append(record);
+        }
+        catch (AuditFailedException) when (record.Action == "stop")
+        {
+            recovery.Append(record);
+        }
     }
 }
 
@@ -104,7 +119,8 @@ internal sealed class AuditingProcessPort(
             action,
             command,
             startedAt,
-            new AuditResult(result.ExitCode, ElapsedSince(startedAt), FormatOutput(result), failureText));
+            new AuditResult(result.ExitCode, ElapsedSince(startedAt), FormatOutput(result), failureText),
+            dispatchedOperation: true);
         return result;
     }
 
@@ -128,7 +144,7 @@ internal sealed class AuditingProcessPort(
             throw;
         }
 
-        AppendResult(action, command, startedAt, new AuditResult(null, ElapsedSince(startedAt), null, null));
+        AppendResult(action, command, startedAt, new AuditResult(null, ElapsedSince(startedAt), null, null), dispatchedOperation: true);
         return handle;
     }
 
@@ -196,19 +212,31 @@ internal sealed class AuditingProcessPort(
         return now;
     }
 
-    private void AppendResult(string action, string command, DateTimeOffset startedAt, AuditResult result)
+    private void AppendResult(
+        string action,
+        string command,
+        DateTimeOffset startedAt,
+        AuditResult result,
+        bool dispatchedOperation = false)
     {
-        audit.Append(new AuditRecord(
-            FormatTime(clock.UtcNow),
-            runId,
-            vmName,
-            "result",
-            action,
-            SecretRedactor.Redact(command),
-            result.ExitCode,
-            result.DurationMs,
-            result.Output is null ? null : SecretRedactor.Redact(result.Output),
-            result.Failure is null ? null : SecretRedactor.Redact(result.Failure)));
+        try
+        {
+            audit.Append(new AuditRecord(
+                FormatTime(clock.UtcNow),
+                runId,
+                vmName,
+                "result",
+                action,
+                SecretRedactor.Redact(command),
+                result.ExitCode,
+                result.DurationMs,
+                result.Output is null ? null : SecretRedactor.Redact(result.Output),
+                result.Failure is null ? null : SecretRedactor.Redact(result.Failure)));
+        }
+        catch (AuditFailedException error) when (dispatchedOperation)
+        {
+            throw new AuditFailedException(error.Message, dispatched: true);
+        }
     }
 
     private long ElapsedSince(DateTimeOffset startedAt) =>

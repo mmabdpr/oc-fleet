@@ -574,7 +574,7 @@ internal sealed class BoardPackage(
             var bytes = File.ReadAllBytes(archivePath);
             if (artifact.Format == "zip")
             {
-                WorkspaceTar.ExtractZip(bytes, tempRoot, skipModes: false);
+                WorkspaceTar.ExtractZip(bytes, tempRoot, tempRoot, skipModes: false);
             }
             else
             {
@@ -582,7 +582,7 @@ internal sealed class BoardPackage(
                 using var gzip = new GZipStream(compressed, CompressionMode.Decompress);
                 using var tar = new MemoryStream();
                 gzip.CopyTo(tar);
-                WorkspaceTar.Extract(tar.ToArray(), tempRoot, skipModes: false);
+                WorkspaceTar.Extract(tar.ToArray(), tempRoot, tempRoot, skipModes: false);
             }
 
             var stem = $"{AppName}-{version}-{artifact.Rid}";

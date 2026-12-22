@@ -112,12 +112,15 @@ internal sealed class VmRunnerService(
     {
         var policy = policyGuard.Require(request.Root);
         var runId = runIds.Next();
-        var driver = Prepare(request.Root, policy, runId);
         var runDirectory = Path.Combine(request.ArtifactsRoot, runId);
         if (Directory.Exists(runDirectory))
         {
             throw new EvidenceException($"evidence directory already exists: {runDirectory}");
         }
+
+        var primaryAudit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
+        var recoveryAudit = auditFactory(Path.Combine(runDirectory, "recovery-audit.jsonl"));
+        var driver = driverFactory(policy, runId, new RecoveryAuditLog(primaryAudit, recoveryAudit));
 
         var workspace = Path.GetFullPath(request.Workspace);
         var guestRoot = request.GuestRoot.Length == 0 ? DefaultGuestRoot : request.GuestRoot;
@@ -143,9 +146,31 @@ internal sealed class VmRunnerService(
             driver.Check();
             driver.VerifyIsolation();
             verified = true;
+            recoveryAudit.Append(new AuditRecord(
+                DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                runId,
+                policy.Selected,
+                "recovery",
+                "reserve",
+                ParallelsDriver.StopCommand(policy.SelectedId),
+                null,
+                null,
+                null,
+                null));
+            logLines.Add("recovery=reserved");
+            try
+            {
+                driver.Start();
+            }
+            catch (AuditFailedException exception) when (exception.Dispatched)
+            {
+                startDispatched = true;
+                logLines.Add("start_dispatched=true");
+                throw;
+            }
+
             startDispatched = true;
             logLines.Add("start_dispatched=true");
-            driver.Start();
             started = true;
             WaitForReady(driver);
             driver.CopyIn(workspace, repo, CopyExcludes);
@@ -153,7 +178,7 @@ internal sealed class VmRunnerService(
             primaryError = RunSuites(driver, request, repo, guestEnvironment, commandsDirectory, logLines);
             if (primaryError is null && request.UpdateBaselines)
             {
-                driver.CopyOut($"{repo}/{BaselinesRelativePath}", Path.Combine(workspace, BaselinesRelativePath));
+                driver.CopyOut($"{repo}/{BaselinesRelativePath}", Path.Combine(workspace, BaselinesRelativePath), workspace);
                 logLines.Add("baselines=updated");
             }
         }
@@ -454,7 +479,7 @@ internal sealed class VmRunnerService(
             }
 
             var hostPath = Path.Combine(runDirectory, relative);
-            driver.CopyOut(guestPath, hostPath);
+            driver.CopyOut(guestPath, hostPath, runDirectory);
             logLines.Add($"artifact={relative}");
         }
     }

@@ -832,11 +832,12 @@ such as `--driver`, `--base`, `--vm`, `--target`, `--clone`, `--provision`,
 dispatch.
 
 The runner drives only the already-provisioned selected assigned VM. It never
-creates, clones, hardens, or destroys VMs. Before boot it verifies the
-Parallels identity, the exact assigned UUID, and the headless/no-sharing
-settings from structured `prlctl list --info --json` output; a missing or
-mismatched UUID, duplicate same-name result, or any enabled sharing channel,
-host location, or non-headless startup view is refused before boot.
+creates, clones, hardens, or destroys VMs. Before boot it queries the Parallels
+VM by the assigned UUID from trusted local policy and verifies the exact
+ordinal name, the assigned UUID, and the headless/no-sharing settings from
+structured `prlctl list --info --json` output; a missing or mismatched UUID,
+duplicate same-name result, or any enabled sharing channel, host location, or
+non-headless startup view is refused before boot.
 
 ### Owned ports, audit trail, and guest attestation
 
@@ -852,10 +853,14 @@ selected assigned VM.
 Every VM run writes durable per-run JSONL audit records under the gitignored
 `.fleet/vm-audit/<run-id>.jsonl` path. Intent is appended and flushed before
 dispatch, and the result is appended afterward with UTC timestamp, run id, VM,
-action, sanitized command, exit code, duration, output, and failure. Credential
-values, tokens, and URL user info are redacted. If an audit append fails, the
-VM operation is not dispatched. The audit path and evidence contain no product
-state writes.
+action, sanitized command, exit code, duration, output, and failure. Whole
+credential and `Authorization`/`Proxy-Authorization` header values, tokens, and
+URL user info are redacted. If an audit append fails, the VM operation is not
+dispatched. Before boot, a recovery audit record reserving the stop recovery is
+flushed to `recovery-audit.jsonl` in the run evidence directory; while the
+primary audit sink is unavailable, teardown stop intent and result records fall
+back to that reserved file so the selected VM is still stopped. The audit path
+and evidence contain no product state writes.
 
 The guest-side isolation guard requires the `OC_FLEET_UI_ISOLATION=vm` marker
 (no other marker value is accepted), kernel-reported virtualization, an
@@ -904,8 +909,11 @@ the C# tool:
   board, and the missing-board error state without recreating the database. It
   writes normalized `ready.json` and screenshots only when their bytes differ.
 - `scripts/measure.sh` publishes framework-dependent and self-contained
-  Release artifacts, measures startup, settled idle, and 1 Hz active refresh,
-  and writes footprint and runtime measurements.
+  Release artifacts under the configured `BOARD_PROTOTYPE_ARTIFACTS` root
+  (default `apps/board-prototype/artifacts`), removes stale publish outputs,
+  measures startup, settled idle, and 1 Hz active refresh, writes footprint and
+  runtime measurements, and leaves the publish outputs in place for evidence
+  collection.
 - `scripts/package.sh` builds versioned self-contained archives for macOS,
   Linux, and Windows runtime identifiers from the locked solution, writes a
   deterministic manifest and `SHA-256` checksum file, verifies archives, and

@@ -70,8 +70,11 @@ internal sealed class PolicyDeniedException(string message)
 internal sealed class DriverUnavailableException(string message)
     : VmRunnerException("driver_unavailable", message);
 
-internal sealed class AuditFailedException(string message)
-    : VmRunnerException("audit_failed", message);
+internal sealed class AuditFailedException(string message, bool dispatched = false)
+    : VmRunnerException("audit_failed", message)
+{
+    public bool Dispatched { get; } = dispatched;
+}
 
 internal sealed class ProcessUnavailableException(string message)
     : VmRunnerException("process_unavailable", message);

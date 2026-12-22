@@ -97,11 +97,11 @@ internal sealed class WorkspaceTar
         return output.ToArray();
     }
 
-    public static void Extract(byte[] payload, string destination, bool skipModes)
+    public static void Extract(byte[] payload, string approvedRoot, string destination, bool skipModes)
     {
         using var input = new MemoryStream(payload, writable: false);
         ValidateTar(input);
-        var fullDestination = Path.GetFullPath(destination);
+        var fullDestination = ResolveApprovedDestination(approvedRoot, destination);
         var staging = CreateStagingDirectory(fullDestination);
         try
         {
@@ -115,11 +115,11 @@ internal sealed class WorkspaceTar
         }
     }
 
-    public static void ExtractZip(byte[] payload, string destination, bool skipModes)
+    public static void ExtractZip(byte[] payload, string approvedRoot, string destination, bool skipModes)
     {
         using var input = new MemoryStream(payload, writable: false);
         ValidateZip(input);
-        var fullDestination = Path.GetFullPath(destination);
+        var fullDestination = ResolveApprovedDestination(approvedRoot, destination);
         var staging = CreateStagingDirectory(fullDestination);
         try
         {
@@ -269,9 +269,30 @@ internal sealed class WorkspaceTar
     private static bool IsZipDirectory(ZipArchiveEntry entry) =>
         entry.FullName.EndsWith('/', StringComparison.Ordinal);
 
+    private static string ResolveApprovedDestination(string approvedRoot, string destination)
+    {
+        var fullRoot = Path.GetFullPath(approvedRoot);
+        var fullDestination = Path.GetFullPath(destination);
+        if (string.Equals(fullDestination, fullRoot, StringComparison.Ordinal))
+        {
+            return fullDestination;
+        }
+
+        var prefix = fullRoot[^1] == Path.DirectorySeparatorChar
+            ? fullRoot
+            : fullRoot + Path.DirectorySeparatorChar;
+        if (!fullDestination.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            throw new ArchiveException("unsafe_archive", $"archive destination is outside the approved root: {destination}");
+        }
+
+        var relative = Path.GetRelativePath(fullRoot, fullDestination).Replace(Path.DirectorySeparatorChar, '/');
+        EnsurePathHasNoLinks(fullRoot, relative);
+        return fullDestination;
+    }
+
     private static string CreateStagingDirectory(string fullDestination)
     {
-        EnsureNotLink(fullDestination);
         Directory.CreateDirectory(fullDestination);
         var staging = Path.Combine(fullDestination, $".oc-fleet-staging-{Guid.NewGuid():N}");
         Directory.CreateDirectory(staging);
@@ -333,14 +354,6 @@ internal sealed class WorkspaceTar
             {
                 throw new ArchiveException("unsafe_archive", $"archive destination path is a link: {relative}");
             }
-        }
-    }
-
-    private static void EnsureNotLink(string path)
-    {
-        if (IsLink(path))
-        {
-            throw new ArchiveException("unsafe_archive", $"archive destination is a link: {path}");
         }
     }
 

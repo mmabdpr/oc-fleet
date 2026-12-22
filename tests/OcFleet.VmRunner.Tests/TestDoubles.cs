@@ -135,6 +135,10 @@ internal sealed class FakeVmDriver : IVmDriver
 
     public List<string> CopyOuts { get; } = [];
 
+    public List<string> CopyOutRoots { get; } = [];
+
+    public Action? StartCallback { get; set; }
+
     public Func<ExecCommand, ProcessResult> ExecuteHandler { get; set; } =
         _ => new ProcessResult(0, [], []);
 
@@ -175,6 +179,7 @@ internal sealed class FakeVmDriver : IVmDriver
     public void Start()
     {
         Operations.Add("start");
+        StartCallback?.Invoke();
         if (StartError is not null)
         {
             throw StartError;
@@ -207,10 +212,11 @@ internal sealed class FakeVmDriver : IVmDriver
         }
     }
 
-    public void CopyOut(string guestDirectory, string hostDirectory)
+    public void CopyOut(string guestDirectory, string hostDirectory, string approvedRoot)
     {
         Operations.Add("copy-out");
         CopyOuts.Add(guestDirectory + "->" + hostDirectory);
+        CopyOutRoots.Add(approvedRoot);
         if (CopyOutError is not null)
         {
             throw CopyOutError;
@@ -240,7 +246,7 @@ internal sealed class TestAuditedVmDriver(
     public void VerifyIsolation() =>
         Record("isolation", $"prlctl list --info --json {vmName}", inner.VerifyIsolation);
 
-    public void Start() => Record("start", $"prlctl start {vmName}", inner.Start);
+    public void Start() => Record("start", $"prlctl start {vmName}", inner.Start, dispatchedOperation: true);
 
     public void Stop() => Record("stop", $"prlctl stop {vmName}", inner.Stop);
 
@@ -255,8 +261,8 @@ internal sealed class TestAuditedVmDriver(
     public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes) =>
         Record("copy-in", $"{hostDirectory} -> {guestDirectory}", () => inner.CopyIn(hostDirectory, guestDirectory, excludes));
 
-    public void CopyOut(string guestDirectory, string hostDirectory) =>
-        Record("copy-out", $"{guestDirectory} -> {hostDirectory}", () => inner.CopyOut(guestDirectory, hostDirectory));
+    public void CopyOut(string guestDirectory, string hostDirectory, string approvedRoot) =>
+        Record("copy-out", $"{guestDirectory} -> {hostDirectory}", () => inner.CopyOut(guestDirectory, hostDirectory, approvedRoot));
 
     public bool PathExists(string guestPath)
     {
@@ -266,11 +272,18 @@ internal sealed class TestAuditedVmDriver(
         return exists;
     }
 
-    private void Record(string action, string command, Action operation)
+    private void Record(string action, string command, Action operation, bool dispatchedOperation = false)
     {
         audit.Append(Record("intent", action, command, null, null));
         operation();
-        audit.Append(Record("result", action, command, 0, null));
+        try
+        {
+            audit.Append(Record("result", action, command, 0, null));
+        }
+        catch (AuditFailedException error) when (dispatchedOperation)
+        {
+            throw new AuditFailedException(error.Message, dispatched: true);
+        }
     }
 
     private AuditRecord Record(

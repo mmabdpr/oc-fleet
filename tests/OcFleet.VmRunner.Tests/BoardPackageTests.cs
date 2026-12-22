@@ -316,7 +316,7 @@ public sealed class BoardPackageTests
         }
     }
 
-    // Test kind: state-based unit test for negative explicit epoch and git log fallback.
+    // Test kind: state-based unit test for git commit timestamp fallback.
     [Fact]
     public void PackageUsesGitCommitTimestampWhenNoExplicitOrEnvironmentEpoch()
     {
@@ -329,15 +329,49 @@ public sealed class BoardPackageTests
         {
             // Act
             var exit = package.Run(fixture.Options(rids: "osx-arm64", epoch: null));
-            var negative = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", epoch: -1)));
-            fixture.GitLogOutput = "not-a-number\n";
-            var fallback = package.Run(fixture.Options(rids: "osx-arm64", epoch: null, outputDirectory: fixture.Workspace.PathFor("dist-b")));
 
             // Assert
             Assert.Equal(0, exit);
-            Assert.Equal(0, fallback);
-            Assert.Contains("must not be negative", negative.Message, StringComparison.Ordinal);
             Assert.Contains(fixture.Process.Requests, request => request.FileName == "git" && request.Arguments[0] == "log");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", previous);
+        }
+    }
+
+    // Test kind: state-based unit test for negative explicit epoch rejection.
+    [Fact]
+    public void PackageRejectsNegativeExplicitEpoch()
+    {
+        // Arrange
+        using var fixture = new PackageFixture();
+        var package = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", epoch: -1)));
+
+        // Assert
+        Assert.Contains("must not be negative", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for invalid git log timestamp fallback.
+    [Fact]
+    public void PackageFallsBackToEpochZeroWhenGitLogTimestampIsInvalid()
+    {
+        // Arrange
+        using var fixture = new PackageFixture();
+        var package = fixture.Build();
+        var previous = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
+        Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", null);
+        fixture.GitLogOutput = "not-a-number\n";
+        try
+        {
+            // Act
+            var exit = package.Run(fixture.Options(rids: "osx-arm64", epoch: null));
+
+            // Assert
+            Assert.Equal(0, exit);
         }
         finally
         {

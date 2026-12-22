@@ -96,7 +96,7 @@ internal static class ParallelsIsolation
 
             var root = document.RootElement[0];
             var problems = new List<string>();
-            RequireString(root, "Name", expectedName, "the VM identity does not match the selected VM", problems);
+            RequireString(root, "Name", expectedName, "the VM identity does not match the selected VM", problems, StringComparison.Ordinal);
             RequireIdentityId(root, expectedId, problems);
             RequireString(GetSection(root, "Startup and Shutdown"), "Startup view", "headless", "the VM does not start headless", problems);
             RequireBool(GetSection(root, "Host Shared Folders"), "enabled", false, "host shared folders are enabled", problems);
@@ -168,12 +168,13 @@ internal static class ParallelsIsolation
         string name,
         string expected,
         string problem,
-        List<string> problems)
+        List<string> problems,
+        StringComparison comparison = StringComparison.OrdinalIgnoreCase)
     {
         var valid = parent.ValueKind == JsonValueKind.Object
             && parent.TryGetProperty(name, out var value)
             && value.ValueKind == JsonValueKind.String
-            && string.Equals(value.GetString(), expected, StringComparison.OrdinalIgnoreCase);
+            && string.Equals(value.GetString(), expected, comparison);
         if (!valid)
         {
             problems.Add(problem);
@@ -208,6 +209,11 @@ internal sealed class ParallelsDriver(
 {
     private string? _pinnedIdentity;
 
+    public static string StopCommand(string identity)
+    {
+        return $"prlctl stop {identity}";
+    }
+
     public void Check()
     {
         try
@@ -223,7 +229,7 @@ internal sealed class ParallelsDriver(
     public void VerifyIsolation()
     {
         _pinnedIdentity = null;
-        var info = RunChecked("isolation", ["list", "--info", "--json", policy.Selected], workingDirectory);
+        var info = RunChecked("isolation", ["list", "--info", "--json", policy.SelectedId], workingDirectory);
         var problems = ParallelsIsolation.Problems(info.StdOut, policy.Selected, policy.SelectedId);
         if (problems.Count > 0)
         {
@@ -261,7 +267,7 @@ internal sealed class ParallelsDriver(
         }
     }
 
-    public void CopyOut(string guestDirectory, string hostDirectory)
+    public void CopyOut(string guestDirectory, string hostDirectory, string approvedRoot)
     {
         var script = $"tar -C {ShellQuote.Quote(guestDirectory)} -c -f - .";
         var result = RunGuest("copy-out", ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]), standardInput: null);
@@ -270,7 +276,7 @@ internal sealed class ParallelsDriver(
             throw new CommandPolicyException($"copy from the selected VM failed with exit {result.ExitCode}");
         }
 
-        WorkspaceTar.Extract(result.StandardOutput, hostDirectory, skipModes);
+        WorkspaceTar.Extract(result.StandardOutput, approvedRoot, hostDirectory, skipModes);
     }
 
     public bool PathExists(string guestPath)

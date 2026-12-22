@@ -171,7 +171,8 @@ public sealed class CliTests
         Assert.True(File.Exists(auditPath));
         var audit = File.ReadAllText(auditPath);
         Assert.Contains("\"command\":\"prlctl --version\"", audit, StringComparison.Ordinal);
-        Assert.Contains("\"command\":\"prlctl list --info --json selected-vm\"", audit, StringComparison.Ordinal);
+        Assert.Contains("\"command\":\"prlctl list --info --json 11111111-2222-3333-4444-555555555555\"", audit, StringComparison.Ordinal);
+        Assert.DoesNotContain("prlctl list --info --json selected-vm", audit, StringComparison.Ordinal);
         Assert.Contains("\"exitCode\":0", audit, StringComparison.Ordinal);
     }
 

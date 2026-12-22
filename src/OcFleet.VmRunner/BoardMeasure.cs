@@ -46,6 +46,7 @@ internal sealed class BoardMeasure(
     BoardCommandRunner commands,
     BoardAppLauncher launcher,
     IHostGuard guard,
+    IReadOnlyDictionary<string, string?> environment,
     TextWriter output)
 {
     private const int SampleCount = 15;
@@ -76,13 +77,16 @@ internal sealed class BoardMeasure(
             "net11.0",
             "BoardFixture.dll");
         var rid = HostRid();
+        var artifactsRoot = ResolveArtifactsRoot();
+        var frameworkDirectory = Path.Combine(artifactsRoot, "publish-framework-dependent");
+        var selfContainedDirectory = Path.Combine(artifactsRoot, "publish-self-contained");
         var tempRoot = Path.Combine(Path.GetTempPath(), $"oc-fleet-board-measure-{Guid.NewGuid():N}");
-        var frameworkDirectory = Path.Combine(tempRoot, "framework-dependent");
-        var selfContainedDirectory = Path.Combine(tempRoot, "self-contained");
         var root = Path.Combine(tempRoot, "board-root");
         Directory.CreateDirectory(tempRoot);
         try
         {
+            ClearDirectory(frameworkDirectory);
+            ClearDirectory(selfContainedDirectory);
             Publish(appProject, solution, rid, frameworkDirectory, selfContained: false, repoRoot);
             Publish(appProject, solution, rid, selfContainedDirectory, selfContained: true, repoRoot);
             commands.Run(
@@ -124,6 +128,26 @@ internal sealed class BoardMeasure(
         finally
         {
             Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private string ResolveArtifactsRoot()
+    {
+        if (environment.TryGetValue("BOARD_PROTOTYPE_ARTIFACTS", out var configured)
+            && !string.IsNullOrWhiteSpace(configured))
+        {
+            var trimmed = configured.Trim();
+            return Path.GetFullPath(Path.IsPathRooted(trimmed) ? trimmed : Path.Combine(repoRoot, trimmed));
+        }
+
+        return Path.GetFullPath(Path.Combine(repoRoot, "apps", "board-prototype", "artifacts"));
+    }
+
+    private static void ClearDirectory(string path)
+    {
+        if (Directory.Exists(path))
+        {
+            Directory.Delete(path, recursive: true);
         }
     }
 

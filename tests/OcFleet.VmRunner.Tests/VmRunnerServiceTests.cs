@@ -8,6 +8,7 @@ public sealed class VmRunnerServiceTests
     {
         public FakeVmDriver Driver { get; } = new();
         public FakeAuditLog Audit { get; } = new();
+        public FakeAuditLog RecoveryAudit { get; } = new();
         public FakeClock Clock { get; } = new();
         public FakeRunIdSource RunIds { get; } = new();
         public FakeWaiter Waiter { get; } = new();
@@ -49,7 +50,7 @@ public sealed class VmRunnerServiceTests
                     SeenPolicies.Add(seen);
                     return new TestAuditedVmDriver(Driver, audit, runId, seen.Selected);
                 },
-                _ => Audit,
+                path => Path.GetFileName(path) == "recovery-audit.jsonl" ? RecoveryAudit : Audit,
                 RunIds,
                 Waiter,
                 Output,
@@ -168,6 +169,8 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(0, exit);
         Assert.DoesNotContain("stop", fixture.Driver.Operations);
         Assert.Equal(4, fixture.Driver.CopyOuts.Count);
+        var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
+        Assert.All(fixture.Driver.CopyOutRoots, root => Assert.Equal(runDirectory, root));
         Assert.Contains("bash apps/board-prototype/scripts/launch-check.sh --evidence-dir artifacts/board-prototype/evidence", fixture.Executes.Keys);
         Assert.Contains("bash apps/board-prototype/scripts/measure.sh artifacts/board-prototype/measurements.json", fixture.Executes.Keys);
         Assert.Contains("bash apps/board-prototype/scripts/package.sh --rids host --smoke --output-dir artifacts/board-prototype/package", fixture.Executes.Keys);
@@ -260,6 +263,7 @@ public sealed class VmRunnerServiceTests
         Assert.DoesNotContain("npm run test:visual", fixture.Driver.Executes.Select(command => string.Join(' ', command.Arguments)));
         var copyOut = Assert.Single(fixture.Driver.CopyOuts);
         Assert.Contains("plugin/test/e2e/visual/baselines", copyOut, StringComparison.Ordinal);
+        Assert.Equal([workspace.Root], fixture.Driver.CopyOutRoots);
     }
 
     // Test kind: collaboration test for a failed reviewed baseline update.
@@ -334,7 +338,7 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        fixture.Driver.StartError = new AuditFailedException("start result audit failed");
+        fixture.Driver.StartError = new AuditFailedException("start result audit failed", dispatched: true);
         var service = fixture.Build();
         var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
@@ -379,13 +383,15 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(0, fixture.Audit.Records[stopResult].ExitCode);
     }
 
-    // Test kind: collaboration test for persistent audit failure during teardown recovery.
+    // Test kind: collaboration test for reserved recovery audit on a persistent audit failure.
     [Fact]
-    public void RunRecordsTeardownAuditFailureAfterStartResultAppendFailure()
+    public void RunReservesRecoveryAuditBeforeBootAndUsesItWhenPrimaryAuditStaysUnavailable()
     {
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
+        var recoveryCountAtStart = -1;
+        fixture.Driver.StartCallback = () => recoveryCountAtStart = fixture.RecoveryAudit.Records.Count;
         fixture.Audit.AppendError = new AuditFailedException("audit disk full");
         fixture.Audit.FailAfter = 5;
         var service = fixture.Build();
@@ -396,10 +402,72 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.Equal(["check", "verify-isolation", "start"], fixture.Driver.Operations);
+        Assert.Equal(["check", "verify-isolation", "start", "stop"], fixture.Driver.Operations);
+        Assert.Equal(1, recoveryCountAtStart);
+        Assert.Equal(3, fixture.RecoveryAudit.Records.Count);
+        Assert.Equal("recovery", fixture.RecoveryAudit.Records[0].Phase);
+        Assert.Equal("reserve", fixture.RecoveryAudit.Records[0].Action);
+        Assert.Equal("selected-vm", fixture.RecoveryAudit.Records[0].Vm);
+        Assert.Contains("prlctl stop 11111111-2222-3333-4444-555555555555", fixture.RecoveryAudit.Records[0].Command, StringComparison.Ordinal);
+        Assert.Equal("intent", fixture.RecoveryAudit.Records[1].Phase);
+        Assert.Equal("stop", fixture.RecoveryAudit.Records[1].Action);
+        Assert.Equal("result", fixture.RecoveryAudit.Records[2].Phase);
+        Assert.Equal("stop", fixture.RecoveryAudit.Records[2].Action);
+        Assert.Equal(0, fixture.RecoveryAudit.Records[2].ExitCode);
+        Assert.DoesNotContain(fixture.Audit.Records, record => record.Action == "stop");
+        Assert.Contains("audit disk full", fixture.Error.ToString(), StringComparison.Ordinal);
         var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("start_dispatched=true", log, StringComparison.Ordinal);
         Assert.Contains("cleanup=stop", log, StringComparison.Ordinal);
-        Assert.Contains("teardown_error=audit disk full", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("teardown_error=", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for failed recovery reservation before boot.
+    [Fact]
+    public void RunDoesNotBootWhenRecoveryReservationFails()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.RecoveryAudit.AppendError = new AuditFailedException("recovery reservation failed");
+        var service = fixture.Build();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Equal(["check", "verify-isolation"], fixture.Driver.Operations);
+        Assert.Contains("recovery reservation failed", fixture.Error.ToString(), StringComparison.Ordinal);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.DoesNotContain("start_dispatched=true", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("cleanup=stop", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for start intent audit failure without boot.
+    [Fact]
+    public void RunDoesNotStopWhenStartIntentAuditFails()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Audit.AppendError = new AuditFailedException("audit unavailable");
+        fixture.Audit.FailAfter = 4;
+        var service = fixture.Build();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Equal(["check", "verify-isolation"], fixture.Driver.Operations);
+        Assert.Single(fixture.RecoveryAudit.Records);
+        Assert.Contains("audit unavailable", fixture.Error.ToString(), StringComparison.Ordinal);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.DoesNotContain("start_dispatched=true", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("cleanup=stop", log, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test for ordinary I/O errors after boot still tearing down the VM.
