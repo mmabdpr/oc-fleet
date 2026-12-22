@@ -24,7 +24,13 @@ internal static class Composition
         var backupStagedBoards = new SqliteBackupStagedBoardValidator(fileSystem);
         var backupLocks = new FileBackupLock(fileSystem);
         var backupJournal = new FileBackupRestoreJournalStore(fileSystem);
-        var backupReplaceTarget = new SqliteBoardReplaceTarget(fileSystem, backupJournal, backupStagedBoards);
+        var boardConnectionPool = new SqliteBoardConnectionPool();
+        var backupReplaceTarget = new SqliteBoardReplaceTarget(
+            fileSystem,
+            backupJournal,
+            backupStagedBoards,
+            boardConnectionPool,
+            new SqliteBackupStagedBoardMigrator());
         return new CliHost(
             console,
             environment,
