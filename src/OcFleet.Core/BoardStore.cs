@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -135,6 +136,18 @@ public sealed class SqliteBoardSource : IBoardSource
 }
 
 
+internal interface IMonotonicClock
+{
+    TimeSpan Elapsed { get; }
+}
+
+internal sealed class SystemMonotonicClock : IMonotonicClock
+{
+    private readonly long _startedAt = Stopwatch.GetTimestamp();
+
+    public TimeSpan Elapsed => Stopwatch.GetElapsedTime(_startedAt);
+}
+
 /// <summary>
 /// Captures a consistent snapshot of the board database through SQLite's backup
 /// API, then removes live coordination fields (owners, leases, sessions, and
@@ -149,18 +162,33 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
 
     private readonly IBackupFileSystem _files;
     private readonly IClock _clock;
+    private readonly IMonotonicClock _monotonicClock;
     private readonly int _busyTimeoutSeconds;
 
     public SqliteBoardSnapshotPort()
-        : this(new SystemBackupFileSystem(), new SystemClock(), DefaultSnapshotBusyTimeoutSeconds)
+        : this(
+            new SystemBackupFileSystem(),
+            new SystemClock(),
+            DefaultSnapshotBusyTimeoutSeconds,
+            new SystemMonotonicClock())
     {
     }
 
     internal SqliteBoardSnapshotPort(IBackupFileSystem files, IClock clock, int busyTimeoutSeconds)
+        : this(files, clock, busyTimeoutSeconds, new SystemMonotonicClock())
+    {
+    }
+
+    internal SqliteBoardSnapshotPort(
+        IBackupFileSystem files,
+        IClock clock,
+        int busyTimeoutSeconds,
+        IMonotonicClock monotonicClock)
     {
         _files = files;
         _clock = clock;
         _busyTimeoutSeconds = busyTimeoutSeconds;
+        _monotonicClock = monotonicClock;
     }
 
     private static readonly string[] SensitiveEventKeys =
@@ -236,8 +264,10 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
             return;
         }
 
-        var deadline = _clock.UtcNow + TimeSpan.FromSeconds(_busyTimeoutSeconds);
-        while (true)
+        var timeout = TimeSpan.FromSeconds(_busyTimeoutSeconds);
+        var startedAt = _monotonicClock.Elapsed;
+        SqliteException? lastLock = null;
+        while (_monotonicClock.Elapsed - startedAt < timeout)
         {
             try
             {
@@ -246,16 +276,16 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
             }
             catch (SqliteException exception) when (IsBusy(exception))
             {
-                if (_clock.UtcNow >= deadline)
-                {
-                    throw new TimeoutException(
-                        $"SQLite backup stayed locked past the {_busyTimeoutSeconds}s timeout: {exception.Message}",
-                        exception);
-                }
-
-                _clock.Sleep(BackupRetryDelay);
+                lastLock = exception;
+                var remaining = timeout - (_monotonicClock.Elapsed - startedAt);
+                var delay = TimeSpan.FromTicks(Math.Clamp(remaining.Ticks, 0, BackupRetryDelay.Ticks));
+                _clock.Sleep(delay);
             }
         }
+
+        throw new TimeoutException(
+            $"SQLite backup stayed locked past the {_busyTimeoutSeconds}s timeout: {lastLock!.Message}",
+            lastLock);
     }
 
     private static bool IsBusy(SqliteException exception) => exception.SqliteErrorCode is 5 or 6;

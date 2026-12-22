@@ -752,7 +752,11 @@ public sealed class FleetBackupIntegrationTests
         var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
         using var blocker = OpenExclusiveLock(databasePath);
         var clock = new AdvancingLockClock(blocker.Close, TimeSpan.FromSeconds(5));
-        var port = new SqliteBoardSnapshotPort(new SystemBackupFileSystem(), clock, busyTimeoutSeconds: 30);
+        var port = new SqliteBoardSnapshotPort(
+            new SystemBackupFileSystem(),
+            clock,
+            busyTimeoutSeconds: 30,
+            clock);
 
         // Act
         var snapshotBytes = port.Capture(root);
@@ -781,7 +785,7 @@ public sealed class FleetBackupIntegrationTests
         using var blocker = OpenExclusiveLock(databasePath);
         var clock = new AdvancingClock();
         var files = new TrackingBackupFileSystem();
-        var port = new SqliteBoardSnapshotPort(files, clock, busyTimeoutSeconds: 1);
+        var port = new SqliteBoardSnapshotPort(files, clock, busyTimeoutSeconds: 1, clock);
 
         // Act
         var error = Assert.Throws<FleetException>(() => port.Capture(root));
@@ -790,6 +794,39 @@ public sealed class FleetBackupIntegrationTests
         Assert.Equal("backup_snapshot_failed", error.Code);
         Assert.StartsWith("cannot snapshot board:", error.Message, StringComparison.Ordinal);
         Assert.InRange(clock.Elapsed, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2));
+        Assert.Single(files.TemporaryPaths);
+        Assert.Equal(files.TemporaryPaths, files.DeletedPaths);
+        Assert.All(files.TemporaryPaths, path => Assert.False(File.Exists(path)));
+    }
+
+    // Test kind: true external-boundary integration test.
+    [Fact]
+    public void SnapshotPortStopsAtTheMonotonicDeadlineWhenALockReleasesAfterAnOverrun()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = temp.Root;
+        _ = CreateBoard(root).AddTask(new AddTaskRequest { Title = "Released after deadline" });
+        var databasePath = FleetRoot.BoardPath(root);
+        ClearBoardPool(databasePath);
+        UseRollbackJournal(databasePath);
+        using var blocker = OpenExclusiveLock(databasePath);
+        var clock = new OverrunningLockClock(
+            blocker.Close,
+            overrun: TimeSpan.FromSeconds(2),
+            wallStep: TimeSpan.FromSeconds(-10));
+        var files = new TrackingBackupFileSystem();
+        var port = new SqliteBoardSnapshotPort(files, clock, busyTimeoutSeconds: 1, clock);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => port.Capture(root));
+
+        // Assert
+        Assert.Equal("backup_snapshot_failed", error.Code);
+        Assert.StartsWith("cannot snapshot board:", error.Message, StringComparison.Ordinal);
+        Assert.Contains("1s timeout", error.Message, StringComparison.Ordinal);
+        Assert.Equal([TimeSpan.FromMilliseconds(25)], clock.Sleeps);
+        Assert.True(clock.Elapsed >= TimeSpan.FromSeconds(1));
         Assert.Single(files.TemporaryPaths);
         Assert.Equal(files.TemporaryPaths, files.DeletedPaths);
         Assert.All(files.TemporaryPaths, path => Assert.False(File.Exists(path)));
@@ -2475,7 +2512,7 @@ public sealed class FleetBackupIntegrationTests
         }
     }
 
-    private sealed class AdvancingClock : IClock
+    private sealed class AdvancingClock : IClock, IMonotonicClock
     {
         private TimeSpan _elapsed;
 
@@ -2486,7 +2523,7 @@ public sealed class FleetBackupIntegrationTests
         public void Sleep(TimeSpan duration) => _elapsed += duration;
     }
 
-    private sealed class AdvancingLockClock(Action release, TimeSpan releaseAfter) : IClock
+    private sealed class AdvancingLockClock(Action release, TimeSpan releaseAfter) : IClock, IMonotonicClock
     {
         private readonly AdvancingClock _clock = new();
         private bool _released;
@@ -2499,6 +2536,31 @@ public sealed class FleetBackupIntegrationTests
         {
             _clock.Sleep(duration);
             if (!_released && _clock.Elapsed >= releaseAfter)
+            {
+                _released = true;
+                release();
+            }
+        }
+    }
+
+    private sealed class OverrunningLockClock(Action release, TimeSpan overrun, TimeSpan wallStep)
+        : IClock, IMonotonicClock
+    {
+        private DateTimeOffset _wall = DateTimeOffset.UnixEpoch;
+        private bool _released;
+
+        public DateTimeOffset UtcNow => _wall;
+
+        public TimeSpan Elapsed { get; private set; }
+
+        public List<TimeSpan> Sleeps { get; } = [];
+
+        public void Sleep(TimeSpan duration)
+        {
+            Sleeps.Add(duration);
+            Elapsed += overrun;
+            _wall += wallStep;
+            if (!_released)
             {
                 _released = true;
                 release();
