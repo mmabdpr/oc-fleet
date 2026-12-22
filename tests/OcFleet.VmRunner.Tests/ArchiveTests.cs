@@ -118,9 +118,9 @@ public sealed class ArchiveTests
 
         // Act
         var bytes = tar.Create(source, "nested/drop.txt");
-        var entries = ReadEntries(bytes);
 
         // Assert
+        var entries = ReadEntries(bytes);
         Assert.Equal(["nested/keep.txt"], entries.Keys);
         Assert.Equal("keep", Encoding.UTF8.GetString(entries["nested/keep.txt"].Data));
         Assert.True((entries["nested/keep.txt"].Mode & UnixFileMode.UserExecute) != 0);

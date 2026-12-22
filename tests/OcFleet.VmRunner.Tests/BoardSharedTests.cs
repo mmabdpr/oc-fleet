@@ -497,6 +497,7 @@ public sealed class BoardSharedTests
         Assert.Equal(["build", "x"], process.Requests[0].Arguments);
         Assert.Equal("/repo", process.Requests[0].WorkingDirectory);
         Assert.Equal("V", process.Requests[0].Environment!["K"]);
+        Assert.Equal(600_000, process.Requests[0].TimeoutMilliseconds);
     }
 
     // Test kind: collaboration test for board command runner.
@@ -518,6 +519,7 @@ public sealed class BoardSharedTests
         Assert.Equal(["--flag"], process.Requests[0].Arguments);
         Assert.Equal("/repo", process.Requests[0].WorkingDirectory);
         Assert.Equal("V", process.Requests[0].Environment!["K"]);
+        Assert.Equal(600_000, process.Requests[0].TimeoutMilliseconds);
     }
 
     // Test kind: state-based unit test.
@@ -558,6 +560,7 @@ public sealed class BoardSharedTests
         Assert.Equal("app", process.Requests[0].FileName);
         Assert.Equal(["--root", "/r"], process.Requests[0].Arguments);
         Assert.Equal("/repo", process.Requests[0].WorkingDirectory);
+        Assert.Equal(600_000, process.Requests[0].TimeoutMilliseconds);
     }
 
     // Test kind: collaboration test between board launcher and fake process port.

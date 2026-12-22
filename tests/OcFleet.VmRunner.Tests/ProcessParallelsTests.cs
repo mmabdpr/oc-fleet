@@ -96,6 +96,18 @@ public sealed class ProcessParallelsTests
         Assert.Equal(124, result.ExitCode);
     }
 
+    // Test kind: state-based unit test for default command timeout.
+    [Fact]
+    public void ProcessRequestDefaultsToTenMinuteCommandTimeout()
+    {
+        // Arrange
+        // Act
+        var request = new ProcessRequest("dotnet", ["publish"], "/repo");
+
+        // Assert
+        Assert.Equal(600_000, request.TimeoutMilliseconds);
+    }
+
     // Test kind: contract test for missing executables.
     [Fact]
     public void SystemProcessPortMapsMissingExecutableToProcessUnavailable()
@@ -404,6 +416,7 @@ public sealed class ProcessParallelsTests
         Assert.Equal("prlctl-custom", process.Requests[0].FileName);
         Assert.Equal(["--version"], process.Requests[0].Arguments);
         Assert.Equal("check", process.Requests[0].AuditAction);
+        Assert.Equal(30_000, process.Requests[0].TimeoutMilliseconds);
         Assert.DoesNotContain("--all", process.Requests[0].Arguments);
         Assert.DoesNotContain("selected-vm", process.Requests[0].Arguments);
     }
@@ -427,6 +440,7 @@ public sealed class ProcessParallelsTests
         Assert.Single(process.Requests);
         Assert.Equal(["list", "--info", "--json", SelectedId], process.Requests[0].Arguments);
         Assert.Equal("isolation", process.Requests[0].AuditAction);
+        Assert.Equal(30_000, process.Requests[0].TimeoutMilliseconds);
         Assert.DoesNotContain("--all", process.Requests[0].Arguments);
         Assert.DoesNotContain("selected-vm", process.Requests[0].Arguments);
     }
@@ -582,6 +596,7 @@ public sealed class ProcessParallelsTests
         Assert.Single(process.Requests);
         Assert.Equal(["start", SelectedId], process.Requests[0].Arguments);
         Assert.Equal("start", process.Requests[0].AuditAction);
+        Assert.Equal(600_000, process.Requests[0].TimeoutMilliseconds);
     }
 
     // Test kind: collaboration test for typed stop operation.
@@ -618,6 +633,7 @@ public sealed class ProcessParallelsTests
         Assert.Equal(["exec", SelectedId, "--user", "guest-user"], request.Arguments.Take(4));
         Assert.Equal("sh -c 'cd /repo && exec \"$@\"' oc-fleet-ui npm run test:e2e", request.Arguments[4]);
         Assert.Equal("exec", request.AuditAction);
+        Assert.Equal(600_000, request.TimeoutMilliseconds);
     }
 
     // Test kind: collaboration test for current-user execution.
@@ -669,6 +685,7 @@ public sealed class ProcessParallelsTests
         Assert.Contains("mkdir -p", process.Requests[0].Arguments[3], StringComparison.Ordinal);
         Assert.Contains("tar -C", process.Requests[0].Arguments[3], StringComparison.Ordinal);
         Assert.Equal("copy-in", process.Requests[0].AuditAction);
+        Assert.Equal(600_000, process.Requests[0].TimeoutMilliseconds);
     }
 
     // Test kind: collaboration test for copy in failure.
@@ -709,6 +726,7 @@ public sealed class ProcessParallelsTests
         Assert.Equal(["exec", SelectedId, "--current-user"], process.Requests[0].Arguments.Take(3));
         Assert.Contains("tar -C /guest -c -f - .", process.Requests[0].Arguments[3], StringComparison.Ordinal);
         Assert.Equal("copy-out", process.Requests[0].AuditAction);
+        Assert.Equal(600_000, process.Requests[0].TimeoutMilliseconds);
     }
 
     // Test kind: collaboration test for copy out failure.
@@ -742,6 +760,7 @@ public sealed class ProcessParallelsTests
         Assert.Equal(expected, exists);
         Assert.Equal(["exec", SelectedId, "--current-user", "test -e /guest/file"], process.Requests[0].Arguments);
         Assert.Equal("path-exists", process.Requests[0].AuditAction);
+        Assert.Equal(600_000, process.Requests[0].TimeoutMilliseconds);
     }
 
     // Test kind: collaboration test for unexpected guest path probe failure.

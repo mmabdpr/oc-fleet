@@ -65,6 +65,11 @@ internal sealed class BoardPackage(
         {
             var verified = Verify(outputDirectory, version);
             output.WriteLine($"Package manifest verified: {verified.Count} artifact(s) in {outputDirectory}");
+            if (options.Smoke)
+            {
+                Smoke(outputDirectory, version, verified);
+            }
+
             return 0;
         }
 

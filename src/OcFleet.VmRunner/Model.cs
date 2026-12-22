@@ -13,11 +13,18 @@ internal sealed record PolicyResult(VmPolicy? Policy, string? Problem)
     public static PolicyResult Denied(string problem) => new(null, problem);
 }
 
+internal static class ProcessTimeouts
+{
+    public const int CommandMilliseconds = 600_000;
+    public const int ProbeMilliseconds = 30_000;
+    public const int ChannelMilliseconds = 10_000;
+}
+
 internal sealed record ProcessRequest(
     string FileName,
     IReadOnlyList<string> Arguments,
     string WorkingDirectory,
-    int TimeoutMilliseconds = 120_000,
+    int TimeoutMilliseconds = ProcessTimeouts.CommandMilliseconds,
     IReadOnlyDictionary<string, string>? Environment = null,
     byte[]? StandardInput = null,
     string? AuditAction = null);
@@ -39,7 +46,8 @@ internal sealed record ExecCommand(
     IReadOnlyList<string> Arguments,
     string WorkingDirectory,
     IReadOnlyDictionary<string, string>? Environment = null,
-    bool AsRoot = false);
+    bool AsRoot = false,
+    int TimeoutMilliseconds = ProcessTimeouts.CommandMilliseconds);
 
 internal sealed record AuditRecord(
     string TimestampUtc,

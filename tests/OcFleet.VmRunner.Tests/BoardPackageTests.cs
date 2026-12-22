@@ -170,14 +170,14 @@ public sealed class BoardPackageTests
         var firstDirectory = fixture.Workspace.PathFor("dist-one");
         var secondDirectory = fixture.Workspace.PathFor("dist-two");
         var package = fixture.Build();
+        var baseline = package.Run(fixture.Options(rids: null, outputDirectory: firstDirectory));
 
         // Act
-        var first = package.Run(fixture.Options(rids: null, outputDirectory: firstDirectory));
-        var second = package.Run(fixture.Options(rids: null, outputDirectory: secondDirectory));
+        var rebuilt = package.Run(fixture.Options(rids: null, outputDirectory: secondDirectory));
 
         // Assert
-        Assert.Equal(0, first);
-        Assert.Equal(0, second);
+        Assert.Equal(0, baseline);
+        Assert.Equal(0, rebuilt);
         Assert.Equal(5, fixture.PublishedRids.Distinct(StringComparer.Ordinal).Count());
         var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(firstDirectory, "oc-fleet-board-1.2.3-manifest.json")))!.AsObject();
         Assert.Equal("abc123", Read(manifest["commit"]));
@@ -556,6 +556,27 @@ public sealed class BoardPackageTests
         Assert.Equal(0, exit);
         Assert.Equal(1, fixture.SmokeLaunchCount);
         Assert.Contains("oc-fleet-board-1.2.3-win-x64.zip", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for combined manifest verification and smoke launch.
+    [Fact]
+    public void PackageVerifyAndSmokeVerifiesThenLaunchesPackagedArtifact()
+    {
+        // Arrange
+        using var fixture = new PackageFixture();
+        var package = fixture.Build();
+        _ = package.Run(fixture.Options(rids: "osx-arm64"));
+
+        // Act
+        var exit = package.Run(fixture.Options(rids: "osx-arm64", verify: true, smoke: true));
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(1, fixture.SmokeLaunchCount);
+        Assert.Equal("package-smoke", fixture.Guard.Surface);
+        var text = fixture.Output.ToString();
+        Assert.Contains("Package manifest verified: 1 artifact(s)", text, StringComparison.Ordinal);
+        Assert.Contains("Packaged smoke launch verified for oc-fleet-board-1.2.3-osx-arm64.tar.gz", text, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test for smoke guard refusal before any work.

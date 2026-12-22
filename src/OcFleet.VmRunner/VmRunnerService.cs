@@ -16,7 +16,8 @@ internal sealed class MainRootLocator(IProcessPort process)
         var result = process.Run(new ProcessRequest(
             "git",
             ["worktree", "list", "--porcelain"],
-            startDirectory));
+            startDirectory,
+            ProcessTimeouts.ProbeMilliseconds));
         if (!result.Succeeded)
         {
             throw new PolicyDeniedException("cannot determine the main project root for the VM policy");
@@ -46,7 +47,7 @@ internal sealed class VmRunnerService(
     IWaiter waiter,
     TextWriter output,
     TextWriter error,
-    int readyAttempts = 60,
+    int readyAttempts = 300,
     int channelAttempts = 60)
 {
     private const string ChannelDirectory = "/var/run/oc-fleet-ui-isolation";
@@ -276,7 +277,10 @@ internal sealed class VmRunnerService(
     {
         for (var attempt = 0; attempt < readyAttempts; attempt++)
         {
-            var result = driver.Execute(new ExecCommand(["true"], "/"));
+            var result = driver.Execute(new ExecCommand(
+                ["true"],
+                "/",
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
             if (result.Succeeded)
             {
                 return;
@@ -290,16 +294,26 @@ internal sealed class VmRunnerService(
 
     private void StartChannel(IVmDriver driver, string repo, string runId, IReadOnlyDictionary<string, string> environment)
     {
-        var rootId = driver.Execute(new ExecCommand(["id", "-u"], repo, AsRoot: true));
+        var rootId = driver.Execute(new ExecCommand(
+            ["id", "-u"],
+            repo,
+            AsRoot: true,
+            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
         if (rootId.Succeeded && rootId.StdOut.Trim() == "0")
         {
-            var userId = driver.Execute(new ExecCommand(["id", "-u"], repo));
+            var userId = driver.Execute(new ExecCommand(
+                ["id", "-u"],
+                repo,
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
             if (!userId.Succeeded || userId.StdOut.Trim().Length == 0 || userId.StdOut.Trim() == "0")
             {
                 throw new DriverUnavailableException("the guest test user must be non-root");
             }
 
-            var node = driver.Execute(new ExecCommand(["sh", "-c", "command -v node"], repo));
+            var node = driver.Execute(new ExecCommand(
+                ["sh", "-c", "command -v node"],
+                repo,
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
             var nodePath = node.StdOut.Trim();
             if (!node.Succeeded || !nodePath.StartsWith('/', StringComparison.Ordinal))
             {

@@ -506,6 +506,7 @@ public sealed class GuestGuardTests
 
         // Assert
         Assert.Equal(exists, info.Exists);
+        Assert.Equal(30_000, process.Requests[0].TimeoutMilliseconds);
     }
 
     // Test kind: state-based unit test for malformed current uid output.
@@ -527,6 +528,26 @@ public sealed class GuestGuardTests
 
         // Assert
         Assert.Equal(expected, uid);
+        Assert.Equal(30_000, process.Requests[0].TimeoutMilliseconds);
+    }
+
+    // Test kind: contract test for bounded host probe timeout on channel facts.
+    [Fact]
+    public void SystemChannelFactsCanWriteUsesShortHostProbeTimeout()
+    {
+        // Arrange
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, [], []),
+        };
+        var facts = new SystemChannelFacts(process);
+
+        // Act
+        var writable = facts.CanWrite("/tmp");
+
+        // Assert
+        Assert.True(writable);
+        Assert.Equal(30_000, process.Requests[0].TimeoutMilliseconds);
     }
 
     // Test kind: contract test for the real Unix channel client.
@@ -612,6 +633,22 @@ public sealed class GuestGuardTests
         server.Complete();
     }
 
+    // Test kind: contract test for bounded Unix channel timeout.
+    [Fact]
+    public void UnixChannelClientTimesOutWaitingForAttestation()
+    {
+        // Arrange
+        var path = ShortSocketPath();
+        using var server = new SilentUnixServer(path);
+        var client = new UnixChannelClient(timeoutMilliseconds: 100);
+
+        // Act
+        var response = client.ReadChannel(path, "nonce");
+
+        // Assert
+        Assert.Null(response);
+    }
+
     // Test kind: state-based unit test.
     [Theory]
     [InlineData(true, false, "macOS 15.0", "Darwin")]
@@ -671,6 +708,7 @@ public sealed class GuestGuardTests
 
         // Assert
         Assert.Equal(expected, value);
+        Assert.Equal(30_000, process.Requests[0].TimeoutMilliseconds);
     }
 
     // Test kind: state-based unit test.
@@ -758,6 +796,7 @@ public sealed class GuestGuardTests
         // Assert
         Assert.Equal(Path.Combine("/canonical/existing", "missing", "file.txt"), canonical);
         Assert.NotEmpty(process.Requests);
+        Assert.All(process.Requests, request => Assert.Equal(30_000, request.TimeoutMilliseconds));
     }
 
     // Test kind: contract test for canonical path failure fallback.
@@ -781,6 +820,47 @@ public sealed class GuestGuardTests
 
     private static string ShortSocketPath(string suffix = "") =>
         Path.Combine("/tmp", "ocf-" + Guid.NewGuid().ToString("N")[..8] + suffix + ".sock");
+
+    private sealed class SilentUnixServer : IDisposable
+    {
+        private readonly Socket _listener;
+        private readonly Task _task;
+        private readonly string _path;
+        private readonly ManualResetEventSlim _release = new(false);
+
+        public SilentUnixServer(string path)
+        {
+            _path = path;
+            _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            _listener.Bind(new UnixDomainSocketEndPoint(path));
+            _listener.Listen(1);
+            _task = Task.Run(() =>
+            {
+                try
+                {
+                    using var connection = _listener.Accept();
+                    var buffer = new byte[256];
+                    _ = connection.Receive(buffer);
+                    _release.Wait(TimeSpan.FromSeconds(5));
+                }
+                catch (SocketException)
+                {
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            });
+        }
+
+        public void Dispose()
+        {
+            _release.Set();
+            _listener.Dispose();
+            _task.Wait(TimeSpan.FromSeconds(5));
+            _release.Dispose();
+            File.Delete(_path);
+        }
+    }
 
     private sealed class UnixServer : IDisposable
     {

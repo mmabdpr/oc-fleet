@@ -218,7 +218,7 @@ internal sealed class ParallelsDriver(
     {
         try
         {
-            RunChecked("check", ["--version"], workingDirectory);
+            RunChecked("check", ["--version"], workingDirectory, ProcessTimeouts.ProbeMilliseconds);
         }
         catch (ProcessUnavailableException error)
         {
@@ -229,7 +229,11 @@ internal sealed class ParallelsDriver(
     public void VerifyIsolation()
     {
         _pinnedIdentity = null;
-        var info = RunChecked("isolation", ["list", "--info", "--json", policy.SelectedId], workingDirectory);
+        var info = RunChecked(
+            "isolation",
+            ["list", "--info", "--json", policy.SelectedId],
+            workingDirectory,
+            ProcessTimeouts.ProbeMilliseconds);
         var problems = ParallelsIsolation.Problems(info.StdOut, policy.Selected, policy.SelectedId);
         if (problems.Count > 0)
         {
@@ -253,7 +257,7 @@ internal sealed class ParallelsDriver(
     public ProcessResult Execute(ExecCommand command)
     {
         var line = GuestCommandFormatter.Format(command);
-        return RunGuest("exec", line, standardInput: null);
+        return RunGuest("exec", line, standardInput: null, command.TimeoutMilliseconds);
     }
 
     public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes)
@@ -300,12 +304,17 @@ internal sealed class ParallelsDriver(
         _pinnedIdentity
         ?? throw new DriverUnavailableException("the selected VM identity has not been verified");
 
-    private ProcessResult RunChecked(string action, IReadOnlyList<string> arguments, string cwd)
+    private ProcessResult RunChecked(
+        string action,
+        IReadOnlyList<string> arguments,
+        string cwd,
+        int timeoutMilliseconds = ProcessTimeouts.CommandMilliseconds)
     {
         var result = process.Run(new ProcessRequest(
             prlctl,
             arguments,
             cwd,
+            timeoutMilliseconds,
             AuditAction: action));
         if (!result.Succeeded)
         {
@@ -321,7 +330,11 @@ internal sealed class ParallelsDriver(
         return result;
     }
 
-    private ProcessResult RunGuest(string action, string commandLine, byte[]? standardInput)
+    private ProcessResult RunGuest(
+        string action,
+        string commandLine,
+        byte[]? standardInput,
+        int timeoutMilliseconds = ProcessTimeouts.CommandMilliseconds)
     {
         var arguments = new List<string>
         {
@@ -339,6 +352,7 @@ internal sealed class ParallelsDriver(
             prlctl,
             arguments,
             workingDirectory,
+            timeoutMilliseconds,
             StandardInput: standardInput,
             AuditAction: action));
     }

@@ -90,6 +90,8 @@ public sealed class StaticGuardrailTests
     {
         // Arrange
         var sourceDirectory = Path.Combine(RepositoryRoot(), "src", "OcFleet.VmRunner");
+
+        // Act
         var sources = Directory.EnumerateFiles(sourceDirectory, "*.cs", SearchOption.TopDirectoryOnly)
             .Select(path => (Path: Path.GetFileName(path), Text: File.ReadAllText(path)))
             .ToArray();
@@ -109,12 +111,13 @@ public sealed class StaticGuardrailTests
         var forbiddenAdapterTokens = ForbiddenAdapterTokens
             .Where(token => adapter.Contains(token, StringComparison.OrdinalIgnoreCase))
             .ToArray();
+        var cliSource = sources.Single(source => source.Path == "Cli.cs").Text;
 
         // Assert
         Assert.Equal(["ProcessPort.cs"], processSpawners);
         Assert.Equal(["ParallelsDriver.cs"], prlctlSources);
         Assert.Empty(forbiddenAdapterTokens);
-        Assert.DoesNotContain("ProcessRequest(\"prlctl\"", sources.Single(source => source.Path == "Cli.cs").Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("ProcessRequest(\"prlctl\"", cliSource, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test proving ignored-directory filtering is repo-relative.

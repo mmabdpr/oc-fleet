@@ -59,6 +59,23 @@ public sealed class VmRunnerServiceTests
                 channelAttempts);
         }
 
+        public VmRunnerService BuildWithDefaults()
+        {
+            var policy = new VmPolicy("parallels", "selected-vm", "11111111-2222-3333-4444-555555555555", ["selected-vm", "a", "b"]);
+            return new VmRunnerService(
+                new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy))),
+                (seen, runId, audit) =>
+                {
+                    SeenPolicies.Add(seen);
+                    return new TestAuditedVmDriver(Driver, audit, runId, seen.Selected);
+                },
+                path => Path.GetFileName(path) == "recovery-audit.jsonl" ? RecoveryAudit : Audit,
+                RunIds,
+                Waiter,
+                Output,
+                Error);
+        }
+
         public VmRunRequest Request(
             string suite = "e2e",
             string? artifacts = null,
@@ -147,6 +164,12 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("npm ci", fixture.Executes.Keys);
         Assert.Contains("npm run test:e2e", fixture.Executes.Keys);
         Assert.Equal("/", fixture.Driver.Executes[0].WorkingDirectory);
+        Assert.Equal(30_000, fixture.Driver.Executes[0].TimeoutMilliseconds);
+        var guestCommands = fixture.Driver.Executes
+            .Where(command => command.Arguments.Count > 0 && command.Arguments[0] == "npm")
+            .ToArray();
+        Assert.NotEmpty(guestCommands);
+        Assert.All(guestCommands, command => Assert.Equal(600_000, command.TimeoutMilliseconds));
         Assert.NotEmpty(fixture.Audit.Records);
         Assert.All(fixture.Audit.Records, record => Assert.Equal("selected-vm", record.Vm));
     }
@@ -749,6 +772,36 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(1, exit);
         Assert.Contains("did not become ready", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.Equal(2, fixture.Waiter.Sleeps.Count);
+        Assert.Equal(2, fixture.Driver.Executes.Count(command => command.Arguments.Count == 1 && command.Arguments[0] == "true"));
+        Assert.All(fixture.Driver.Executes, command => Assert.Equal(30_000, command.TimeoutMilliseconds));
+    }
+
+    // Test kind: collaboration test for the default ready-window bound.
+    [Fact]
+    public void RunWaitsThreeHundredReadyProbesByDefault()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments.Count == 1 && command.Arguments[0] == "true"
+                ? new ProcessResult(1, [], [])
+                : DefaultExecute(command);
+        var service = fixture.BuildWithDefaults();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("did not become ready", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(300, fixture.Waiter.Sleeps.Count);
+        var probes = fixture.Driver.Executes
+            .Where(command => command.Arguments.Count == 1 && command.Arguments[0] == "true")
+            .ToArray();
+        Assert.Equal(300, probes.Length);
+        Assert.All(probes, probe => Assert.Equal(30_000, probe.TimeoutMilliseconds));
     }
 
     // Test kind: collaboration test for unsupported suite refused inside runner.
@@ -786,6 +839,7 @@ public sealed class VmRunnerServiceTests
         // Assert
         Assert.Equal(Path.GetFullPath("/main/root"), root);
         Assert.Equal(["worktree", "list", "--porcelain"], process.Requests[0].Arguments);
+        Assert.Equal(30_000, process.Requests[0].TimeoutMilliseconds);
     }
 
     // Test kind: state-based unit test for missing main root.

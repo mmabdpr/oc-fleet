@@ -39,8 +39,12 @@ bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
 The separate Release solution builds validate warnings and compilation; each
 test run uses `--no-build`, so tests cannot silently rebuild different
 assemblies. `coverlet.collector` writes one Cobertura XML file per test run
-under `artifacts/coverage/<run-id>/coverage.cobertura.xml`. The core test suite
-uses the default collector settings; the board app suite uses
+under `artifacts/coverage/<run-id>/coverage.cobertura.xml`. The three .NET test
+suites pass runsettings files: the core suite uses
+`tests/OcFleet.Tests/coverlet.runsettings` to measure the core engine
+assemblies while excluding the VM runner and core test assemblies, the VM
+runner suite uses `tests/OcFleet.VmRunner.Tests/coverlet.runsettings` to
+measure only `OcFleet.VmRunner`, and the board app suite uses
 `apps/board-prototype/coverlet.runsettings` to measure the app assemblies and
 exclude only the app test assembly.
 

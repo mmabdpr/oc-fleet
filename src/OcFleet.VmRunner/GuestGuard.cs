@@ -261,7 +261,8 @@ internal sealed class SystemChannelFacts(IProcessPort process) : IChannelFacts
                 "oc-fleet-stat",
                 path,
             ],
-            Directory.GetCurrentDirectory()));
+            Directory.GetCurrentDirectory(),
+            ProcessTimeouts.ProbeMilliseconds));
         if (!result.Succeeded)
         {
             return new SocketInfo(false, false, -1);
@@ -282,7 +283,8 @@ internal sealed class SystemChannelFacts(IProcessPort process) : IChannelFacts
         var result = process.Run(new ProcessRequest(
             "/bin/sh",
             ["-c", "id -u"],
-            Directory.GetCurrentDirectory()));
+            Directory.GetCurrentDirectory(),
+            ProcessTimeouts.ProbeMilliseconds));
         if (!result.Succeeded)
         {
             return null;
@@ -298,18 +300,21 @@ internal sealed class SystemChannelFacts(IProcessPort process) : IChannelFacts
         var result = process.Run(new ProcessRequest(
             "/bin/sh",
             ["-c", "test -w \"$1\"", "oc-fleet-write", path],
-            Directory.GetCurrentDirectory()));
+            Directory.GetCurrentDirectory(),
+            ProcessTimeouts.ProbeMilliseconds));
         return result.Succeeded;
     }
 }
 
-internal sealed class UnixChannelClient : IChannelClient
+internal sealed class UnixChannelClient(int timeoutMilliseconds = ProcessTimeouts.ChannelMilliseconds) : IChannelClient
 {
     public string? ReadChannel(string path, string nonce)
     {
         try
         {
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            socket.ReceiveTimeout = timeoutMilliseconds;
+            socket.SendTimeout = timeoutMilliseconds;
             socket.Connect(new UnixDomainSocketEndPoint(path));
             var request = Encoding.UTF8.GetBytes(nonce + "\n");
             socket.Send(request);
@@ -317,6 +322,11 @@ internal sealed class UnixChannelClient : IChannelClient
             using var response = new MemoryStream();
             while (response.Length < 65_536)
             {
+                if (!socket.Poll(timeoutMilliseconds * 1000, SelectMode.SelectRead))
+                {
+                    return null;
+                }
+
                 var count = socket.Receive(buffer);
                 if (count == 0)
                 {
@@ -389,7 +399,8 @@ internal sealed class SystemGuestHostProbe : IGuestHostProbe
         var result = _process.Run(new ProcessRequest(
             "sysctl",
             ["-n", "kern.hv_vmm_present"],
-            Directory.GetCurrentDirectory()));
+            Directory.GetCurrentDirectory(),
+            ProcessTimeouts.ProbeMilliseconds));
         return result.Succeeded && result.StdOut.Trim() == "1" ? "hypervisor" : null;
     }
 
@@ -432,7 +443,8 @@ internal sealed class ProcessPathResolver(IProcessPort process) : IPathResolver
         var result = process.Run(new ProcessRequest(
             "/bin/sh",
             ["-c", "cd \"$1\" 2>/dev/null && pwd -P || printf '%s' \"$1\"", "oc-fleet-realpath", path],
-            Directory.GetCurrentDirectory()));
+            Directory.GetCurrentDirectory(),
+            ProcessTimeouts.ProbeMilliseconds));
         return result.Succeeded ? result.StdOut.TrimEnd('\n') : path;
     }
 }
