@@ -1,4 +1,3 @@
-using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 
 namespace OcFleet.Tests;
@@ -47,10 +46,24 @@ public sealed class BoardStoreTests : IDisposable
         var connectionString = SqliteBoardSnapshotPort.ReadOnlyConnectionString(path);
 
         // Assert
-        var builder = new SqliteConnectionStringBuilder(connectionString);
-        Assert.Equal(SqliteOpenMode.ReadOnly, builder.Mode);
-        Assert.Equal(5, builder.DefaultTimeout);
-        Assert.False(builder.Pooling);
+        var settings = ParseConnectionString(connectionString);
+        Assert.Equal(path, settings["Data Source"]);
+        Assert.Equal("ReadOnly", settings["Mode"]);
+        Assert.Equal("5", settings["Default Timeout"]);
+        Assert.Equal("False", settings["Pooling"]);
+    }
+
+    private static Dictionary<string, string> ParseConnectionString(string connectionString)
+    {
+        var settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var segment in connectionString.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = segment.IndexOf('=', StringComparison.Ordinal);
+            Assert.True(separator > 0, $"invalid connection-string segment: {segment}");
+            settings[segment[..separator].Trim()] = segment[(separator + 1)..].Trim();
+        }
+
+        return settings;
     }
 
     [Fact]
