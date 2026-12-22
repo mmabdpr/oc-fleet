@@ -402,7 +402,12 @@ the durable retry counter, so every step is safe to repeat on the next tick.
      budget, only if it was active past `ci_stall_minutes` before it was
      cancelled (compare createdAt or startedAt with updatedAt). Never rerun a run
      cancelled before the threshold; that is an intentional cancel.
-   - Budget spent on a stalled or failed run: stop retrying and create a fix task
+   - Rerun rejected: if `gh run rerun --failed` is definitively rejected (for
+     example HTTP 403), the run stays cancelled at the same attempt, so do not
+     retry it: create or reuse the keyed fix task (below) with the forge error and
+     skip further reruns for that key.
+   - Budget spent on a stalled, failed, or threshold-eligible completed-cancelled
+     run: stop retrying and create a fix task
      with the run link and status. Before adding, look up open tasks with
      `fleet_list` and reuse any fix task keyed `PR <number> head <sha> run
      <run-id>` in its title; only add when none exists. Include the failed-job
