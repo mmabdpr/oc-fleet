@@ -874,12 +874,58 @@ public sealed partial class FleetBoard
         return recovered;
     }
 
+    /// <summary>
+    /// Requeue every in-progress task whose owner session is dead: the host no
+    /// longer knows it, or it has been idle longer than the configured grace.
+    /// Alive and unknown owners are never touched. The task keeps its worktree
+    /// and checkpoint; only the owner and lease are released.
+    /// </summary>
+    public IReadOnlyList<RecoveredTask> RecoverDeadOwners(ISessionLiveness liveness, string actor = "fleetd")
+    {
+        var now = _clock.UtcNow;
+        var grace = TimeSpan.FromMinutes(_config.OwnerIdleGraceMinutes);
+        List<(string Id, int Attempts)> dead;
+        using (var database = _store.Create())
+        {
+            dead = database.Tasks
+                .AsNoTracking()
+                .Where(task => task.Status == TaskStatus.Doing)
+                .Select(task => new { task.Id, task.Attempts })
+                .AsEnumerable()
+                .Where(task => liveness.Read(task.Id).IsDead(now, grace))
+                .Select(task => (task.Id, task.Attempts))
+                .ToList();
+        }
+
+        var recovered = new List<RecoveredTask>();
+        foreach (var (id, attempts) in dead)
+        {
+            var newStatus = attempts >= _config.MaxAttempts ? TaskStatus.Blocked : TaskStatus.Ready;
+            var reason = newStatus == TaskStatus.Blocked
+                ? $"owner session ended after {attempts} attempts"
+                : null;
+            if (RequeueExpired(id, attempts, newStatus, reason, actor, deadOwner: true))
+            {
+                recovered.Add(new RecoveredTask
+                {
+                    Id = id,
+                    Status = newStatus,
+                    Reason = reason,
+                    Cause = "dead_owner_requeued",
+                });
+            }
+        }
+
+        return recovered;
+    }
+
     internal bool RequeueExpired(
         string id,
         int attempts,
         TaskStatus newStatus,
         string? reason,
-        string actor) =>
+        string actor,
+        bool deadOwner = false) =>
         WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
@@ -896,11 +942,13 @@ public sealed partial class FleetBoard
             entity.Owner = null;
             entity.OwnerSession = null;
             entity.LeaseUntil = null;
-            entity.Checkpoint += $"\n[{stamp}] LEASE EXPIRED after {attempts} attempt(s); requeued.\n";
+            entity.Checkpoint += deadOwner
+                ? $"\n[{stamp}] DEAD OWNER after {attempts} attempt(s); owner session gone or idle; requeued.\n"
+                : $"\n[{stamp}] LEASE EXPIRED after {attempts} attempt(s); requeued.\n";
             entity.UpdatedAt = stamp;
             database.LogEvent(_clock,
                 id,
-                "lease_expired",
+                deadOwner ? "dead_owner_requeued" : "lease_expired",
                 actor,
                 new { attempts, requeued = newStatus == TaskStatus.Ready });
             database.SaveChanges();

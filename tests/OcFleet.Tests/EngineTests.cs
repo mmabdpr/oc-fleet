@@ -6784,6 +6784,9 @@ public sealed class EngineTests
         public GcResult Gc { get; set; } = new();
 
         public IReadOnlyList<RecoveredTask> Recovered { get; set; } = [];
+        public IReadOnlyList<RecoveredTask> DeadRecovered { get; set; } = [];
+
+        public ISessionLiveness? LastLiveness { get; private set; }
 
         public IReadOnlyList<AssumptionRecord> Assumptions { get; set; } = [];
 
@@ -7238,6 +7241,14 @@ public sealed class EngineTests
             Calls.Add("recover");
             LastActor = actor;
             return Recovered;
+        }
+
+        public IReadOnlyList<RecoveredTask> RecoverDeadOwners(ISessionLiveness liveness, string actor)
+        {
+            Calls.Add("recover-dead-owners");
+            LastActor = actor;
+            LastLiveness = liveness;
+            return DeadRecovered;
         }
 
         public IReadOnlyList<AssumptionRecord> ListAssumptions()
