@@ -632,8 +632,8 @@ public sealed class FleetBackupIntegrationTests
         var snapshotBytes = new SqliteBoardSnapshotPort().Capture(root);
 
         // Assert
-        using var snapshot = SnapshotDatabase.Open(snapshotBytes);
-        Assert.Equal(1L, Scalar(snapshot.Connection, "SELECT COUNT(*) FROM tasks"));
+        using var snapshot = BoardSnapshotFixture.Open(snapshotBytes);
+        Assert.Equal(1L, snapshot.TaskCount);
         Assert.True(File.Exists(emptyWal));
         Assert.Equal(0L, new FileInfo(emptyWal).Length);
         Assert.Equal(before, HashTree(Path.Combine(root, FleetRoot.FleetDir)));
@@ -647,28 +647,15 @@ public sealed class FleetBackupIntegrationTests
         using var temp = new TempDirectory();
         var root = temp.Root;
         _ = CreateBoard(root).AddTask(new AddTaskRequest { Title = "Wal task" });
-        var databasePath = FleetRoot.BoardPath(root);
         BoardPool.Clear(root);
-        byte[] snapshotBytes;
-        using (var writer = new SqliteConnection($"Data Source={databasePath};Pooling=False"))
-        {
-            writer.Open();
-            using var command = writer.CreateCommand();
-            command.CommandText =
-                """
-                PRAGMA journal_mode=WAL;
-                PRAGMA wal_autocheckpoint=0;
-                INSERT OR REPLACE INTO meta (key, value) VALUES ('wal_marker', 'from-wal');
-                """;
-            _ = command.ExecuteNonQuery();
+        using var writer = new BoardWalFixture(root, "wal_marker", "from-wal");
 
-            // Act
-            snapshotBytes = new SqliteBoardSnapshotPort().Capture(root);
-        }
+        // Act
+        var snapshotBytes = new SqliteBoardSnapshotPort().Capture(root);
 
         // Assert
-        using var snapshot = SnapshotDatabase.Open(snapshotBytes);
-        Assert.Equal("from-wal", Scalar(snapshot.Connection, "SELECT value FROM meta WHERE key = 'wal_marker'"));
+        using var snapshot = BoardSnapshotFixture.Open(snapshotBytes);
+        Assert.Equal("from-wal", snapshot.ReadMetaValue("wal_marker"));
     }
 
     // Test kind: true external-boundary integration test.
@@ -697,11 +684,10 @@ public sealed class FleetBackupIntegrationTests
 
         // Assert
         Assert.Equal([TimeSpan.FromMilliseconds(25)], clock.Sleeps);
-        using var snapshot = SnapshotDatabase.Open(snapshotBytes);
-        Assert.Equal(task.Id, Scalar(snapshot.Connection, "SELECT id FROM tasks"));
-        Assert.Equal(
-            "Committed task",
-            Scalar(snapshot.Connection, "SELECT title FROM tasks WHERE id = $id", ("$id", task.Id)));
+        using var snapshot = BoardSnapshotFixture.Open(snapshotBytes);
+        var committed = snapshot.ReadTask(task.Id);
+        Assert.Equal(task.Id, committed.Id);
+        Assert.Equal("Committed task", committed.Title);
         Assert.Equal(before, HashTree(Path.Combine(root, FleetRoot.FleetDir)));
     }
 
@@ -761,11 +747,10 @@ public sealed class FleetBackupIntegrationTests
 
         // Assert
         Assert.True(clock.Elapsed >= TimeSpan.FromSeconds(5));
-        using var snapshot = SnapshotDatabase.Open(snapshotBytes);
-        Assert.Equal(task.Id, Scalar(snapshot.Connection, "SELECT id FROM tasks"));
-        Assert.Equal(
-            "Committed task",
-            Scalar(snapshot.Connection, "SELECT title FROM tasks WHERE id = $id", ("$id", task.Id)));
+        using var snapshot = BoardSnapshotFixture.Open(snapshotBytes);
+        var committed = snapshot.ReadTask(task.Id);
+        Assert.Equal(task.Id, committed.Id);
+        Assert.Equal("Committed task", committed.Title);
         Assert.Equal(before, HashTree(Path.Combine(root, FleetRoot.FleetDir)));
     }
 

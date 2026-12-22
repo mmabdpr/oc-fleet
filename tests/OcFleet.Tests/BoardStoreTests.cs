@@ -68,27 +68,19 @@ public sealed class BoardStoreTests : IDisposable
 
     // Test kind: true external-boundary integration test.
     [Fact]
-    public void ConnectionPoolClearReleasesTheBoardDatabaseSoReplacementStartsFresh()
+    public void ConnectionPoolClearReleasesThePooledBoardConnection()
     {
         // Arrange
         var root = NewRoot();
-        var factory = new FleetDbContextFactory(root, create: true);
-        factory.EnsureCreated();
-        using (var database = factory.Create())
-        {
-            database.SetMeta("once", "old");
-            database.SaveChanges();
-        }
+        var fixture = new BoardPoolFixture(root);
+        fixture.PreparePooledWriteAheadLogBoard();
 
         // Act
         new SqliteBoardConnectionPool().Clear(root);
-        File.Delete(FleetRoot.BoardPath(root));
 
         // Assert
-        var replacement = new FleetDbContextFactory(root, create: true);
-        replacement.EnsureCreated();
-        using var reopened = replacement.Create();
-        Assert.Null(reopened.GetMeta("once"));
+        Assert.True(fixture.PreparedWithPooledConnection);
+        Assert.False(fixture.HasPooledConnection());
     }
 
     [Fact]
