@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 using OcFleet.Engine;
 
@@ -400,8 +399,51 @@ public sealed class EngineCoverageTests
         Assert.False(File.Exists(FleetRoot.TickerPath(harness.Root)));
     }
 
+    // Test kind: collaboration test.
+    [Fact]
+    public void ClearBoardPoolDelegatesToTheInjectedConnectionPoolForTheFixtureRoot()
+    {
+        // Arrange
+        var pool = new RecordingBoardConnectionPool();
+        using var harness = new Harness(pool);
+
+        // Act
+        harness.ClearBoardPool();
+
+        // Assert
+        Assert.Equal([harness.Root], pool.Cleared);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void DisposingTheHarnessClearsTheBoardPoolForTheFixtureRoot()
+    {
+        // Arrange
+        var pool = new RecordingBoardConnectionPool();
+        var harness = new Harness(pool);
+
+        // Act
+        harness.Dispose();
+
+        // Assert
+        Assert.Equal([harness.Root], pool.Cleared);
+    }
+
     private static JsonElement Json(object value) =>
         JsonElement.Parse(JsonSerializer.Serialize(value, FleetJson.Options));
+
+    private sealed class RecordingBoardConnectionPool : IBoardConnectionPool
+    {
+        private readonly SqliteBoardConnectionPool _inner = new();
+
+        public List<string> Cleared { get; } = [];
+
+        public void Clear(string root)
+        {
+            Cleared.Add(root);
+            _inner.Clear(root);
+        }
+    }
 
     private sealed class RecordingBackupPort : IEngineBackupPort
     {
@@ -446,9 +488,16 @@ public sealed class EngineCoverageTests
     {
         private readonly FleetEngine _engine;
         private readonly EnginePorts _ports;
+        private readonly IBoardConnectionPool _boardPool;
 
         public Harness()
+            : this(new SqliteBoardConnectionPool())
         {
+        }
+
+        public Harness(IBoardConnectionPool boardPool)
+        {
+            _boardPool = boardPool;
             Root = Path.Combine(Path.GetTempPath(), "oc-fleet-engine-coverage-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
             GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
@@ -550,18 +599,7 @@ public sealed class EngineCoverageTests
             return _engine.Dispatch(method, document.RootElement);
         }
 
-        public void ClearBoardPool()
-        {
-            var connectionString = new SqliteConnectionStringBuilder
-            {
-                DataSource = FleetRoot.BoardPath(Root),
-                Mode = SqliteOpenMode.ReadWriteCreate,
-                DefaultTimeout = 30,
-                Pooling = true,
-            }.ToString();
-            using var connection = new SqliteConnection(connectionString);
-            SqliteConnection.ClearPool(connection);
-        }
+        public void ClearBoardPool() => _boardPool.Clear(Root);
 
         public void Dispose()
         {

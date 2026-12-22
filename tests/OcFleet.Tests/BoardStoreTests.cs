@@ -66,6 +66,31 @@ public sealed class BoardStoreTests : IDisposable
         return settings;
     }
 
+    // Test kind: true external-boundary integration test.
+    [Fact]
+    public void ConnectionPoolClearReleasesTheBoardDatabaseSoReplacementStartsFresh()
+    {
+        // Arrange
+        var root = NewRoot();
+        var factory = new FleetDbContextFactory(root, create: true);
+        factory.EnsureCreated();
+        using (var database = factory.Create())
+        {
+            database.SetMeta("once", "old");
+            database.SaveChanges();
+        }
+
+        // Act
+        new SqliteBoardConnectionPool().Clear(root);
+        File.Delete(FleetRoot.BoardPath(root));
+
+        // Assert
+        var replacement = new FleetDbContextFactory(root, create: true);
+        replacement.EnsureCreated();
+        using var reopened = replacement.Create();
+        Assert.Null(reopened.GetMeta("once"));
+    }
+
     [Fact]
     public void StoreCreatesAndReopensTheBoardDatabase()
     {

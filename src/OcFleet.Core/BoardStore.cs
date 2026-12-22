@@ -54,6 +54,35 @@ public sealed class SqliteBoardStoreFactory : IBoardStoreFactory
 }
 
 /// <summary>
+/// Releases pooled connections for a single board database so a restore or
+/// temporary replacement can open the file fresh without affecting other roots.
+/// </summary>
+public interface IBoardConnectionPool
+{
+    void Clear(string root);
+}
+
+/// <summary>
+/// SQLite-backed board connection pool cleanup. Clearing is scoped to the
+/// board database under the supplied root.
+/// </summary>
+public sealed class SqliteBoardConnectionPool : IBoardConnectionPool
+{
+    public void Clear(string root)
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = FleetRoot.BoardPath(root),
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            DefaultTimeout = 30,
+            Pooling = true,
+        }.ToString();
+        using var connection = new SqliteConnection(connectionString);
+        SqliteConnection.ClearPool(connection);
+    }
+}
+
+/// <summary>
 /// Detects whether a root has an initialized board without opening it.
 /// </summary>
 public interface IBoardProbe
@@ -1599,18 +1628,8 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
     private static string RollbackItemPath(string rollbackPath, string archivePath) =>
         Path.Combine(rollbackPath, archivePath.Replace('/', Path.DirectorySeparatorChar));
 
-    private static void ClearBoardConnectionPool(string root)
-    {
-        var connectionString = new SqliteConnectionStringBuilder
-        {
-            DataSource = FleetRoot.BoardPath(root),
-            Mode = SqliteOpenMode.ReadWriteCreate,
-            DefaultTimeout = 30,
-            Pooling = true,
-        }.ToString();
-        using var connection = new SqliteConnection(connectionString);
-        SqliteConnection.ClearPool(connection);
-    }
+    private static void ClearBoardConnectionPool(string root) =>
+        new SqliteBoardConnectionPool().Clear(root);
 
     private sealed class ReplaceStagedBoardValidator(IBackupFileSystem files) : IBackupStagedBoardValidator
     {
