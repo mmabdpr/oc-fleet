@@ -891,7 +891,7 @@ public sealed partial class FleetBoard
                 .AsNoTracking()
                 .Where(task => task.Status == TaskStatus.Doing)
                 .Select(task => new { task.Id, task.Attempts })
-                .AsEnumerable()
+                .ToList()
                 .Where(task => liveness.Read(task.Id).IsDead(now, grace))
                 .Select(task => (task.Id, task.Attempts))
                 .ToList();
