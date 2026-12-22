@@ -35,6 +35,37 @@ public sealed class BoardStoreTests : IDisposable
         }
     }
 
+    // Test kind: state-based unit test.
+    [Fact]
+    public void SnapshotReadOnlyConnectionStringKeepsTheSharedFiveSecondTimeoutDefault()
+    {
+        // Arrange
+        var path = Path.Combine(_root, "shared.sqlite3");
+
+        // Act
+        var connectionString = SqliteBoardSnapshotPort.ReadOnlyConnectionString(path);
+
+        // Assert
+        var settings = ParseConnectionString(connectionString);
+        Assert.Equal(path, settings["Data Source"]);
+        Assert.Equal("ReadOnly", settings["Mode"]);
+        Assert.Equal("5", settings["Default Timeout"]);
+        Assert.Equal("False", settings["Pooling"]);
+    }
+
+    private static Dictionary<string, string> ParseConnectionString(string connectionString)
+    {
+        var settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var segment in connectionString.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = segment.IndexOf('=', StringComparison.Ordinal);
+            Assert.True(separator > 0, $"invalid connection-string segment: {segment}");
+            settings[segment[..separator].Trim()] = segment[(separator + 1)..].Trim();
+        }
+
+        return settings;
+    }
+
     [Fact]
     public void StoreCreatesAndReopensTheBoardDatabase()
     {

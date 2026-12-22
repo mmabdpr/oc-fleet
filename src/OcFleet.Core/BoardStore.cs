@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -50,6 +51,52 @@ public interface IBoardStoreFactory
 public sealed class SqliteBoardStoreFactory : IBoardStoreFactory
 {
     public IBoardStore Create(string root) => new SqliteBoardStore(root, create: true);
+}
+
+/// <summary>
+/// Brings a staged board snapshot up to the current schema before a restore
+/// swaps it into place.
+/// </summary>
+public interface IBackupStagedBoardMigrator
+{
+    void Migrate(string stagingRoot);
+}
+
+/// <summary>
+/// SQLite-backed staged board migration.
+/// </summary>
+public sealed class SqliteBackupStagedBoardMigrator : IBackupStagedBoardMigrator
+{
+    public void Migrate(string stagingRoot) => SqliteBoardImportTarget.MigrateStagedBoard(stagingRoot);
+}
+
+/// <summary>
+/// Releases pooled connections for a single board database so a restore or
+/// temporary replacement can open the file fresh without affecting other roots.
+/// </summary>
+public interface IBoardConnectionPool
+{
+    void Clear(string root);
+}
+
+/// <summary>
+/// SQLite-backed board connection pool cleanup. Clearing is scoped to the
+/// board database under the supplied root.
+/// </summary>
+public sealed class SqliteBoardConnectionPool : IBoardConnectionPool
+{
+    public void Clear(string root)
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = FleetRoot.BoardPath(root),
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            DefaultTimeout = 30,
+            Pooling = true,
+        }.ToString();
+        using var connection = new SqliteConnection(connectionString);
+        SqliteConnection.ClearPool(connection);
+    }
 }
 
 /// <summary>
@@ -135,6 +182,18 @@ public sealed class SqliteBoardSource : IBoardSource
 }
 
 
+internal interface IMonotonicClock
+{
+    TimeSpan Elapsed { get; }
+}
+
+internal sealed class SystemMonotonicClock : IMonotonicClock
+{
+    private readonly long _startedAt = Stopwatch.GetTimestamp();
+
+    public TimeSpan Elapsed => Stopwatch.GetElapsedTime(_startedAt);
+}
+
 /// <summary>
 /// Captures a consistent snapshot of the board database through SQLite's backup
 /// API, then removes live coordination fields (owners, leases, sessions, and
@@ -143,14 +202,40 @@ public sealed class SqliteBoardSource : IBoardSource
 /// </summary>
 public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
 {
+    private const int DefaultSnapshotBusyTimeoutSeconds = 30;
+    private const int SharedReadOnlyBusyTimeoutSeconds = 5;
+    private static readonly TimeSpan BackupRetryDelay = TimeSpan.FromMilliseconds(25);
+
     private readonly IBackupFileSystem _files;
+    private readonly IClock _clock;
+    private readonly IMonotonicClock _monotonicClock;
+    private readonly int _busyTimeoutSeconds;
 
     public SqliteBoardSnapshotPort()
-        : this(new SystemBackupFileSystem())
+        : this(
+            new SystemBackupFileSystem(),
+            new SystemClock(),
+            DefaultSnapshotBusyTimeoutSeconds,
+            new SystemMonotonicClock())
     {
     }
 
-    internal SqliteBoardSnapshotPort(IBackupFileSystem files) => _files = files;
+    internal SqliteBoardSnapshotPort(IBackupFileSystem files, IClock clock, int busyTimeoutSeconds)
+        : this(files, clock, busyTimeoutSeconds, new SystemMonotonicClock())
+    {
+    }
+
+    internal SqliteBoardSnapshotPort(
+        IBackupFileSystem files,
+        IClock clock,
+        int busyTimeoutSeconds,
+        IMonotonicClock monotonicClock)
+    {
+        _files = files;
+        _clock = clock;
+        _busyTimeoutSeconds = busyTimeoutSeconds;
+        _monotonicClock = monotonicClock;
+    }
 
     private static readonly string[] SensitiveEventKeys =
     [
@@ -173,12 +258,9 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
                 "not_initialized");
         }
 
-        var temporary = _files.NewTemporaryPath("oc-fleet-snapshot-", ".sqlite3");
         try
         {
-            CopySnapshot(sourcePath, temporary);
-            SanitizeSnapshot(temporary);
-            return _files.ReadAllBytes(temporary);
+            return FleetBoard.WriteWithRetry(_clock, () => CaptureAttempt(sourcePath));
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -186,34 +268,90 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
                 $"cannot snapshot board: {exception.Message}",
                 "backup_snapshot_failed");
         }
+    }
+
+    private byte[] CaptureAttempt(string sourcePath)
+    {
+        var temporary = _files.NewTemporaryPath("oc-fleet-snapshot-", ".sqlite3");
+        try
+        {
+            CopySnapshot(sourcePath, temporary);
+            SanitizeSnapshot(temporary, _busyTimeoutSeconds);
+            return _files.ReadAllBytes(temporary);
+        }
         finally
         {
             _files.DeleteFile(temporary);
         }
     }
 
-    private static void CopySnapshot(string sourcePath, string destinationPath)
+    private void CopySnapshot(string sourcePath, string destinationPath)
     {
-        var sourceConnectionString = ReadOnlyConnectionString(sourcePath);
+        var sourceConnectionString = ReadOnlyConnectionString(sourcePath, _busyTimeoutSeconds);
         var destinationConnectionString = new SqliteConnectionStringBuilder
         {
             DataSource = destinationPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
+            DefaultTimeout = _busyTimeoutSeconds,
             Pooling = false,
         }.ToString();
         using var source = new SqliteConnection(sourceConnectionString);
         source.Open();
         using var destination = new SqliteConnection(destinationConnectionString);
         destination.Open();
-        source.BackupDatabase(destination);
+        CopyDatabaseWithBoundedWait(source, destination);
     }
 
-    private static void SanitizeSnapshot(string path)
+    private void CopyDatabaseWithBoundedWait(SqliteConnection source, SqliteConnection destination)
+    {
+        if (_busyTimeoutSeconds <= 0)
+        {
+            source.BackupDatabase(destination);
+            return;
+        }
+
+        var timeout = TimeSpan.FromSeconds(_busyTimeoutSeconds);
+        var startedAt = _monotonicClock.Elapsed;
+        SqliteException? lastLock = null;
+        while (true)
+        {
+            if (_monotonicClock.Elapsed - startedAt >= timeout)
+            {
+                throw BackupTimeout(lastLock);
+            }
+
+            try
+            {
+                source.BackupDatabase(destination);
+                return;
+            }
+            catch (SqliteException exception) when (IsBusy(exception))
+            {
+                lastLock = exception;
+                var remaining = timeout - (_monotonicClock.Elapsed - startedAt);
+                var delay = TimeSpan.FromTicks(Math.Clamp(remaining.Ticks, 0, BackupRetryDelay.Ticks));
+                _clock.Sleep(delay);
+            }
+        }
+    }
+
+    private TimeoutException BackupTimeout(SqliteException? lastLock) =>
+        lastLock is null
+            ? new TimeoutException(
+                $"SQLite backup timed out before the first attempt past the {_busyTimeoutSeconds}s timeout")
+            : new TimeoutException(
+                $"SQLite backup stayed locked past the {_busyTimeoutSeconds}s timeout: {lastLock.Message}",
+                lastLock);
+
+    private static bool IsBusy(SqliteException exception) => exception.SqliteErrorCode is 5 or 6;
+
+    private static void SanitizeSnapshot(string path, int busyTimeoutSeconds)
     {
         var connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = path,
             Mode = SqliteOpenMode.ReadWrite,
+            DefaultTimeout = busyTimeoutSeconds,
             Pooling = false,
         }.ToString();
         using var connection = new SqliteConnection(connectionString);
@@ -359,13 +497,15 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         }
     }
 
-    internal static string ReadOnlyConnectionString(string path) =>
+    internal static string ReadOnlyConnectionString(
+        string path,
+        int busyTimeoutSeconds = SharedReadOnlyBusyTimeoutSeconds) =>
         new SqliteConnectionStringBuilder
         {
             DataSource = path,
             Mode = SqliteOpenMode.ReadOnly,
             Pooling = false,
-            DefaultTimeout = 5,
+            DefaultTimeout = busyTimeoutSeconds,
         }.ToString();
 
     private static void Execute(
@@ -1062,21 +1202,30 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
     private readonly IFleetFileSystem _files;
     private readonly IBackupRestoreJournalStore _journal;
     private readonly IBackupStagedBoardValidator _validator;
+    private readonly IBoardConnectionPool _connectionPool;
+    private readonly IBackupStagedBoardMigrator _migrator;
     private readonly string? _restoreDirectory;
     private readonly bool _caseInsensitive;
 
-    public SqliteBoardReplaceTarget()
-        : this(new SystemFleetFileSystem())
+    public SqliteBoardReplaceTarget(
+        IBoardConnectionPool connectionPool,
+        IBackupStagedBoardMigrator migrator)
+        : this(new SystemFleetFileSystem(), connectionPool, migrator)
     {
     }
 
-    public SqliteBoardReplaceTarget(IFleetFileSystem files)
+    public SqliteBoardReplaceTarget(
+        IFleetFileSystem files,
+        IBoardConnectionPool connectionPool,
+        IBackupStagedBoardMigrator migrator)
         : this(
             files,
             new FileBackupRestoreJournalStore(files),
             new ReplaceStagedBoardValidator(new SystemBackupFileSystem(files)),
             null,
-            FleetRoot.CaseInsensitivePaths)
+            FleetRoot.CaseInsensitivePaths,
+            connectionPool,
+            migrator)
     {
     }
 
@@ -1084,26 +1233,34 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         IFleetFileSystem files,
         IBackupRestoreJournalStore journal,
         string restoreDirectory,
-        bool caseInsensitive)
+        bool caseInsensitive,
+        IBoardConnectionPool connectionPool,
+        IBackupStagedBoardMigrator migrator)
         : this(
             files,
             journal,
             new ReplaceStagedBoardValidator(new SystemBackupFileSystem(files)),
             restoreDirectory,
-            caseInsensitive)
+            caseInsensitive,
+            connectionPool,
+            migrator)
     {
     }
 
     public SqliteBoardReplaceTarget(
         IFleetFileSystem files,
         IBackupRestoreJournalStore journal,
-        IBackupStagedBoardValidator validator)
+        IBackupStagedBoardValidator validator,
+        IBoardConnectionPool connectionPool,
+        IBackupStagedBoardMigrator migrator)
         : this(
             files,
             journal,
             validator,
             null,
-            FleetRoot.CaseInsensitivePaths)
+            FleetRoot.CaseInsensitivePaths,
+            connectionPool,
+            migrator)
     {
     }
 
@@ -1112,11 +1269,15 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         IBackupRestoreJournalStore journal,
         IBackupStagedBoardValidator validator,
         string? restoreDirectory,
-        bool caseInsensitive)
+        bool caseInsensitive,
+        IBoardConnectionPool connectionPool,
+        IBackupStagedBoardMigrator migrator)
     {
+        _migrator = migrator;
         _files = files;
         _journal = journal;
         _validator = validator;
+        _connectionPool = connectionPool;
         _restoreDirectory = restoreDirectory;
         _caseInsensitive = caseInsensitive;
     }
@@ -1170,7 +1331,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
                 return;
             }
 
-            ClearBoardConnectionPool(root);
+            _connectionPool.Clear(root);
             RestoreBackups(root, journal, rollbackPath);
             var rolledBack = journal.Advance(RestorePhase.RolledBack);
             _journal.Write(root, rolledBack);
@@ -1189,7 +1350,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         var entries = ValidatePlan(stagingRoot, plan);
         try
         {
-            SqliteBoardImportTarget.MigrateStagedBoard(stagingRoot);
+            _migrator.Migrate(stagingRoot);
         }
         catch (FleetException exception)
         {
@@ -1214,7 +1375,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             journalWritten = true;
             _files.CreatePrivateDirectory(RestoreDirectory(root));
             _files.CreateDirectory(rollbackPath);
-            ClearBoardConnectionPool(root);
+            _connectionPool.Clear(root);
             foreach (var path in journal.Paths)
             {
                 var target = TargetPath(root, path);
@@ -1234,7 +1395,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             _validator.Validate(FleetRoot.FleetDirPath(root), plan);
             journal = AdvanceAndWrite(root, journal, RestorePhase.Verified);
             journal = AdvanceAndWrite(root, journal, RestorePhase.Committed);
-            ClearBoardConnectionPool(root);
+            _connectionPool.Clear(root);
             TryCleanupCommitted(root, rollbackPath);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -1247,7 +1408,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
 
             try
             {
-                ClearBoardConnectionPool(root);
+                _connectionPool.Clear(root);
                 RestoreBackups(root, journal, rollbackPath);
                 CleanupCreatedDirectories(createdDirectories);
                 var rolledBack = journal.Advance(RestorePhase.RolledBack);
@@ -1513,19 +1674,6 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         Path.Combine(root, FleetRoot.FleetDir, archivePath.Replace('/', Path.DirectorySeparatorChar));
     private static string RollbackItemPath(string rollbackPath, string archivePath) =>
         Path.Combine(rollbackPath, archivePath.Replace('/', Path.DirectorySeparatorChar));
-
-    private static void ClearBoardConnectionPool(string root)
-    {
-        var connectionString = new SqliteConnectionStringBuilder
-        {
-            DataSource = FleetRoot.BoardPath(root),
-            Mode = SqliteOpenMode.ReadWriteCreate,
-            DefaultTimeout = 30,
-            Pooling = true,
-        }.ToString();
-        using var connection = new SqliteConnection(connectionString);
-        SqliteConnection.ClearPool(connection);
-    }
 
     private sealed class ReplaceStagedBoardValidator(IBackupFileSystem files) : IBackupStagedBoardValidator
     {

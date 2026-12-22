@@ -236,9 +236,10 @@ public sealed class EngineCoverageTests
     public void CompositionHostBuildsAnEngineThatImportsAnArchiveThroughRealAdapters()
     {
         // Arrange
-        using var harness = new Harness();
+        using var harness = new Harness(new SqliteBoardConnectionPool());
         var host = Composition.CreateHost();
         var archive = Path.Combine(harness.Root, "portable.zip");
+        harness.ClearBoardPool();
         var snapshot = new SqliteBoardSnapshotPort().Capture(harness.Root);
         var plan = BackupArchivePlan.Create(
             [new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, snapshot)],
@@ -398,8 +399,45 @@ public sealed class EngineCoverageTests
         Assert.False(File.Exists(FleetRoot.TickerPath(harness.Root)));
     }
 
+    // Test kind: collaboration test.
+    [Fact]
+    public void ClearBoardPoolDelegatesToTheInjectedConnectionPoolForTheFixtureRoot()
+    {
+        // Arrange
+        var pool = new RecordingBoardConnectionPool();
+        using var harness = new Harness(pool);
+
+        // Act
+        harness.ClearBoardPool();
+
+        // Assert
+        Assert.Equal([harness.Root], pool.Cleared);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void DisposingTheHarnessClearsTheBoardPoolForTheFixtureRoot()
+    {
+        // Arrange
+        var pool = new RecordingBoardConnectionPool();
+        var harness = new Harness(pool);
+
+        // Act
+        harness.Dispose();
+
+        // Assert
+        Assert.Equal([harness.Root], pool.Cleared);
+    }
+
     private static JsonElement Json(object value) =>
         JsonElement.Parse(JsonSerializer.Serialize(value, FleetJson.Options));
+
+    private sealed class RecordingBoardConnectionPool : IBoardConnectionPool
+    {
+        public List<string> Cleared { get; } = [];
+
+        public void Clear(string root) => Cleared.Add(root);
+    }
 
     private sealed class RecordingBackupPort : IEngineBackupPort
     {
@@ -444,9 +482,16 @@ public sealed class EngineCoverageTests
     {
         private readonly FleetEngine _engine;
         private readonly EnginePorts _ports;
+        private readonly IBoardConnectionPool _boardPool;
 
         public Harness()
+            : this(new RecordingBoardConnectionPool())
         {
+        }
+
+        public Harness(IBoardConnectionPool boardPool)
+        {
+            _boardPool = boardPool;
             Root = Path.Combine(Path.GetTempPath(), "oc-fleet-engine-coverage-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Root);
             GitRunner.Ensure(Root, "init", "-q", "--initial-branch=main");
@@ -548,8 +593,11 @@ public sealed class EngineCoverageTests
             return _engine.Dispatch(method, document.RootElement);
         }
 
+        public void ClearBoardPool() => _boardPool.Clear(Root);
+
         public void Dispose()
         {
+            ClearBoardPool();
             try
             {
                 Directory.Delete(Root, recursive: true);
