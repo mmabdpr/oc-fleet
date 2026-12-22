@@ -73,7 +73,7 @@ test("the guard refuses a host browser launch with an actionable error", async (
     await assert.rejects(launch, (error: unknown) => {
         assert.ok(error instanceof HostUiExecutionError)
         assert.match(error.message, /refusing to launch a host browser UI process/)
-        assert.match(error.message, /run_ui_tests_vm\.py/)
+        assert.match(error.message, /scripts\/oc-fleet-vm\.sh/)
         assert.doesNotMatch(error.message, /=ci/)
         return true
     })

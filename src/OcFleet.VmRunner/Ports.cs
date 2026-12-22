@@ -1,0 +1,107 @@
+namespace OcFleet.VmRunner;
+
+internal interface IClock
+{
+    DateTimeOffset UtcNow { get; }
+}
+
+internal interface IRunIdSource
+{
+    string Next();
+}
+
+internal interface INonceSource
+{
+    string NextHex();
+}
+
+internal interface IAuditLog
+{
+    void Append(AuditRecord record);
+}
+
+internal interface IVmPolicyStore
+{
+    PolicyResult Load(string root);
+}
+
+internal interface IProcessHandle : IDisposable
+{
+    int Id { get; }
+
+    bool HasExited { get; }
+
+    int ExitCode { get; }
+
+    string ReadStandardError();
+
+    bool WaitForExit(int timeoutMilliseconds);
+
+    void Kill();
+}
+
+internal interface IProcessPort
+{
+    ProcessResult Run(ProcessRequest request);
+
+    IProcessHandle Start(ProcessRequest request);
+}
+
+internal interface IVmDriver
+{
+    void Check();
+
+    void VerifyIsolation();
+
+    void Start();
+
+    void Stop();
+
+    ProcessResult Execute(ExecCommand command);
+
+    void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes);
+
+    void CopyOut(string guestDirectory, string hostDirectory);
+
+    bool PathExists(string guestPath);
+}
+
+internal interface IChannelFacts
+{
+    SocketInfo Lstat(string path);
+
+    int? CurrentUid();
+
+    bool CanWrite(string path);
+}
+
+internal interface IChannelClient
+{
+    string? ReadChannel(string path, string nonce);
+}
+
+internal interface IGuestHostProbe
+{
+    string SystemName { get; }
+
+    string? ReadMacVirtualization();
+
+    string? ReadTextFile(string path);
+}
+
+internal sealed record SocketInfo(bool Exists, bool IsSocket, int Uid);
+
+internal interface IPathResolver
+{
+    string Canonical(string path);
+}
+
+internal interface IWaiter
+{
+    void Sleep(TimeSpan duration);
+}
+
+internal interface IHostGuard
+{
+    GuardResult Verify(string surface);
+}

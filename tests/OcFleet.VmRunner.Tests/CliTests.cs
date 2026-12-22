@@ -1,0 +1,611 @@
+using System.Text;
+using System.Text.Json;
+
+namespace OcFleet.VmRunner.Tests;
+
+public sealed class CliTests
+{
+    private sealed class CliFixture : IDisposable
+    {
+        public TestWorkspace Workspace { get; } = new();
+        public FakeProcessPort Process { get; } = new();
+        public FakeVmDriver Driver { get; } = new();
+        public FakePolicyStore PolicyStore { get; } = new(PolicyResult.Success(new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"])));
+        public FakeClock Clock { get; } = new();
+        public FakeRunIdSource RunIds { get; } = new() { Value = "run-cli" };
+        public FakeWaiter Waiter { get; } = new();
+        public FakeNonceSource Nonces { get; } = new() { Value = "0123456789abcdef0123456789abcdef" };
+        public FakeChannelFacts Facts { get; } = new();
+        public FakeChannelClient Client { get; } = new();
+        public FakeGuestHostProbe Probe { get; } = new() { SystemName = "Linux", FileReader = path => path == "/sys/class/dmi/id/product_name" ? "QEMU" : null };
+        public FakePathResolver Paths { get; } = new();
+        public FakeHostGuard HostGuard { get; } = new();
+        public StringWriter Output { get; } = new();
+        public StringWriter Error { get; } = new();
+        public Dictionary<string, string?> Environment { get; } = new(StringComparer.Ordinal)
+        {
+            ["OC_FLEET_UI_ISOLATION"] = "vm",
+            ["OC_FLEET_UI_ISOLATION_CHANNEL"] = "/run/oc-fleet/channel.sock",
+            ["OC_FLEET_UI_ISOLATION_RUN"] = "run-cli",
+        };
+
+        public CliFixture()
+        {
+            Paths.Map["/repo"] = "/repo";
+            Paths.Map["/repo/sub"] = "/repo/sub";
+            Paths.Map[Workspace.Root] = "/repo";
+            Paths.Map["/repo/sub"] = "/repo/sub";
+            Client.Handler = (_, nonce) => JsonSerializer.Serialize(new { nonce, run = "run-cli", repo = "/repo" });
+            Driver.ExecuteHandler = DefaultExecute;
+        }
+
+        public GuestGuard Guard() => new(Facts, Client, Probe, Nonces, Paths);
+
+        public CliApplication Build(Func<VmPolicy, IVmDriver>? driverFactory = null) => new(
+            Process,
+            Clock,
+            RunIds,
+            PolicyStore,
+            Waiter,
+            Guard(),
+            driverFactory ?? (_ => Driver),
+            Output,
+            Error);
+
+        public int Run(string[] args, Func<VmPolicy, IVmDriver>? driverFactory = null) =>
+            Build(driverFactory).Run(args, Environment, Workspace.Root);
+
+        public static ProcessResult DefaultExecute(ExecCommand command)
+        {
+            var key = string.Join(' ', command.Arguments);
+            if (command.Arguments.Count >= 2 && command.Arguments[0] == "id" && command.Arguments[1] == "-u")
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes(command.AsRoot ? "0\n" : "501\n"), []);
+            }
+
+            if (key == "sh -c command -v node")
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes("/usr/bin/node\n"), []);
+            }
+
+            return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
+        }
+
+        public void Dispose() => Workspace.Dispose();
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CliRefusesMissingAndUnknownCommands()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var missing = fixture.Run([]);
+        var unknown = fixture.Run(["nonsense"]);
+
+        // Assert
+        Assert.Equal(2, missing);
+        Assert.Equal(2, unknown);
+        Assert.Contains("expected a command", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("--driver")]
+    [InlineData("--driver=qemu")]
+    [InlineData("--base")]
+    [InlineData("--target")]
+    [InlineData("--vm")]
+    [InlineData("--clone")]
+    [InlineData("--provision")]
+    [InlineData("--delete")]
+    [InlineData("--qemu")]
+    [InlineData("--qemu-cpu=host")]
+    [InlineData("--host-ui")]
+    [InlineData("--ssh-key")]
+    [InlineData("--vm-user")]
+    public void CliRefusesForbiddenTargetOverrideOptionsBeforeAnyDispatch(string option)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["run", option]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("is refused", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Operations);
+        Assert.Empty(fixture.Process.Requests);
+    }
+
+    // Test kind: collaboration test for check dispatch and default driver composition.
+    [Fact]
+    public void CliCheckUsesExplicitRootAndDefaultDriverFactory()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Process.RunHandler = request => request.Arguments.Count > 0 && request.Arguments[0] == "--version"
+            ? new ProcessResult(0, Encoding.UTF8.GetBytes("prlctl"), [])
+            : new ProcessResult(0, Encoding.UTF8.GetBytes(
+                "[{\"Name\":\"selected-vm\",\"Startup and Shutdown\":{\"Startup view\":\"headless\"},"
+                + "\"Host Shared Folders\":{\"enabled\":false},\"Host defined sharing\":\"off\","
+                + "\"Shared Profile\":{\"enabled\":false},\"SmartMount\":{\"enabled\":false},"
+                + "\"Shared Applications\":{\"Host-to-guest apps sharing\":\"off\",\"Guest-to-host apps sharing\":\"off\"},"
+                + "\"Miscellaneous Sharing\":{\"Shared clipboard mode\":\"off\",\"Shared cloud\":\"off\"},"
+                + "\"Advanced\":{\"Share host location\":\"off\"}}]"), []);
+        var application = new CliApplication(
+            fixture.Process,
+            fixture.Clock,
+            fixture.RunIds,
+            fixture.PolicyStore,
+            fixture.Waiter,
+            fixture.Guard(),
+            null,
+            fixture.Output,
+            fixture.Error);
+
+        // Act
+        var exit = application.Run(["check", "--root", fixture.Workspace.Root], fixture.Environment, fixture.Workspace.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("VM policy is valid", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(fixture.Workspace.Root, ".fleet", "vm-audit", "run-cli.jsonl")));
+    }
+
+    // Test kind: collaboration test for main-root discovery through git.
+    [Fact]
+    public void CliCheckDiscoversMainRootFromGitWorktreeList()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Process.RunHandler = request => request.FileName == "git"
+            ? new ProcessResult(0, Encoding.UTF8.GetBytes("worktree " + fixture.Workspace.Root + "\n"), [])
+            : new ProcessResult(0, [], []);
+        fixture.Driver.ExecuteHandler = _ => new ProcessResult(0, [], []);
+
+        // Act
+        var exit = fixture.Run(["check"]);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("VM policy is valid", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("--bad")]
+    [InlineData("--root")]
+    [InlineData("--root", "")]
+    public void CliCheckRejectsInvalidArguments(string first, string? second = null)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var args = second is null ? new[] { "check", first } : new[] { "check", first, second };
+
+        // Act
+        var exit = fixture.Run(args);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test for full VM run options.
+    [Fact]
+    public void CliRunParsesAllOptionsAndExecutesSuite()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var workspace = fixture.Workspace.PathFor("workspace");
+        Directory.CreateDirectory(workspace);
+        var artifacts = fixture.Workspace.PathFor("artifacts");
+
+        // Act
+        var exit = fixture.Run(
+        [
+            "run",
+            "--root", fixture.Workspace.Root,
+            "--workspace", workspace,
+            "--suite", "board",
+            "--artifacts", artifacts,
+            "--guest-root", "/tmp/guest",
+            "--keep",
+            "--skip-setup",
+        ]);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("run run-cli completed", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(artifacts, "run-cli", "run.log")));
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test for baseline update and all/visual/coverage suites.
+    [Fact]
+    public void CliRunParsesBaselineUpdateAndSuiteVariants()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var workspace = fixture.Workspace.PathFor("workspace");
+        Directory.CreateDirectory(workspace);
+        var baseArtifacts = fixture.Workspace.PathFor("artifact-base");
+
+        // Act
+        var updateExit = fixture.Run(
+        [
+            "run",
+            "--root", fixture.Workspace.Root,
+            "--workspace", workspace,
+            "--suite", "visual",
+            "--artifacts", Path.Combine(baseArtifacts, "update"),
+            "--update-baselines",
+            "--review-note", "reviewed visual change",
+            "--skip-setup",
+        ]);
+        var allExit = fixture.Run(
+        [
+            "run",
+            "--root", fixture.Workspace.Root,
+            "--workspace", workspace,
+            "--suite", "all",
+            "--artifacts", Path.Combine(baseArtifacts, "all"),
+            "--skip-setup",
+        ]);
+        var coverageExit = fixture.Run(
+        [
+            "run",
+            "--root", fixture.Workspace.Root,
+            "--workspace", workspace,
+            "--suite", "coverage",
+            "--artifacts", Path.Combine(baseArtifacts, "coverage"),
+            "--skip-setup",
+            "--review-note", "unused note",
+        ]);
+
+        // Assert
+        Assert.Equal(0, updateExit);
+        Assert.Equal(0, allExit);
+        Assert.Equal(0, coverageExit);
+        Assert.Contains(fixture.Driver.CopyOuts, entry => entry.Contains("plugin/test/e2e/visual/baselines", StringComparison.Ordinal));
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("--suite", "bad", "unsupported suite")]
+    [InlineData("--update-baselines", "--suite", "board")]
+    public void CliRunRejectsUnsupportedSuiteOrBoardBaselineUpdate(string first, string second, string? third = null)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var args = third is null ? new[] { "run", first, second } : new[] { "run", first, second, third };
+
+        // Act
+        var exit = fixture.Run(args);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CliRunRejectsShortBaselineReviewNoteAndUnknownOptionAndMissingValue()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var shortNote = fixture.Run(["run", "--update-baselines", "--review-note", "short", "--root", fixture.Workspace.Root]);
+        var unknown = fixture.Run(["run", "--bad", "--root", fixture.Workspace.Root]);
+        var missing = fixture.Run(["run", "--suite", "--root", fixture.Workspace.Root]);
+
+        // Assert
+        Assert.Equal(2, shortNote);
+        Assert.Equal(2, unknown);
+        Assert.Equal(2, missing);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test for default workspace and artifacts paths.
+    [Fact]
+    public void CliRunUsesCurrentDirectoryWorkspaceAndDefaultArtifacts()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Driver.ExecuteHandler = CliFixture.DefaultExecute;
+
+        // Act
+        var exit = fixture.Run(["run", "--root", fixture.Workspace.Root, "--skip-setup"]);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.True(File.Exists(Path.Combine(fixture.Workspace.Root, "artifacts", "ui-vm", "run-cli", "run.log")));
+    }
+
+    // Test kind: collaboration test for exec dispatch.
+    [Fact]
+    public void CliExecRunsCommandAndForwardsOutputAndExitCode()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Driver.ExecuteHandler = _ => new ProcessResult(4, Encoding.UTF8.GetBytes("stdout"), Encoding.UTF8.GetBytes("stderr"));
+
+        // Act
+        var exit = fixture.Run(["exec", "--root", fixture.Workspace.Root, "--cwd", "/work", "--as-root", "--", "echo", "hi"]);
+
+        // Assert
+        Assert.Equal(4, exit);
+        Assert.Equal("stdout", fixture.Output.ToString());
+        Assert.Equal("stderr", fixture.Error.ToString());
+        Assert.Equal(["echo", "hi"], fixture.Driver.Executes[0].Arguments);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("--bad")]
+    [InlineData("--root")]
+    public void CliExecRejectsInvalidOptions(string option)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var args = option == "--root" ? new[] { "exec", option } : new[] { "exec", option, "--", "echo" };
+
+        // Act
+        var exit = fixture.Run(args);
+
+        // Assert
+        Assert.Equal(2, exit);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CliExecRequiresCommandAfterSeparator()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["exec", "--root", fixture.Workspace.Root]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("exec requires --", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for guard command success and refusal output.
+    [Fact]
+    public void CliGuardWritesSuccessOrRefusalOutputs()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var success = fixture.Run(["guard", "--surface", "launch-check"]);
+        fixture.Environment["OC_FLEET_UI_ISOLATION"] = "bad";
+        var refusal = fixture.Run(["guard", "--surface", "launch-check"]);
+
+        // Assert
+        Assert.Equal(0, success);
+        Assert.Equal(3, refusal);
+        Assert.Contains("verified disposable-VM isolation", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("refusing to run launch-check", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CliGuardRequiresSurfaceAndRejectsUnknownOptions()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var missing = fixture.Run(["guard"]);
+        var unknown = fixture.Run(["guard", "--bad"]);
+
+        // Assert
+        Assert.Equal(2, missing);
+        Assert.Equal(2, unknown);
+    }
+
+    // Test kind: state-based unit test for coverage and trx-count command parsing.
+    [Fact]
+    public void CliCoverageAndTrxCountValidateArgumentsAndDelegate()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var trxDir = fixture.Workspace.PathFor("trx");
+        Directory.CreateDirectory(trxDir);
+        File.WriteAllText(
+            Path.Combine(trxDir, "run.trx"),
+            "<TestRun xmlns=\"http://microsoft.com/schemas/VisualStudio/TeamTest/2010\"><ResultSummary><Counters total=\"5\"/></ResultSummary></TestRun>");
+
+        // Act
+        var coverageDefault = fixture.Run(["coverage"]);
+        var coverageMissing = fixture.Run(["coverage", fixture.Workspace.PathFor("no-coverage")]);
+        var coverageBad = fixture.Run(["coverage", "a", "b"]);
+        var coverageFlag = fixture.Run(["coverage", "--bad"]);
+        var trx = fixture.Run(["trx-count", trxDir]);
+        var trxInvalidArgs = fixture.Run(["trx-count"]);
+        var trxBad = fixture.Run(["trx-count", "--bad"]);
+
+        // Assert
+        Assert.Equal(1, coverageDefault);
+        Assert.Equal(1, coverageMissing);
+        Assert.Equal(2, coverageBad);
+        Assert.Equal(2, coverageFlag);
+        Assert.Equal(0, trx);
+        Assert.Equal(2, trxInvalidArgs);
+        Assert.Equal(2, trxBad);
+        Assert.Contains("5", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for board subcommand argument validation.
+    [Fact]
+    public void CliBoardRejectsInvalidSubcommandsAndOptions()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var noSub = fixture.Run(["board"]);
+        var unknown = fixture.Run(["board", "bad"]);
+        var launchUnknown = fixture.Run(["board", "launch-check", "--bad"]);
+        var launchMissing = fixture.Run(["board", "launch-check", "--evidence-dir"]);
+        var measureNoOutput = fixture.Run(["board", "measure"]);
+        var measureBadRuns = fixture.Run(["board", "measure", "out.json", "--startup-runs", "abc"]);
+        var measureZeroRuns = fixture.Run(["board", "measure", "out.json", "--startup-runs", "0"]);
+        var measureExtra = fixture.Run(["board", "measure", "a.json", "b.json"]);
+        var measureUnknown = fixture.Run(["board", "measure", "out.json", "--bad"]);
+        var packageUnknown = fixture.Run(["board", "package", "--bad"]);
+        var packageEpoch = fixture.Run(["board", "package", "--source-date-epoch", "abc"]);
+
+        // Assert
+        Assert.Equal(2, noSub);
+        Assert.Equal(2, unknown);
+        Assert.Equal(2, launchUnknown);
+        Assert.Equal(2, launchMissing);
+        Assert.Equal(2, measureNoOutput);
+        Assert.Equal(2, measureBadRuns);
+        Assert.Equal(2, measureZeroRuns);
+        Assert.Equal(2, measureExtra);
+        Assert.Equal(2, measureUnknown);
+        Assert.Equal(2, packageUnknown);
+        Assert.Equal(2, packageEpoch);
+    }
+
+    // Test kind: collaboration test for board launch-check dispatch to guard refusal.
+    [Fact]
+    public void CliBoardLaunchCheckDispatchesToServiceAndReportsGuardFailure()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Environment["OC_FLEET_UI_ISOLATION"] = "bad";
+
+        // Act
+        var exit = fixture.Run(["board", "launch-check", "--evidence-dir", fixture.Workspace.PathFor("evidence")]);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("board-prototype: refusing", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Process.Requests);
+    }
+
+    // Test kind: collaboration test for board measure dispatch and parser.
+    [Fact]
+    public void CliBoardMeasureDispatchesToServiceAndReportsGuardFailure()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Environment["OC_FLEET_UI_ISOLATION"] = "bad";
+
+        // Act
+        var exit = fixture.Run(["board", "measure", fixture.Workspace.PathFor("measurements.json"), "--startup-runs", "2"]);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("board-prototype: refusing", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Process.Requests);
+    }
+
+    // Test kind: collaboration test for board package parsing and verify failure.
+    [Fact]
+    public void CliBoardPackageParsesAllOptionsAndReportsVerificationFailure()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var outputDir = fixture.Workspace.PathFor("dist");
+
+        // Act
+        var exit = fixture.Run(
+        [
+            "board",
+            "package",
+            "--version", "1.2.3",
+            "--rids", "osx-arm64",
+            "--output-dir", outputDir,
+            "--source-date-epoch", "0",
+            "--verify",
+            "--smoke",
+        ]);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("cannot read package manifest", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for board package option value validation.
+    [Theory]
+    [InlineData("--version")]
+    [InlineData("--rids")]
+    [InlineData("--output-dir")]
+    [InlineData("--source-date-epoch")]
+    public void CliBoardPackageRejectsMissingOptionValues(string option)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["board", "package", option]);
+
+        // Assert
+        Assert.Equal(2, exit);
+    }
+
+    // Test kind: state-based unit test for top-level catch behavior.
+    [Fact]
+    public void CliReportsPolicyDeniedFromService()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var failing = new CliApplication(
+            fixture.Process,
+            fixture.Clock,
+            fixture.RunIds,
+            new FakePolicyStore(PolicyResult.Denied("policy missing")),
+            fixture.Waiter,
+            fixture.Guard(),
+            _ => fixture.Driver,
+            fixture.Output,
+            fixture.Error);
+
+        // Act
+        var exit = failing.Run(["check", "--root", fixture.Workspace.Root], fixture.Environment, fixture.Workspace.Root);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("policy missing", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for unknown board package option and guard-free parser failures.
+    [Fact]
+    public void CliRunUpdateBaselineWithoutNoteRejects()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["run", "--update-baselines", "--root", fixture.Workspace.Root]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("at least 12 characters", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for help-free error code mapping.
+    [Fact]
+    public void CliMapsCommandPolicyExceptionToUsageError()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Driver.ExecuteHandler = _ => throw new CommandPolicyException("denied command");
+
+        // Act
+        var exit = fixture.Run(["exec", "--root", fixture.Workspace.Root, "--", "echo"]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("denied command", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+}

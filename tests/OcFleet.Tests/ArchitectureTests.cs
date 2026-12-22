@@ -80,6 +80,7 @@ public sealed class ArchitectureTests
         "src/OcFleet.Diagnostics/LogStorage/FileLogSegmentReader.cs",
         "src/OcFleet.Diagnostics/LogStorage/LogStoreLock.cs",
         "src/OcFleet.Diagnostics/LogStorage/LogRefHasher.cs",
+        "src/OcFleet.VmRunner/Audit.cs",
     ];
 
     private static readonly string[] DirectFilesystemMutationTokens =
@@ -99,6 +100,7 @@ public sealed class ArchitectureTests
             ["OcFleet.Cli"] = ["OcFleet.Core.csproj"],
             ["OcFleet.Daemon"] = ["OcFleet.Core.csproj"],
             ["OcFleet.Engine"] = ["OcFleet.Core.csproj", "OcFleet.Diagnostics.csproj"],
+            ["OcFleet.VmRunner"] = [],
         };
 
     [Fact]
@@ -161,6 +163,7 @@ public sealed class ArchitectureTests
             "OcFleet.Daemon",
             "OcFleet.Diagnostics",
             "OcFleet.Engine",
+            "OcFleet.VmRunner",
         };
         var forbiddenProject = "OcFleet.Tests.csproj";
         var forbiddenPackagePrefixes = new[] { "xunit", "coverlet", "Microsoft.NET.Test", "Microsoft.Testing" };

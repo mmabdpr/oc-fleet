@@ -29,7 +29,7 @@ export const UI_ISOLATION_ENV = "OC_FLEET_UI_ISOLATION"
 /** Environment marker values that declare a disposable, isolated execution environment. */
 export const ISOLATED_UI_ENVIRONMENTS = ISOLATION_MARKERS
 
-const RUNNER_COMMAND = "python3 scripts/run_ui_tests_vm.py"
+const RUNNER_COMMAND = "bash scripts/oc-fleet-vm.sh run --suite coverage"
 
 function actionableFailure(surface: UiSurface, detail: string): string {
     return (

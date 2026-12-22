@@ -674,5 +674,5 @@ dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
 rm -rf artifacts/coverage
 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build   --collect:"XPlat Code Coverage" --results-directory artifacts/coverage
 dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj   -c Release --no-build --collect:"XPlat Code Coverage"   --settings apps/board-prototype/coverlet.runsettings   --results-directory artifacts/coverage
-python3 scripts/check_dotnet_coverage.py artifacts/coverage
+bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
 ```

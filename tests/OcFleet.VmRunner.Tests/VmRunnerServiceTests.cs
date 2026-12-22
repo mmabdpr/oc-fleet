@@ -1,0 +1,586 @@
+using System.Text;
+
+namespace OcFleet.VmRunner.Tests;
+
+public sealed class VmRunnerServiceTests
+{
+    private sealed class ServiceFixture
+    {
+        public FakeVmDriver Driver { get; } = new();
+        public FakeAuditLog Audit { get; } = new();
+        public FakeClock Clock { get; } = new();
+        public FakeRunIdSource RunIds { get; } = new();
+        public FakeWaiter Waiter { get; } = new();
+        public StringWriter Output { get; } = new();
+        public StringWriter Error { get; } = new();
+        public List<VmPolicy> SeenPolicies { get; } = [];
+        public Dictionary<string, string?> Executes { get; } = [];
+        public FakeVmDriver DriverForService => Driver;
+
+        public ServiceFixture()
+        {
+            Driver.ExecuteHandler = command =>
+            {
+                var key = string.Join(' ', command.Arguments);
+                Executes[key] = key;
+                if (command.Arguments.Count >= 2 && command.Arguments[0] == "id" && command.Arguments[1] == "-u")
+                {
+                    return new ProcessResult(0, Encoding.UTF8.GetBytes(command.AsRoot ? "0\n" : "501\n"), []);
+                }
+
+                if (key == "sh -c command -v node")
+                {
+                    return new ProcessResult(0, Encoding.UTF8.GetBytes("/usr/bin/node\n"), []);
+                }
+
+                return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
+            };
+        }
+
+        public string Root { get; } = "/main-root";
+
+        public VmRunnerService Build(int readyAttempts = 5, int channelAttempts = 5)
+        {
+            var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
+            return new VmRunnerService(
+                new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy))),
+                seen => { SeenPolicies.Add(seen); return Driver; },
+                _ => Audit,
+                Clock,
+                RunIds,
+                Waiter,
+                Output,
+                Error,
+                readyAttempts,
+                channelAttempts);
+        }
+
+        public VmRunRequest Request(
+            string suite = "e2e",
+            string? artifacts = null,
+            bool keep = false,
+            bool updateBaselines = false,
+            bool skipSetup = false,
+            string guestRoot = "/tmp/guest") =>
+            new(
+                Root,
+                Path.Combine(Path.GetTempPath(), "oc-fleet-run-ws-" + Guid.NewGuid().ToString("N")),
+                suite,
+                artifacts ?? Path.Combine(Path.GetTempPath(), "oc-fleet-run-art-" + Guid.NewGuid().ToString("N")),
+                guestRoot,
+                keep,
+                updateBaselines,
+                "review note enough",
+                skipSetup);
+    }
+
+    // Test kind: collaboration test between runner orchestration and owned ports.
+    [Fact]
+    public void CheckValidatesPolicyAndDriverBeforeAnyVmRun()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Check(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(["check", "verify-isolation"], fixture.Driver.Operations);
+        Assert.Empty(fixture.Driver.Executes);
+        Assert.Contains("allowlisted VM is available", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(4, fixture.Audit.Records.Count);
+    }
+
+    // Test kind: collaboration test between exec command and audited driver.
+    [Fact]
+    public void ExecRunsAuditedGuestCommandAndForwardsStreams()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.ExecuteHandler = _ => new ProcessResult(3, Encoding.UTF8.GetBytes("out"), Encoding.UTF8.GetBytes("err"));
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Exec(new VmExecRequest(fixture.Root, "/repo", "/work", ["echo", "hi"], true));
+
+        // Assert
+        Assert.Equal(3, exit);
+        Assert.Equal("out", fixture.Output.ToString());
+        Assert.Equal("err", fixture.Error.ToString());
+        Assert.Contains("check", fixture.Driver.Operations);
+        Assert.Contains("verify-isolation", fixture.Driver.Operations);
+        Assert.Equal(["echo", "hi"], fixture.Driver.Executes[0].Arguments);
+        Assert.True(fixture.Driver.Executes[0].AsRoot);
+        Assert.Equal("/work", fixture.Driver.Executes[0].WorkingDirectory);
+    }
+
+    // Test kind: collaboration test between runner orchestration, audit, evidence, and fake driver.
+    [Fact]
+    public void RunExecutesSuiteWritesEvidenceAndStopsSelectedVm()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request() with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(["check", "verify-isolation", "start", "exec", "copy-in", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "path-exists", "path-exists", "path-exists", "stop"], fixture.Driver.Operations);
+        var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
+        Assert.True(Directory.Exists(Path.Combine(runDirectory, "commands")));
+        Assert.True(File.Exists(Path.Combine(runDirectory, "commands/01-install-dependencies.stdout.txt")));
+        Assert.True(File.Exists(Path.Combine(runDirectory, "commands/02-e2e.stderr.txt")));
+        Assert.True(File.Exists(Path.Combine(runDirectory, "run.log")));
+        Assert.Contains("suite=e2e", File.ReadAllText(Path.Combine(runDirectory, "run.log")), StringComparison.Ordinal);
+        Assert.Contains("run run-001 completed", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Single(fixture.Driver.CopyIns);
+        Assert.Contains("npm ci", fixture.Executes.Keys);
+        Assert.Contains("npm run test:e2e", fixture.Executes.Keys);
+        Assert.NotEmpty(fixture.Audit.Records);
+        Assert.All(fixture.Audit.Records, record => Assert.Equal("selected-vm", record.Vm));
+    }
+
+    // Test kind: collaboration test for board suite and artifact collection.
+    [Fact]
+    public void RunBoardSuiteSkipsSetupCollectsBoardArtifactsAndKeepsVm()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.PathExistsHandler = () => true;
+        var request = fixture.Request(suite: "board", keep: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Equal(4, fixture.Driver.CopyOuts.Count);
+        Assert.Contains("bash apps/board-prototype/scripts/launch-check.sh --evidence-dir artifacts/board-prototype/evidence", fixture.Executes.Keys);
+        Assert.Contains("bash apps/board-prototype/scripts/measure.sh artifacts/board-prototype/measurements.json", fixture.Executes.Keys);
+        Assert.Contains("bash apps/board-prototype/scripts/package.sh --rids host --smoke --output-dir artifacts/board-prototype/package", fixture.Executes.Keys);
+        Assert.Contains(fixture.Driver.Executes, command => command.Environment?.GetValueOrDefault("BOARD_PROTOTYPE_ARTIFACTS") == "artifacts/board-prototype/publish");
+    }
+
+    // Test kind: collaboration test for all suites, visual/coverage options, skip setup, and baselines.
+    [Fact]
+    public void RunAllSuiteAndBaselineUpdateAndVisualCoverage()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var service = fixture.Build();
+        var all = fixture.Request(suite: "all", updateBaselines: true, skipSetup: true) with { Workspace = workspace.Root };
+        var visual = fixture.Request(suite: "visual", skipSetup: true) with { Workspace = workspace.Root, ArtifactsRoot = Path.Combine(workspace.Root, "artifacts-visual") };
+        var coverage = fixture.Request(suite: "coverage", skipSetup: true) with { Workspace = workspace.Root, ArtifactsRoot = Path.Combine(workspace.Root, "artifacts-coverage") };
+
+        // Act
+        var exitAll = service.Run(all);
+        var exitVisual = service.Run(visual);
+        var exitCoverage = service.Run(coverage);
+
+        // Assert
+        Assert.Equal(0, exitAll);
+        Assert.Equal(0, exitVisual);
+        Assert.Equal(0, exitCoverage);
+        Assert.Contains(fixture.Driver.CopyOuts, entry => entry.Contains("plugin/test/e2e/visual/baselines", StringComparison.Ordinal));
+        Assert.Contains("npm run test:coverage", fixture.Driver.Executes.Select(command => string.Join(' ', command.Arguments)));
+        Assert.Contains("npm run test:visual", fixture.Driver.Executes.Select(command => string.Join(' ', command.Arguments)));
+    }
+
+    // Test kind: collaboration test for preparation failure and evidence still published.
+    [Fact]
+    public void RunRecordsFailureWhenDriverCheckFails()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.CheckError = new DriverUnavailableException("prlctl missing");
+        var request = fixture.Request() with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("prlctl missing", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(["check", "path-exists", "path-exists", "path-exists", "stop"], fixture.Driver.Operations);
+        Assert.True(File.Exists(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log")));
+    }
+
+    // Test kind: collaboration test for command failure, timeout evidence, and stop ordering.
+    [Fact]
+    public void RunStopsSuiteOnFirstFailureAndStillStopsVm()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.Arguments.Count > 0 && command.Arguments[0] == "npm" && command.Arguments.Count > 1 && command.Arguments[1] == "run")
+            {
+                return new ProcessResult(124, Encoding.UTF8.GetBytes("partial"), Encoding.UTF8.GetBytes("timeout"), TimedOut: true);
+            }
+
+            return DefaultExecute(command);
+        };
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("timed out", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal("stop", fixture.Driver.Operations[^1]);
+        Assert.Contains("path-exists", fixture.Driver.Operations);
+        Assert.Single(fixture.Driver.Executes, command => command.Arguments[0] == "npm");
+    }
+
+    // Test kind: collaboration test for non-timeout command failure.
+    [Fact]
+    public void RunReportsNonzeroExitWithoutTimeout()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.Arguments.Count > 0 && command.Arguments[0] == "npm")
+            {
+                return new ProcessResult(2, Encoding.UTF8.GetBytes("fail"), []);
+            }
+
+            return DefaultExecute(command);
+        };
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("failed with exit 2", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("timed out", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for captured timeout output.
+    [Fact]
+    public void RunReportsCollectAndTeardownErrorsAfterSuccessOrFailure()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.PathExistsError = new CommandPolicyException("probe broke");
+        fixture.Driver.StopError = new DriverUnavailableException("stop broke");
+        var request = fixture.Request(skipSetup: true, keep: false) with { Workspace = workspace.Root, ArtifactsRoot = Path.Combine(workspace.Root, "a1") };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("stop broke", fixture.Error.ToString(), StringComparison.Ordinal);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("collect_error=probe broke", log, StringComparison.Ordinal);
+        Assert.Contains("teardown_error=stop broke", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for collect error when teardown succeeds.
+    [Fact]
+    public void RunReportsCollectErrorWhenTeardownSucceeds()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.PathExistsError = new CommandPolicyException("probe broke");
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("probe broke", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal("stop", fixture.Driver.Operations[^1]);
+    }
+
+    // Test kind: collaboration test for copy-out failure during baseline or collection.
+    [Fact]
+    public void RunReportsBaselineCopyFailureAsPrimaryError()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var service = fixture.Build();
+        var request = fixture.Request(skipSetup: true, updateBaselines: true) with { Workspace = workspace.Root };
+        // Replace handler so baseline copy is the only CopyOut call and fails.
+        fixture.Driver.CopyOutError = new CommandPolicyException("baseline copy failed");
+        fixture.Driver.PathExistsHandler = () => false;
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("baseline copy failed", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Single(fixture.Driver.CopyOuts);
+    }
+
+    // Test kind: collaboration test for reused evidence directory refusal.
+    [Fact]
+    public void RunRefusesPreExistingEvidenceDirectoryBeforeDispatch()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var artifacts = Path.Combine(workspace.Root, "artifacts");
+        Directory.CreateDirectory(Path.Combine(artifacts, fixture.RunIds.Value));
+        var request = fixture.Request() with { Workspace = workspace.Root, ArtifactsRoot = artifacts };
+        var service = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<EvidenceException>(() => service.Run(request));
+
+        // Assert
+        Assert.Equal("evidence_reused", error.Code);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test for guest channel failures.
+    [Theory]
+    [InlineData("root")]
+    [InlineData("user")]
+    [InlineData("node")]
+    [InlineData("launch")]
+    [InlineData("ready")]
+    [InlineData("proof")]
+    public void RunFailsClosedWhenGuestChannelSetupFails(string failure)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command => failure switch
+        {
+            "root" when command.Arguments[0] == "id" && command.AsRoot => new ProcessResult(1, [], []),
+            "user" when command.Arguments[0] == "id" && !command.AsRoot => new ProcessResult(0, Encoding.UTF8.GetBytes("0\n"), []),
+            "node" when command.Arguments.Count >= 3 && command.Arguments[2] == "command -v node" => new ProcessResult(1, [], []),
+            "launch" when command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal) => new ProcessResult(1, [], []),
+            "ready" when command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal) => new ProcessResult(1, [], []),
+            "proof" when command.Arguments[0] == "dotnet" => new ProcessResult(1, [], Encoding.UTF8.GetBytes("invalid channel")),
+            _ => DefaultExecute(command),
+        };
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Equal("stop", fixture.Driver.Operations[^1]);
+        Assert.Contains(failure == "root" ? "requires root access" : failure == "user" ? "must be non-root" : failure == "node" ? "node executable" : failure == "launch" ? "cannot start the guest isolation channel" : failure == "ready" ? "did not become ready" : "proof failed", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for timeout waiting on guest readiness.
+    [Fact]
+    public void RunFailsWhenSelectedVmIsNotReady()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments.Count == 1 && command.Arguments[0] == "true"
+                ? new ProcessResult(1, [], [])
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 2);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("did not become ready", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(2, fixture.Waiter.Sleeps.Count);
+    }
+
+    // Test kind: collaboration test for unsupported suite refused inside runner.
+    [Fact]
+    public void RunRejectsUnknownSuite()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(suite: "unknown", skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("unsupported VM suite", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for main root location.
+    [Fact]
+    public void MainRootLocatorFindsFirstWorktreeLine()
+    {
+        // Arrange
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes("worktree /main/root\nworktree /worktree\n"), []),
+        };
+        var locator = new MainRootLocator(process);
+
+        // Act
+        var root = locator.Find("/worktree");
+
+        // Assert
+        Assert.Equal(Path.GetFullPath("/main/root"), root);
+        Assert.Equal(["worktree", "list", "--porcelain"], process.Requests[0].Arguments);
+    }
+
+    // Test kind: state-based unit test for missing main root.
+    [Theory]
+    [InlineData(1, "")]
+    [InlineData(0, "")]
+    [InlineData(0, "worktree \n")]
+    [InlineData(0, "branch refs/heads/main\n")]
+    public void MainRootLocatorFailsClosedWithoutWorktreeRoot(int exitCode, string stdout)
+    {
+        // Arrange
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(exitCode, Encoding.UTF8.GetBytes(stdout), []),
+        };
+        var locator = new MainRootLocator(process);
+
+        // Act
+        var error = Assert.Throws<PolicyDeniedException>(() => locator.Find("/worktree"));
+
+        // Assert
+        Assert.Contains("cannot determine the main project root", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for guest root default.
+    [Fact]
+    public void RunUsesDefaultGuestRootWhenEmpty()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true, guestRoot: "") with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains(fixture.Driver.CopyIns, entry => entry.Contains("/tmp/oc-fleet-ui/", StringComparison.Ordinal));
+    }
+
+    // Test kind: collaboration test for policy denial before driver dispatch.
+    [Fact]
+    public void CheckRefusesInvalidPolicyBeforeCreatingDriver()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        var service = new VmRunnerService(
+            new PolicyGuard(new FakePolicyStore(PolicyResult.Denied("policy missing"))),
+            seen => { fixture.SeenPolicies.Add(seen); return fixture.Driver; },
+            _ => fixture.Audit,
+            fixture.Clock,
+            fixture.RunIds,
+            fixture.Waiter,
+            fixture.Output,
+            fixture.Error);
+
+        // Act
+        var error = Assert.Throws<PolicyDeniedException>(() => service.Check(fixture.Root));
+
+        // Assert
+        Assert.Contains("policy missing", error.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.SeenPolicies);
+        Assert.Empty(fixture.Driver.Operations);
+        Assert.Empty(fixture.Audit.Records);
+    }
+
+    // Test kind: state-based unit test for request option accessors.
+    [Fact]
+    public void RequestsExposeReviewNoteAndWorkspace()
+    {
+        // Arrange
+        var run = new VmRunRequest("/root", "/workspace", "e2e", "/artifacts", "/guest", false, false, "review note", false);
+        var exec = new VmExecRequest("/root", "/workspace", "/cwd", ["true"], false);
+
+        // Act
+        var note = run.ReviewNote;
+        var workspace = exec.Workspace;
+
+        // Assert
+        Assert.Equal("review note", note);
+        Assert.Equal("/workspace", workspace);
+    }
+
+    // Test kind: collaboration test for evidence publish failure.
+    [Fact]
+    public void RunReportsEvidencePublishFailure()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
+        var failed = false;
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (!failed && command.Arguments.Count > 0 && command.Arguments[0] == "npm")
+            {
+                failed = true;
+                Directory.CreateDirectory(Path.Combine(runDirectory, "run.log"));
+            }
+
+            return DefaultExecute(command);
+        };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("cannot publish run evidence", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    private static ProcessResult DefaultExecute(ExecCommand command)
+    {
+        var key = string.Join(' ', command.Arguments);
+        if (command.Arguments.Count >= 2 && command.Arguments[0] == "id" && command.Arguments[1] == "-u")
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes(command.AsRoot ? "0\n" : "501\n"), []);
+        }
+
+        if (key == "sh -c command -v node")
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes("/usr/bin/node\n"), []);
+        }
+
+        return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
+    }
+}

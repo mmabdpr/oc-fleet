@@ -71,6 +71,14 @@ jobs:
         run: >-
           dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build
           --collect:"XPlat Code Coverage"
+          --settings tests/OcFleet.Tests/coverlet.runsettings
+          --results-directory artifacts/coverage
+
+      - name: Run VM runner tests with coverage
+        run: >-
+          dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --no-build
+          --collect:"XPlat Code Coverage"
+          --settings tests/OcFleet.VmRunner.Tests/coverlet.runsettings
           --results-directory artifacts/coverage
 
       - name: Run board prototype tests with coverage
@@ -81,11 +89,10 @@ jobs:
           --settings apps/board-prototype/coverlet.runsettings
           --results-directory artifacts/coverage
 
-      - name: Verify coverage checker fixtures
-        run: python3 -m unittest scripts/test_check_dotnet_coverage.py
-
       - name: Enforce 100% .NET coverage
-        run: python3 scripts/check_dotnet_coverage.py artifacts/coverage
+        run: >-
+          dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release --no-build --
+          coverage artifacts/coverage
 
       - name: Install plugin dependencies
         working-directory: plugin
@@ -107,13 +114,6 @@ jobs:
         working-directory: plugin
         run: npm test
 
-      - name: Verify isolated UI VM runner fixtures
-        working-directory: .
-        env:
-          OC_FLEET_UI_VM_VENV: ${{ runner.temp }}/ui-vm-venv
-          COVERAGE_FILE: ${{ runner.temp }}/ui-vm.coverage
-        run: scripts/check_ui_vm_coverage.sh
-
       - name: Verify guard, attestation, and launch-harness coverage
         working-directory: plugin
         run: |
@@ -132,14 +132,11 @@ jobs:
         working-directory: plugin
         run: npm run build:gui
 
-      - name: Verify board app packaging script fixtures
-        run: python3 -m unittest apps/board-prototype/scripts/test_package.py
-
       - name: Package standalone board app
         run: |
           set -euo pipefail
           version="$(node -p "require('./plugin/package.json').version")"
-          python3 apps/board-prototype/scripts/package.py \
+          bash apps/board-prototype/scripts/package.sh \
             --version "$version" \
             --output-dir dist
 
@@ -147,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(node -p "require('./plugin/package.json').version")"
-          python3 apps/board-prototype/scripts/package.py \
+          bash apps/board-prototype/scripts/package.sh \
             --version "$version" \
             --output-dir dist \
             --verify

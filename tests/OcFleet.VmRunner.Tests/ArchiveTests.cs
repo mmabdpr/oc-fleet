@@ -1,0 +1,333 @@
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Text;
+
+#pragma warning disable CA1416
+
+namespace OcFleet.VmRunner.Tests;
+
+public sealed class ArchiveTests
+{
+    // Test kind: state-based unit test.
+    [Fact]
+    public void SafeArchivePathAcceptsNestedRelativeNames()
+    {
+        // Arrange
+        // Act
+        var normalized = SafeArchivePath.Validate("dir/file.txt/");
+
+        // Assert
+        Assert.Equal("dir/file.txt", normalized);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("/absolute")]
+    [InlineData("back\\slash")]
+    [InlineData("dir//file")]
+    [InlineData("./file")]
+    [InlineData("dir/../file")]
+    public void SafeArchivePathRejectsUnsafeNames(string name)
+    {
+        // Arrange
+        // Act
+        var error = Assert.Throws<ArchiveException>(() => SafeArchivePath.Validate(name));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void SafeArchivePathResolvesInsideDestination()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+
+        // Act
+        var inside = SafeArchivePath.Resolve(workspace.Root, "a/b.txt");
+        var rooted = SafeArchivePath.Resolve(Path.DirectorySeparatorChar.ToString(), "rooted.txt");
+
+        // Assert
+        Assert.Equal(workspace.PathFor("a/b.txt"), inside);
+        Assert.Equal(Path.Combine(Path.DirectorySeparatorChar.ToString(), "rooted.txt"), rooted);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void SafeArchivePathRejectsEscapingDestination()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var escaped = "nested/../../outside.txt";
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() => SafeArchivePath.Resolve(workspace.Root, escaped));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void WorkspaceTarCreatesSortedArchiveWithExcludesPrefixAndModes()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var source = workspace.PathFor("source");
+        Directory.CreateDirectory(Path.Combine(source, "skip"));
+        Directory.CreateDirectory(Path.Combine(source, "nested"));
+        File.WriteAllText(Path.Combine(source, "skip", "a.txt"), "skip");
+        File.WriteAllText(Path.Combine(source, "nested", "keep.txt"), "keep");
+        File.WriteAllText(Path.Combine(source, "nested", "drop.txt"), "drop");
+        File.WriteAllText(Path.Combine(source, "other"), "other");
+        File.SetUnixFileMode(
+            Path.Combine(source, "nested", "keep.txt"),
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var tar = new WorkspaceTar(["skip", "other"]);
+
+        // Act
+        var bytes = tar.Create(source, "nested/drop.txt");
+        var entries = ReadEntries(bytes);
+
+        // Assert
+        Assert.Equal(["nested/keep.txt"], entries.Keys);
+        Assert.Equal("keep", Encoding.UTF8.GetString(entries["nested/keep.txt"].Data));
+        Assert.True((entries["nested/keep.txt"].Mode & UnixFileMode.UserExecute) != 0);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void WorkspaceTarRejectsMissingSourceDirectory()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tar = new WorkspaceTar([]);
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() => tar.Create(workspace.PathFor("missing")));
+
+        // Assert
+        Assert.Equal("archive_missing", error.Code);
+    }
+
+    // Test kind: contract test at the archive extraction boundary.
+    [Fact]
+    public void WorkspaceTarExtractsFilesAndDirectoriesWithModes()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tar = BuildTar(
+            new UstarTarEntry(TarEntryType.Directory, "dir/"),
+            new UstarTarEntry(TarEntryType.RegularFile, "dir/file.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("payload")),
+                Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+            });
+        var destination = workspace.PathFor("dest");
+
+        // Act
+        WorkspaceTar.Extract(tar, destination, skipModes: false);
+
+        // Assert
+        Assert.Equal("payload", File.ReadAllText(Path.Combine(destination, "dir", "file.txt")));
+        Assert.True((File.GetUnixFileMode(Path.Combine(destination, "dir", "file.txt")) & UnixFileMode.UserExecute) != 0);
+    }
+
+    // Test kind: contract test at the archive extraction boundary.
+    [Fact]
+    public void WorkspaceTarExtractCanSkipModesAndNullData()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tar = BuildTar(
+            new UstarTarEntry(TarEntryType.RegularFile, "empty.txt")
+            {
+                Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+            });
+        var destination = workspace.PathFor("dest");
+
+        // Act
+        WorkspaceTar.Extract(tar, destination, skipModes: true);
+
+        // Assert
+        Assert.True(File.Exists(Path.Combine(destination, "empty.txt")));
+        Assert.Equal(0, new FileInfo(Path.Combine(destination, "empty.txt")).Length);
+    }
+
+    // Test kind: contract test at the archive extraction boundary.
+    [Fact]
+    public void WorkspaceTarRejectsNonRegularArchiveEntry()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tar = BuildTar(new UstarTarEntry(TarEntryType.SymbolicLink, "link") { LinkName = "target" });
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() => WorkspaceTar.Extract(tar, workspace.PathFor("dest"), skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+    }
+
+    // Test kind: contract test at the archive extraction boundary.
+    [Fact]
+    public void WorkspaceTarRejectsTraversalArchiveEntry()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        using var output = new MemoryStream();
+        using (var writer = new TarWriter(output, leaveOpen: true))
+        {
+            writer.WriteEntry(new UstarTarEntry(TarEntryType.RegularFile, "../escape.txt")
+            {
+                DataStream = new MemoryStream([1]),
+            });
+        }
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() =>
+            WorkspaceTar.Extract(output.ToArray(), workspace.PathFor("dest"), skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+    }
+
+    // Test kind: contract test at the zip extraction boundary.
+    [Fact]
+    public void WorkspaceTarExtractsZipDirectoriesFilesAndModes()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var destination = workspace.PathFor("zip-dest");
+        var zip = BuildZip(("dir/", null), ("dir/executable", "content"));
+        using (var archive = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Update))
+        {
+            archive.Entries[1].ExternalAttributes = WorkspaceTar.ToExternalAttributes(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var updated = zip;
+        using var check = new ZipArchive(new MemoryStream(updated), ZipArchiveMode.Read);
+        updated = WriteZip(check).ToArray();
+
+        // Act
+        WorkspaceTar.ExtractZip(updated, destination, skipModes: false);
+
+        // Assert
+        Assert.True(Directory.Exists(Path.Combine(destination, "dir")));
+        Assert.Equal("content", File.ReadAllText(Path.Combine(destination, "dir", "executable")));
+        Assert.True((File.GetUnixFileMode(Path.Combine(destination, "dir", "executable")) & UnixFileMode.UserExecute) != 0);
+    }
+
+    // Test kind: contract test at the zip extraction boundary.
+    [Fact]
+    public void WorkspaceTarExtractZipCanSkipModesAndUsesDefaultMode()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var zip = BuildZip(("file.txt", "content"));
+
+        // Act
+        WorkspaceTar.ExtractZip(zip, workspace.PathFor("one"), skipModes: true);
+        WorkspaceTar.ExtractZip(zip, workspace.PathFor("two"), skipModes: false);
+
+        // Assert
+        Assert.Equal("content", File.ReadAllText(workspace.PathFor("one/file.txt")));
+        Assert.Equal(
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead,
+            File.GetUnixFileMode(workspace.PathFor("two/file.txt")));
+        Assert.Equal(
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead,
+            WorkspaceTar.ToUnixMode(0));
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void WorkspaceTarRejectsUnsafeZipMember()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var zip = BuildZip(("../escape.txt", "bad"));
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() => WorkspaceTar.ExtractZip(zip, workspace.PathFor("dest"), skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+    }
+
+    private static Dictionary<string, (byte[] Data, UnixFileMode Mode)> ReadEntries(byte[] bytes)
+    {
+        var result = new Dictionary<string, (byte[], UnixFileMode)>(StringComparer.Ordinal);
+        using var input = new MemoryStream(bytes);
+        using var reader = new TarReader(input);
+        while (reader.GetNextEntry() is { } entry)
+        {
+            using var data = new MemoryStream();
+            if (entry.DataStream is not null)
+            {
+                entry.DataStream.CopyTo(data);
+            }
+
+            result[entry.Name] = (data.ToArray(), entry.Mode);
+        }
+
+        return result;
+    }
+
+    private static byte[] BuildTar(params TarEntry[] entries)
+    {
+        using var output = new MemoryStream();
+        using (var writer = new TarWriter(output, leaveOpen: true))
+        {
+            foreach (var entry in entries)
+            {
+                writer.WriteEntry(entry);
+            }
+        }
+
+        return output.ToArray();
+    }
+
+    private static byte[] BuildZip(params (string Name, string? Content)[] entries)
+    {
+        using var output = new MemoryStream();
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (name, content) in entries)
+            {
+                var entry = archive.CreateEntry(name);
+                if (content is not null)
+                {
+                    using var stream = entry.Open();
+                    var bytes = Encoding.UTF8.GetBytes(content);
+                    stream.Write(bytes);
+                }
+            }
+        }
+
+        return output.ToArray();
+    }
+
+    private static MemoryStream WriteZip(ZipArchive archive)
+    {
+        using var output = new MemoryStream();
+        using (var writer = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var entry in archive.Entries)
+            {
+                var copy = writer.CreateEntry(entry.FullName);
+                copy.ExternalAttributes = entry.ExternalAttributes;
+                using var source = entry.Open();
+                using var target = copy.Open();
+                source.CopyTo(target);
+            }
+        }
+
+        output.Position = 0;
+        return output;
+    }
+}

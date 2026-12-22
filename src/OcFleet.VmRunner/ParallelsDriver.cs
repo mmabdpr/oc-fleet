@@ -1,0 +1,297 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace OcFleet.VmRunner;
+
+internal static class ShellQuote
+{
+    private static readonly Regex SafeToken = new(
+        @"^[A-Za-z0-9_@%+=:,./-]+$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    public static string Quote(string value)
+    {
+        if (value.Length > 0 && SafeToken.IsMatch(value))
+        {
+            return value;
+        }
+
+        return "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+    }
+
+    public static string Join(IEnumerable<string> arguments) =>
+        string.Join(' ', arguments.Select(Quote));
+}
+
+internal static class GuestCommandFormatter
+{
+    public static string Format(ExecCommand command)
+    {
+        if (command.Arguments.Count == 0)
+        {
+            throw new CommandPolicyException("guest command must include at least one argument");
+        }
+
+        IReadOnlyList<string> argv = command.Arguments;
+        var hasEnvironment = command.Environment is { Count: > 0 };
+        if (command.WorkingDirectory.Length > 0 || hasEnvironment)
+        {
+            var script = command.WorkingDirectory.Length > 0
+                ? $"cd {ShellQuote.Quote(command.WorkingDirectory)} && exec \"$@\""
+                : "exec \"$@\"";
+            var wrapped = new List<string> { "sh", "-c", script, "oc-fleet-ui" };
+            if (hasEnvironment)
+            {
+                wrapped.Add("env");
+                foreach (var pair in command.Environment!.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                {
+                    wrapped.Add($"{pair.Key}={pair.Value}");
+                }
+            }
+
+            wrapped.AddRange(command.Arguments);
+            argv = wrapped;
+        }
+
+        if (command.AsRoot)
+        {
+            argv = ["sudo", "-n", .. argv];
+        }
+
+        return ShellQuote.Join(argv);
+    }
+}
+
+internal static class ParallelsIsolation
+{
+    private const string Off = "off";
+    private const string False = "false";
+
+    public static IReadOnlyList<string> Problems(string json, string expectedName)
+    {
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            return ["the VM information is not valid JSON"];
+        }
+
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Array
+                || document.RootElement.GetArrayLength() == 0
+                || document.RootElement[0].ValueKind != JsonValueKind.Object)
+            {
+                return ["the VM information is not a JSON object array"];
+            }
+
+            var root = document.RootElement[0];
+            var problems = new List<string>();
+            RequireString(root, "Name", expectedName, "the VM identity does not match the selected VM", problems);
+            RequireString(GetSection(root, "Startup and Shutdown"), "Startup view", "headless", "the VM does not start headless", problems);
+            RequireBool(GetSection(root, "Host Shared Folders"), "enabled", false, "host shared folders are enabled", problems);
+            RequireString(root, "Host defined sharing", Off, "host-defined sharing is enabled", problems);
+            CheckGuestSharedFolders(root, problems);
+            RequireBool(GetSection(root, "Shared Profile"), "enabled", false, "shared profile is enabled", problems);
+            RequireBool(GetSection(root, "SmartMount"), "enabled", false, "smart mount is enabled", problems);
+            CheckSharedApplications(root, problems);
+            CheckMiscellaneousSharing(root, problems);
+            RequireString(GetSection(root, "Advanced"), "Share host location", Off, "host location sharing is enabled", problems);
+            return problems;
+        }
+    }
+
+    private static void CheckGuestSharedFolders(JsonElement root, List<string> problems)
+    {
+        if (!root.TryGetProperty("Guest Shared Folders", out var section))
+        {
+            return;
+        }
+
+        if (section.ValueKind != JsonValueKind.Object)
+        {
+            problems.Add("guest shared folders are not verifiable");
+            return;
+        }
+
+        RequireBool(section, "enabled", false, "guest shared folders are enabled", problems);
+    }
+
+    private static void CheckSharedApplications(JsonElement root, List<string> problems)
+    {
+        var section = GetSection(root, "Shared Applications");
+        RequireString(section, "Host-to-guest apps sharing", Off, "host-to-guest application sharing is enabled", problems);
+        RequireString(section, "Guest-to-host apps sharing", Off, "guest-to-host application sharing is enabled", problems);
+    }
+
+    private static void CheckMiscellaneousSharing(JsonElement root, List<string> problems)
+    {
+        var section = GetSection(root, "Miscellaneous Sharing");
+        RequireString(section, "Shared clipboard mode", Off, "shared clipboard is enabled", problems);
+        RequireString(section, "Shared cloud", Off, "shared cloud is enabled", problems);
+    }
+
+    private static JsonElement GetSection(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var section) && section.ValueKind == JsonValueKind.Object
+            ? section
+            : default;
+
+    private static void RequireString(
+        JsonElement parent,
+        string name,
+        string expected,
+        string problem,
+        List<string> problems)
+    {
+        var valid = parent.ValueKind == JsonValueKind.Object
+            && parent.TryGetProperty(name, out var value)
+            && value.ValueKind == JsonValueKind.String
+            && string.Equals(value.GetString(), expected, StringComparison.OrdinalIgnoreCase);
+        if (!valid)
+        {
+            problems.Add(problem);
+        }
+    }
+
+    private static void RequireBool(
+        JsonElement parent,
+        string name,
+        bool expected,
+        string problem,
+        List<string> problems)
+    {
+        var valid = parent.ValueKind == JsonValueKind.Object
+            && parent.TryGetProperty(name, out var value)
+            && value.ValueKind is JsonValueKind.True or JsonValueKind.False
+            && value.GetBoolean() == expected;
+        if (!valid)
+        {
+            problems.Add(problem);
+        }
+    }
+}
+
+internal sealed class ParallelsDriver(
+    VmPolicy policy,
+    IProcessPort process,
+    string prlctl = "prlctl",
+    string? vmUser = null,
+    string workingDirectory = "",
+    bool skipModes = false) : IVmDriver
+{
+    public void Check()
+    {
+        try
+        {
+            RunChecked(["--version"], workingDirectory);
+        }
+        catch (ProcessUnavailableException error)
+        {
+            throw new DriverUnavailableException($"prlctl is unavailable: {error.Message}");
+        }
+    }
+
+    public void VerifyIsolation()
+    {
+        var info = RunChecked(["list", "--info", "--json", policy.Selected], workingDirectory);
+        var problems = ParallelsIsolation.Problems(info.StdOut, policy.Selected);
+        if (problems.Count > 0)
+        {
+            throw new DriverUnavailableException(
+                "refusing to boot the selected VM because isolation is unverified: " + string.Join("; ", problems));
+        }
+    }
+
+    public void Start()
+    {
+        RunChecked(["start", policy.Selected], workingDirectory);
+    }
+
+    public void Stop()
+    {
+        RunChecked(["stop", policy.Selected], workingDirectory);
+    }
+
+    public ProcessResult Execute(ExecCommand command)
+    {
+        var line = GuestCommandFormatter.Format(command);
+        return RunGuest(line, standardInput: null);
+    }
+
+    public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes)
+    {
+        var tar = new WorkspaceTar(excludes).Create(hostDirectory);
+        var script = $"mkdir -p {ShellQuote.Quote(guestDirectory)} && tar -C {ShellQuote.Quote(guestDirectory)} -x -f -";
+        var result = RunGuest(ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]), tar);
+        if (!result.Succeeded)
+        {
+            throw new CommandPolicyException($"copy into the selected VM failed with exit {result.ExitCode}");
+        }
+    }
+
+    public void CopyOut(string guestDirectory, string hostDirectory)
+    {
+        var script = $"tar -C {ShellQuote.Quote(guestDirectory)} -c -f - .";
+        var result = RunGuest(ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]), standardInput: null);
+        if (!result.Succeeded)
+        {
+            throw new CommandPolicyException($"copy from the selected VM failed with exit {result.ExitCode}");
+        }
+
+        WorkspaceTar.Extract(result.StandardOutput, hostDirectory, skipModes);
+    }
+
+    public bool PathExists(string guestPath)
+    {
+        var result = Execute(new ExecCommand(["test", "-e", guestPath], string.Empty));
+        if (result.ExitCode == 0)
+        {
+            return true;
+        }
+
+        if (result.ExitCode == 1)
+        {
+            return false;
+        }
+
+        throw new CommandPolicyException($"guest path probe failed with exit {result.ExitCode}");
+    }
+
+    private ProcessResult RunChecked(IReadOnlyList<string> arguments, string cwd)
+    {
+        var result = process.Run(new ProcessRequest(prlctl, arguments, cwd));
+        if (!result.Succeeded)
+        {
+            var detail = result.StdErr.Trim();
+            if (detail.Length == 0)
+            {
+                detail = $"exit {result.ExitCode}";
+            }
+
+            throw new DriverUnavailableException($"prlctl {string.Join(' ', arguments)} failed: {detail}");
+        }
+
+        return result;
+    }
+
+    private ProcessResult RunGuest(string commandLine, byte[]? standardInput)
+    {
+        var arguments = new List<string>
+        {
+            "exec",
+            policy.Selected,
+            vmUser is null ? "--current-user" : "--user",
+        };
+        if (vmUser is not null)
+        {
+            arguments.Add(vmUser);
+        }
+
+        arguments.Add(commandLine);
+        return process.Run(new ProcessRequest(prlctl, arguments, workingDirectory, StandardInput: standardInput));
+    }
+}

@@ -104,7 +104,7 @@ the `gui/**/*.js` CommonJS modules executed through the test loader, so these
 suites raise behavior coverage without changing the 100% production metric
 floor. Because `npm run test:coverage` launches the real UI suites and is
 guarded against host execution, run it locally through
-`python3 scripts/run_ui_tests_vm.py --suite coverage`; CI uses the disposable
+`bash scripts/oc-fleet-vm.sh run --suite coverage`; CI uses the disposable
 runner described above.
 
 ## Known gaps

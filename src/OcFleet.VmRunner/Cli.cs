@@ -1,0 +1,466 @@
+using System.Collections;
+using System.Globalization;
+
+namespace OcFleet.VmRunner;
+
+internal sealed class UsageException(string message) : VmRunnerException("usage", message);
+
+internal sealed class CliApplication(
+    IProcessPort process,
+    IClock clock,
+    IRunIdSource runIds,
+    IVmPolicyStore policyStore,
+    IWaiter waiter,
+    GuestGuard guestGuard,
+    Func<VmPolicy, IVmDriver>? driverFactory,
+    TextWriter output,
+    TextWriter error)
+{
+    private static readonly string[] ForbiddenOptions =
+    [
+        "--driver",
+        "--base",
+        "--vm",
+        "--target",
+        "--clone",
+        "--provision",
+        "--delete",
+        "--qemu",
+        "--host-ui",
+        "--ssh",
+        "--vm-user",
+    ];
+
+    public int Run(
+        string[] args,
+        IReadOnlyDictionary<string, string?> environment,
+        string currentDirectory)
+    {
+        try
+        {
+            RejectForbiddenOptions(args);
+            if (args.Length == 0)
+            {
+                throw new UsageException("expected a command: check, run, exec, guard, coverage, trx-count, or board");
+            }
+
+            return Dispatch(args, environment, currentDirectory);
+        }
+        catch (VmRunnerException exception)
+        {
+            error.WriteLine($"oc-fleet-vm: {exception.Message}");
+            return exception.Code is "usage" or "policy_denied" or "command_denied" ? 2 : 1;
+        }
+    }
+
+    private int Dispatch(
+        string[] args,
+        IReadOnlyDictionary<string, string?> environment,
+        string currentDirectory)
+    {
+        return args[0] switch
+        {
+            "check" => RunCheck(args.Skip(1).ToArray(), currentDirectory),
+            "run" => RunVm(args.Skip(1).ToArray(), currentDirectory),
+            "exec" => RunExec(args.Skip(1).ToArray(), currentDirectory),
+            "guard" => RunGuard(args.Skip(1).ToArray(), environment, currentDirectory),
+            "coverage" => RunCoverage(args.Skip(1).ToArray()),
+            "trx-count" => RunTrxCount(args.Skip(1).ToArray()),
+            "board" => RunBoard(args.Skip(1).ToArray(), environment, currentDirectory),
+            _ => throw new UsageException($"unknown command '{args[0]}'"),
+        };
+    }
+
+    private int RunCheck(string[] args, string currentDirectory)
+    {
+        string? root = null;
+        for (var index = 0; index < args.Length; index++)
+        {
+            var flag = args[index];
+            if (flag == "--root")
+            {
+                root = TakeValue(args, ref index, flag);
+            }
+            else
+            {
+                throw new UsageException($"unknown check option '{flag}'");
+            }
+        }
+
+        return VmService().Check(ResolveRoot(root, currentDirectory));
+    }
+
+    private int RunVm(string[] args, string currentDirectory)
+    {
+        string? root = null;
+        var workspace = currentDirectory;
+        var suite = "e2e";
+        string? artifacts = null;
+        var guestRoot = string.Empty;
+        var keep = false;
+        var updateBaselines = false;
+        var skipSetup = false;
+        var reviewNote = string.Empty;
+        for (var index = 0; index < args.Length; index++)
+        {
+            var flag = args[index];
+            switch (flag)
+            {
+                case "--root":
+                    root = TakeValue(args, ref index, flag);
+                    break;
+                case "--workspace":
+                    workspace = TakeValue(args, ref index, flag);
+                    break;
+                case "--suite":
+                    suite = TakeValue(args, ref index, flag);
+                    if (suite is not ("e2e" or "visual" or "coverage" or "all" or "board"))
+                    {
+                        throw new UsageException($"unsupported suite '{suite}'");
+                    }
+
+                    break;
+                case "--artifacts":
+                    artifacts = TakeValue(args, ref index, flag);
+                    break;
+                case "--guest-root":
+                    guestRoot = TakeValue(args, ref index, flag);
+                    break;
+                case "--review-note":
+                    reviewNote = TakeValue(args, ref index, flag);
+                    break;
+                case "--keep":
+                    keep = true;
+                    break;
+                case "--update-baselines":
+                    updateBaselines = true;
+                    break;
+                case "--skip-setup":
+                    skipSetup = true;
+                    break;
+                default:
+                    throw new UsageException($"unknown run option '{flag}'");
+            }
+        }
+
+        if (updateBaselines)
+        {
+            if (suite == "board")
+            {
+                throw new UsageException("--update-baselines cannot be combined with --suite board");
+            }
+
+            if (reviewNote.Trim().Length < 12)
+            {
+                throw new UsageException("--update-baselines requires --review-note with at least 12 characters");
+            }
+        }
+
+        var fullWorkspace = Path.GetFullPath(workspace);
+        var request = new VmRunRequest(
+            ResolveRoot(root, currentDirectory),
+            fullWorkspace,
+            suite,
+            Path.GetFullPath(artifacts ?? Path.Combine(fullWorkspace, "artifacts", "ui-vm")),
+            guestRoot,
+            keep,
+            updateBaselines,
+            reviewNote,
+            skipSetup);
+        return VmService().Run(request);
+    }
+
+    private int RunExec(string[] args, string currentDirectory)
+    {
+        string? root = null;
+        var workingDirectory = string.Empty;
+        var asRoot = false;
+        var command = new List<string>();
+        var collecting = false;
+        for (var index = 0; index < args.Length; index++)
+        {
+            if (collecting)
+            {
+                command.Add(args[index]);
+                continue;
+            }
+
+            var flag = args[index];
+            if (flag == "--")
+            {
+                collecting = true;
+            }
+            else if (flag == "--root")
+            {
+                root = TakeValue(args, ref index, flag);
+            }
+            else if (flag == "--cwd")
+            {
+                workingDirectory = TakeValue(args, ref index, flag);
+            }
+            else if (flag == "--as-root")
+            {
+                asRoot = true;
+            }
+            else
+            {
+                throw new UsageException($"unknown exec option '{flag}'");
+            }
+        }
+
+        if (command.Count == 0)
+        {
+            throw new UsageException("exec requires -- <command>");
+        }
+
+        return VmService().Exec(new VmExecRequest(
+            ResolveRoot(root, currentDirectory),
+            currentDirectory,
+            workingDirectory,
+            command,
+            asRoot));
+    }
+
+    private int RunGuard(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
+    {
+        string? surface = null;
+        for (var index = 0; index < args.Length; index++)
+        {
+            var flag = args[index];
+            if (flag == "--surface")
+            {
+                surface = TakeValue(args, ref index, flag);
+            }
+            else
+            {
+                throw new UsageException($"unknown guard option '{flag}'");
+            }
+        }
+
+        if (surface is null)
+        {
+            throw new UsageException("guard requires --surface <name>");
+        }
+
+        var result = guestGuard.Verify(surface, environment, currentDirectory);
+        if (result.StandardOutput is not null)
+        {
+            output.Write(result.StandardOutput);
+        }
+
+        if (result.StandardError is not null)
+        {
+            error.Write(result.StandardError);
+        }
+
+        return result.ExitCode;
+    }
+
+    private int RunCoverage(string[] args)
+    {
+        if (args.Length > 1 || (args.Length == 1 && args[0].StartsWith('-', StringComparison.Ordinal)))
+        {
+            throw new UsageException("coverage accepts one directory argument");
+        }
+
+        return CoverageChecker.Run(args.Length == 0 ? "artifacts/coverage" : args[0], output, error);
+    }
+
+    private int RunTrxCount(string[] args)
+    {
+        if (args.Length != 1 || args[0].StartsWith('-', StringComparison.Ordinal))
+        {
+            throw new UsageException("trx-count requires one directory argument");
+        }
+
+        return TrxCounter.Count(args[0], output, error);
+    }
+
+    private int RunBoard(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
+    {
+        if (args.Length == 0)
+        {
+            throw new UsageException("board requires launch-check, measure, or package");
+        }
+
+        var subcommand = args[0];
+        var rest = args.Skip(1).ToArray();
+        var commands = new BoardCommandRunner(process);
+        var launcher = new BoardAppLauncher(process, waiter, clock);
+        var hostGuard = new EnvironmentHostGuard(
+            guestGuard,
+            () => environment,
+            () => currentDirectory);
+        return subcommand switch
+        {
+            "launch-check" => RunLaunchCheck(rest, currentDirectory, commands, launcher, hostGuard),
+            "measure" => RunMeasure(rest, currentDirectory, commands, launcher, hostGuard),
+            "package" => RunPackage(rest, currentDirectory, commands, launcher, hostGuard),
+            _ => throw new UsageException($"unknown board command '{subcommand}'"),
+        };
+    }
+
+    private int RunLaunchCheck(
+        string[] args,
+        string currentDirectory,
+        BoardCommandRunner commands,
+        BoardAppLauncher launcher,
+        IHostGuard guard)
+    {
+        string? evidenceDirectory = null;
+        for (var index = 0; index < args.Length; index++)
+        {
+            var flag = args[index];
+            if (flag == "--evidence-dir")
+            {
+                evidenceDirectory = TakeValue(args, ref index, flag);
+            }
+            else
+            {
+                throw new UsageException($"unknown board launch-check option '{flag}'");
+            }
+        }
+
+        return new BoardLaunchCheck(currentDirectory, commands, launcher, guard, output)
+            .Run(evidenceDirectory);
+    }
+
+    private int RunMeasure(
+        string[] args,
+        string currentDirectory,
+        BoardCommandRunner commands,
+        BoardAppLauncher launcher,
+        IHostGuard guard)
+    {
+        string? outputPath = null;
+        var startupRuns = 5;
+        for (var index = 0; index < args.Length; index++)
+        {
+            var flag = args[index];
+            if (flag == "--startup-runs")
+            {
+                var raw = TakeValue(args, ref index, flag);
+                if (!int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out startupRuns)
+                    || startupRuns <= 0)
+                {
+                    throw new UsageException("--startup-runs must be a positive integer");
+                }
+            }
+            else if (flag.StartsWith('-', StringComparison.Ordinal))
+            {
+                throw new UsageException($"unknown board measure option '{flag}'");
+            }
+            else if (outputPath is null)
+            {
+                outputPath = flag;
+            }
+            else
+            {
+                throw new UsageException("board measure accepts one output path");
+            }
+        }
+
+        if (outputPath is null)
+        {
+            throw new UsageException("board measure requires an output path");
+        }
+
+        return new BoardMeasure(currentDirectory, commands, launcher, guard, output)
+            .Run(outputPath, startupRuns);
+    }
+
+    private int RunPackage(
+        string[] args,
+        string currentDirectory,
+        BoardCommandRunner commands,
+        BoardAppLauncher launcher,
+        IHostGuard guard)
+    {
+        string? version = null;
+        string? rids = null;
+        string? outputDirectory = null;
+        long? sourceDateEpoch = null;
+        var verify = false;
+        var smoke = false;
+        for (var index = 0; index < args.Length; index++)
+        {
+            var flag = args[index];
+            switch (flag)
+            {
+                case "--version":
+                    version = TakeValue(args, ref index, flag);
+                    break;
+                case "--rids":
+                    rids = TakeValue(args, ref index, flag);
+                    break;
+                case "--output-dir":
+                    outputDirectory = TakeValue(args, ref index, flag);
+                    break;
+                case "--source-date-epoch":
+                    var raw = TakeValue(args, ref index, flag);
+                    if (!long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var epoch))
+                    {
+                        throw new UsageException("--source-date-epoch must be an integer");
+                    }
+
+                    sourceDateEpoch = epoch;
+                    break;
+                case "--verify":
+                    verify = true;
+                    break;
+                case "--smoke":
+                    smoke = true;
+                    break;
+                default:
+                    throw new UsageException($"unknown board package option '{flag}'");
+            }
+        }
+
+        return new BoardPackage(currentDirectory, commands, launcher, guard, output)
+            .Run(new PackageOptions(version, rids, outputDirectory, sourceDateEpoch, verify, smoke));
+    }
+
+    private VmRunnerService VmService() =>
+        new(
+            new PolicyGuard(policyStore),
+            driverFactory ?? (policy => new ParallelsDriver(policy, process)),
+            path => new JsonlAuditLog(path),
+            clock,
+            runIds,
+            waiter,
+            output,
+            error);
+
+    private string ResolveRoot(string? explicitRoot, string currentDirectory) =>
+        explicitRoot is not null
+            ? Path.GetFullPath(explicitRoot)
+            : new MainRootLocator(process).Find(currentDirectory);
+
+    private static void RejectForbiddenOptions(string[] args)
+    {
+        foreach (var argument in args)
+        {
+            foreach (var forbidden in ForbiddenOptions)
+            {
+                if (argument == forbidden
+                    || argument.StartsWith(forbidden + "=", StringComparison.Ordinal)
+                    || argument.StartsWith(forbidden + "-", StringComparison.Ordinal))
+                {
+                    throw new PolicyDeniedException(
+                        $"option '{forbidden}' is refused: target overrides, discovery, cloning, provisioning, QEMU, and host UI are not allowed");
+                }
+            }
+        }
+    }
+
+    private static string TakeValue(string[] args, ref int index, string flag)
+    {
+        if (index + 1 >= args.Length || string.IsNullOrWhiteSpace(args[index + 1]))
+        {
+            throw new UsageException($"option '{flag}' needs a value");
+        }
+
+        index++;
+        return args[index];
+    }
+}

@@ -19,6 +19,7 @@ internal static class ProductionCode
         Assembly.Load("fleetctl"),
         Assembly.Load("fleetd"),
         Assembly.Load("oc-fleet-engine"),
+        Assembly.Load("OcFleet.VmRunner"),
     ];
 
     private static readonly string[] ExcludedTypePrefixes =

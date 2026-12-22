@@ -1,0 +1,165 @@
+namespace OcFleet.VmRunner.Tests;
+
+/// <summary>
+/// Static guardrails for the selected-VM execution path. The active VM entry
+/// points, workflows, and docs must invoke only the C# tool; unguarded process
+/// calls stay in the single process adapter and the Parallels adapter accepts
+/// only typed selected-target operations.
+/// </summary>
+public sealed class StaticGuardrailTests
+{
+    private static readonly string[] LegacyFiles =
+    [
+        "scripts/run_ui_tests_vm.py",
+        "scripts/test_ui_vm.py",
+        "scripts/check_dotnet_coverage.py",
+        "scripts/check_ui_vm_coverage.sh",
+        "scripts/requirements-ui-vm-test.txt",
+        "scripts/ui_vm",
+        "apps/board-prototype/scripts/isolation_guard.py",
+        "apps/board-prototype/scripts/measure.py",
+        "apps/board-prototype/scripts/package.py",
+        "apps/board-prototype/scripts/test_isolation_guard.py",
+        "apps/board-prototype/scripts/test_package.py",
+    ];
+
+    private static readonly string[] ForbiddenAdapterTokens = ["\"clone\"", "\"delete\"", "\"create\"", "\"--all\"", "qemu"];
+
+    // Test kind: state-based unit test over repository source text.
+    [Fact]
+    public void ActiveVmPathsContainNoPythonQemuDriverOrLegacyRunnerFiles()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var activeDirectories = new[] { "scripts", "apps/board-prototype/scripts", ".github/workflows" };
+        var activeFiles = new[]
+        {
+            "docs/TESTING.md",
+            "docs/BOARD_APP.md",
+            "docs/COVERAGE.md",
+            "docs/LOGGING.md",
+            "README.md",
+            "CONTRIBUTING.md",
+            "tests/OcFleet.Tests/Contracts/README.md",
+            "plugin/test/contracts/README.md",
+            "plugin/test/e2e/harness/ui-execution-guard.ts",
+        };
+
+        // Act
+        var pythonFiles = Directory.EnumerateFiles(root, "*.py", SearchOption.AllDirectories)
+            .Where(path => !IsIgnoredPath(path))
+            .Select(path => Path.GetRelativePath(root, path))
+            .ToArray();
+        var legacyFiles = LegacyFiles
+            .Where(relative => File.Exists(Path.Combine(root, relative)) || Directory.Exists(Path.Combine(root, relative)))
+            .ToArray();
+        var textViolations = activeDirectories
+            .SelectMany(directory => Directory.EnumerateFiles(Path.Combine(root, directory), "*", SearchOption.AllDirectories))
+            .Concat(activeFiles.Select(relative => Path.Combine(root, relative)).Where(File.Exists))
+            .SelectMany(path => File.ReadLines(path)
+                .Select((line, index) => (Path: Path.GetRelativePath(root, path), Line: index + 1, Text: line))
+                .Where(entry => ContainsForbiddenRuntime(entry.Text))
+                .Select(entry => $"{entry.Path}:{entry.Line}"))
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+
+        // Assert
+        Assert.Empty(pythonFiles);
+        Assert.Empty(legacyFiles);
+        Assert.Empty(textViolations);
+    }
+
+    // Test kind: state-based unit test over VM runner production source.
+    [Fact]
+    public void VmRunnerKeepsProcessSpawningAndPrlctlInsideOwnedAdapters()
+    {
+        // Arrange
+        var sourceDirectory = Path.Combine(RepositoryRoot(), "src", "OcFleet.VmRunner");
+        var sources = Directory.EnumerateFiles(sourceDirectory, "*.cs", SearchOption.TopDirectoryOnly)
+            .Select(path => (Path: Path.GetFileName(path), Text: File.ReadAllText(path)))
+            .ToArray();
+        var processSpawners = sources
+            .Where(source => source.Text.Contains("Process.Start(", StringComparison.Ordinal)
+                || source.Text.Contains("new ProcessStartInfo", StringComparison.Ordinal)
+                || source.Text.Contains("System.Diagnostics", StringComparison.Ordinal))
+            .Select(source => source.Path)
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+        var prlctlSources = sources
+            .Where(source => source.Text.Contains("prlctl", StringComparison.Ordinal))
+            .Select(source => source.Path)
+            .OrderBy(value => value, StringComparer.Ordinal)
+            .ToArray();
+        var adapter = sources.Single(source => source.Path == "ParallelsDriver.cs").Text;
+        var forbiddenAdapterTokens = ForbiddenAdapterTokens
+            .Where(token => adapter.Contains(token, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        // Assert
+        Assert.Equal(["ProcessPort.cs"], processSpawners);
+        Assert.Equal(["Audit.cs", "ParallelsDriver.cs"], prlctlSources);
+        Assert.Empty(forbiddenAdapterTokens);
+        Assert.DoesNotContain("ProcessRequest(\"prlctl\"", sources.Single(source => source.Path == "Cli.cs").Text, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for board shell wrappers.
+    [Fact]
+    public void BoardWrappersInvokeOnlyTheCSharpVmTool()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var wrappers = new[]
+        {
+            "apps/board-prototype/scripts/launch-check.sh",
+            "apps/board-prototype/scripts/measure.sh",
+            "apps/board-prototype/scripts/package.sh",
+            "scripts/oc-fleet-vm.sh",
+        };
+
+        // Act
+        var contents = wrappers.ToDictionary(
+            relative => relative,
+            relative => File.ReadAllText(Path.Combine(root, relative)),
+            StringComparer.Ordinal);
+
+        // Assert
+        Assert.All(wrappers, wrapper => Assert.Contains("OcFleet.VmRunner", contents[wrapper], StringComparison.Ordinal));
+        Assert.All(wrappers, wrapper => Assert.DoesNotContain("prlctl", contents[wrapper], StringComparison.OrdinalIgnoreCase));
+        Assert.All(wrappers, wrapper => Assert.DoesNotContain("python", contents[wrapper], StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool ContainsForbiddenRuntime(string line)
+    {
+        var lowered = line.ToLowerInvariant();
+        return lowered.Contains("python", StringComparison.Ordinal)
+            || lowered.Contains("qemu-system", StringComparison.Ordinal)
+            || lowered.Contains("qemu-img", StringComparison.Ordinal)
+            || lowered.Contains(".qcow2", StringComparison.Ordinal)
+            || lowered.Contains("run_ui_tests_vm", StringComparison.Ordinal)
+            || lowered.Contains("isolation_guard.py", StringComparison.Ordinal)
+            || lowered.Contains("check_dotnet_coverage", StringComparison.Ordinal)
+            || lowered.Contains("check_ui_vm_coverage", StringComparison.Ordinal);
+    }
+
+    private static bool IsIgnoredPath(string path)
+    {
+        var segments = path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        return segments.Contains(".git", StringComparer.Ordinal)
+            || segments.Contains("node_modules", StringComparer.Ordinal)
+            || segments.Contains("bin", StringComparer.Ordinal)
+            || segments.Contains("obj", StringComparer.Ordinal)
+            || segments.Contains("artifacts", StringComparer.Ordinal)
+            || segments.Contains(".fleet", StringComparer.Ordinal);
+    }
+
+    private static string RepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent;
+        }
+
+        return directory?.FullName ?? throw new InvalidOperationException("repository root was not found");
+    }
+}
