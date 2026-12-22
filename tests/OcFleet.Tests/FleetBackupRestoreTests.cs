@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 
 namespace OcFleet.Tests;
@@ -11,6 +10,8 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class FleetBackupRestoreTests
 {
+    private static readonly SqliteBoardConnectionPool BoardPool = new();
+
     // Test kind: state-based unit test.
     [Theory]
     [InlineData(RestorePhase.Prepared, RestorePhase.Stashed)]
@@ -636,7 +637,7 @@ public sealed class FleetBackupRestoreTests
         using var temp = new TempDirectory();
         var emptyRoot = Path.Combine(temp.Root, "empty");
         Directory.CreateDirectory(emptyRoot);
-        var target = new SqliteBoardReplaceTarget();
+        var target = new SqliteBoardReplaceTarget(BoardPool);
 
         // Act
         var empty = target.Inspect(emptyRoot);
@@ -658,7 +659,7 @@ public sealed class FleetBackupRestoreTests
         WriteText(populatedRoot, ".fleet/board.sqlite3", "board");
         WriteText(populatedRoot, ".fleet/attachments/T-0001/A-1", "bytes");
         WriteText(populatedRoot, ".fleet/config.json", "{}");
-        var target = new SqliteBoardReplaceTarget();
+        var target = new SqliteBoardReplaceTarget(BoardPool);
 
         // Act
         var populated = target.Inspect(populatedRoot);
@@ -679,7 +680,7 @@ public sealed class FleetBackupRestoreTests
         var root = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(Path.Combine(root, FleetRoot.FleetDir, AttachmentRules.DirectoryName));
         WriteText(root, ".fleet/rules.json", "{}");
-        var target = new SqliteBoardReplaceTarget(TestFiles.FileSystem);
+        var target = new SqliteBoardReplaceTarget(TestFiles.FileSystem, BoardPool);
 
         // Act
         var state = target.Inspect(root);
@@ -1115,6 +1116,129 @@ public sealed class FleetBackupRestoreTests
         Assert.False(File.Exists(FleetRoot.BackupRestoreJournalPath(root, restoreDirectory, false)));
     }
 
+    // Test kind: collaboration test.
+    [Fact]
+    public void ApplyReplaceClearsTheInjectedBoardPoolForTheTargetRootAtEachSwapBoundary()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        WriteText(root, ".fleet/board.sqlite3", "old board");
+        var boardBytes = CreateMinimalBoardBytes(temp.Root);
+        WriteBytes(staging, "board.sqlite3", boardBytes);
+        var plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
+        var log = new List<string>();
+        var pool = new RecordingBoardConnectionPool(log);
+        var journal = new StubJournalStore { Log = log };
+        var target = new SqliteBoardReplaceTarget(
+            TestFiles.FileSystem,
+            journal,
+            new StubStagedBoardValidator(),
+            Path.Combine(temp.Root, "restore"),
+            false,
+            pool);
+
+        // Act
+        target.ApplyReplace(root, staging, plan);
+
+        // Assert
+        Assert.Equal(
+            [
+                "write:Prepared",
+                "clear",
+                "write:Stashed",
+                "write:Installed",
+                "write:Verified",
+                "write:Committed",
+                "clear",
+            ],
+            log);
+        Assert.Equal([root, root], pool.Cleared);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ApplyReplaceClearsTheInjectedBoardPoolForTheTargetRootBeforeRollingBack()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        var staging = Path.Combine(temp.Root, "staging");
+        WriteText(root, ".fleet/board.sqlite3", "old board");
+        var boardBytes = CreateMinimalBoardBytes(temp.Root);
+        WriteBytes(staging, "board.sqlite3", boardBytes);
+        var plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
+        var log = new List<string>();
+        var pool = new RecordingBoardConnectionPool(log);
+        var journal = new StubJournalStore { Log = log };
+        var validator = new StubStagedBoardValidator
+        {
+            Failure = new FleetException("installed board invalid", "invalid_backup_board"),
+        };
+        var target = new SqliteBoardReplaceTarget(
+            TestFiles.FileSystem,
+            journal,
+            validator,
+            Path.Combine(temp.Root, "restore"),
+            false,
+            pool);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+
+        // Assert
+        Assert.Equal("restore_failed", error.Code);
+        Assert.Equal(
+            [
+                "write:Prepared",
+                "clear",
+                "write:Stashed",
+                "write:Installed",
+                "clear",
+                "write:RolledBack",
+            ],
+            log);
+        Assert.Equal([root, root], pool.Cleared);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void RecoverInterruptedRestoreClearsTheInjectedBoardPoolForTheTargetRootBeforeRestoringBackups()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = Path.Combine(temp.Root, "target");
+        var restoreDirectory = Path.Combine(temp.Root, "restore");
+        var rollbackPath = FleetRoot.BackupRollbackPath(root, restoreDirectory, false);
+        WriteText(rollbackPath, "board.sqlite3", "old board");
+        var log = new List<string>();
+        var pool = new RecordingBoardConnectionPool(log);
+        var journal = new StubJournalStore
+        {
+            Log = log,
+            Journal = new BackupRestoreJournal
+            {
+                Phase = RestorePhase.Prepared,
+                Paths = ["board.sqlite3"],
+            },
+        };
+        var target = new SqliteBoardReplaceTarget(
+            TestFiles.FileSystem,
+            journal,
+            new StubStagedBoardValidator(),
+            restoreDirectory,
+            false,
+            pool);
+
+        // Act
+        target.RecoverInterruptedRestore(root);
+
+        // Assert
+        Assert.Equal(["read", "clear", "write:RolledBack"], log);
+        Assert.Equal([root], pool.Cleared);
+    }
+
     // Test kind: contract test at the real SQLite and filesystem boundary.
     [Fact]
     public void ApplyReplaceValidatesTheStagedBoardThroughTheDefaultValidator()
@@ -1133,7 +1257,7 @@ public sealed class FleetBackupRestoreTests
         var files = TestFiles.FileSystem;
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = new SqliteBoardReplaceTarget(files, store, restoreDirectory, false);
+        var target = new SqliteBoardReplaceTarget(files, store, restoreDirectory, false, BoardPool);
 
         // Act
         target.ApplyReplace(root, staging, plan);
@@ -1278,7 +1402,7 @@ public sealed class FleetBackupRestoreTests
         {
             Failure = new FleetException("installed board invalid", "invalid_backup_board"),
         };
-        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false);
+        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool);
 
         // Act
         var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
@@ -1577,7 +1701,7 @@ public sealed class FleetBackupRestoreTests
         using var temp = new TempDirectory();
         var root = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(root);
-        var target = new SqliteBoardReplaceTarget(TestFiles.FileSystem);
+        var target = new SqliteBoardReplaceTarget(TestFiles.FileSystem, BoardPool);
 
         // Act
         target.RecoverInterruptedRestore(root);
@@ -1610,7 +1734,8 @@ public sealed class FleetBackupRestoreTests
         var target = new SqliteBoardReplaceTarget(
             files,
             new FileBackupRestoreJournalStore(files),
-            new StubStagedBoardValidator());
+            new StubStagedBoardValidator(),
+            BoardPool);
 
         // Act
         target.ApplyReplace(root, staging, plan);
@@ -1683,7 +1808,8 @@ public sealed class FleetBackupRestoreTests
             journal,
             new StubStagedBoardValidator(),
             restoreDirectory ?? Path.Combine(Path.GetTempPath(), "oc-fleet-restore-unused"),
-            false);
+            false,
+            BoardPool);
     }
 
     private static BackupImportPlan Plan(params BackupArchiveEntry[] entries) =>
@@ -1712,7 +1838,7 @@ public sealed class FleetBackupRestoreTests
         var boardRoot = Path.Combine(directory, "minimal-board-" + Guid.NewGuid().ToString("N"));
         new FleetDbContextFactory(boardRoot, create: true).EnsureCreated();
         var boardPath = FleetRoot.BoardPath(boardRoot);
-        ClearBoardPool(boardPath);
+        BoardPool.Clear(boardRoot);
         return File.ReadAllBytes(boardPath);
     }
 
@@ -1728,19 +1854,6 @@ public sealed class FleetBackupRestoreTests
 
     private static string J(string root, string relativePath) =>
         Path.Combine(root, FleetRoot.FleetDir, relativePath.Replace('/', Path.DirectorySeparatorChar));
-
-    private static void ClearBoardPool(string boardPath)
-    {
-        var connectionString = new SqliteConnectionStringBuilder
-        {
-            DataSource = boardPath,
-            Mode = SqliteOpenMode.ReadWriteCreate,
-            DefaultTimeout = 30,
-            Pooling = true,
-        }.ToString();
-        using var connection = new SqliteConnection(connectionString);
-        SqliteConnection.ClearPool(connection);
-    }
 
     private sealed class TempDirectory : IDisposable
     {
@@ -1771,6 +1884,20 @@ public sealed class FleetBackupRestoreTests
         }
     }
 
+    private sealed class RecordingBoardConnectionPool(List<string> log) : IBoardConnectionPool
+    {
+        private readonly SqliteBoardConnectionPool _inner = new();
+
+        public List<string> Cleared { get; } = [];
+
+        public void Clear(string root)
+        {
+            Cleared.Add(root);
+            log.Add("clear");
+            _inner.Clear(root);
+        }
+    }
+
     private sealed class StubJournalStore : IBackupRestoreJournalStore
     {
         private BackupRestoreJournal? _journal;
@@ -1783,6 +1910,8 @@ public sealed class FleetBackupRestoreTests
             init => _journal = value;
         }
 
+        public List<string>? Log { get; init; }
+
         public Exception? ReadFailure { get; init; }
 
         public Exception? WriteFailure { get; init; }
@@ -1793,6 +1922,7 @@ public sealed class FleetBackupRestoreTests
 
         public BackupRestoreJournal? Read(string root)
         {
+            Log?.Add("read");
             if (ReadFailure is not null)
             {
                 throw ReadFailure;
@@ -1804,6 +1934,7 @@ public sealed class FleetBackupRestoreTests
         public void Write(string root, BackupRestoreJournal journal)
         {
             Writes++;
+            Log?.Add($"write:{journal.Phase}");
             if (WriteFailure is not null)
             {
                 throw WriteFailure;

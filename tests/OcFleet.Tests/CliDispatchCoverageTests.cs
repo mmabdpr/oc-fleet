@@ -230,7 +230,11 @@ public sealed class CliDispatchCoverageTests
         var staged = new SqliteBackupStagedBoardValidator(files);
         var locks = new FileBackupLock(files);
         var journal = new FileBackupRestoreJournalStore(files);
-        var replaceTarget = new SqliteBoardReplaceTarget(files, journal, staged);
+        var replaceTarget = new SqliteBoardReplaceTarget(
+            files,
+            journal,
+            staged,
+            new SqliteBoardConnectionPool());
         var commands = new FleetBackupCommandAdapter(
             new ImportFleetHandler(
                 reader,

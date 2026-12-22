@@ -568,7 +568,12 @@ internal sealed class FleetEngineFactory : IEngineFactory
         var stagedBoards = new SqliteBackupStagedBoardValidator(fileSystem);
         var locks = new FileBackupLock(fileSystem);
         var journal = new FileBackupRestoreJournalStore(fileSystem);
-        var replaceTarget = new SqliteBoardReplaceTarget(fileSystem, journal, stagedBoards);
+        var connectionPool = new SqliteBoardConnectionPool();
+        var replaceTarget = new SqliteBoardReplaceTarget(
+            fileSystem,
+            journal,
+            stagedBoards,
+            connectionPool);
         return new FleetImportPort(
             new ImportFleetHandler(
                 reader,
