@@ -35,7 +35,9 @@ function installOwners(h: Harness, rows: Row[] = ROWS.map((row) => ({ ...row }))
     h.setEngine("recover", (params) => {
         board.recovers += 1
         const readings = params.owner_liveness as Record<string, Reading>
-        const released = board.rows.filter((row) => readings[row.id]?.state === "missing" && readings[row.id]?.owner_session === row.owner_session)
+        const released = board.rows.filter(
+            (row) => readings[row.id]?.state === "missing" && readings[row.id]?.owner_session === row.owner_session,
+        )
         board.rows = board.rows.filter((row) => !released.includes(row))
         return released.map((row) => ({
             id: row.id,
@@ -382,6 +384,24 @@ test("fleet_model_recover still reports recovery and warns when owner reconcilia
             h.logs.warn.some((line) => line.includes("owner reconciliation failed")),
             true,
         )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_recover tolerates an engine reply without content", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h)
+        h.setEngine("tool", () => ({}))
+
+        // Act
+        const result = await h.tool("fleet_recover").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.equal(result.content, "")
     } finally {
         h.runCleanup()
         await flush()

@@ -3,7 +3,14 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { SessionRecord } from "../src/ports.ts"
-import { isSessionNotFound, readOwner, readOwners, readSession, reportOwners, type OwnerLivenessMap } from "../src/session-liveness.ts"
+import {
+    isSessionNotFound,
+    readOwner,
+    readOwners,
+    readSession,
+    reportOwners,
+    type OwnerLivenessMap,
+} from "../src/session-liveness.ts"
 
 function record(time: SessionRecord["time"]): SessionRecord {
     return { id: "ses_owner", time }
