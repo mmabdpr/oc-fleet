@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 using OcFleet.Engine;
 
@@ -239,6 +240,7 @@ public sealed class EngineCoverageTests
         using var harness = new Harness();
         var host = Composition.CreateHost();
         var archive = Path.Combine(harness.Root, "portable.zip");
+        harness.ClearBoardPool();
         var snapshot = new SqliteBoardSnapshotPort().Capture(harness.Root);
         var plan = BackupArchivePlan.Create(
             [new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, snapshot)],
@@ -548,8 +550,22 @@ public sealed class EngineCoverageTests
             return _engine.Dispatch(method, document.RootElement);
         }
 
+        public void ClearBoardPool()
+        {
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = FleetRoot.BoardPath(Root),
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                DefaultTimeout = 30,
+                Pooling = true,
+            }.ToString();
+            using var connection = new SqliteConnection(connectionString);
+            SqliteConnection.ClearPool(connection);
+        }
+
         public void Dispose()
         {
+            ClearBoardPool();
             try
             {
                 Directory.Delete(Root, recursive: true);

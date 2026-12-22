@@ -671,6 +671,69 @@ public sealed class FleetBackupIntegrationTests
 
     // Test kind: true external-boundary integration test.
     [Fact]
+    public void SnapshotPortRetriesWhileAConcurrentWriterHoldsADatabaseLock()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = temp.Root;
+        var board = CreateBoard(root);
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "Committed task",
+            Acceptance = "captured while contended",
+            Ready = true,
+        });
+        var databasePath = FleetRoot.BoardPath(root);
+        ClearBoardPool(databasePath);
+        UseRollbackJournal(databasePath);
+        var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
+        using var blocker = OpenExclusiveLock(databasePath);
+        var clock = new LockReleasingClock(blocker.Close);
+        var port = new SqliteBoardSnapshotPort(new SystemBackupFileSystem(), clock, busyTimeoutSeconds: 0);
+
+        // Act
+        var snapshotBytes = port.Capture(root);
+
+        // Assert
+        Assert.Equal([TimeSpan.FromMilliseconds(25)], clock.Sleeps);
+        using var snapshot = SnapshotDatabase.Open(snapshotBytes);
+        Assert.Equal(task.Id, Scalar(snapshot.Connection, "SELECT id FROM tasks"));
+        Assert.Equal(
+            "Committed task",
+            Scalar(snapshot.Connection, "SELECT title FROM tasks WHERE id = $id", ("$id", task.Id)));
+        Assert.Equal(before, HashTree(Path.Combine(root, FleetRoot.FleetDir)));
+    }
+
+    // Test kind: true external-boundary integration test.
+    [Fact]
+    public void SnapshotPortMapsExhaustedBusyRetriesAndDeletesEveryTemporaryCopy()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = temp.Root;
+        _ = CreateBoard(root).AddTask(new AddTaskRequest { Title = "Always locked" });
+        var databasePath = FleetRoot.BoardPath(root);
+        ClearBoardPool(databasePath);
+        UseRollbackJournal(databasePath);
+        using var blocker = OpenExclusiveLock(databasePath);
+        var clock = TestClocks.Fixed("2026-01-02T03:04:05Z");
+        var files = new TrackingBackupFileSystem();
+        var port = new SqliteBoardSnapshotPort(files, clock, busyTimeoutSeconds: 0);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => port.Capture(root));
+
+        // Assert
+        Assert.Equal("backup_snapshot_failed", error.Code);
+        Assert.StartsWith("cannot snapshot board:", error.Message, StringComparison.Ordinal);
+        Assert.Equal(7, clock.Sleeps.Count);
+        Assert.Equal(8, files.TemporaryPaths.Count);
+        Assert.Equal(files.TemporaryPaths, files.DeletedPaths);
+        Assert.All(files.TemporaryPaths, path => Assert.False(File.Exists(path)));
+    }
+
+    // Test kind: true external-boundary integration test.
+    [Fact]
     public void ExportClearsHistoricalOwnerActorsWhenTaskOwnersWereCleared()
     {
         // Arrange
@@ -2022,6 +2085,39 @@ public sealed class FleetBackupIntegrationTests
         SqliteConnection.ClearPool(connection);
     }
 
+    private static SqliteConnection OpenExclusiveLock(string boardPath)
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = boardPath,
+            Mode = SqliteOpenMode.ReadWrite,
+            DefaultTimeout = 0,
+            Pooling = false,
+        }.ToString();
+        var connection = new SqliteConnection(connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "BEGIN EXCLUSIVE";
+        _ = command.ExecuteNonQuery();
+        return connection;
+    }
+
+    private static void UseRollbackJournal(string boardPath)
+    {
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = boardPath,
+            Mode = SqliteOpenMode.ReadWrite,
+            DefaultTimeout = 0,
+            Pooling = false,
+        }.ToString();
+        using var connection = new SqliteConnection(connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA journal_mode=DELETE";
+        _ = command.ExecuteScalar();
+    }
+
     private static string CreateReplaceArchiveWithAttachment(string directory)
     {
         var sourceRoot = Path.Combine(directory, "replace-source-" + Guid.NewGuid().ToString("N"));
@@ -2301,5 +2397,60 @@ public sealed class FleetBackupIntegrationTests
                 // A leftover temporary directory is harmless.
             }
         }
+    }
+
+    private sealed class LockReleasingClock(Action release) : IClock
+    {
+        public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch;
+
+        public List<TimeSpan> Sleeps { get; } = [];
+
+        public void Sleep(TimeSpan duration)
+        {
+            Sleeps.Add(duration);
+            release();
+        }
+    }
+
+    private sealed class TrackingBackupFileSystem : IBackupFileSystem
+    {
+        private readonly SystemBackupFileSystem _inner = new();
+
+        public List<string> TemporaryPaths { get; } = [];
+
+        public List<string> DeletedPaths { get; } = [];
+
+        public bool FileExists(string path) => _inner.FileExists(path);
+
+        public bool DirectoryExists(string path) => _inner.DirectoryExists(path);
+
+        public string NewTemporaryPath(string prefix, string extension)
+        {
+            var path = _inner.NewTemporaryPath(prefix, extension);
+            TemporaryPaths.Add(path);
+            return path;
+        }
+
+        public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
+
+        public void WriteAllBytes(string path, byte[] content) => _inner.WriteAllBytes(path, content);
+
+        public void DeleteFile(string path)
+        {
+            DeletedPaths.Add(path);
+            _inner.DeleteFile(path);
+        }
+
+        public void CreateDirectory(string path) => _inner.CreateDirectory(path);
+
+        public void CreatePrivateDirectory(string path) => _inner.CreatePrivateDirectory(path);
+
+        public void DeleteDirectory(string path) => _inner.DeleteDirectory(path);
+
+        public void DeleteEmptyDirectory(string path) => _inner.DeleteEmptyDirectory(path);
+
+        public void Move(string source, string destination) => _inner.Move(source, destination);
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) => _inner.GetFileSystemEntries(path);
     }
 }

@@ -143,14 +143,23 @@ public sealed class SqliteBoardSource : IBoardSource
 /// </summary>
 public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
 {
+    private const int DefaultBusyTimeoutSeconds = 30;
+
     private readonly IBackupFileSystem _files;
+    private readonly IClock _clock;
+    private readonly int _busyTimeoutSeconds;
 
     public SqliteBoardSnapshotPort()
-        : this(new SystemBackupFileSystem())
+        : this(new SystemBackupFileSystem(), new SystemClock(), DefaultBusyTimeoutSeconds)
     {
     }
 
-    internal SqliteBoardSnapshotPort(IBackupFileSystem files) => _files = files;
+    internal SqliteBoardSnapshotPort(IBackupFileSystem files, IClock clock, int busyTimeoutSeconds)
+    {
+        _files = files;
+        _clock = clock;
+        _busyTimeoutSeconds = busyTimeoutSeconds;
+    }
 
     private static readonly string[] SensitiveEventKeys =
     [
@@ -173,12 +182,9 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
                 "not_initialized");
         }
 
-        var temporary = _files.NewTemporaryPath("oc-fleet-snapshot-", ".sqlite3");
         try
         {
-            CopySnapshot(sourcePath, temporary);
-            SanitizeSnapshot(temporary);
-            return _files.ReadAllBytes(temporary);
+            return FleetBoard.WriteWithRetry(_clock, () => CaptureAttempt(sourcePath));
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -186,19 +192,31 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
                 $"cannot snapshot board: {exception.Message}",
                 "backup_snapshot_failed");
         }
+    }
+
+    private byte[] CaptureAttempt(string sourcePath)
+    {
+        var temporary = _files.NewTemporaryPath("oc-fleet-snapshot-", ".sqlite3");
+        try
+        {
+            CopySnapshot(sourcePath, temporary, _busyTimeoutSeconds);
+            SanitizeSnapshot(temporary, _busyTimeoutSeconds);
+            return _files.ReadAllBytes(temporary);
+        }
         finally
         {
             _files.DeleteFile(temporary);
         }
     }
 
-    private static void CopySnapshot(string sourcePath, string destinationPath)
+    private static void CopySnapshot(string sourcePath, string destinationPath, int busyTimeoutSeconds)
     {
-        var sourceConnectionString = ReadOnlyConnectionString(sourcePath);
+        var sourceConnectionString = ReadOnlyConnectionString(sourcePath, busyTimeoutSeconds);
         var destinationConnectionString = new SqliteConnectionStringBuilder
         {
             DataSource = destinationPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
+            DefaultTimeout = busyTimeoutSeconds,
             Pooling = false,
         }.ToString();
         using var source = new SqliteConnection(sourceConnectionString);
@@ -208,12 +226,13 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         source.BackupDatabase(destination);
     }
 
-    private static void SanitizeSnapshot(string path)
+    private static void SanitizeSnapshot(string path, int busyTimeoutSeconds)
     {
         var connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = path,
             Mode = SqliteOpenMode.ReadWrite,
+            DefaultTimeout = busyTimeoutSeconds,
             Pooling = false,
         }.ToString();
         using var connection = new SqliteConnection(connectionString);
@@ -359,13 +378,15 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         }
     }
 
-    internal static string ReadOnlyConnectionString(string path) =>
+    internal static string ReadOnlyConnectionString(
+        string path,
+        int busyTimeoutSeconds = DefaultBusyTimeoutSeconds) =>
         new SqliteConnectionStringBuilder
         {
             DataSource = path,
             Mode = SqliteOpenMode.ReadOnly,
             Pooling = false,
-            DefaultTimeout = 5,
+            DefaultTimeout = busyTimeoutSeconds,
         }.ToString();
 
     private static void Execute(
