@@ -388,20 +388,27 @@ the durable retry counter, so every step is safe to repeat on the next tick.
 1. Hung CI. For each workflow run of the current PR head:
    - Age is measured from the check start time, otherwise from the run's
      queued/created timestamp (`gh run view <run-id> --json
-     status,conclusion,attempt,createdAt,startedAt`). If neither is available,
+     status,conclusion,attempt,createdAt,startedAt,updatedAt`). If neither is available,
      take no stall action. A run is stalled when it is pending, queued, or in
      progress for longer than `ci_stall_minutes` (default: 20).
-   - Stalled with an attempt number below 3 (at most 2 reruns per head): if
-     the run is still active, request `gh run cancel <run-id>`; this is
-     idempotent, so repeat it each tick until the run completes. If it
-     completed as cancelled, run `gh run rerun --failed <run-id>` once; that
-     raises the attempt number and the run is active again, so a repeat is a
-     no-op. Never rerun a run that has not completed.
-   - Stalled or failed with an attempt number of 3 or more: stop cancelling and
-     rerunning, and create a fix task with the run link and status. Include the
-     failed-job log (`gh run view <run-id> --log-failed`) only when the run has
-     completed; otherwise state an explicit log-unavailable reason. Collecting
-     this evidence does not authorize you to diagnose the logs.
+   - Shared budget: at most 2 reruns per PR head across all its runs. The reruns
+     used are the sum over the head's runs of (attempt number - 1); request
+     another rerun only while that sum is below 2.
+   - Stalled and within budget: if the run is still active, request `gh run
+     cancel <run-id>`; this is idempotent, so repeat it each tick until the run
+     completes. Never rerun a run that has not completed.
+   - Completed-cancelled branch: a run of the current head that completed as
+     cancelled is eligible for one `gh run rerun --failed <run-id>`, within
+     budget, only if it was active past `ci_stall_minutes` before it was
+     cancelled (compare createdAt or startedAt with updatedAt). Never rerun a run
+     cancelled before the threshold; that is an intentional cancel.
+   - Budget spent on a stalled or failed run: stop retrying and create a fix task
+     with the run link and status. Before adding, look up open tasks with
+     `fleet_list` and reuse any fix task keyed `PR <number> head <sha> run
+     <run-id>` in its title; only add when none exists. Include the failed-job
+     log (`gh run view <run-id> --log-failed`) only when the run has completed;
+     otherwise state an explicit log-unavailable reason. Collecting this evidence
+     does not authorize you to diagnose the logs.
 2. Dead owner. A task in `doing` whose owner session has an explicit terminal
    or not-found result from that session's OpenCode host is released with
    `fleet_handoff` (or `fleet_recover` once the lease expired) instead of

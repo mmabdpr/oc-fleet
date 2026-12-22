@@ -179,13 +179,19 @@ as "waiting":
   treated as hung. Its age comes from the check start time or, failing that,
   the run's queued/created timestamp from the forge; with neither, no stall
   action is taken. The procedure keeps no state: the forge's run attempt number
-  is the retry counter. While the attempt number is below 3 (at most 2 reruns
-  per head), an active stalled run gets `gh run cancel` (safe to repeat each
-  tick), and a run that completed as cancelled gets `gh run rerun --failed`
-  once; a run that has not completed is never rerun. At attempt number 3 or
-  more the coordinator stops retrying and creates a fix task with the run link,
-  status, and the failed-job log when the run has completed, or an explicit
-  log-unavailable reason otherwise. It does not diagnose the logs itself.
+  is the retry counter, with one shared budget of 2 reruns per PR head: the
+  sum over the head's runs of (attempt number - 1) must be below 2 before
+  another rerun is requested. Within budget, an active stalled run gets
+  `gh run cancel` (safe to repeat each tick); a run that completed as cancelled
+  gets one `gh run rerun --failed` only if it was active past
+  `ci_stall_minutes` before cancellation (createdAt or startedAt compared with
+  updatedAt), so an intentional earlier cancel is never undone. A run that has
+  not completed is never rerun. Once the budget is spent the coordinator stops
+  retrying and creates a fix task with the run link, status, and the
+  failed-job log when the run has completed, or an explicit log-unavailable
+  reason otherwise. It first looks up open tasks with `fleet_list` and reuses
+  a fix task keyed `PR <number> head <sha> run <run-id>`, so repeated ticks
+  never add duplicates. It does not diagnose the logs itself.
 - A `doing` task whose owner session has an explicit terminal or not-found
   result from that session's OpenCode host is released with `fleet_handoff` (or
   `fleet_recover` once the lease has expired) instead of waiting for the lease.
