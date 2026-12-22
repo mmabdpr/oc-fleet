@@ -175,18 +175,22 @@ right after lease recovery, so a stalled board is acted on instead of reported
 as "waiting":
 
 - A CI check that stays pending or in progress longer than `ci_stall_minutes`
-  (prompt-level default: 20 minutes) is treated as hung. The coordinator
-  records each retry attempt per PR and head SHA in a task checkpoint note and
-  reads that record before retrying, so the cap survives restarts and context
-  compaction. It runs `gh run cancel`, confirms the cancellation completed
-  without blocking the tick, then runs `gh run rerun --failed`, at most 2 times
-  per PR head SHA. After the cap it creates a fix task with the
-  `gh run view --log-failed` output as evidence, or the available job log and
-  cancellation status when failed-step logs are unavailable.
-- A `doing` task whose owner session is no longer running is released with
-  `fleet_handoff` (or `fleet_recover` once the lease has expired) instead of
-  waiting for the lease. A stale `review` task is not handed off: the
-  coordinator redispatches the reviewer and leaves the review state unchanged.
+  (prompt-level default: 20 minutes) is treated as hung. Each retry is tracked
+  in a retry ledger of text attachments on the delivered task (written with
+  `fleet_attach_file`, which works while the task is in review), keyed by PR
+  and head SHA and recording the run ID, attempt number, and phase (cancel
+  requested or rerun requested). Each tick first reconciles outstanding
+  cancellations, rerunning the failed jobs of a run that has finished
+  cancelling, and only then looks for new stalls. At most 2 retries run per PR
+  head SHA; the cancel never blocks the tick. After the cap the coordinator
+  creates a fix task with the run link and, when the run has completed, its
+  failed-step log, or an explicit log-unavailable reason otherwise. It does not
+  diagnose the logs itself.
+- A `doing` task whose owner session is confirmed dead through an authoritative
+  host status is released with `fleet_handoff` (or `fleet_recover` once the
+  lease has expired) instead of waiting for the lease; unknown liveness leaves
+  ownership unchanged. A stale `review` task is not handed off: the coordinator
+  redispatches the reviewer and leaves the review state unchanged.
 - A review or blocked task with no progress since the previous tick gets a
   concrete action: unblock, re-review, a fix task, or escalation.
 

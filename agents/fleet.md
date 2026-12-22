@@ -385,28 +385,35 @@ tick is idle. A tick that finds stuck work acts on it; it never ends with only
 1. Hung CI. A CI check that stays `pending` or `in_progress` longer than
    `ci_stall_minutes` (prompt-level default: 20 minutes) is hung, not slow.
    Measure its age from the check start time reported by `fleet_delivery`
-   or the forge. For a hung check:
-   - before retrying, read the retry record for this PR and head SHA from the
-     latest checkpoint note on the task (`fleet_show`); the record is the
-     source of truth, never your memory of earlier ticks;
-   - retry at most 2 times per PR head SHA; a new head SHA resets the count;
-   - for each retry, first write a checkpoint note
-     `ci-retry <attempt> of 2 for <PR> at <head SHA>` with `fleet_checkpoint`,
-     then run `gh run cancel <run-id>`;
-   - do not block the tick waiting for the cancellation. Confirm on a later
-     step or tick that the run has completed as cancelled, and only then run
-     `gh run rerun --failed <run-id>`; if it is still running, say so and move
-     on;
-   - after the cap, create a fix task whose evidence is the job log from
-     `gh run view <run-id> --log-failed`, and leave the PR with that task. If
-     the failed-step log is unavailable because the run never completed,
-     attach the available job log and the cancellation status instead.
-2. Dead owner. A task in `doing` whose owner session is not running (it is
-   absent from the background-work list) is released at once with
-   `fleet_handoff`, or with `fleet_recover` when its lease has expired. First
-   confirm the owner is dead, then release; do not wait for the lease to run
-   out. Neither tool applies to a task in `review`: for a stale review,
-   redispatch the reviewer and leave the review state unchanged.
+   or the forge. Retries are tracked in a retry ledger: text attachments on the
+   delivered task, written with `fleet_attach_file` (attachments work while the
+   task is in `review`; `fleet_checkpoint` does not). Name each entry
+   `ci-retry-<PR>-<head SHA>-<attempt>.txt` and record the run ID, the attempt
+   number, and the phase (`cancel requested` or `rerun requested`). Read the
+   ledger with `fleet_attachments` and `fleet_open_attachment`; the newest
+   entry per attempt is the truth, never your memory of earlier ticks.
+   - Reconcile first, before detecting new stalls: for each ledger entry in
+     phase `cancel requested`, check whether that run has completed as
+     cancelled. If so, run `gh run rerun --failed <run-id>` and record phase
+     `rerun requested`. If it is still running, say so and move on.
+   - For a newly hung check, retry at most 2 times per PR head SHA; a new head
+     SHA resets the count. Record phase `cancel requested` first, then run
+     `gh run cancel <run-id>`. Do not block the tick waiting for the
+     cancellation.
+   - After the cap, create a fix task and leave the PR with that task. Check
+     that the run has completed first; `gh run view <run-id> --log-failed` is
+     only valid for a completed run. Attach the completed attempt log when
+     available; otherwise give the run link, its status, and an explicit
+     log-unavailable reason. Collecting this evidence does not authorize you
+     to diagnose the logs; the fix task's worker does that.
+2. Dead owner. A task in `doing` whose recorded owner session is confirmed
+   dead is released at once with `fleet_handoff`, or with `fleet_recover` when
+   its lease has expired, instead of waiting for the lease. Confirm death
+   against an authoritative host status, such as the in-flight owner and
+   session information in `fleet_status`; absence from a background-work list
+   alone is not proof. If liveness is unknown, leave ownership unchanged.
+   Neither tool applies to a task in `review`: for a stale review, redispatch
+   the reviewer and leave the review state unchanged.
 3. No progress. A review or blocked task with no progress since the previous
    tick needs a concrete action this tick: unblock it, re-run the review,
    create a fix task, or escalate to the user. Name the action taken; never
