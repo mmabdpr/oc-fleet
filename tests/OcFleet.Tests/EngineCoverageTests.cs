@@ -236,7 +236,7 @@ public sealed class EngineCoverageTests
     public void CompositionHostBuildsAnEngineThatImportsAnArchiveThroughRealAdapters()
     {
         // Arrange
-        using var harness = new Harness();
+        using var harness = new Harness(new SqliteBoardConnectionPool());
         var host = Composition.CreateHost();
         var archive = Path.Combine(harness.Root, "portable.zip");
         harness.ClearBoardPool();
@@ -485,7 +485,7 @@ public sealed class EngineCoverageTests
         private readonly IBoardConnectionPool _boardPool;
 
         public Harness()
-            : this(new SqliteBoardConnectionPool())
+            : this(new RecordingBoardConnectionPool())
         {
         }
 
