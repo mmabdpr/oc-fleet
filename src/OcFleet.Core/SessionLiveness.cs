@@ -18,8 +18,26 @@ public enum SessionLivenessState
     Unknown,
 }
 
+/// <summary>
+/// The claim a reading was taken against: the owner session, lease, and attempt
+/// count the host adapter observed. A reading only applies while the board row
+/// still carries exactly this claim.
+/// </summary>
+public sealed record ObservedClaim(string? OwnerSession, string? LeaseUntil, int Attempts)
+{
+    /// <summary>Whether <paramref name="task"/> is still the claim that was observed.</summary>
+    public bool Matches(TaskEntity task) =>
+        OwnerSession is not null
+        && string.Equals(OwnerSession, task.OwnerSession, StringComparison.Ordinal)
+        && string.Equals(LeaseUntil, task.LeaseUntil, StringComparison.Ordinal)
+        && Attempts == task.Attempts;
+}
+
 /// <summary>One liveness reading for a worker session.</summary>
-public sealed record SessionLiveness(SessionLivenessState State, DateTimeOffset? IdleSince = null)
+public sealed record SessionLiveness(
+    SessionLivenessState State,
+    DateTimeOffset? IdleSince = null,
+    ObservedClaim? Claim = null)
 {
     public static SessionLiveness Alive { get; } = new(SessionLivenessState.Alive);
 
@@ -83,7 +101,7 @@ public sealed class SessionLivenessMap(IReadOnlyDictionary<string, SessionLivene
 
         foreach (var property in element.EnumerateObject())
         {
-            readings[property.Name] = ParseReading(property.Value);
+            readings[property.Name] = ParseReading(property.Value) with { Claim = ParseClaim(property.Value) };
         }
 
         return new SessionLivenessMap(readings);
@@ -104,6 +122,22 @@ public sealed class SessionLivenessMap(IReadOnlyDictionary<string, SessionLivene
             _ => SessionLiveness.Unknown,
         };
     }
+
+    private static ObservedClaim? ParseClaim(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var session = ReadString(value, "owner_session");
+        var lease = ReadString(value, "lease_until");
+        var attempts = value.TryGetProperty("attempts", out var raw) && raw.ValueKind == JsonValueKind.Number && raw.TryGetInt32(out var count) ? count : -1;
+        return new ObservedClaim(session, lease, attempts);
+    }
+
+    private static string? ReadString(JsonElement value, string name) =>
+        value.TryGetProperty(name, out var raw) && raw.ValueKind == JsonValueKind.String ? raw.GetString() : null;
 
     private static SessionLiveness ParseIdle(JsonElement value)
     {

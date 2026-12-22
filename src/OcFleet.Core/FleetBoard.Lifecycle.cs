@@ -884,48 +884,88 @@ public sealed partial class FleetBoard
     {
         var now = _clock.UtcNow;
         var grace = TimeSpan.FromMinutes(_config.OwnerIdleGraceMinutes);
-        List<(string Id, int Attempts)> dead;
+        List<(string Id, SessionLiveness Reading)> dead;
         using (var database = _store.Create())
         {
             dead = database.Tasks
                 .AsNoTracking()
                 .Where(task => task.Status == TaskStatus.Doing)
-                .Select(task => new { task.Id, task.Attempts })
+                .Select(task => task.Id)
                 .ToList()
-                .Where(task => liveness.Read(task.Id).IsDead(now, grace))
-                .Select(task => (task.Id, task.Attempts))
+                .Select(id => (Id: id, Reading: liveness.Read(id)))
+                .Where(entry => entry.Reading.IsDead(now, grace))
                 .ToList();
         }
 
         var recovered = new List<RecoveredTask>();
-        foreach (var (id, attempts) in dead)
+        foreach (var (id, reading) in dead)
         {
-            var newStatus = attempts >= _config.MaxAttempts ? TaskStatus.Blocked : TaskStatus.Ready;
-            var reason = newStatus == TaskStatus.Blocked
-                ? $"owner session ended after {attempts} attempts"
-                : null;
-            if (RequeueExpired(id, attempts, newStatus, reason, actor, deadOwner: true))
+            if (RequeueDeadOwner(id, reading, actor) is { } released)
             {
-                recovered.Add(new RecoveredTask
-                {
-                    Id = id,
-                    Status = newStatus,
-                    Reason = reason,
-                    Cause = "dead_owner_requeued",
-                });
+                recovered.Add(released);
             }
         }
 
         return recovered;
     }
 
+    /// <summary>
+    /// Release one task inside a single serializable write, but only when the
+    /// row still carries the claim the reading was taken against and its lease
+    /// is unexpired. A reassigned, renewed, or already released task is skipped.
+    /// The requeue-or-block disposition comes from the validated row.
+    /// </summary>
+    private RecoveredTask? RequeueDeadOwner(string id, SessionLiveness reading, string actor) =>
+        WriteWithRetry(_clock, () =>
+        {
+            using var database = _store.Create();
+            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            var entity = RequireTask(database, id);
+            var now = _clock.UtcNow;
+            if (entity.Status != TaskStatus.Doing
+                || reading.Claim is not { } claim
+                || !claim.Matches(entity)
+                || FleetTime.Parse(entity.LeaseUntil) is not { } lease
+                || lease <= now)
+            {
+                return null;
+            }
+
+            var attempts = entity.Attempts;
+            var newStatus = attempts >= _config.MaxAttempts ? TaskStatus.Blocked : TaskStatus.Ready;
+            var reason = newStatus == TaskStatus.Blocked
+                ? $"owner session ended after {attempts} attempts"
+                : null;
+            var stamp = FleetTime.Format(now);
+            entity.Status = newStatus;
+            entity.BlockedReason = reason;
+            entity.Owner = null;
+            entity.OwnerSession = null;
+            entity.LeaseUntil = null;
+            entity.Checkpoint += $"\n[{stamp}] DEAD OWNER after {attempts} attempt(s); owner session gone or idle; requeued.\n";
+            entity.UpdatedAt = stamp;
+            database.LogEvent(_clock,
+                id,
+                "dead_owner_requeued",
+                actor,
+                new { attempts, requeued = newStatus == TaskStatus.Ready });
+            database.SaveChanges();
+            transaction.Commit();
+            return new RecoveredTask
+            {
+                Id = id,
+                Status = newStatus,
+                Reason = reason,
+                Cause = "dead_owner_requeued",
+            };
+        });
+
     internal bool RequeueExpired(
         string id,
         int attempts,
         TaskStatus newStatus,
         string? reason,
-        string actor,
-        bool deadOwner = false) =>
+        string actor) =>
         WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
@@ -942,13 +982,11 @@ public sealed partial class FleetBoard
             entity.Owner = null;
             entity.OwnerSession = null;
             entity.LeaseUntil = null;
-            entity.Checkpoint += deadOwner
-                ? $"\n[{stamp}] DEAD OWNER after {attempts} attempt(s); owner session gone or idle; requeued.\n"
-                : $"\n[{stamp}] LEASE EXPIRED after {attempts} attempt(s); requeued.\n";
+            entity.Checkpoint += $"\n[{stamp}] LEASE EXPIRED after {attempts} attempt(s); requeued.\n";
             entity.UpdatedAt = stamp;
             database.LogEvent(_clock,
                 id,
-                deadOwner ? "dead_owner_requeued" : "lease_expired",
+                "lease_expired",
                 actor,
                 new { attempts, requeued = newStatus == TaskStatus.Ready });
             database.SaveChanges();

@@ -108,6 +108,22 @@ public sealed class FleetConfigTests : IDisposable
         Assert.Contains("agent_models.worker", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void ConfigRejectsAnOwnerIdleGraceBelowOneMinute(int minutes)
+    {
+        // Arrange
+        new FleetConfig { OwnerIdleGraceMinutes = minutes }.Save(_root, TestFiles.FileSystem);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(_root, TestFiles.FileSystem));
+
+        // Assert
+        Assert.Equal("invalid_config", error.Code);
+        Assert.Contains("owner_idle_grace_minutes", error.Message, StringComparison.Ordinal);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

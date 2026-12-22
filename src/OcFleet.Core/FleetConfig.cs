@@ -54,6 +54,13 @@ public sealed class FleetConfig
             config.ReviewModels ??= new ReviewModels();
             config.AgentModels ??= new AgentModels();
             config.AgentModels.Validate(path);
+            if (config.OwnerIdleGraceMinutes < 1)
+            {
+                throw new FleetException(
+                    $"invalid fleet config {path}: owner_idle_grace_minutes must be at least 1",
+                    "invalid_config");
+            }
+
             config.QuotaProbe ??= [];
             if (!HasQuotaProbeProperty(json))
             {
