@@ -174,29 +174,24 @@ Every coordinator tick (`fleet.md` and `fleet-loop.md`) runs a stuck-work check
 right after lease recovery, so a stalled board is acted on instead of reported
 as "waiting":
 
-- A CI check that stays pending or in progress longer than `ci_stall_minutes`
-  (prompt-level default: 20 minutes) is treated as hung. Its age comes from the
-  check start time or, failing that, the run's queued/created timestamp from
-  the forge; with neither, no stall action is taken. Each retry is tracked in a
-  retry ledger of text attachments on the delivered task (written with
-  `fleet_attach_file`, which works while the task is in review), keyed by PR,
-  head SHA, and forge run-attempt number, and recording the run ID and phase
-  (cancel requested or rerun requested). Each tick first reconciles entries for
-  the current head and matching attempt against the forge state: an unsent
-  cancel is sent, a finished cancel is followed by one failed-job rerun, an
-  already-started rerun is recorded rather than repeated, and a rejected
-  command is retried next tick. A second rerun is never issued for the same
-  attempt. At most 2 retries run per PR head SHA; the cancel never blocks the
-  tick. After the cap the coordinator creates a fix task with the run link and,
-  when the run has completed, its failed-step log, or an explicit
+- A workflow run of the current PR head that stays pending, queued, or in
+  progress longer than `ci_stall_minutes` (prompt-level default: 20 minutes) is
+  treated as hung. Its age comes from the check start time or, failing that,
+  the run's queued/created timestamp from the forge; with neither, no stall
+  action is taken. The procedure keeps no state: the forge's run attempt number
+  is the retry counter. While the attempt number is below 3 (at most 2 reruns
+  per head), an active stalled run gets `gh run cancel` (safe to repeat each
+  tick), and a run that completed as cancelled gets `gh run rerun --failed`
+  once; a run that has not completed is never rerun. At attempt number 3 or
+  more the coordinator stops retrying and creates a fix task with the run link,
+  status, and the failed-job log when the run has completed, or an explicit
   log-unavailable reason otherwise. It does not diagnose the logs itself.
-- A `doing` task whose owner session is confirmed dead is released with
-  `fleet_handoff` (or `fleet_recover` once the lease has expired) instead of
-  waiting for the lease. `fleet_status` only identifies the owner session; the
-  coordinator requires an explicit terminal or not-found result from that
-  session's OpenCode host, and unknown liveness leaves ownership unchanged. A
-  stale `review` task is not handed off: the coordinator redispatches the
-  reviewer and leaves the review state unchanged.
+- A `doing` task whose owner session has an explicit terminal or not-found
+  result from that session's OpenCode host is released with `fleet_handoff` (or
+  `fleet_recover` once the lease has expired) instead of waiting for the lease.
+  `fleet_status` only identifies the owner session; unknown liveness leaves
+  ownership unchanged. A stale `review` task is not handed off: the coordinator
+  redispatches the reviewer and leaves the review state unchanged.
 - A review or blocked task with no progress since the previous tick gets a
   concrete action: unblock, re-review, a fix task, or escalation.
 

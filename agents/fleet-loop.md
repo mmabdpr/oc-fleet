@@ -382,60 +382,37 @@ Run these in order. Stop early only when the board is empty and idle.
 ### Stuck-work check
 
 Run this check right after `fleet_recover`, on every tick, before deciding the
-tick is idle. A tick that finds stuck work acts on it; it never ends with only
-"waiting" or "no action this tick".
+tick is idle. It keeps no state of its own: the forge's run attempt number is
+the durable retry counter, so every step is safe to repeat on the next tick.
 
-1. Hung CI. A CI check that stays `pending` or `in_progress` longer than
-   `ci_stall_minutes` (prompt-level default: 20 minutes) is hung, not slow.
-   `fleet_delivery` exposes only aggregate counts, so measure age from the
-   check start time when the forge reports one, otherwise from the run's
-   queued/created timestamp (`gh run view <run-id> --json
-   status,attempt,createdAt,startedAt`). If neither timestamp is available,
-   take no stall action. Retries are tracked in a retry ledger: text
-   attachments on the delivered task, written with `fleet_attach_file`
-   (attachments work while the task is in `review`; `fleet_checkpoint` does
-   not). Name each entry `ci-retry-<PR>-<head SHA>-<attempt>.txt`, where
-   `<attempt>` is the forge run-attempt number, and record the run ID, that
-   attempt number, and the phase (`cancel requested` or `rerun requested`).
-   Write the phase before sending its command. Read the ledger with
-   `fleet_attachments` and `fleet_open_attachment`; the ledger and the forge
-   state are the truth, never your memory of earlier ticks.
-   - Reconcile first, before detecting new stalls. Consider only entries for
-     the current PR head SHA whose attempt matches the run's current forge
-     attempt, and check the forge state before repeating any step. A rejected
-     command leaves its entry in place to be retried next tick; report the
-     error.
-   - Phase `cancel requested` may be unsent: if the run is still in progress,
-     run `gh run cancel <run-id>`; if it completed as cancelled, run
-     `gh run rerun --failed <run-id>` and record phase `rerun requested`.
-   - Phase `rerun requested`: if the forge attempt number is higher than the
-     entry's, the rerun already started, so record the new attempt and do not
-     rerun again. Never issue a second rerun for the same attempt.
-   - For a newly hung check, retry at most 2 times per PR head SHA; a new head
-     SHA resets the count. Record phase `cancel requested` first, then cancel.
-     Do not block the tick waiting for the cancellation.
-   - After the cap, create a fix task and leave the PR with that task. Check
-     that the run has completed first; `gh run view <run-id> --log-failed` is
-     only valid for a completed run. Attach the completed attempt log when
-     available; otherwise give the run link, its status, and an explicit
-     log-unavailable reason. Collecting this evidence does not authorize you
-     to diagnose the logs; the fix task's worker does that.
-2. Dead owner. A task in `doing` whose recorded owner session is confirmed
-   dead is released at once with `fleet_handoff`, or with `fleet_recover` when
-   its lease has expired, instead of waiting for the lease. Use `fleet_status`
-   only to identify the owner session; it stores IDs and the lease, not
-   liveness. Require an explicit terminal or not-found result from that
-   session's OpenCode host (the session lookup available to the coordinator).
-   If the result is unknown or the lookup fails, leave ownership unchanged.
-   Neither tool applies to a task in `review`: for a stale review, redispatch
-   the reviewer and leave the review state unchanged.
+1. Hung CI. For each workflow run of the current PR head:
+   - Age is measured from the check start time, otherwise from the run's
+     queued/created timestamp (`gh run view <run-id> --json
+     status,conclusion,attempt,createdAt,startedAt`). If neither is available,
+     take no stall action. A run is stalled when it is pending, queued, or in
+     progress for longer than `ci_stall_minutes` (default: 20).
+   - Stalled with an attempt number below 3 (at most 2 reruns per head): if
+     the run is still active, request `gh run cancel <run-id>`; this is
+     idempotent, so repeat it each tick until the run completes. If it
+     completed as cancelled, run `gh run rerun --failed <run-id>` once; that
+     raises the attempt number and the run is active again, so a repeat is a
+     no-op. Never rerun a run that has not completed.
+   - Stalled or failed with an attempt number of 3 or more: stop cancelling and
+     rerunning, and create a fix task with the run link and status. Include the
+     failed-job log (`gh run view <run-id> --log-failed`) only when the run has
+     completed; otherwise state an explicit log-unavailable reason. Collecting
+     this evidence does not authorize you to diagnose the logs.
+2. Dead owner. A task in `doing` whose owner session has an explicit terminal
+   or not-found result from that session's OpenCode host is released with
+   `fleet_handoff` (or `fleet_recover` once the lease expired) instead of
+   waiting for the lease. `fleet_status` only identifies the session; if the
+   result is unknown, leave ownership unchanged. For a stale `review` task,
+   redispatch the reviewer and leave the review state unchanged.
 3. No progress. A review or blocked task with no progress since the previous
-   tick needs a concrete action this tick: unblock it, re-run the review,
-   create a fix task, or escalate to the user. Name the action taken; never
-   only answer "waiting".
-4. Overlap-blocked work. When a task is blocked only because it overlaps a
-   task that is waiting on external CI, report the blocker task and how long
-   it has waited.
+   tick needs a concrete action this tick (unblock, re-run the review, create a
+   fix task, or escalate) and the tick names it; never only answer "waiting".
+4. Overlap-blocked work. When a task is blocked only because it overlaps a task
+   waiting on external CI, report the blocker task and how long it has waited.
 
 Ticks are still respected: never queue-skip a tick to avoid this check.
 
