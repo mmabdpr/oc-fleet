@@ -1926,6 +1926,20 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public void BoardAdapter_RecoverDeadOwners_ReturnsEmptyWithoutInProgressTasks()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = BoardAdapter(TestBoards.Open(repo.Root));
+
+        // Act
+        var recovered = board.RecoverDeadOwners(SessionLivenessMap.Empty, "tester");
+
+        // Assert
+        Assert.Empty(recovered);
+    }
+
+    [Fact]
     public void BoardAdapter_ListAssumptions_ReturnsEmpty()
     {
         // Arrange
