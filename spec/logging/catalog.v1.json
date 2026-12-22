@@ -365,7 +365,8 @@
             "claim",
             "release",
             "skip",
-            "dead_owner_requeued"
+            "dead_owner_requeued",
+            "dead_owner_blocked"
           ]
         }
       ]

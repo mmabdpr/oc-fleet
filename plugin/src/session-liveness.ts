@@ -1,40 +1,49 @@
 import type { SessionQuery, SessionRecord } from "./ports.ts"
 
-/**
- * One owner-session reading sent to the engine. The engine decides whether the
- * owner is dead; this adapter only reports what the host says. A reading it is
- * not sure about is `unknown`, which the engine never acts on.
- */
-export type OwnerReading =
+/** What the host says about one owner session. `unknown` is never acted on. */
+export type OwnerState =
     { readonly state: "alive" | "missing" | "unknown" } | { readonly state: "idle"; readonly idle_since: string }
+
+/**
+ * The claim a reading was taken against. The engine releases a task only while
+ * its row still carries exactly this owner session, lease, and attempt count.
+ */
+export type OwnerClaim = {
+    readonly owner_session: string | null
+    readonly lease_until: string | null
+    readonly attempts: number
+}
+
+/** One owner-session reading sent to the engine, bound to the observed claim. */
+export type OwnerReading = OwnerState & OwnerClaim
 
 /** Readings keyed by task id, in the shape the engine's `owner_liveness` parameter takes. */
 export type OwnerLivenessMap = Record<string, OwnerReading>
 
 /** A task in progress, as far as liveness is concerned. */
-export type OwnedTask = { readonly id: string; readonly owner_session?: string | null }
+export type OwnedTask = {
+    readonly id: string
+    readonly owner_session?: string | null
+    readonly lease_until?: string | null
+    readonly attempts?: number
+}
 
 /**
- * Whether a lookup error means the host no longer has the session. Only an
- * explicit not-found signal counts; a timeout or transport failure is not
- * evidence that the worker died.
+ * Whether a lookup error is the host's typed not-found error for exactly the
+ * requested session. Generic 404s, other not-found errors (for example a
+ * missing location), and timeouts say nothing about the worker, so they are
+ * not evidence that it died.
  */
-export function isSessionNotFound(error: unknown): boolean {
+export function isSessionNotFound(error: unknown, sessionID: string): boolean {
     if (typeof error !== "object" || error === null) {
         return false
     }
-    const candidate = error as { status?: unknown; statusCode?: unknown; name?: unknown; message?: unknown }
-    if (candidate.status === 404 || candidate.statusCode === 404) {
-        return true
-    }
-    if (candidate.name === "NotFoundError") {
-        return true
-    }
-    return typeof candidate.message === "string" && /\bnot found\b/i.test(candidate.message)
+    const candidate = error as { _tag?: unknown; sessionID?: unknown }
+    return candidate._tag === "SessionNotFoundError" && candidate.sessionID === sessionID
 }
 
-/** Map one host session record to a reading. */
-export function readSession(record: SessionRecord): OwnerReading {
+/** Map one host session record to a state. */
+export function readSession(record: SessionRecord): OwnerState {
     if (record.time.archived) {
         return { state: "missing" }
     }
@@ -50,26 +59,69 @@ export function readSession(record: SessionRecord): OwnerReading {
 }
 
 /** Read one owner session through the read-only query port. */
-export async function readOwner(query: Pick<SessionQuery, "get">, sessionID: string): Promise<OwnerReading> {
+export async function readOwner(query: Pick<SessionQuery, "get">, sessionID: string): Promise<OwnerState> {
     try {
         return readSession(await query.get(sessionID))
     } catch (error) {
-        return isSessionNotFound(error) ? { state: "missing" } : { state: "unknown" }
+        return isSessionNotFound(error, sessionID) ? { state: "missing" } : { state: "unknown" }
     }
 }
 
 /**
- * Build the liveness map for every task that has an owner session. Tasks
- * without one are left out, so the engine treats them as unknown.
+ * Build the liveness map for every task in progress. A task with no owner
+ * session is `unknown`, so the engine never acts on it and the report still
+ * lists it.
  */
 export async function readOwners(
     query: Pick<SessionQuery, "get">,
     tasks: readonly OwnedTask[],
 ): Promise<OwnerLivenessMap> {
     const entries = await Promise.all(
-        tasks
-            .filter((task): task is OwnedTask & { owner_session: string } => Boolean(task.owner_session))
-            .map(async (task) => [task.id, await readOwner(query, task.owner_session)] as const),
+        tasks.map(async (task) => {
+            const session = task.owner_session ?? null
+            const state: OwnerState = session ? await readOwner(query, session) : { state: "unknown" }
+            const reading: OwnerReading = {
+                ...state,
+                owner_session: session,
+                lease_until: task.lease_until ?? null,
+                attempts: task.attempts ?? -1,
+            }
+            return [task.id, reading] as const
+        }),
     )
     return Object.fromEntries(entries)
+}
+
+/** What the tick reports for one task after reconciliation. */
+export type OwnerDisposition = "requeued" | "blocked" | "alive" | "idle" | "missing" | "unknown"
+
+/** One recovered task, as the engine's recover command reports it. */
+export type RecoveredOwner = { readonly id: string; readonly status?: string; readonly cause?: string }
+
+/** The per-task verdict the tick carries to the loop agent. */
+export type OwnerReport = {
+    readonly id: string
+    readonly owner_session: string | null
+    readonly liveness: OwnerState["state"]
+    readonly idle_since: string | null
+    readonly disposition: OwnerDisposition
+}
+
+/**
+ * Combine the readings taken before recovery with what recovery released, so a
+ * released task stays in the report. `missing` or `idle` without a release
+ * means the engine kept the task: the owner is within grace or the claim moved.
+ */
+export function reportOwners(readings: OwnerLivenessMap, recovered: readonly RecoveredOwner[]): OwnerReport[] {
+    const released = new Map(recovered.filter((task) => task.cause === "dead_owner_requeued").map((t) => [t.id, t]))
+    return Object.entries(readings).map(([id, reading]) => {
+        const task = released.get(id)
+        return {
+            id,
+            owner_session: reading.owner_session,
+            liveness: reading.state,
+            idle_since: reading.state === "idle" ? reading.idle_since : null,
+            disposition: task ? (task.status === "blocked" ? "blocked" : "requeued") : reading.state,
+        }
+    })
 }

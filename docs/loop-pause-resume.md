@@ -192,16 +192,24 @@ therefore preserves an intentional stop.
 
 When the tick proceeds, `fleet_tick` also reconciles in-progress tasks with the
 host. The plugin reads each owner session through its read-only session query
-port and sends one reading per task to the engine: `alive`, `missing` (the
-host reports no such session or it is archived), `idle` (with the instant it
+port and sends one reading per task to the engine, bound to the claim it observed (owner
+session, lease, and attempt count): `alive`, `missing` (the
+host reports its typed session-not-found error for that session, or it is
+archived), `idle` (with the instant it
 went idle), or `unknown`. The engine decides: a task whose owner is `missing`,
 or `idle` for longer than `owner_idle_grace_minutes` (default 10), is requeued
 immediately instead of waiting for its lease to expire. Its worktree and
 checkpoint are kept, and a task that has used all its attempts is blocked
-instead. `alive`, `unknown`, and a transient lookup failure never release a
-task. The reply adds `owners` (each in-progress task's `liveness`) and
-`dead_owner_requeued` (the ids released this tick), and a `plugin.tick` log
-event with action `dead_owner_requeued` is emitted per released task. The same
+instead. The engine re-checks inside its write that the task still carries the
+observed claim and an unexpired lease, so a task reassigned or renewed after
+the reading is left alone. `alive`, `unknown`, and any other lookup failure
+(a generic 404, a missing location, a timeout) never release a task. The reply
+adds `owners` (each in-progress task's `liveness` and `disposition`:
+`requeued`, `blocked`, `alive`, `idle`, `missing`, or `unknown`, taken from the
+readings before recovery so released tasks stay listed) and
+`dead_owner_requeued` (the ids released this tick). A `plugin.tick` log event
+with action `dead_owner_requeued` or `dead_owner_blocked` and the task id is
+emitted per released task, on every recovery path. The same
 reconciliation runs in `fleet_recover` and `fleet_model_recover`, and
 `fleet_status` reports each in-flight task's `owner_liveness`. A paused,
 unforced tick does not reconcile.

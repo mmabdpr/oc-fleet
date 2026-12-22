@@ -343,7 +343,7 @@ export const LOG_EVENTS: Readonly<Record<LogEventCode, LogEventSchema>> = {
             {
                 name: "action",
                 kind: "text",
-                allowedValues: ["tick", "claim", "release", "skip", "dead_owner_requeued"],
+                allowedValues: ["tick", "claim", "release", "skip", "dead_owner_requeued", "dead_owner_blocked"],
             },
         ],
     },
@@ -529,6 +529,7 @@ export const LOG_ATTR_PROPERTIES: Readonly<Record<string, Record<string, unknown
                     "release",
                     "skip",
                     "dead_owner_requeued",
+                    "dead_owner_blocked",
                 ],
             },
             {

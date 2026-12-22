@@ -49,7 +49,13 @@ import {
     selectLoopParent,
     serializeAppliedModel,
 } from "./loop-session.ts"
-import { readOwners, type OwnedTask, type OwnerLivenessMap } from "./session-liveness.ts"
+import {
+    readOwners,
+    reportOwners,
+    type OwnedTask,
+    type OwnerLivenessMap,
+    type RecoveredOwner,
+} from "./session-liveness.ts"
 import { FleetRpc } from "./rpc.ts"
 import type {
     AgentModelEditor,
@@ -620,9 +626,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     /**
-     * Read every in-flight owner session and read it into the engine's
-     * `owner_liveness` parameter. Returns undefined when nothing is in flight or the
-     * board cannot be read, in which case the engine sees no readings and preempts nothing.
+     * Read every in-flight owner session, bound to the claim observed, into the
+     * engine's `owner_liveness` parameter. Returns undefined when nothing is in
+     * flight or the board cannot be read, in which case the engine sees no
+     * readings and preempts nothing.
      */
     const ownerLivenessFor = async (projectRoot: string): Promise<OwnerLivenessMap | undefined> => {
         try {
@@ -636,32 +643,49 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     /**
+     * Emit one task-correlated event per task the engine released because its
+     * owner session ended. Blocked tasks are reported as blocked, never requeued.
+     * Every recovery path (tick, model recovery, explicit recover) shares this.
+     */
+    const reportReleased = (projectRoot: string, recovered: readonly RecoveredOwner[]): string[] => {
+        const released = recovered.filter((task) => task.cause === "dead_owner_requeued")
+        released.forEach((task) =>
+            emit(
+                projectRoot,
+                "plugin.tick",
+                { action: task.status === "blocked" ? "dead_owner_blocked" : "dead_owner_requeued" },
+                { task: task.id },
+            ),
+        )
+        return released.map((task) => task.id)
+    }
+
+    /**
      * Release in-progress tasks whose owner session is gone or idle past the
      * grace, through the engine's recover command, and report each in-flight
-     * owner's liveness so the loop agent only relays the verdict.
+     * owner from the readings taken before recovery plus what recovery did, so
+     * released tasks stay in the report and the loop agent only relays it.
      */
     const reconcileOwners = async (projectRoot: string): Promise<JsonObject> => {
-        const owner_liveness = await ownerLivenessFor(projectRoot)
-        if (!owner_liveness) {
+        const readings = await ownerLivenessFor(projectRoot)
+        if (!readings) {
             return { owners: [], dead_owner_requeued: [] }
         }
-        const engine = enginePort(projectRoot)
-        const recovered = await engine.call<{ id: string; cause?: string }[]>(
+        const recovered = await enginePort(projectRoot).call<RecoveredOwner[]>(
             "recover",
-            { actor: "fleet-plugin", owner_liveness },
+            { actor: "fleet-plugin", owner_liveness: readings },
             projectRoot,
         )
-        const requeued = recovered.filter((task) => task.cause === "dead_owner_requeued").map((task) => task.id)
-        requeued.forEach(() => emit(projectRoot, "plugin.tick", { action: "dead_owner_requeued" }))
-        const status = await engine.call<{ in_flight?: JsonObject[] }>("status", { owner_liveness }, projectRoot)
-        const owners = (status.in_flight ?? []).map((task) => ({
-            id: task.id ?? null,
-            owner_session: task.owner_session ?? null,
-            liveness: task.owner_liveness ?? "unknown",
-            idle_since: task.owner_idle_since ?? null,
-        }))
-        return { owners, dead_owner_requeued: requeued }
+        const requeued = reportReleased(projectRoot, recovered)
+        return { owners: reportOwners(readings, recovered), dead_owner_requeued: requeued }
     }
+
+    /** Reconcile owners, warning instead of failing the caller when it cannot. */
+    const reconcileOwnersSafely = async (projectRoot: string): Promise<JsonObject> =>
+        await reconcileOwners(projectRoot).catch((error: unknown) => {
+            deps.console.warn(`[oc-fleet] owner reconciliation failed: ${message(error)}`)
+            return {}
+        })
 
     const compactLoopSession = async (
         sessionID: string,
@@ -1497,7 +1521,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 }
                 const paused = preflight?.paused === true
                 const proceed = forced || !paused
-                const owners = proceed ? await reconcileOwners(projectRoot).catch(() => ({})) : {}
+                const owners = proceed ? await reconcileOwnersSafely(projectRoot) : {}
                 const content = JSON.stringify({
                     action: proceed ? "proceed" : "paused",
                     paused,
@@ -1517,7 +1541,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             if (name === "fleet_model_recover") {
                 const result = await recoverModelsFor(projectRoot, requestSession)
                 // A replaced loop may have orphaned workers; reconcile them now.
-                const owners = await reconcileOwners(projectRoot).catch(() => ({}))
+                const owners = await reconcileOwnersSafely(projectRoot)
                 const content = JSON.stringify({ ...result, ...owners })
                 return { content }
             }
@@ -1566,6 +1590,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 },
                 projectRoot,
             )
+            if (name === "fleet_recover" && owner_liveness) {
+                reportReleased(projectRoot, parseRecovered(result.content))
+            }
             return { content: result.content ?? "" }
         } catch (error) {
             return { content: `fleet error: ${message(error)}` }
@@ -2424,6 +2451,16 @@ function pausedMessage(reason?: string | null): string {
 
 function maintenanceBackoffMs(failures: number): number {
     return Math.min(POLL_MS * 2 ** Math.max(0, failures - 1), MAINTENANCE_BACKOFF_MAX_MS)
+}
+
+/** Parse the engine's recover reply; anything that is not a list of tasks is empty. */
+function parseRecovered(content: string | undefined): RecoveredOwner[] {
+    try {
+        const parsed: unknown = JSON.parse(content ?? "")
+        return Array.isArray(parsed) ? (parsed as RecoveredOwner[]) : []
+    } catch {
+        return []
+    }
 }
 
 function isAlreadyExists(error: unknown): boolean {

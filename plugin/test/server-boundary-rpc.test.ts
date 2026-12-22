@@ -1387,6 +1387,50 @@ test("fleet_model_recover recreates a config-changed loop without host model sup
     }
 })
 
+// Collaboration test: replacing the loop session while workers are in flight
+// reconciles them in the same recovery, so a worker orphaned by the replacement
+// is released and the report names it.
+test("fleet_model_recover reconciles in-flight workers when it replaces the loop session", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.storage.values.set(loopModelMarkerKey(ROOT), serializeAppliedModel(STALE_LOOP_MODEL))
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_live") return loopInfo("ses_live", { parentID: null, model: null })
+            if (sessionID === "ses_orphan") throw { _tag: "SessionNotFoundError", sessionID }
+            return sessionInfo(sessionID, { time: { busy: 5 } })
+        }
+        const inFlight = [
+            { id: "T-1", owner_session: "ses_orphan", lease_until: "2099-01-01T00:00:00Z", attempts: 1 },
+            { id: "T-2", owner_session: "ses_worker", lease_until: "2099-01-01T00:00:00Z", attempts: 1 },
+        ]
+        h.setEngine("status", () => ({ in_flight: inFlight }))
+        h.setEngine("recover", () => [{ id: "T-1", status: "ready", cause: "dead_owner_requeued" }])
+
+        // Act
+        const result = await h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const recovery = JSON.parse(result.content) as {
+            action: string
+            dead_owner_requeued: string[]
+            owners: Array<{ id: string; disposition: string }>
+        }
+        assert.equal(recovery.action, "recreated")
+        assert.deepEqual(recovery.dead_owner_requeued, ["T-1"])
+        assert.deepEqual(
+            recovery.owners.map((owner) => [owner.id, owner.disposition]),
+            [
+                ["T-1", "requeued"],
+                ["T-2", "alive"],
+            ],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("fleet_model_recover fails closed on missing config without touching sessions", async () => {
     // Arrange
     const h = await harness({ config: JSON.stringify({ agent_models: { fleet: "provider-x/fleet-model" } }) })

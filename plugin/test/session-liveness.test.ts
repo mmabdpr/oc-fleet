@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { SessionRecord } from "../src/ports.ts"
-import { isSessionNotFound, readOwner, readOwners, readSession } from "../src/session-liveness.ts"
+import { isSessionNotFound, readOwner, readOwners, readSession, reportOwners, type OwnerLivenessMap } from "../src/session-liveness.ts"
 
 function record(time: SessionRecord["time"]): SessionRecord {
     return { id: "ses_owner", time }
@@ -11,32 +11,39 @@ function record(time: SessionRecord["time"]): SessionRecord {
 
 const IDLE_AT = Date.UTC(2026, 0, 2, 3, 4, 5)
 
-test("isSessionNotFound recognizes explicit not-found signals", () => {
+test("isSessionNotFound recognizes the typed error for the requested session", () => {
     // Arrange
-    const signals = [
-        { status: 404 },
-        { statusCode: 404 },
-        { name: "NotFoundError" },
-        new Error("Session not found: ses_1"),
-    ]
+    const error = { _tag: "SessionNotFoundError", sessionID: "ses_owner", message: "gone" }
 
     // Act
-    const results = signals.map(isSessionNotFound)
+    const result = isSessionNotFound(error, "ses_owner")
 
     // Assert
-    assert.deepEqual(results, [true, true, true, true])
+    assert.equal(result, true)
 })
 
-test("isSessionNotFound rejects transient failures and non-objects", () => {
-    // Arrange
-    const signals = [{ status: 500 }, new Error("socket hang up"), { message: 7 }, "not found", null, undefined]
+const NOT_EVIDENCE: Array<[string, unknown]> = [
+    ["a generic 404", { status: 404 }],
+    ["a status-code 404", { statusCode: 404 }],
+    ["a NotFoundError name", { name: "NotFoundError" }],
+    ["a not-found message", new Error("Session not found: ses_owner")],
+    ["a missing location", { _tag: "LocationNotFoundError", message: "location not found" }],
+    ["a different session", { _tag: "SessionNotFoundError", sessionID: "ses_other" }],
+    ["a server error", { status: 500 }],
+    ["a string", "not found"],
+    ["null", null],
+    ["undefined", undefined],
+]
 
-    // Act
-    const results = signals.map(isSessionNotFound)
+for (const [label, error] of NOT_EVIDENCE) {
+    test(`isSessionNotFound does not treat ${label} as a missing session`, () => {
+        // Act
+        const result = isSessionNotFound(error, "ses_owner")
 
-    // Assert
-    assert.deepEqual(results, [false, false, false, false, false, false])
-})
+        // Assert
+        assert.equal(result, false)
+    })
+}
 
 test("readSession reports an archived session as missing", () => {
     // Arrange
@@ -108,7 +115,7 @@ test("readOwner reports a not-found lookup as missing", async () => {
     // Arrange
     const query = {
         get: async (): Promise<SessionRecord> => {
-            throw Object.assign(new Error("gone"), { status: 404 })
+            throw { _tag: "SessionNotFoundError", sessionID: "ses_owner", message: "gone" }
         },
     }
 
@@ -134,11 +141,26 @@ test("readOwner reports a transient lookup failure as unknown", async () => {
     assert.deepEqual(reading, { state: "unknown" })
 })
 
-test("readOwners reads each owned task and skips tasks without an owner", async () => {
+test("readOwner reports a generic 404 lookup as unknown", async () => {
+    // Arrange
+    const query = {
+        get: async (): Promise<SessionRecord> => {
+            throw Object.assign(new Error("gone"), { status: 404 })
+        },
+    }
+
+    // Act
+    const reading = await readOwner(query, "ses_owner")
+
+    // Assert
+    assert.deepEqual(reading, { state: "unknown" })
+})
+
+test("readOwners binds each reading to the observed claim and lists tasks without an owner as unknown", async () => {
     // Arrange
     const query = { get: async (id: string): Promise<SessionRecord> => record(id === "ses_a" ? { busy: 1 } : {}) }
     const tasks = [
-        { id: "T-1", owner_session: "ses_a" },
+        { id: "T-1", owner_session: "ses_a", lease_until: "2026-01-01T00:00:00Z", attempts: 2 },
         { id: "T-2", owner_session: "ses_b" },
         { id: "T-3", owner_session: null },
         { id: "T-4" },
@@ -148,5 +170,40 @@ test("readOwners reads each owned task and skips tasks without an owner", async 
     const readings = await readOwners(query, tasks)
 
     // Assert
-    assert.deepEqual(readings, { "T-1": { state: "alive" }, "T-2": { state: "unknown" } })
+    assert.deepEqual(readings, {
+        "T-1": { state: "alive", owner_session: "ses_a", lease_until: "2026-01-01T00:00:00Z", attempts: 2 },
+        "T-2": { state: "unknown", owner_session: "ses_b", lease_until: null, attempts: -1 },
+        "T-3": { state: "unknown", owner_session: null, lease_until: null, attempts: -1 },
+        "T-4": { state: "unknown", owner_session: null, lease_until: null, attempts: -1 },
+    })
+})
+
+test("reportOwners keeps released tasks and names each disposition", () => {
+    // Arrange
+    const claim = { lease_until: null, attempts: 1 }
+    const readings: OwnerLivenessMap = {
+        "T-1": { state: "missing", owner_session: "ses_1", ...claim },
+        "T-2": { state: "missing", owner_session: "ses_2", ...claim },
+        "T-3": { state: "idle", idle_since: "2026-01-01T00:00:00.000Z", owner_session: "ses_3", ...claim },
+        "T-4": { state: "alive", owner_session: "ses_4", ...claim },
+    }
+    const recovered = [
+        { id: "T-1", status: "ready", cause: "dead_owner_requeued" },
+        { id: "T-2", status: "blocked", cause: "dead_owner_requeued" },
+        { id: "T-9", status: "ready", cause: "lease_expired" },
+    ]
+
+    // Act
+    const report = reportOwners(readings, recovered)
+
+    // Assert
+    assert.deepEqual(
+        report.map((entry) => [entry.id, entry.liveness, entry.idle_since, entry.disposition]),
+        [
+            ["T-1", "missing", null, "requeued"],
+            ["T-2", "missing", null, "blocked"],
+            ["T-3", "idle", "2026-01-01T00:00:00.000Z", "idle"],
+            ["T-4", "alive", null, "alive"],
+        ],
+    )
 })
