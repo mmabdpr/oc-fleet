@@ -11,15 +11,6 @@ namespace OcFleet.Tests;
 // operations and plain values.
 
 /// <summary>
-/// Owned fixture adapter operations shared by harnesses that must release
-/// pooled board connections for a fixture root they created.
-/// </summary>
-internal static class SqliteFixtureAdapter
-{
-    public static void ReleaseBoardPool(string root) => new SqliteBoardConnectionPool().Clear(root);
-}
-
-/// <summary>
 /// Owned fixture adapter that reads a captured board snapshot through the real
 /// SQLite provider and exposes plain values to test cases.
 /// </summary>

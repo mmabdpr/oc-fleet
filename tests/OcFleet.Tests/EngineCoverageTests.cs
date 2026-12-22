@@ -598,7 +598,6 @@ public sealed class EngineCoverageTests
         public void Dispose()
         {
             ClearBoardPool();
-            SqliteFixtureAdapter.ReleaseBoardPool(Root);
             try
             {
                 Directory.Delete(Root, recursive: true);
