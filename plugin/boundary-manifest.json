@@ -9,6 +9,7 @@
     "src/loop-session.ts",
     "src/log-catalog.generated.ts",
     "src/plugin-log.ts",
+    "src/session-liveness.ts",
     "src/tui-actions.ts",
     "src/tui-controller.ts",
     "src/tui-format.ts",

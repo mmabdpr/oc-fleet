@@ -456,9 +456,14 @@ for (const name of QUERY_TOOLS) {
             if (name === "fleet_tick") {
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    ["loop_preflight"],
+                    ["loop_preflight", "status"],
                 )
-                assert.deepEqual(JSON.parse(result.content), { action: "proceed", paused: false })
+                assert.deepEqual(JSON.parse(result.content), {
+                    action: "proceed",
+                    paused: false,
+                    owners: [],
+                    dead_owner_requeued: [],
+                })
             } else if (name === "fleet_models") {
                 const status = JSON.parse(result.content) as Record<string, unknown>
                 assert.deepEqual(h.engineCalls, [])
@@ -469,9 +474,9 @@ for (const name of QUERY_TOOLS) {
                 const method = name.slice("fleet_".length)
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    ["tool"],
+                    name === "fleet_status" ? ["status", "tool"] : ["tool"],
                 )
-                assert.deepEqual(board.reads, [method])
+                assert.deepEqual(board.reads, name === "fleet_status" ? [method, method] : [method])
                 assert.deepEqual(board.toolCalls, [{ name, input: {}, session: "ses_query" }])
                 assert.deepEqual(JSON.parse(result.content), { read: method })
             }
@@ -581,7 +586,10 @@ for (const name of COMMAND_TOOLS) {
                 assert.deepEqual(JSON.parse(result.content), { command: "attach_file" })
             } else if (name === "fleet_model_recover") {
                 const recovery = JSON.parse(result.content) as Record<string, unknown>
-                assert.deepEqual(h.engineCalls, [])
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["status"],
+                )
                 assert.equal(recovery.action, "no-live-session")
                 assert.equal(recovery.agents_applied, true)
                 assert.equal(h.agentModels.size, 5)
@@ -589,7 +597,7 @@ for (const name of COMMAND_TOOLS) {
                 const method = name.slice("fleet_".length)
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    ["tool"],
+                    name === "fleet_recover" ? ["status", "tool"] : ["tool"],
                 )
                 assert.deepEqual(board.mutations, [method])
                 assert.deepEqual(board.toolCalls, [{ name, input, session: "ses_command" }])

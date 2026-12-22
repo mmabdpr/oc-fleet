@@ -49,6 +49,7 @@ import {
     selectLoopParent,
     serializeAppliedModel,
 } from "./loop-session.ts"
+import { readOwners, type OwnedTask, type OwnerLivenessMap } from "./session-liveness.ts"
 import { FleetRpc } from "./rpc.ts"
 import type {
     AgentModelEditor,
@@ -616,6 +617,50 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             deps.console.warn(`[oc-fleet] could not inspect loop session: ${message(error)}`)
             return { exists: false }
         }
+    }
+
+    /**
+     * Read every in-flight owner session and read it into the engine's
+     * `owner_liveness` parameter. Returns undefined when nothing is in flight or the
+     * board cannot be read, in which case the engine sees no readings and preempts nothing.
+     */
+    const ownerLivenessFor = async (projectRoot: string): Promise<OwnerLivenessMap | undefined> => {
+        try {
+            const status = await enginePort(projectRoot).call<{ in_flight?: OwnedTask[] }>("status", {}, projectRoot)
+            const readings = await readOwners(session, status.in_flight ?? [])
+            return Object.keys(readings).length > 0 ? readings : undefined
+        } catch (error) {
+            deps.console.warn(`[oc-fleet] could not read owner sessions: ${message(error)}`)
+            return undefined
+        }
+    }
+
+    /**
+     * Release in-progress tasks whose owner session is gone or idle past the
+     * grace, through the engine's recover command, and report each in-flight
+     * owner's liveness so the loop agent only relays the verdict.
+     */
+    const reconcileOwners = async (projectRoot: string): Promise<JsonObject> => {
+        const owner_liveness = await ownerLivenessFor(projectRoot)
+        if (!owner_liveness) {
+            return { owners: [], dead_owner_requeued: [] }
+        }
+        const engine = enginePort(projectRoot)
+        const recovered = await engine.call<{ id: string; cause?: string }[]>(
+            "recover",
+            { actor: "fleet-plugin", owner_liveness },
+            projectRoot,
+        )
+        const requeued = recovered.filter((task) => task.cause === "dead_owner_requeued").map((task) => task.id)
+        requeued.forEach(() => emit(projectRoot, "plugin.tick", { action: "dead_owner_requeued" }))
+        const status = await engine.call<{ in_flight?: JsonObject[] }>("status", { owner_liveness }, projectRoot)
+        const owners = (status.in_flight ?? []).map((task) => ({
+            id: task.id ?? null,
+            owner_session: task.owner_session ?? null,
+            liveness: task.owner_liveness ?? "unknown",
+            idle_since: task.owner_idle_since ?? null,
+        }))
+        return { owners, dead_owner_requeued: requeued }
     }
 
     const compactLoopSession = async (
@@ -1451,9 +1496,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     return { content }
                 }
                 const paused = preflight?.paused === true
+                const proceed = forced || !paused
+                const owners = proceed ? await reconcileOwners(projectRoot).catch(() => ({})) : {}
                 const content = JSON.stringify({
-                    action: forced || !paused ? "proceed" : "paused",
+                    action: proceed ? "proceed" : "paused",
                     paused,
+                    ...owners,
                     ...(forced ? { forced: true } : {}),
                     ...(paused && typeof preflight?.paused_reason === "string"
                         ? { reason: preflight.paused_reason }
@@ -1468,7 +1516,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             if (name === "fleet_model_recover") {
                 const result = await recoverModelsFor(projectRoot, requestSession)
-                const content = JSON.stringify(result)
+                // A replaced loop may have orphaned workers; reconcile them now.
+                const owners = await reconcileOwners(projectRoot).catch(() => ({}))
+                const content = JSON.stringify({ ...result, ...owners })
                 return { content }
             }
             if (name === "fleet_capture_attachment") {
@@ -1503,11 +1553,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     content: result.ok ? result.content : JSON.stringify({ ok: false, error: result.error }),
                 }
             }
+            // Recover and status carry owner liveness so dead workers are
+            // released and reported without the loop agent inferring anything.
+            const owner_liveness =
+                name === "fleet_recover" || name === "fleet_status" ? await ownerLivenessFor(projectRoot) : undefined
             const result = await enginePort(projectRoot).call<{ content?: string }>(
                 "tool",
                 {
                     name,
-                    input: params,
+                    input: owner_liveness ? { ...params, owner_liveness } : params,
                     session: requestSession,
                 },
                 projectRoot,
