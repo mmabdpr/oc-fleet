@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 
 namespace OcFleet.Tests;
@@ -33,6 +34,23 @@ public sealed class BoardStoreTests : IDisposable
         {
             // Best effort cleanup.
         }
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void SnapshotReadOnlyConnectionStringKeepsTheSharedFiveSecondTimeoutDefault()
+    {
+        // Arrange
+        var path = Path.Combine(_root, "shared.sqlite3");
+
+        // Act
+        var connectionString = SqliteBoardSnapshotPort.ReadOnlyConnectionString(path);
+
+        // Assert
+        var builder = new SqliteConnectionStringBuilder(connectionString);
+        Assert.Equal(SqliteOpenMode.ReadOnly, builder.Mode);
+        Assert.Equal(5, builder.DefaultTimeout);
+        Assert.False(builder.Pooling);
     }
 
     [Fact]

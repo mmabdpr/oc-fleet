@@ -734,6 +734,69 @@ public sealed class FleetBackupIntegrationTests
 
     // Test kind: true external-boundary integration test.
     [Fact]
+    public void SnapshotPortWaitsPastTheRetryBackoffWindowForAConcurrentWriter()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = temp.Root;
+        var board = CreateBoard(root);
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "Committed task",
+            Acceptance = "captured after long contention",
+            Ready = true,
+        });
+        var databasePath = FleetRoot.BoardPath(root);
+        ClearBoardPool(databasePath);
+        UseRollbackJournal(databasePath);
+        var before = HashTree(Path.Combine(root, FleetRoot.FleetDir));
+        using var blocker = OpenExclusiveLock(databasePath);
+        var clock = new AdvancingLockClock(blocker.Close, TimeSpan.FromSeconds(5));
+        var port = new SqliteBoardSnapshotPort(new SystemBackupFileSystem(), clock, busyTimeoutSeconds: 30);
+
+        // Act
+        var snapshotBytes = port.Capture(root);
+
+        // Assert
+        Assert.True(clock.Elapsed >= TimeSpan.FromSeconds(5));
+        using var snapshot = SnapshotDatabase.Open(snapshotBytes);
+        Assert.Equal(task.Id, Scalar(snapshot.Connection, "SELECT id FROM tasks"));
+        Assert.Equal(
+            "Committed task",
+            Scalar(snapshot.Connection, "SELECT title FROM tasks WHERE id = $id", ("$id", task.Id)));
+        Assert.Equal(before, HashTree(Path.Combine(root, FleetRoot.FleetDir)));
+    }
+
+    // Test kind: true external-boundary integration test.
+    [Fact]
+    public void SnapshotPortBoundsTheBackupWaitWhenTheLockNeverReleases()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var root = temp.Root;
+        _ = CreateBoard(root).AddTask(new AddTaskRequest { Title = "Always locked" });
+        var databasePath = FleetRoot.BoardPath(root);
+        ClearBoardPool(databasePath);
+        UseRollbackJournal(databasePath);
+        using var blocker = OpenExclusiveLock(databasePath);
+        var clock = new AdvancingClock();
+        var files = new TrackingBackupFileSystem();
+        var port = new SqliteBoardSnapshotPort(files, clock, busyTimeoutSeconds: 1);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => port.Capture(root));
+
+        // Assert
+        Assert.Equal("backup_snapshot_failed", error.Code);
+        Assert.StartsWith("cannot snapshot board:", error.Message, StringComparison.Ordinal);
+        Assert.InRange(clock.Elapsed, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2));
+        Assert.Single(files.TemporaryPaths);
+        Assert.Equal(files.TemporaryPaths, files.DeletedPaths);
+        Assert.All(files.TemporaryPaths, path => Assert.False(File.Exists(path)));
+    }
+
+    // Test kind: true external-boundary integration test.
+    [Fact]
     public void ExportClearsHistoricalOwnerActorsWhenTaskOwnersWereCleared()
     {
         // Arrange
@@ -2409,6 +2472,37 @@ public sealed class FleetBackupIntegrationTests
         {
             Sleeps.Add(duration);
             release();
+        }
+    }
+
+    private sealed class AdvancingClock : IClock
+    {
+        private TimeSpan _elapsed;
+
+        public DateTimeOffset UtcNow => DateTimeOffset.UnixEpoch + _elapsed;
+
+        public TimeSpan Elapsed => _elapsed;
+
+        public void Sleep(TimeSpan duration) => _elapsed += duration;
+    }
+
+    private sealed class AdvancingLockClock(Action release, TimeSpan releaseAfter) : IClock
+    {
+        private readonly AdvancingClock _clock = new();
+        private bool _released;
+
+        public DateTimeOffset UtcNow => _clock.UtcNow;
+
+        public TimeSpan Elapsed => _clock.Elapsed;
+
+        public void Sleep(TimeSpan duration)
+        {
+            _clock.Sleep(duration);
+            if (!_released && _clock.Elapsed >= releaseAfter)
+            {
+                _released = true;
+                release();
+            }
         }
     }
 

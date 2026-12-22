@@ -143,14 +143,16 @@ public sealed class SqliteBoardSource : IBoardSource
 /// </summary>
 public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
 {
-    private const int DefaultBusyTimeoutSeconds = 30;
+    private const int DefaultSnapshotBusyTimeoutSeconds = 30;
+    private const int SharedReadOnlyBusyTimeoutSeconds = 5;
+    private static readonly TimeSpan BackupRetryDelay = TimeSpan.FromMilliseconds(25);
 
     private readonly IBackupFileSystem _files;
     private readonly IClock _clock;
     private readonly int _busyTimeoutSeconds;
 
     public SqliteBoardSnapshotPort()
-        : this(new SystemBackupFileSystem(), new SystemClock(), DefaultBusyTimeoutSeconds)
+        : this(new SystemBackupFileSystem(), new SystemClock(), DefaultSnapshotBusyTimeoutSeconds)
     {
     }
 
@@ -199,7 +201,7 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         var temporary = _files.NewTemporaryPath("oc-fleet-snapshot-", ".sqlite3");
         try
         {
-            CopySnapshot(sourcePath, temporary, _busyTimeoutSeconds);
+            CopySnapshot(sourcePath, temporary);
             SanitizeSnapshot(temporary, _busyTimeoutSeconds);
             return _files.ReadAllBytes(temporary);
         }
@@ -209,22 +211,54 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         }
     }
 
-    private static void CopySnapshot(string sourcePath, string destinationPath, int busyTimeoutSeconds)
+    private void CopySnapshot(string sourcePath, string destinationPath)
     {
-        var sourceConnectionString = ReadOnlyConnectionString(sourcePath, busyTimeoutSeconds);
+        var sourceConnectionString = ReadOnlyConnectionString(sourcePath, _busyTimeoutSeconds);
         var destinationConnectionString = new SqliteConnectionStringBuilder
         {
             DataSource = destinationPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            DefaultTimeout = busyTimeoutSeconds,
+            DefaultTimeout = _busyTimeoutSeconds,
             Pooling = false,
         }.ToString();
         using var source = new SqliteConnection(sourceConnectionString);
         source.Open();
         using var destination = new SqliteConnection(destinationConnectionString);
         destination.Open();
-        source.BackupDatabase(destination);
+        CopyDatabaseWithBoundedWait(source, destination);
     }
+
+    private void CopyDatabaseWithBoundedWait(SqliteConnection source, SqliteConnection destination)
+    {
+        if (_busyTimeoutSeconds <= 0)
+        {
+            source.BackupDatabase(destination);
+            return;
+        }
+
+        var deadline = _clock.UtcNow + TimeSpan.FromSeconds(_busyTimeoutSeconds);
+        while (true)
+        {
+            try
+            {
+                source.BackupDatabase(destination);
+                return;
+            }
+            catch (SqliteException exception) when (IsBusy(exception))
+            {
+                if (_clock.UtcNow >= deadline)
+                {
+                    throw new TimeoutException(
+                        $"SQLite backup stayed locked past the {_busyTimeoutSeconds}s timeout: {exception.Message}",
+                        exception);
+                }
+
+                _clock.Sleep(BackupRetryDelay);
+            }
+        }
+    }
+
+    private static bool IsBusy(SqliteException exception) => exception.SqliteErrorCode is 5 or 6;
 
     private static void SanitizeSnapshot(string path, int busyTimeoutSeconds)
     {
@@ -380,7 +414,7 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
 
     internal static string ReadOnlyConnectionString(
         string path,
-        int busyTimeoutSeconds = DefaultBusyTimeoutSeconds) =>
+        int busyTimeoutSeconds = SharedReadOnlyBusyTimeoutSeconds) =>
         new SqliteConnectionStringBuilder
         {
             DataSource = path,
