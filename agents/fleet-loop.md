@@ -348,7 +348,10 @@ Run these in order. Stop early only when the board is empty and idle.
    Call `fleet_board_review_status`; if due, `fleet_board_review` does the same
    for board hygiene.
 3. `fleet_recover` — requeue expired leases, then run the
-   Stuck-work check below.
+   Stuck-work check below. On every tick, cross-check each
+   Doing task's `owner_session` against the live background-session list; if a
+   Doing task has no live worker, release it with `fleet_handoff` before
+   reporting status.
 4. For a local-only repository (no `origin` remote), `fleet_integrate` with
    `{ "auto": true }` merges finished branches into `fleet/integration` and
    promotes the local base branch when green. For a remote-backed repository,
