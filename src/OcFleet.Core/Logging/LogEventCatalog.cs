@@ -513,7 +513,7 @@ public sealed class LogCatalog
                 LogSubsystem.Rpc,
                 [
                     LogFieldDefinition.Text("origin", "plugin", "gui", "tui"),
-                    LogFieldDefinition.Text("action", "tick", "claim", "release", "skip"),
+                    LogFieldDefinition.Text("action", "tick", "claim", "release", "skip", "dead_owner_requeued"),
                 ]),
             new LogEventDefinition(
                 "plugin.port.call",
