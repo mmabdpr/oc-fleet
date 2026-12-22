@@ -855,18 +855,29 @@ public sealed class VmRunnerServiceTests
 
     // Test kind: state-based unit test for request option accessors.
     [Fact]
-    public void RequestsExposeReviewNoteAndWorkspace()
+    public void RunRequestExposesReviewNote()
     {
         // Arrange
         var run = new VmRunRequest("/root", "/workspace", "e2e", "/artifacts", "/guest", false, false, "review note", false);
-        var exec = new VmExecRequest("/root", "/workspace", "/cwd", ["true"], false);
 
         // Act
         var note = run.ReviewNote;
-        var workspace = exec.Workspace;
 
         // Assert
         Assert.Equal("review note", note);
+    }
+
+    // Test kind: state-based unit test for request option accessors.
+    [Fact]
+    public void ExecRequestExposesWorkspace()
+    {
+        // Arrange
+        var exec = new VmExecRequest("/root", "/workspace", "/cwd", ["true"], false);
+
+        // Act
+        var workspace = exec.Workspace;
+
+        // Assert
         Assert.Equal("/workspace", workspace);
     }
 

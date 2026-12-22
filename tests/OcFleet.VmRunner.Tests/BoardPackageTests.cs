@@ -27,6 +27,7 @@ public sealed class BoardPackageTests
         public string GitStatusOutput { get; set; } = "";
         public string GitLogOutput { get; set; } = "1700000000\n";
         public bool GitLogFails { get; set; }
+        public bool GitLogUnavailable { get; set; }
         public int SmokeLaunchCount { get; private set; }
 
         public PackageFixture()
@@ -88,6 +89,11 @@ public sealed class BoardPackageTests
 
                 if (args.Count > 0 && args[0] == "log")
                 {
+                    if (GitLogUnavailable)
+                    {
+                        throw new ProcessUnavailableException("git is unavailable");
+                    }
+
                     if (GitLogFails)
                     {
                         return new ProcessResult(1, [], []);
@@ -200,9 +206,9 @@ public sealed class BoardPackageTests
         }
     }
 
-    // Test kind: collaboration test for host RID selection, deduplication, and verify mode.
+    // Test kind: collaboration test for host RID selection and deduplication.
     [Fact]
-    public void BuildResolvesHostRidSkipsDuplicatesAndVerifyReportsArtifacts()
+    public void BuildResolvesHostRidAndSkipsDuplicates()
     {
         // Arrange
         using var fixture = new PackageFixture();
@@ -210,10 +216,25 @@ public sealed class BoardPackageTests
 
         // Act
         var build = package.Run(fixture.Options(version: "2.0.0", rids: "host,osx-arm64,,  ,linux-x64"));
-        var verify = package.Run(fixture.Options(version: "2.0.0", verify: true));
 
         // Assert
         Assert.Equal(0, build);
+        Assert.Equal(2, fixture.PublishedRids.Count);
+    }
+
+    // Test kind: collaboration test for manifest verification output.
+    [Fact]
+    public void VerifyReportsArtifactCount()
+    {
+        // Arrange
+        using var fixture = new PackageFixture();
+        var package = fixture.Build();
+        _ = package.Run(fixture.Options(version: "2.0.0", rids: "host,osx-arm64,,  ,linux-x64"));
+
+        // Act
+        var verify = package.Run(fixture.Options(version: "2.0.0", verify: true));
+
+        // Assert
         Assert.Equal(0, verify);
         Assert.Equal(2, fixture.PublishedRids.Count);
         Assert.Contains("Package manifest verified: 2 artifact(s)", fixture.Output.ToString(), StringComparison.Ordinal);
@@ -287,9 +308,9 @@ public sealed class BoardPackageTests
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
     }
 
-    // Test kind: state-based unit test for source date epoch precedence.
+    // Test kind: state-based unit test for source date epoch from environment.
     [Fact]
-    public void PackageUsesEnvironmentSourceDateEpochAndRejectsInvalidValues()
+    public void PackageUsesEnvironmentSourceDateEpoch()
     {
         // Arrange
         using var fixture = new PackageFixture();
@@ -304,11 +325,31 @@ public sealed class BoardPackageTests
             // Assert
             Assert.Equal(0, exit);
             Assert.DoesNotContain(fixture.Process.Requests, request => request.FileName == "git" && request.Arguments[0] == "log");
-            Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", "-1");
-            var negative = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", epoch: null)));
-            Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", "abc");
-            var invalid = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", epoch: null)));
-            Assert.Contains("invalid SOURCE_DATE_EPOCH", negative.Message + invalid.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", previous);
+        }
+    }
+
+    // Test kind: state-based unit test for invalid environment source date epoch.
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("abc")]
+    public void PackageRejectsInvalidEnvironmentSourceDateEpoch(string value)
+    {
+        // Arrange
+        using var fixture = new PackageFixture();
+        var package = fixture.Build();
+        var previous = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
+        Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", value);
+        try
+        {
+            // Act
+            var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", epoch: null)));
+
+            // Assert
+            Assert.Contains("invalid SOURCE_DATE_EPOCH", error.Message, StringComparison.Ordinal);
         }
         finally
         {
@@ -372,6 +413,41 @@ public sealed class BoardPackageTests
 
             // Assert
             Assert.Equal(0, exit);
+            using var stream = File.OpenRead(Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz"));
+            using var gzip = new GZipStream(stream, CompressionMode.Decompress);
+            using var reader = new TarReader(gzip);
+            var entry = reader.GetNextEntry();
+            Assert.NotNull(entry);
+            Assert.Equal(0, entry.ModificationTime.ToUnixTimeSeconds());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", previous);
+        }
+    }
+
+    // Test kind: state-based unit test for unavailable git executable fallback.
+    [Fact]
+    public void PackageFallsBackToEpochZeroWhenGitCommandIsUnavailable()
+    {
+        // Arrange
+        using var fixture = new PackageFixture { GitLogUnavailable = true };
+        var package = fixture.Build();
+        var previous = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
+        Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", null);
+        try
+        {
+            // Act
+            var exit = package.Run(fixture.Options(rids: "osx-arm64", epoch: null));
+
+            // Assert
+            Assert.Equal(0, exit);
+            using var stream = File.OpenRead(Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz"));
+            using var gzip = new GZipStream(stream, CompressionMode.Decompress);
+            using var reader = new TarReader(gzip);
+            var entry = reader.GetNextEntry();
+            Assert.NotNull(entry);
+            Assert.Equal(0, entry.ModificationTime.ToUnixTimeSeconds());
         }
         finally
         {

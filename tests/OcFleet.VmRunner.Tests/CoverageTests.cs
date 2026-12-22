@@ -371,7 +371,7 @@ public sealed class CoverageTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void TrxCounterFailsWhenDirectoryOrReportsAreMissing()
+    public void TrxCounterFailsWhenDirectoryIsMissing()
     {
         // Arrange
         using var workspace = new TestWorkspace();
@@ -379,12 +379,27 @@ public sealed class CoverageTests
         var error = new StringWriter();
 
         // Act
-        var missing = TrxCounter.Count(workspace.PathFor("missing"), output, error);
-        var empty = TrxCounter.Count(workspace.Root, output, error);
+        var exit = TrxCounter.Count(workspace.PathFor("missing"), output, error);
 
         // Assert
-        Assert.Equal(1, missing);
-        Assert.Equal(1, empty);
+        Assert.Equal(1, exit);
+        Assert.Contains("no .trx files found", error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void TrxCounterFailsWhenNoReportsExist()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var output = new StringWriter();
+        var error = new StringWriter();
+
+        // Act
+        var exit = TrxCounter.Count(workspace.Root, output, error);
+
+        // Assert
+        Assert.Equal(1, exit);
         Assert.Contains("no .trx files found", error.ToString(), StringComparison.Ordinal);
     }
 

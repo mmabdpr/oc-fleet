@@ -120,26 +120,20 @@ public sealed class ProcessParallelsTests
     {
         // Arrange
         var port = new SystemProcessPort();
-        var handle = port.Start(new ProcessRequest(
+        using var handle = port.Start(new ProcessRequest(
             "/bin/sh",
             ["-c", "printf background-error >&2; exit 4"],
             Directory.GetCurrentDirectory()));
 
         // Act
         var exited = handle.WaitForExit(5000);
-        var code = handle.ExitCode;
-        var stderr = handle.ReadStandardError();
-        var hasExited = handle.HasExited;
-        var id = handle.Id;
-        handle.Kill();
-        handle.Dispose();
 
         // Assert
         Assert.True(exited);
-        Assert.Equal(4, code);
-        Assert.Equal("background-error", stderr);
-        Assert.True(hasExited);
-        Assert.True(id > 0);
+        Assert.Equal(4, handle.ExitCode);
+        Assert.Equal("background-error", handle.ReadStandardError());
+        Assert.True(handle.HasExited);
+        Assert.True(handle.Id > 0);
     }
 
     // Test kind: contract test for killing a running process.
@@ -148,65 +142,101 @@ public sealed class ProcessParallelsTests
     {
         // Arrange
         var port = new SystemProcessPort();
-        var handle = port.Start(new ProcessRequest(
+        using var handle = port.Start(new ProcessRequest(
             "/bin/sh",
             ["-c", "sleep 30"],
             Directory.GetCurrentDirectory()));
 
         // Act
-        var running = handle.HasExited;
         handle.Kill();
-        var exited = handle.WaitForExit(5000);
-        handle.Dispose();
 
         // Assert
-        Assert.False(running);
-        Assert.True(exited);
+        Assert.True(handle.WaitForExit(5000));
+        Assert.True(handle.HasExited);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("safe-token_1", "safe-token_1")]
+    [InlineData("", "''")]
+    [InlineData("a b'c", "'a b'\\''c'")]
+    public void ShellQuoteQuotesIndividualTokens(string token, string expected)
+    {
+        // Arrange
+        // Act
+        var quoted = ShellQuote.Quote(token);
+
+        // Assert
+        Assert.Equal(expected, quoted);
     }
 
     // Test kind: state-based unit test.
     [Fact]
-    public void ShellQuoteQuotesEmptyAndSpecialArguments()
+    public void ShellQuoteJoinsTokens()
     {
         // Arrange
-        const string empty = "";
-        const string special = "a b'c";
-
         // Act
-        var safe = ShellQuote.Quote("safe-token_1");
-        var quotedEmpty = ShellQuote.Quote(empty);
-        var quotedSpecial = ShellQuote.Quote(special);
-        var joined = ShellQuote.Join(["safe-token_1", special]);
+        var joined = ShellQuote.Join(["safe-token_1", "a b'c"]);
 
         // Assert
-        Assert.Equal("safe-token_1", safe);
-        Assert.Equal("''", quotedEmpty);
-        Assert.Equal("'a b'\\''c'", quotedSpecial);
         Assert.Equal("safe-token_1 'a b'\\''c'", joined);
     }
 
     // Test kind: state-based unit test.
     [Fact]
-    public void GuestCommandFormatterBuildsTypedShellCommands()
+    public void GuestCommandFormatterBuildsSimpleCommand()
     {
         // Arrange
-        var simple = new ExecCommand(["npm", "run", "test:e2e"], "");
-        var cwd = new ExecCommand(["true"], "/repo dir");
-        var env = new ExecCommand(["true"], "", new Dictionary<string, string> { ["Z"] = "2", ["A"] = "1" });
-        var both = new ExecCommand(["sh", "-c", "echo hi"], "/repo", new Dictionary<string, string> { ["K"] = "V" }, AsRoot: true);
+        var command = new ExecCommand(["npm", "run", "test:e2e"], "");
 
         // Act
-        var simpleLine = GuestCommandFormatter.Format(simple);
-        var cwdLine = GuestCommandFormatter.Format(cwd);
-        var envLine = GuestCommandFormatter.Format(env);
-        var bothLine = GuestCommandFormatter.Format(both);
+        var line = GuestCommandFormatter.Format(command);
 
         // Assert
-        Assert.Equal("npm run test:e2e", simpleLine);
-        Assert.Equal("sh -c 'cd '\\''/repo dir'\\'' && exec \"$@\"' oc-fleet-ui true", cwdLine);
-        Assert.Equal("sh -c 'exec \"$@\"' oc-fleet-ui env A=1 Z=2 true", envLine);
-        Assert.StartsWith("sudo -n sh -c ", bothLine, StringComparison.Ordinal);
-        Assert.Contains("env K=V", bothLine, StringComparison.Ordinal);
+        Assert.Equal("npm run test:e2e", line);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void GuestCommandFormatterBuildsWorkingDirectoryCommand()
+    {
+        // Arrange
+        var command = new ExecCommand(["true"], "/repo dir");
+
+        // Act
+        var line = GuestCommandFormatter.Format(command);
+
+        // Assert
+        Assert.Equal("sh -c 'cd '\\''/repo dir'\\'' && exec \"$@\"' oc-fleet-ui true", line);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void GuestCommandFormatterBuildsEnvironmentCommand()
+    {
+        // Arrange
+        var command = new ExecCommand(["true"], "", new Dictionary<string, string> { ["Z"] = "2", ["A"] = "1" });
+
+        // Act
+        var line = GuestCommandFormatter.Format(command);
+
+        // Assert
+        Assert.Equal("sh -c 'exec \"$@\"' oc-fleet-ui env A=1 Z=2 true", line);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void GuestCommandFormatterBuildsRootEnvironmentCommand()
+    {
+        // Arrange
+        var command = new ExecCommand(["sh", "-c", "echo hi"], "/repo", new Dictionary<string, string> { ["K"] = "V" }, AsRoot: true);
+
+        // Act
+        var line = GuestCommandFormatter.Format(command);
+
+        // Assert
+        Assert.StartsWith("sudo -n sh -c ", line, StringComparison.Ordinal);
+        Assert.Contains("env K=V", line, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test for empty guest command refusal.
@@ -354,7 +384,7 @@ public sealed class ProcessParallelsTests
 
     // Test kind: collaboration test between Parallels adapter and fake process port.
     [Fact]
-    public void ParallelsDriverCheckAndIsolationUseTypedSelectedTargetCommands()
+    public void ParallelsDriverCheckUsesTypedVersionCommand()
     {
         // Arrange
         var process = new FakeProcessPort
@@ -368,17 +398,37 @@ public sealed class ProcessParallelsTests
 
         // Act
         driver.Check();
-        driver.VerifyIsolation();
 
         // Assert
-        Assert.Equal(2, process.Requests.Count);
+        Assert.Single(process.Requests);
         Assert.Equal("prlctl-custom", process.Requests[0].FileName);
         Assert.Equal(["--version"], process.Requests[0].Arguments);
         Assert.Equal("check", process.Requests[0].AuditAction);
-        Assert.Equal(["list", "--info", "--json", SelectedId], process.Requests[1].Arguments);
-        Assert.Equal("isolation", process.Requests[1].AuditAction);
-        Assert.DoesNotContain("--all", process.Requests.SelectMany(request => request.Arguments));
-        Assert.DoesNotContain("selected-vm", process.Requests.SelectMany(request => request.Arguments));
+        Assert.DoesNotContain("--all", process.Requests[0].Arguments);
+        Assert.DoesNotContain("selected-vm", process.Requests[0].Arguments);
+    }
+
+    // Test kind: collaboration test between Parallels adapter and fake process port.
+    [Fact]
+    public void ParallelsDriverVerifyIsolationUsesTypedSelectedIdCommand()
+    {
+        // Arrange
+        var process = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes(ValidIsolationJson("selected-vm")), []),
+        };
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
+        var driver = new ParallelsDriver(policy, process, "prlctl", null, "/repo");
+
+        // Act
+        driver.VerifyIsolation();
+
+        // Assert
+        Assert.Single(process.Requests);
+        Assert.Equal(["list", "--info", "--json", SelectedId], process.Requests[0].Arguments);
+        Assert.Equal("isolation", process.Requests[0].AuditAction);
+        Assert.DoesNotContain("--all", process.Requests[0].Arguments);
+        Assert.DoesNotContain("selected-vm", process.Requests[0].Arguments);
     }
 
     // Test kind: state-based unit test for ordinal VM name verification.
@@ -518,22 +568,36 @@ public sealed class ProcessParallelsTests
         Assert.Equal(["list", "--info", "--json", SelectedId], process.Requests[0].Arguments);
     }
 
-    // Test kind: collaboration test for typed start and stop operations.
+    // Test kind: collaboration test for typed start operation.
     [Fact]
-    public void ParallelsDriverStartsAndStopsPinnedIdentity()
+    public void ParallelsDriverStartsPinnedIdentity()
     {
         // Arrange
         var (driver, process) = CreateVerifiedDriver();
 
         // Act
         driver.Start();
+
+        // Assert
+        Assert.Single(process.Requests);
+        Assert.Equal(["start", SelectedId], process.Requests[0].Arguments);
+        Assert.Equal("start", process.Requests[0].AuditAction);
+    }
+
+    // Test kind: collaboration test for typed stop operation.
+    [Fact]
+    public void ParallelsDriverStopsPinnedIdentity()
+    {
+        // Arrange
+        var (driver, process) = CreateVerifiedDriver();
+
+        // Act
         driver.Stop();
 
         // Assert
-        Assert.Equal(["start", SelectedId], process.Requests[0].Arguments);
-        Assert.Equal(["stop", SelectedId], process.Requests[1].Arguments);
-        Assert.Equal("start", process.Requests[0].AuditAction);
-        Assert.Equal("stop", process.Requests[1].AuditAction);
+        Assert.Single(process.Requests);
+        Assert.Equal(["stop", SelectedId], process.Requests[0].Arguments);
+        Assert.Equal("stop", process.Requests[0].AuditAction);
     }
 
     // Test kind: collaboration test for guest command execution.

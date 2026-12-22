@@ -175,7 +175,7 @@ internal sealed class BoardPackage(
                 repoRoot,
                 label: "read commit timestamp");
         }
-        catch (BoardException)
+        catch (VmRunnerException)
         {
             return 0;
         }

@@ -92,37 +92,70 @@ public sealed class BoardSharedTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void ReadyExpectationsExposeDocumentedShapes()
+    public void ReadyExpectationDefaultPayloadExposesDocumentedShape()
     {
         // Arrange
         // Act
-        var defaultValue = ReadyExpectation.DefaultPayload;
-        var detail = ReadyExpectation.DetailPayload;
-        var refreshed = ReadyExpectation.Refreshed(9);
-        var missing = ReadyExpectation.MissingBoard(9);
+        var payload = ReadyExpectation.DefaultPayload;
 
         // Assert
-        Assert.Equal(("oc-fleet-demo", 6, 10, true), (defaultValue.Board, defaultValue.Columns, defaultValue.Cards, defaultValue.Sync));
-        Assert.Null(defaultValue.Filter);
-        Assert.Null(defaultValue.Detail);
-        Assert.Null(defaultValue.ErrorContains);
-        Assert.Equal(("example-task-05", 1), (detail.Filter, detail.Cards));
-        Assert.Equal("example-task-05", detail.Detail);
-        Assert.Equal(9, refreshed.Cards);
-        Assert.Equal("no fleet board", missing.ErrorContains);
+        Assert.Equal(("oc-fleet-demo", 6, 10, true), (payload.Board, payload.Columns, payload.Cards, payload.Sync));
+        Assert.Null(payload.Filter);
+        Assert.Null(payload.Detail);
+        Assert.Null(payload.ErrorContains);
     }
 
     // Test kind: state-based unit test.
     [Fact]
-    public void ReadyPayloadRejectsInvalidJsonAndNonObject()
+    public void ReadyExpectationDetailPayloadExposesDocumentedShape()
     {
         // Arrange
-        var invalidJson = Assert.Throws<BoardException>(() => ReadyPayload.Validate(Encoding.UTF8.GetBytes("not json"), ReadyExpectation.DefaultPayload, "ready.json"));
-        var nonObject = Assert.Throws<BoardException>(() => ReadyPayload.Validate(Encoding.UTF8.GetBytes("[]"), ReadyExpectation.DefaultPayload, "ready.json"));
+        // Act
+        var payload = ReadyExpectation.DetailPayload;
 
         // Assert
-        Assert.Contains("not valid JSON", invalidJson.Message, StringComparison.Ordinal);
-        Assert.Contains("not a JSON object", nonObject.Message, StringComparison.Ordinal);
+        Assert.Equal(("example-task-05", 1), (payload.Filter, payload.Cards));
+        Assert.Equal("example-task-05", payload.Detail);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ReadyExpectationRefreshedExposesDocumentedShape()
+    {
+        // Arrange
+        // Act
+        var payload = ReadyExpectation.Refreshed(9);
+
+        // Assert
+        Assert.Equal(9, payload.Cards);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ReadyExpectationMissingBoardExposesDocumentedShape()
+    {
+        // Arrange
+        // Act
+        var payload = ReadyExpectation.MissingBoard(9);
+
+        // Assert
+        Assert.Equal("no fleet board", payload.ErrorContains);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("not json", "not valid JSON")]
+    [InlineData("[]", "not a JSON object")]
+    public void ReadyPayloadRejectsInvalidJsonAndNonObject(string json, string expected)
+    {
+        // Arrange
+        var bytes = Encoding.UTF8.GetBytes(json);
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => ReadyPayload.Validate(bytes, ReadyExpectation.DefaultPayload, "ready.json"));
+
+        // Assert
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test.
@@ -236,12 +269,23 @@ public sealed class BoardSharedTests
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void PngValidatorAcceptsDefaultAndDetailPalettes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PngValidatorAcceptsDefaultAndDetailPalettes(bool detail)
     {
         // Act
-        PngValidator.Validate(DefaultPng, detail: false, "board.png");
-        PngValidator.Validate(DefaultPng, detail: true, "detail.png");
+        PngValidator.Validate(DefaultPng, detail, detail ? "detail.png" : "board.png");
+
+        // Assert
+        Assert.Equal(0x89, DefaultPng[0]);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void PngValidatorAcceptsValidHeader()
+    {
+        // Act
         PngValidator.ValidateHeader(DefaultPng, "board.png");
 
         // Assert
@@ -263,48 +307,61 @@ public sealed class BoardSharedTests
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void PngValidatorRejectsShortAndWrongSignatureFiles()
+    [Theory]
+    [InlineData("short")]
+    [InlineData("wrong-signature")]
+    public void PngValidatorRejectsShortAndWrongSignatureFiles(string mode)
     {
         // Arrange
-        var shortFile = new byte[10];
-        var wrongSignature = (byte[])DefaultPng.Clone();
-        wrongSignature[0] = 0;
+        byte[] file;
+        if (mode == "short")
+        {
+            file = new byte[10];
+        }
+        else
+        {
+            file = (byte[])DefaultPng.Clone();
+            file[0] = 0;
+        }
 
         // Act
-        var shortError = Assert.Throws<BoardException>(() => PngValidator.Validate(shortFile, false, "short.png"));
-        var signatureError = Assert.Throws<BoardException>(() => PngValidator.Validate(wrongSignature, false, "bad.png"));
+        var error = Assert.Throws<BoardException>(() => PngValidator.Validate(file, false, "bad.png"));
 
         // Assert
-        Assert.Contains("not a valid PNG", shortError.Message, StringComparison.Ordinal);
-        Assert.Contains("not a valid PNG", signatureError.Message, StringComparison.Ordinal);
+        Assert.Contains("not a valid PNG", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void PngValidatorRejectsTruncatedDuplicateAndWrongLengthChunks()
+    [Theory]
+    [InlineData("truncated", "truncated PNG chunk")]
+    [InlineData("duplicate", "invalid IHDR chunk")]
+    [InlineData("wrong-length", "invalid IHDR chunk")]
+    public void PngValidatorRejectsTruncatedDuplicateAndWrongLengthChunks(string mode, string expected)
     {
         // Arrange
-        var truncated = (byte[])DefaultPng.Clone();
-        truncated[8] = 0xFF;
-        truncated[9] = 0xFF;
-        truncated[10] = 0xFF;
-        truncated[11] = 0xFF;
-        var duplicate = (byte[])DefaultPng.Clone();
-        var idat = IndexOf(duplicate, Encoding.ASCII.GetBytes("IDAT"));
-        Encoding.ASCII.GetBytes("IHDR").CopyTo(duplicate, idat);
-        var wrongLength = (byte[])DefaultPng.Clone();
-        wrongLength[11] = 12;
+        var file = (byte[])DefaultPng.Clone();
+        if (mode == "truncated")
+        {
+            file[8] = 0xFF;
+            file[9] = 0xFF;
+            file[10] = 0xFF;
+            file[11] = 0xFF;
+        }
+        else if (mode == "duplicate")
+        {
+            var idat = IndexOf(file, Encoding.ASCII.GetBytes("IDAT"));
+            Encoding.ASCII.GetBytes("IHDR").CopyTo(file, idat);
+        }
+        else
+        {
+            file[11] = 12;
+        }
 
         // Act
-        var truncatedError = Assert.Throws<BoardException>(() => PngValidator.Validate(truncated, false, "truncated.png"));
-        var duplicateError = Assert.Throws<BoardException>(() => PngValidator.Validate(duplicate, false, "duplicate.png"));
-        var lengthError = Assert.Throws<BoardException>(() => PngValidator.Validate(wrongLength, false, "length.png"));
+        var error = Assert.Throws<BoardException>(() => PngValidator.Validate(file, false, "bad.png"));
 
         // Assert
-        Assert.Contains("truncated PNG chunk", truncatedError.Message, StringComparison.Ordinal);
-        Assert.Contains("invalid IHDR chunk", duplicateError.Message, StringComparison.Ordinal);
-        Assert.Contains("invalid IHDR chunk", lengthError.Message, StringComparison.Ordinal);
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test.
@@ -346,47 +403,58 @@ public sealed class BoardSharedTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void PngValidatorRejectsInvalidDecodedSizeAndFilter()
+    public void PngValidatorRejectsInvalidDecodedSize()
     {
         // Arrange
         var wrongRaw = BoardTestData.BuildPng(1200, 800, 8, 2, 0, raw: new byte[10]);
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => PngValidator.Validate(wrongRaw, false, "size.png"));
+
+        // Assert
+        Assert.Contains("invalid decoded size", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void PngValidatorRejectsUnsupportedFilter()
+    {
+        // Arrange
         var raw = new byte[800 * (1200 * 3 + 1)];
         raw[0] = 5;
         var badFilter = BoardTestData.BuildPng(1200, 800, 8, 2, 0, raw: raw);
 
         // Act
-        var sizeError = Assert.Throws<BoardException>(() => PngValidator.Validate(wrongRaw, false, "size.png"));
-        var filterError = Assert.Throws<BoardException>(() => PngValidator.Validate(badFilter, false, "filter.png"));
+        var error = Assert.Throws<BoardException>(() => PngValidator.Validate(badFilter, false, "filter.png"));
 
         // Assert
-        Assert.Contains("invalid decoded size", sizeError.Message, StringComparison.Ordinal);
-        Assert.Contains("unsupported PNG filter", filterError.Message, StringComparison.Ordinal);
+        Assert.Contains("unsupported PNG filter", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void PngValidatorRejectsMissingRequiredPalettes()
+    [Theory]
+    [InlineData("background", "background palette")]
+    [InlineData("panel", "panel palette")]
+    [InlineData("accent", "doing accent palette")]
+    [InlineData("warning", "warning palette")]
+    [InlineData("colors", "distinct colors")]
+    public void PngValidatorRejectsMissingRequiredPalettes(string mode, string expected)
     {
         // Arrange
-        var missingBackground = BoardTestData.CreatePng(mutate: counts => counts[BoardColor(17, 19, 26)] = 0);
-        var missingPanel = BoardTestData.CreatePng(mutate: counts => counts[BoardColor(26, 29, 39)] = 0);
-        var missingAccent = BoardTestData.CreatePng(mutate: counts => counts[BoardColor(122, 162, 247)] = 0);
-        var missingWarning = BoardTestData.CreatePng(mutate: counts => counts[BoardColor(224, 175, 104)] = 0);
-        var tooFewColors = BoardTestData.CreatePng(pins: 10);
+        var png = mode switch
+        {
+            "background" => BoardTestData.CreatePng(mutate: counts => counts[BoardColor(17, 19, 26)] = 0),
+            "panel" => BoardTestData.CreatePng(mutate: counts => counts[BoardColor(26, 29, 39)] = 0),
+            "accent" => BoardTestData.CreatePng(mutate: counts => counts[BoardColor(122, 162, 247)] = 0),
+            "warning" => BoardTestData.CreatePng(mutate: counts => counts[BoardColor(224, 175, 104)] = 0),
+            _ => BoardTestData.CreatePng(pins: 10),
+        };
 
         // Act
-        var backgroundError = Assert.Throws<BoardException>(() => PngValidator.Validate(missingBackground, false, "background.png"));
-        var panelError = Assert.Throws<BoardException>(() => PngValidator.Validate(missingPanel, false, "panel.png"));
-        var accentError = Assert.Throws<BoardException>(() => PngValidator.Validate(missingAccent, false, "accent.png"));
-        var warningError = Assert.Throws<BoardException>(() => PngValidator.Validate(missingWarning, false, "warning.png"));
-        var colorError = Assert.Throws<BoardException>(() => PngValidator.Validate(tooFewColors, false, "colors.png"));
+        var error = Assert.Throws<BoardException>(() => PngValidator.Validate(png, false, "bad.png"));
 
         // Assert
-        Assert.Contains("background palette", backgroundError.Message, StringComparison.Ordinal);
-        Assert.Contains("panel palette", panelError.Message, StringComparison.Ordinal);
-        Assert.Contains("doing accent palette", accentError.Message, StringComparison.Ordinal);
-        Assert.Contains("warning palette", warningError.Message, StringComparison.Ordinal);
-        Assert.Contains("distinct colors", colorError.Message, StringComparison.Ordinal);
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test.
@@ -409,7 +477,7 @@ public sealed class BoardSharedTests
 
     // Test kind: collaboration test for board command runner.
     [Fact]
-    public void BoardCommandRunnerRunsAndStartsProcessesWithEnvironment()
+    public void BoardCommandRunnerRunsProcessWithEnvironment()
     {
         // Arrange
         var process = new FakeProcessPort
@@ -421,16 +489,35 @@ public sealed class BoardSharedTests
 
         // Act
         var result = runner.Run(["dotnet", "build", "x"], "/repo", environment, "build");
-        var handle = runner.Start(["native", "--flag"], "/repo", environment);
 
         // Assert
         Assert.Equal("ok", result.StdOut);
+        Assert.Single(process.Requests);
         Assert.Equal("dotnet", process.Requests[0].FileName);
         Assert.Equal(["build", "x"], process.Requests[0].Arguments);
         Assert.Equal("/repo", process.Requests[0].WorkingDirectory);
         Assert.Equal("V", process.Requests[0].Environment!["K"]);
-        Assert.Equal("native", process.Requests[1].FileName);
+    }
+
+    // Test kind: collaboration test for board command runner.
+    [Fact]
+    public void BoardCommandRunnerStartsProcessWithEnvironment()
+    {
+        // Arrange
+        var process = new FakeProcessPort();
+        var runner = new BoardCommandRunner(process);
+        var environment = new Dictionary<string, string> { ["K"] = "V" };
+
+        // Act
+        var handle = runner.Start(["native", "--flag"], "/repo", environment);
+
+        // Assert
         Assert.Equal(4242, handle.Id);
+        Assert.Single(process.Requests);
+        Assert.Equal("native", process.Requests[0].FileName);
+        Assert.Equal(["--flag"], process.Requests[0].Arguments);
+        Assert.Equal("/repo", process.Requests[0].WorkingDirectory);
+        Assert.Equal("V", process.Requests[0].Environment!["K"]);
     }
 
     // Test kind: state-based unit test.
@@ -455,27 +542,72 @@ public sealed class BoardSharedTests
 
     // Test kind: collaboration test between board launcher and fake process port.
     [Fact]
-    public void BoardAppLauncherStartsAndWaitsForReadyAndCleanExit()
+    public void BoardAppLauncherStartsProcess()
     {
         // Arrange
-        using var workspace = new TestWorkspace();
-        var ready = workspace.PathFor("ready.json");
-        File.WriteAllBytes(ready, BoardTestData.ReadyJson());
         var handle = new FakeProcessHandle { Id = 99 };
         var process = new FakeProcessPort { StartHandler = _ => handle };
         var launcher = new BoardAppLauncher(process, new FakeWaiter(), new FakeClock());
 
         // Act
         using var started = launcher.Start("app", ["--root", "/r"], "/repo");
-        var state = launcher.WaitForReady(started, ready, ReadyExpectation.DefaultPayload);
-        BoardAppLauncher.WaitForExit(started, 20000, "app");
-        var now = launcher.Now;
-        launcher.Sleep(5);
 
         // Assert
         Assert.Equal(99, started.Id);
+        Assert.Single(process.Requests);
+        Assert.Equal("app", process.Requests[0].FileName);
+        Assert.Equal(["--root", "/r"], process.Requests[0].Arguments);
+        Assert.Equal("/repo", process.Requests[0].WorkingDirectory);
+    }
+
+    // Test kind: collaboration test between board launcher and fake process port.
+    [Fact]
+    public void BoardAppLauncherWaitsForReady()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var ready = workspace.PathFor("ready.json");
+        File.WriteAllBytes(ready, BoardTestData.ReadyJson());
+        var handle = new FakeProcessHandle { Id = 99 };
+        var launcher = new BoardAppLauncher(new FakeProcessPort(), new FakeWaiter(), new FakeClock());
+
+        // Act
+        var state = launcher.WaitForReady(handle, ready, ReadyExpectation.DefaultPayload);
+
+        // Assert
         Assert.Equal(10, state.Cards);
-        Assert.Equal(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero), now);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void BoardAppLauncherWaitsForCleanExit()
+    {
+        // Arrange
+        var handle = new FakeProcessHandle { WaitResult = true, WaitExitCode = 0 };
+
+        // Act
+        BoardAppLauncher.WaitForExit(handle, 20000, "app");
+
+        // Assert
+        Assert.True(handle.HasExited);
+        Assert.Equal(0, handle.ExitCode);
+        Assert.Equal(0, handle.KillCount);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void BoardAppLauncherSleepsAndExposesClock()
+    {
+        // Arrange
+        var waiter = new FakeWaiter();
+        var launcher = new BoardAppLauncher(new FakeProcessPort(), waiter, new FakeClock());
+
+        // Act
+        launcher.Sleep(5);
+
+        // Assert
+        Assert.Equal([TimeSpan.FromMilliseconds(5)], waiter.Sleeps);
+        Assert.Equal(new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero), launcher.Now);
     }
 
     // Test kind: collaboration test for ready polling after condition.
@@ -567,23 +699,37 @@ public sealed class BoardSharedTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void BoardAppLauncherRejectsExitedProcessAndTimeout()
+    public void BoardAppLauncherRejectsExitedProcess()
     {
         // Arrange
         using var workspace = new TestWorkspace();
         var ready = workspace.PathFor("ready.json");
         var exited = new FakeProcessHandle { HasExited = true, ExitCode = 2, Stderr = "boom" };
+        var launcher = new BoardAppLauncher(new FakeProcessPort(), new FakeWaiter(), new FakeClock(), pollAttempts: 1);
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => launcher.WaitForReady(exited, ready, ReadyExpectation.DefaultPayload));
+
+        // Assert
+        Assert.Contains("exited before signaling ready", error.Message, StringComparison.Ordinal);
+        Assert.Contains("boom", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void BoardAppLauncherRejectsReadyTimeout()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var ready = workspace.PathFor("ready.json");
         var running = new FakeProcessHandle();
         var launcher = new BoardAppLauncher(new FakeProcessPort(), new FakeWaiter(), new FakeClock(), pollAttempts: 1);
 
         // Act
-        var exitedError = Assert.Throws<BoardException>(() => launcher.WaitForReady(exited, ready, ReadyExpectation.DefaultPayload));
-        var timeoutError = Assert.Throws<BoardException>(() => launcher.WaitForReady(running, ready, ReadyExpectation.DefaultPayload));
+        var error = Assert.Throws<BoardException>(() => launcher.WaitForReady(running, ready, ReadyExpectation.DefaultPayload));
 
         // Assert
-        Assert.Contains("exited before signaling ready", exitedError.Message, StringComparison.Ordinal);
-        Assert.Contains("boom", exitedError.Message, StringComparison.Ordinal);
-        Assert.Contains("did not signal ready within the timeout", timeoutError.Message, StringComparison.Ordinal);
+        Assert.Contains("did not signal ready within the timeout", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test.
@@ -610,44 +756,90 @@ public sealed class BoardSharedTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void BoardAppLauncherReportsExitTimeoutAndFailure()
+    public void BoardAppLauncherReportsExitTimeout()
     {
         // Arrange
-        var launcher = new BoardAppLauncher(new FakeProcessPort(), new FakeWaiter(), new FakeClock());
         var timeout = new FakeProcessHandle { WaitResult = false };
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => BoardAppLauncher.WaitForExit(timeout, 10, "app"));
+
+        // Assert
+        Assert.Contains("timed out", error.Message, StringComparison.Ordinal);
+        Assert.Equal(1, timeout.KillCount);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void BoardAppLauncherReportsExitFailure()
+    {
+        // Arrange
         var failure = new FakeProcessHandle { WaitExitCode = 7, Stderr = "bad exit" };
 
         // Act
-        var timeoutError = Assert.Throws<BoardException>(() => BoardAppLauncher.WaitForExit(timeout, 10, "app"));
-        var failureError = Assert.Throws<BoardException>(() => BoardAppLauncher.WaitForExit(failure, 10, "app"));
+        var error = Assert.Throws<BoardException>(() => BoardAppLauncher.WaitForExit(failure, 10, "app"));
 
         // Assert
-        Assert.Contains("timed out", timeoutError.Message, StringComparison.Ordinal);
-        Assert.Equal(1, timeout.KillCount);
-        Assert.Contains("exited with status 7", failureError.Message, StringComparison.Ordinal);
+        Assert.Contains("exited with status 7", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test for runtime adapters.
     [Fact]
-    public void RuntimeAdaptersProvideClockRunIdNonceAndSleep()
+    public void SystemClockReturnsUtcNow()
     {
         // Arrange
         var clock = new SystemClock();
-        var runIds = new GuidRunIdSource();
-        var nonces = new SecureNonceSource();
-        var waiter = new ThreadWaiter();
+        var before = DateTimeOffset.UtcNow;
 
         // Act
-        var before = DateTimeOffset.UtcNow;
         var now = clock.UtcNow;
-        var runId = runIds.Next();
-        var nonce = nonces.NextHex();
-        waiter.Sleep(TimeSpan.Zero);
 
         // Assert
         Assert.True(now >= before);
+        Assert.True(now <= DateTimeOffset.UtcNow);
+    }
+
+    // Test kind: state-based unit test for runtime adapters.
+    [Fact]
+    public void GuidRunIdSourceProvidesSortableIdentifier()
+    {
+        // Arrange
+        var runIds = new GuidRunIdSource();
+
+        // Act
+        var runId = runIds.Next();
+
+        // Assert
         Assert.Matches(@"^\d{8}T\d{6}Z-[0-9a-f]{12}$", runId);
+    }
+
+    // Test kind: state-based unit test for runtime adapters.
+    [Fact]
+    public void SecureNonceSourceReturnsHex()
+    {
+        // Arrange
+        var nonces = new SecureNonceSource();
+
+        // Act
+        var nonce = nonces.NextHex();
+
+        // Assert
         Assert.Matches(@"^[0-9a-f]{32}$", nonce);
+    }
+
+    // Test kind: state-based unit test for runtime adapters.
+    [Fact]
+    public void ThreadWaiterSleepReturns()
+    {
+        // Arrange
+        var waiter = new ThreadWaiter();
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+
+        // Act
+        waiter.Sleep(TimeSpan.FromMilliseconds(10));
+
+        // Assert
+        Assert.True(stopwatch.ElapsedMilliseconds >= 1);
     }
 
     // Test kind: state-based unit test for entry point wiring.

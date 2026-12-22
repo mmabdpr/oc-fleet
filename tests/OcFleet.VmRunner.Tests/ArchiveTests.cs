@@ -66,10 +66,20 @@ public sealed class ArchiveTests
 
         // Act
         var inside = SafeArchivePath.Resolve(workspace.Root, "a/b.txt");
-        var rooted = SafeArchivePath.Resolve(Path.DirectorySeparatorChar.ToString(), "rooted.txt");
 
         // Assert
         Assert.Equal(workspace.PathFor("a/b.txt"), inside);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void SafeArchivePathResolvesRootedDestination()
+    {
+        // Arrange
+        // Act
+        var rooted = SafeArchivePath.Resolve(Path.DirectorySeparatorChar.ToString(), "rooted.txt");
+
+        // Assert
         Assert.Equal(Path.Combine(Path.DirectorySeparatorChar.ToString(), "rooted.txt"), rooted);
     }
 
@@ -597,7 +607,7 @@ public sealed class ArchiveTests
 
     // Test kind: contract test at the zip extraction boundary.
     [Fact]
-    public void WorkspaceTarExtractZipCanSkipModesAndUsesDefaultMode()
+    public void WorkspaceTarExtractZipCanSkipModes()
     {
         // Arrange
         using var workspace = new TestWorkspace();
@@ -605,16 +615,40 @@ public sealed class ArchiveTests
 
         // Act
         WorkspaceTar.ExtractZip(zip, workspace.Root, workspace.PathFor("one"), skipModes: true);
-        WorkspaceTar.ExtractZip(zip, workspace.Root, workspace.PathFor("two"), skipModes: false);
 
         // Assert
         Assert.Equal("content", File.ReadAllText(workspace.PathFor("one/file.txt")));
+    }
+
+    // Test kind: contract test at the zip extraction boundary.
+    [Fact]
+    public void WorkspaceTarExtractZipUsesDefaultMode()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var zip = BuildZip(("file.txt", "content"));
+
+        // Act
+        WorkspaceTar.ExtractZip(zip, workspace.Root, workspace.PathFor("two"), skipModes: false);
+
+        // Assert
         Assert.Equal(
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead,
             File.GetUnixFileMode(workspace.PathFor("two/file.txt")));
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void WorkspaceTarToUnixModeDefaultsToReadableFileMode()
+    {
+        // Arrange
+        // Act
+        var mode = WorkspaceTar.ToUnixMode(0);
+
+        // Assert
         Assert.Equal(
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead,
-            WorkspaceTar.ToUnixMode(0));
+            mode);
     }
 
     // Test kind: state-based unit test.

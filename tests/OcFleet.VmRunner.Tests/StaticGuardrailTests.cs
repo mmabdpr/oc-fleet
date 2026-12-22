@@ -64,10 +64,7 @@ public sealed class StaticGuardrailTests
         };
 
         // Act
-        var pythonFiles = Directory.EnumerateFiles(root, "*.py", SearchOption.AllDirectories)
-            .Where(path => !IsIgnoredPath(path))
-            .Select(path => Path.GetRelativePath(root, path))
-            .ToArray();
+        var pythonFiles = FindRepoPythonFiles(root);
         var legacyFiles = LegacyFiles
             .Where(relative => File.Exists(Path.Combine(root, relative)) || Directory.Exists(Path.Combine(root, relative)))
             .ToArray();
@@ -118,6 +115,27 @@ public sealed class StaticGuardrailTests
         Assert.Equal(["ParallelsDriver.cs"], prlctlSources);
         Assert.Empty(forbiddenAdapterTokens);
         Assert.DoesNotContain("ProcessRequest(\"prlctl\"", sources.Single(source => source.Path == "Cli.cs").Text, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test proving ignored-directory filtering is repo-relative.
+    [Fact]
+    public void PythonGuardrailDetectsTrackedPythonUnderWorktreeLikeAncestor()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var repo = Path.Combine(workspace.Root, ".fleet", "worktrees", "feature");
+        Directory.CreateDirectory(Path.Combine(repo, "scripts"));
+        Directory.CreateDirectory(Path.Combine(repo, ".fleet"));
+        Directory.CreateDirectory(Path.Combine(repo, "obj"));
+        File.WriteAllText(Path.Combine(repo, "scripts", "leak.py"), "print('x')");
+        File.WriteAllText(Path.Combine(repo, ".fleet", "ignored.py"), "print('x')");
+        File.WriteAllText(Path.Combine(repo, "obj", "ignored.py"), "print('x')");
+
+        // Act
+        var detected = FindRepoPythonFiles(repo);
+
+        // Assert
+        Assert.Equal([Path.Combine("scripts", "leak.py")], detected);
     }
 
     // Test kind: state-based unit test over active VM guard source.
@@ -185,15 +203,23 @@ public sealed class StaticGuardrailTests
             || lowered.Contains("start_ci_isolation_channel", StringComparison.Ordinal);
     }
 
-    private static bool IsIgnoredPath(string path)
+    internal static string[] FindRepoPythonFiles(string root)
     {
-        var segments = path.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
-        return segments.Contains(".git", StringComparer.Ordinal)
-            || segments.Contains("node_modules", StringComparer.Ordinal)
-            || segments.Contains("bin", StringComparer.Ordinal)
-            || segments.Contains("obj", StringComparer.Ordinal)
-            || segments.Contains("artifacts", StringComparer.Ordinal)
-            || segments.Contains(".fleet", StringComparer.Ordinal);
+        var fullRoot = Path.GetFullPath(root);
+        return Directory.EnumerateFiles(fullRoot, "*.py", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(fullRoot, path))
+            .Where(relative => !IsIgnoredRelativePath(relative))
+            .OrderBy(relative => relative, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    internal static bool IsIgnoredRelativePath(string relativePath)
+    {
+        var segments = relativePath.Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+        return segments.Take(segments.Length - 1).Any(segment =>
+            segment is ".git" or "node_modules" or "bin" or "obj" or "artifacts" or ".fleet");
     }
 
     private static string RepositoryRoot()

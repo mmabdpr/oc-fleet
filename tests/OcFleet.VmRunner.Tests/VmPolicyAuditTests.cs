@@ -200,7 +200,7 @@ public sealed class VmPolicyAuditTests
 
     // Test kind: contract test at the local audit file boundary.
     [Fact]
-    public void JsonlAuditLogAppendsCompleteRecords()
+    public void JsonlAuditLogAppendsIntentRecord()
     {
         // Arrange
         using var workspace = new TestWorkspace();
@@ -210,17 +210,34 @@ public sealed class VmPolicyAuditTests
 
         // Act
         log.Append(record);
-        log.Append(record with { Phase = "result", ExitCode = 0, DurationMs = 12, Output = "ok" });
 
         // Assert
         var lines = File.ReadAllLines(path);
-        Assert.Equal(2, lines.Length);
+        Assert.Single(lines);
         using var first = JsonDocument.Parse(lines[0]);
         Assert.Equal("intent", first.RootElement.GetProperty("phase").GetString());
         Assert.False(first.RootElement.TryGetProperty("exitCode", out _));
-        using var second = JsonDocument.Parse(lines[1]);
-        Assert.Equal("result", second.RootElement.GetProperty("phase").GetString());
-        Assert.Equal(12, second.RootElement.GetProperty("durationMs").GetInt64());
+    }
+
+    // Test kind: contract test at the local audit file boundary.
+    [Fact]
+    public void JsonlAuditLogAppendsResultRecord()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var path = workspace.PathFor(".fleet/vm-audit/run.jsonl");
+        var log = new JsonlAuditLog(path);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "result", "exec", "npm test", 0, 12, "ok", null);
+
+        // Act
+        log.Append(record);
+
+        // Assert
+        var lines = File.ReadAllLines(path);
+        Assert.Single(lines);
+        using var result = JsonDocument.Parse(lines[0]);
+        Assert.Equal("result", result.RootElement.GetProperty("phase").GetString());
+        Assert.Equal(12, result.RootElement.GetProperty("durationMs").GetInt64());
     }
 
     // Test kind: state-based unit test for audit failure mapping.
@@ -683,19 +700,29 @@ public sealed class VmPolicyAuditTests
 
     // Test kind: state-based unit test for policy result helpers.
     [Fact]
-    public void PolicyResultExposesSuccessAndDenial()
+    public void PolicyResultSuccessExposesPolicy()
     {
         // Arrange
         var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
 
         // Act
         var success = PolicyResult.Success(policy);
-        var denied = PolicyResult.Denied("nope");
 
         // Assert
         Assert.True(success.Ok);
         Assert.Same(policy, success.Policy);
         Assert.Null(success.Problem);
+    }
+
+    // Test kind: state-based unit test for policy result helpers.
+    [Fact]
+    public void PolicyResultDeniedExposesProblem()
+    {
+        // Arrange
+        // Act
+        var denied = PolicyResult.Denied("nope");
+
+        // Assert
         Assert.False(denied.Ok);
         Assert.Null(denied.Policy);
         Assert.Equal("nope", denied.Problem);

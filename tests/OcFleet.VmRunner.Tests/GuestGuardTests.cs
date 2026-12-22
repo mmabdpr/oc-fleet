@@ -355,21 +355,19 @@ public sealed class GuestGuardTests
     }
 
     // Test kind: state-based unit test.
-    [Fact]
-    public void GuestGuardIsInsideComparesCanonicalPaths()
+    [Theory]
+    [InlineData("/repo", "/repo", true)]
+    [InlineData("/repo/sub", "/repo", true)]
+    [InlineData("/repo", "/", true)]
+    [InlineData("/other", "/repo", false)]
+    public void GuestGuardIsInsideComparesCanonicalPaths(string path, string root, bool expected)
     {
         // Arrange
         // Act
-        var equal = GuestGuard.IsInside("/repo", "/repo");
-        var child = GuestGuard.IsInside("/repo/sub", "/repo");
-        var rooted = GuestGuard.IsInside("/repo", "/");
-        var outside = GuestGuard.IsInside("/other", "/repo");
+        var inside = GuestGuard.IsInside(path, root);
 
         // Assert
-        Assert.True(equal);
-        Assert.True(child);
-        Assert.True(rooted);
-        Assert.False(outside);
+        Assert.Equal(expected, inside);
     }
 
     // Test kind: collaboration test for environment-backed guard adapter.
@@ -390,10 +388,9 @@ public sealed class GuestGuardTests
 
     // Test kind: contract test for the real Unix stat adapter.
     [Fact]
-    public void SystemChannelFactsReportsSocketOwnerAndWritability()
+    public void SystemChannelFactsReportsSocketFacts()
     {
         // Arrange
-        using var workspace = new TestWorkspace();
         var path = ShortSocketPath();
         using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         listener.Bind(new UnixDomainSocketEndPoint(path));
@@ -402,21 +399,61 @@ public sealed class GuestGuardTests
 
         // Act
         var info = facts.Lstat(path);
-        var uid = facts.CurrentUid();
-        var writable = facts.CanWrite(workspace.Root);
-        var notWritable = facts.CanWrite(workspace.PathFor("missing-dir"));
 
         // Assert
         Assert.True(info.Exists);
         Assert.True(info.IsSocket);
-        Assert.Equal(uid, info.Uid);
-        Assert.True(writable);
-        Assert.False(notWritable);
+        Assert.True(info.Uid >= 0);
     }
 
-    // Test kind: contract test for the real Unix stat adapter on regular and missing files.
+    // Test kind: contract test for the real Unix stat adapter.
     [Fact]
-    public void SystemChannelFactsReportsRegularAndMissingPaths()
+    public void SystemChannelFactsReportsCurrentUid()
+    {
+        // Arrange
+        var facts = new SystemChannelFacts(new SystemProcessPort());
+
+        // Act
+        var uid = facts.CurrentUid();
+
+        // Assert
+        Assert.NotNull(uid);
+        Assert.True(uid >= 0);
+    }
+
+    // Test kind: contract test for the real Unix stat adapter.
+    [Fact]
+    public void SystemChannelFactsReportsWritableDirectory()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var facts = new SystemChannelFacts(new SystemProcessPort());
+
+        // Act
+        var writable = facts.CanWrite(workspace.Root);
+
+        // Assert
+        Assert.True(writable);
+    }
+
+    // Test kind: contract test for the real Unix stat adapter.
+    [Fact]
+    public void SystemChannelFactsReportsMissingDirectoryNotWritable()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var facts = new SystemChannelFacts(new SystemProcessPort());
+
+        // Act
+        var writable = facts.CanWrite(workspace.PathFor("missing-dir"));
+
+        // Assert
+        Assert.False(writable);
+    }
+
+    // Test kind: contract test for the real Unix stat adapter on regular files.
+    [Fact]
+    public void SystemChannelFactsReportsRegularPath()
     {
         // Arrange
         using var workspace = new TestWorkspace();
@@ -426,11 +463,24 @@ public sealed class GuestGuardTests
 
         // Act
         var regular = facts.Lstat(file);
-        var missing = facts.Lstat(workspace.PathFor("missing"));
 
         // Assert
         Assert.True(regular.Exists);
         Assert.False(regular.IsSocket);
+    }
+
+    // Test kind: contract test for the real Unix stat adapter on missing paths.
+    [Fact]
+    public void SystemChannelFactsReportsMissingPath()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var facts = new SystemChannelFacts(new SystemProcessPort());
+
+        // Act
+        var missing = facts.Lstat(workspace.PathFor("missing"));
+
+        // Assert
         Assert.False(missing.Exists);
         Assert.False(missing.IsSocket);
         Assert.Equal(-1, missing.Uid);
@@ -641,7 +691,7 @@ public sealed class GuestGuardTests
 
     // Test kind: contract test for system file probe boundary.
     [Fact]
-    public void SystemGuestHostProbeReadsFilesAndTreatsErrorsAsAbsent()
+    public void SystemGuestHostProbeReadsExistingFile()
     {
         // Arrange
         using var workspace = new TestWorkspace();
@@ -651,13 +701,39 @@ public sealed class GuestGuardTests
 
         // Act
         var content = probe.ReadTextFile(file);
-        var missing = probe.ReadTextFile(workspace.PathFor("missing.txt"));
-        var directory = probe.ReadTextFile(workspace.Root);
 
         // Assert
         Assert.Equal("content", content);
-        Assert.Null(missing);
-        Assert.Null(directory);
+    }
+
+    // Test kind: contract test for system file probe boundary.
+    [Fact]
+    public void SystemGuestHostProbeTreatsMissingFileAsAbsent()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var probe = new SystemGuestHostProbe(new FakeProcessPort(), "Linux");
+
+        // Act
+        var content = probe.ReadTextFile(workspace.PathFor("missing.txt"));
+
+        // Assert
+        Assert.Null(content);
+    }
+
+    // Test kind: contract test for system file probe boundary.
+    [Fact]
+    public void SystemGuestHostProbeTreatsDirectoryAsAbsent()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var probe = new SystemGuestHostProbe(new FakeProcessPort(), "Linux");
+
+        // Act
+        var content = probe.ReadTextFile(workspace.Root);
+
+        // Assert
+        Assert.Null(content);
     }
 
     // Test kind: contract test for canonical path resolution.

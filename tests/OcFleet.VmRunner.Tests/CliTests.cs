@@ -79,19 +79,32 @@ public sealed class CliTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void CliRefusesMissingAndUnknownCommands()
+    public void CliRefusesMissingCommand()
     {
         // Arrange
         using var fixture = new CliFixture();
 
         // Act
         var missing = fixture.Run([]);
-        var unknown = fixture.Run(["nonsense"]);
 
         // Assert
         Assert.Equal(2, missing);
-        Assert.Equal(2, unknown);
         Assert.Contains("expected a command", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CliRefusesUnknownCommand()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var unknown = fixture.Run(["nonsense"]);
+
+        // Assert
+        Assert.Equal(2, unknown);
+        Assert.Contains("unknown command 'nonsense'", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test.
@@ -344,20 +357,46 @@ public sealed class CliTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void CliRunRejectsShortBaselineReviewNoteAndUnknownOptionAndMissingValue()
+    public void CliRunRejectsShortBaselineReviewNote()
     {
         // Arrange
         using var fixture = new CliFixture();
 
         // Act
-        var shortNote = fixture.Run(["run", "--update-baselines", "--review-note", "short"]);
-        var unknown = fixture.Run(["run", "--bad"]);
-        var missing = fixture.Run(["run", "--suite"]);
+        var exit = fixture.Run(["run", "--update-baselines", "--review-note", "short"]);
 
         // Assert
-        Assert.Equal(2, shortNote);
-        Assert.Equal(2, unknown);
-        Assert.Equal(2, missing);
+        Assert.Equal(2, exit);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CliRunRejectsUnknownOption()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["run", "--bad"]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CliRunRejectsMissingOptionValue()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["run", "--suite"]);
+
+        // Assert
+        Assert.Equal(2, exit);
         Assert.Empty(fixture.Driver.Operations);
     }
 
@@ -443,42 +482,130 @@ public sealed class CliTests
         Assert.Contains("exec requires --", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration test for guard command success and refusal output.
+    // Test kind: collaboration test for guard command success output.
     [Fact]
-    public void CliGuardWritesSuccessOrRefusalOutputs()
-    {
-        // Arrange
-        using var fixture = new CliFixture();
-        var success = fixture.Run(["guard", "--surface", "launch-check"]);
-        fixture.Environment["OC_FLEET_UI_ISOLATION"] = "bad";
-        var refusal = fixture.Run(["guard", "--surface", "launch-check"]);
-
-        // Assert
-        Assert.Equal(0, success);
-        Assert.Equal(3, refusal);
-        Assert.Contains("verified disposable-VM isolation", fixture.Output.ToString(), StringComparison.Ordinal);
-        Assert.Contains("refusing to run launch-check", fixture.Error.ToString(), StringComparison.Ordinal);
-    }
-
-    // Test kind: state-based unit test.
-    [Fact]
-    public void CliGuardRequiresSurfaceAndRejectsUnknownOptions()
+    public void CliGuardWritesSuccessOutput()
     {
         // Arrange
         using var fixture = new CliFixture();
 
         // Act
-        var missing = fixture.Run(["guard"]);
-        var unknown = fixture.Run(["guard", "--bad"]);
+        var success = fixture.Run(["guard", "--surface", "launch-check"]);
 
         // Assert
-        Assert.Equal(2, missing);
-        Assert.Equal(2, unknown);
+        Assert.Equal(0, success);
+        Assert.Contains("verified disposable-VM isolation", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
-    // Test kind: state-based unit test for coverage and trx-count command parsing.
+    // Test kind: collaboration test for guard command refusal output.
     [Fact]
-    public void CliCoverageAndTrxCountValidateArgumentsAndDelegate()
+    public void CliGuardWritesRefusalOutput()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Environment["OC_FLEET_UI_ISOLATION"] = "bad";
+
+        // Act
+        var refusal = fixture.Run(["guard", "--surface", "launch-check"]);
+
+        // Assert
+        Assert.Equal(3, refusal);
+        Assert.Contains("refusing to run launch-check", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CliGuardRequiresSurface()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["guard"]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("guard requires --surface", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CliGuardRejectsUnknownOption()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["guard", "--bad"]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("unknown guard option", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for coverage command defaults.
+    [Fact]
+    public void CliCoverageUsesDefaultDirectory()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["coverage"]);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("no *.cobertura.xml reports found", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for coverage command missing directory.
+    [Fact]
+    public void CliCoverageReportsMissingDirectory()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["coverage", fixture.Workspace.PathFor("no-coverage")]);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("no *.cobertura.xml reports found", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for coverage command argument count.
+    [Fact]
+    public void CliCoverageRejectsExtraArguments()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["coverage", "a", "b"]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("coverage accepts one directory argument", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for coverage command options.
+    [Fact]
+    public void CliCoverageRejectsUnknownOption()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["coverage", "--bad"]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("coverage accepts one directory argument", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for trx-count command.
+    [Fact]
+    public void CliTrxCountCountsReports()
     {
         // Arrange
         using var fixture = new CliFixture();
@@ -489,57 +616,72 @@ public sealed class CliTests
             "<TestRun xmlns=\"http://microsoft.com/schemas/VisualStudio/TeamTest/2010\"><ResultSummary><Counters total=\"5\"/></ResultSummary></TestRun>");
 
         // Act
-        var coverageDefault = fixture.Run(["coverage"]);
-        var coverageMissing = fixture.Run(["coverage", fixture.Workspace.PathFor("no-coverage")]);
-        var coverageBad = fixture.Run(["coverage", "a", "b"]);
-        var coverageFlag = fixture.Run(["coverage", "--bad"]);
-        var trx = fixture.Run(["trx-count", trxDir]);
-        var trxInvalidArgs = fixture.Run(["trx-count"]);
-        var trxBad = fixture.Run(["trx-count", "--bad"]);
+        var exit = fixture.Run(["trx-count", trxDir]);
 
         // Assert
-        Assert.Equal(1, coverageDefault);
-        Assert.Equal(1, coverageMissing);
-        Assert.Equal(2, coverageBad);
-        Assert.Equal(2, coverageFlag);
-        Assert.Equal(0, trx);
-        Assert.Equal(2, trxInvalidArgs);
-        Assert.Equal(2, trxBad);
+        Assert.Equal(0, exit);
         Assert.Contains("5", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
-    // Test kind: state-based unit test for board subcommand argument validation.
+    // Test kind: state-based unit test for trx-count argument count.
     [Fact]
-    public void CliBoardRejectsInvalidSubcommandsAndOptions()
+    public void CliTrxCountRejectsMissingArgument()
     {
         // Arrange
         using var fixture = new CliFixture();
 
         // Act
-        var noSub = fixture.Run(["board"]);
-        var unknown = fixture.Run(["board", "bad"]);
-        var launchUnknown = fixture.Run(["board", "launch-check", "--bad"]);
-        var launchMissing = fixture.Run(["board", "launch-check", "--evidence-dir"]);
-        var measureNoOutput = fixture.Run(["board", "measure"]);
-        var measureBadRuns = fixture.Run(["board", "measure", "out.json", "--startup-runs", "abc"]);
-        var measureZeroRuns = fixture.Run(["board", "measure", "out.json", "--startup-runs", "0"]);
-        var measureExtra = fixture.Run(["board", "measure", "a.json", "b.json"]);
-        var measureUnknown = fixture.Run(["board", "measure", "out.json", "--bad"]);
-        var packageUnknown = fixture.Run(["board", "package", "--bad"]);
-        var packageEpoch = fixture.Run(["board", "package", "--source-date-epoch", "abc"]);
+        var exit = fixture.Run(["trx-count"]);
 
         // Assert
-        Assert.Equal(2, noSub);
-        Assert.Equal(2, unknown);
-        Assert.Equal(2, launchUnknown);
-        Assert.Equal(2, launchMissing);
-        Assert.Equal(2, measureNoOutput);
-        Assert.Equal(2, measureBadRuns);
-        Assert.Equal(2, measureZeroRuns);
-        Assert.Equal(2, measureExtra);
-        Assert.Equal(2, measureUnknown);
-        Assert.Equal(2, packageUnknown);
-        Assert.Equal(2, packageEpoch);
+        Assert.Equal(2, exit);
+        Assert.Contains("trx-count requires one directory argument", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for trx-count options.
+    [Fact]
+    public void CliTrxCountRejectsUnknownOption()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["trx-count", "--bad"]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("trx-count requires one directory argument", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for board subcommand argument validation.
+    public static IEnumerable<object[]> InvalidBoardArguments()
+    {
+        yield return new object[] { new[] { "board" } };
+        yield return new object[] { new[] { "board", "bad" } };
+        yield return new object[] { new[] { "board", "launch-check", "--bad" } };
+        yield return new object[] { new[] { "board", "launch-check", "--evidence-dir" } };
+        yield return new object[] { new[] { "board", "measure" } };
+        yield return new object[] { new[] { "board", "measure", "out.json", "--startup-runs", "abc" } };
+        yield return new object[] { new[] { "board", "measure", "out.json", "--startup-runs", "0" } };
+        yield return new object[] { new[] { "board", "measure", "a.json", "b.json" } };
+        yield return new object[] { new[] { "board", "measure", "out.json", "--bad" } };
+        yield return new object[] { new[] { "board", "package", "--bad" } };
+        yield return new object[] { new[] { "board", "package", "--source-date-epoch", "abc" } };
+    }
+
+    // Test kind: state-based unit test for board subcommand argument validation.
+    [Theory]
+    [MemberData(nameof(InvalidBoardArguments))]
+    public void CliBoardRejectsInvalidSubcommandsAndOptions(string[] args)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(args);
+
+        // Assert
+        Assert.Equal(2, exit);
     }
 
     // Test kind: collaboration test for board launch-check dispatch to guard refusal.
