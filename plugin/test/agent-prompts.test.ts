@@ -16,7 +16,7 @@ function stuckWorkSection(prompt: string): string {
     const start = prompt.indexOf("### Stuck-work check")
     if (start === -1) return ""
     const end = prompt.indexOf("\n## ", start)
-    return prompt.slice(start, end === -1 ? undefined : end)
+    return prompt.slice(start, end === -1 ? undefined : end).replace(/\s+/g, " ")
 }
 
 const requiredPhrases: ReadonlyArray<readonly [string, string]> = [
@@ -26,24 +26,32 @@ const requiredPhrases: ReadonlyArray<readonly [string, string]> = [
     ["failed-job rerun", "gh run rerun --failed"],
     ["the retry cap per head", "at most 2 times per PR head SHA"],
     ["a fix task after the cap", "After the cap, create a fix task"],
-    ["a retry ledger of board attachments", "text attachments on the\n   delivered task, written with `fleet_attach_file`"],
-    ["the ledger works while in review", "attachments work while the\n   task is in `review`"],
-    ["ledger entries naming run, attempt, and phase", "record the run ID, the attempt\n   number, and the phase (`cancel requested` or `rerun requested`)"],
-    ["reading the ledger before retrying", "Read the\n   ledger with `fleet_attachments` and `fleet_open_attachment`"],
-    ["reconciling cancellations before new stalls", "Reconcile first, before detecting new stalls"],
-    ["non-blocking cancellation", "Do not block the tick waiting for the\n     cancellation"],
-    ["rerun after a completed cancellation", "run `gh run rerun --failed <run-id>` and record phase\n     `rerun requested`"],
-    ["a completed-run check before logs", "Check\n     that the run has completed first"],
-    ["an explicit log-unavailable reason", "an explicit\n     log-unavailable reason"],
-    ["no coordinator log diagnosis", "does not authorize you\n     to diagnose the logs"],
-    ["handoff limited to confirmed-dead owners", "recorded owner session is confirmed\n   dead"],
-    ["authoritative owner liveness", "authoritative host status, such as the in-flight owner and\n   session information in `fleet_status`"],
-    ["unchanged ownership when liveness is unknown", "If liveness is unknown, leave ownership unchanged"],
-    ["reviewer redispatch for stale reviews", "redispatch\n   the reviewer and leave the review state unchanged"],
+    ["a retry ledger of board attachments", "text attachments on the delivered task, written with `fleet_attach_file`"],
+    ["the ledger works while in review", "attachments work while the task is in `review`"],
+    ["ledger entries naming run, attempt, and phase", "record the run ID, that attempt number, and the phase"],
+    ["the forge run-attempt number", "`<attempt>` is the forge run-attempt number"],
+    ["reading the ledger before retrying", "Read the ledger with `fleet_attachments` and `fleet_open_attachment`"],
+    ["reconciling only the current head and attempt", "only entries for the current PR head SHA whose attempt matches the run's current forge attempt"],
+    ["checking forge state before repeating a step", "check the forge state before repeating any step"],
+    ["handling a rejected command", "A rejected command leaves its entry in place to be retried next tick"],
+    ["handling an unsent cancel", "Phase `cancel requested` may be unsent"],
+    ["handling an already-started rerun", "the rerun already started"],
+    ["never a second rerun for one attempt", "Never issue a second rerun for the same attempt"],
+    ["non-blocking cancellation", "Do not block the tick waiting for the cancellation"],
+    ["the queued/created timestamp fallback", "otherwise from the run's queued/created timestamp"],
+    ["no stall action without a timestamp", "If neither timestamp is available, take no stall action"],
+    ["a completed-run check before logs", "Check that the run has completed first"],
+    ["an explicit log-unavailable reason", "an explicit log-unavailable reason"],
+    ["no coordinator log diagnosis", "does not authorize you to diagnose the logs"],
+    ["handoff limited to confirmed-dead owners", "recorded owner session is confirmed dead"],
+    ["fleet_status only identifying the owner session", "Use `fleet_status` only to identify the owner session"],
+    ["an explicit host terminal or not-found result", "explicit terminal or not-found result from that session's OpenCode host"],
+    ["unchanged ownership when liveness is unknown", "leave ownership unchanged"],
+    ["reviewer redispatch for stale reviews", "redispatch the reviewer and leave the review state unchanged"],
     ["the failed job log command", "gh run view <run-id> --log-failed"],
     ["dead-owner handoff", "`fleet_handoff`"],
     ["dead-owner recover", "`fleet_recover`"],
-    ["never only waiting", 'never\n   only answer "waiting"'],
+    ["never only waiting", 'never only answer "waiting"'],
 ]
 
 for (const file of promptFiles) {

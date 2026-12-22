@@ -384,22 +384,33 @@ tick is idle. A tick that finds stuck work acts on it; it never ends with only
 
 1. Hung CI. A CI check that stays `pending` or `in_progress` longer than
    `ci_stall_minutes` (prompt-level default: 20 minutes) is hung, not slow.
-   Measure its age from the check start time reported by `fleet_delivery`
-   or the forge. Retries are tracked in a retry ledger: text attachments on the
-   delivered task, written with `fleet_attach_file` (attachments work while the
-   task is in `review`; `fleet_checkpoint` does not). Name each entry
-   `ci-retry-<PR>-<head SHA>-<attempt>.txt` and record the run ID, the attempt
-   number, and the phase (`cancel requested` or `rerun requested`). Read the
-   ledger with `fleet_attachments` and `fleet_open_attachment`; the newest
-   entry per attempt is the truth, never your memory of earlier ticks.
-   - Reconcile first, before detecting new stalls: for each ledger entry in
-     phase `cancel requested`, check whether that run has completed as
-     cancelled. If so, run `gh run rerun --failed <run-id>` and record phase
-     `rerun requested`. If it is still running, say so and move on.
+   `fleet_delivery` exposes only aggregate counts, so measure age from the
+   check start time when the forge reports one, otherwise from the run's
+   queued/created timestamp (`gh run view <run-id> --json
+   status,attempt,createdAt,startedAt`). If neither timestamp is available,
+   take no stall action. Retries are tracked in a retry ledger: text
+   attachments on the delivered task, written with `fleet_attach_file`
+   (attachments work while the task is in `review`; `fleet_checkpoint` does
+   not). Name each entry `ci-retry-<PR>-<head SHA>-<attempt>.txt`, where
+   `<attempt>` is the forge run-attempt number, and record the run ID, that
+   attempt number, and the phase (`cancel requested` or `rerun requested`).
+   Write the phase before sending its command. Read the ledger with
+   `fleet_attachments` and `fleet_open_attachment`; the ledger and the forge
+   state are the truth, never your memory of earlier ticks.
+   - Reconcile first, before detecting new stalls. Consider only entries for
+     the current PR head SHA whose attempt matches the run's current forge
+     attempt, and check the forge state before repeating any step. A rejected
+     command leaves its entry in place to be retried next tick; report the
+     error.
+   - Phase `cancel requested` may be unsent: if the run is still in progress,
+     run `gh run cancel <run-id>`; if it completed as cancelled, run
+     `gh run rerun --failed <run-id>` and record phase `rerun requested`.
+   - Phase `rerun requested`: if the forge attempt number is higher than the
+     entry's, the rerun already started, so record the new attempt and do not
+     rerun again. Never issue a second rerun for the same attempt.
    - For a newly hung check, retry at most 2 times per PR head SHA; a new head
-     SHA resets the count. Record phase `cancel requested` first, then run
-     `gh run cancel <run-id>`. Do not block the tick waiting for the
-     cancellation.
+     SHA resets the count. Record phase `cancel requested` first, then cancel.
+     Do not block the tick waiting for the cancellation.
    - After the cap, create a fix task and leave the PR with that task. Check
      that the run has completed first; `gh run view <run-id> --log-failed` is
      only valid for a completed run. Attach the completed attempt log when
@@ -408,10 +419,11 @@ tick is idle. A tick that finds stuck work acts on it; it never ends with only
      to diagnose the logs; the fix task's worker does that.
 2. Dead owner. A task in `doing` whose recorded owner session is confirmed
    dead is released at once with `fleet_handoff`, or with `fleet_recover` when
-   its lease has expired, instead of waiting for the lease. Confirm death
-   against an authoritative host status, such as the in-flight owner and
-   session information in `fleet_status`; absence from a background-work list
-   alone is not proof. If liveness is unknown, leave ownership unchanged.
+   its lease has expired, instead of waiting for the lease. Use `fleet_status`
+   only to identify the owner session; it stores IDs and the lease, not
+   liveness. Require an explicit terminal or not-found result from that
+   session's OpenCode host (the session lookup available to the coordinator).
+   If the result is unknown or the lookup fails, leave ownership unchanged.
    Neither tool applies to a task in `review`: for a stale review, redispatch
    the reviewer and leave the review state unchanged.
 3. No progress. A review or blocked task with no progress since the previous
