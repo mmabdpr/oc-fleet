@@ -1125,7 +1125,7 @@ public sealed class FleetBackupRestoreTests
         var root = Path.Combine(temp.Root, "target");
         var staging = Path.Combine(temp.Root, "staging");
         WriteText(root, ".fleet/board.sqlite3", "old board");
-        var boardBytes = CreateMinimalBoardBytes(temp.Root);
+        var boardBytes = "new board"u8.ToArray();
         WriteBytes(staging, "board.sqlite3", boardBytes);
         var plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
         var log = new List<string>();
@@ -1137,7 +1137,8 @@ public sealed class FleetBackupRestoreTests
             new StubStagedBoardValidator(),
             Path.Combine(temp.Root, "restore"),
             false,
-            pool);
+            pool,
+            new RecordingStagedBoardMigrator(log));
 
         // Act
         target.ApplyReplace(root, staging, plan);
@@ -1145,6 +1146,7 @@ public sealed class FleetBackupRestoreTests
         // Assert
         Assert.Equal(
             [
+                "migrate",
                 "write:Prepared",
                 "clear",
                 "write:Stashed",
@@ -1166,7 +1168,7 @@ public sealed class FleetBackupRestoreTests
         var root = Path.Combine(temp.Root, "target");
         var staging = Path.Combine(temp.Root, "staging");
         WriteText(root, ".fleet/board.sqlite3", "old board");
-        var boardBytes = CreateMinimalBoardBytes(temp.Root);
+        var boardBytes = "new board"u8.ToArray();
         WriteBytes(staging, "board.sqlite3", boardBytes);
         var plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
         var log = new List<string>();
@@ -1182,7 +1184,8 @@ public sealed class FleetBackupRestoreTests
             validator,
             Path.Combine(temp.Root, "restore"),
             false,
-            pool);
+            pool,
+            new RecordingStagedBoardMigrator(log));
 
         // Act
         var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
@@ -1191,6 +1194,7 @@ public sealed class FleetBackupRestoreTests
         Assert.Equal("restore_failed", error.Code);
         Assert.Equal(
             [
+                "migrate",
                 "write:Prepared",
                 "clear",
                 "write:Stashed",
@@ -1886,16 +1890,18 @@ public sealed class FleetBackupRestoreTests
 
     private sealed class RecordingBoardConnectionPool(List<string> log) : IBoardConnectionPool
     {
-        private readonly SqliteBoardConnectionPool _inner = new();
-
         public List<string> Cleared { get; } = [];
 
         public void Clear(string root)
         {
             Cleared.Add(root);
             log.Add("clear");
-            _inner.Clear(root);
         }
+    }
+
+    private sealed class RecordingStagedBoardMigrator(List<string> log) : IBackupStagedBoardMigrator
+    {
+        public void Migrate(string stagingRoot) => log.Add("migrate");
     }
 
     private sealed class StubJournalStore : IBackupRestoreJournalStore

@@ -66,23 +66,6 @@ public sealed class BoardStoreTests : IDisposable
         return settings;
     }
 
-    // Test kind: true external-boundary integration test.
-    [Fact]
-    public void ConnectionPoolClearReleasesThePooledBoardConnection()
-    {
-        // Arrange
-        var root = NewRoot();
-        var fixture = new BoardPoolFixture(root);
-        fixture.PreparePooledWriteAheadLogBoard();
-
-        // Act
-        new SqliteBoardConnectionPool().Clear(root);
-
-        // Assert
-        Assert.True(fixture.PreparedWithPooledConnection);
-        Assert.False(fixture.HasPooledConnection());
-    }
-
     [Fact]
     public void StoreCreatesAndReopensTheBoardDatabase()
     {

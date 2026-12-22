@@ -54,6 +54,23 @@ public sealed class SqliteBoardStoreFactory : IBoardStoreFactory
 }
 
 /// <summary>
+/// Brings a staged board snapshot up to the current schema before a restore
+/// swaps it into place.
+/// </summary>
+public interface IBackupStagedBoardMigrator
+{
+    void Migrate(string stagingRoot);
+}
+
+/// <summary>
+/// SQLite-backed staged board migration.
+/// </summary>
+public sealed class SqliteBackupStagedBoardMigrator : IBackupStagedBoardMigrator
+{
+    public void Migrate(string stagingRoot) => SqliteBoardImportTarget.MigrateStagedBoard(stagingRoot);
+}
+
+/// <summary>
 /// Releases pooled connections for a single board database so a restore or
 /// temporary replacement can open the file fresh without affecting other roots.
 /// </summary>
@@ -1186,6 +1203,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
     private readonly IBackupRestoreJournalStore _journal;
     private readonly IBackupStagedBoardValidator _validator;
     private readonly IBoardConnectionPool _connectionPool;
+    private readonly IBackupStagedBoardMigrator _migrator;
     private readonly string? _restoreDirectory;
     private readonly bool _caseInsensitive;
 
@@ -1242,8 +1260,10 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         IBackupStagedBoardValidator validator,
         string? restoreDirectory,
         bool caseInsensitive,
-        IBoardConnectionPool connectionPool)
+        IBoardConnectionPool connectionPool,
+        IBackupStagedBoardMigrator? migrator = null)
     {
+        _migrator = migrator ?? new SqliteBackupStagedBoardMigrator();
         _files = files;
         _journal = journal;
         _validator = validator;
@@ -1320,7 +1340,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         var entries = ValidatePlan(stagingRoot, plan);
         try
         {
-            SqliteBoardImportTarget.MigrateStagedBoard(stagingRoot);
+            _migrator.Migrate(stagingRoot);
         }
         catch (FleetException exception)
         {
