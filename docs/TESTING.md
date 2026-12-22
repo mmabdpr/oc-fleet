@@ -1440,6 +1440,14 @@ scenarios exercise the full rendered layouts:
   and `scrollWidth > clientWidth`; the browser presentation suite additionally
   probes all seven columns in the row and asserts `flexWrap: nowrap` and the
   overflow geometry.
+- The board scrolls vertically when cards overflow the viewport. The column
+  row is the single vertical scroll surface (`overflow-y: auto`); columns
+  keep their natural height so tall columns extend the row's scroll height.
+  The analyzer rejects a column row that is not a vertical `auto`/`scroll`
+  scroller (`column-layout`, "column row must scroll vertically"). The browser
+  presentation suite uses a short viewport in the side and Inbox layouts and
+  asserts `overflowY: auto`, `scrollHeight > clientHeight`, and that setting
+  `scrollTop` moves the row.
 - Task detail is a host-owned modal overlay, not inline content at the page
   bottom. The real-browser interaction and presentation suites assert
   `host-dialog-task` and `host-dialog-task-frame` exist while the board remains

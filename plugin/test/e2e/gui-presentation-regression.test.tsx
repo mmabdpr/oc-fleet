@@ -15,8 +15,18 @@ type ColumnProbe = {
     flexWrap: string
     scrollWidth: number
     clientWidth: number
+    overflowY: string
+    scrollHeight: number
+    clientHeight: number
+    scrollTop: number
     columns: Array<{ key: string; x: number; y: number; width: number }>
 }
+
+const SCROLL_BOARD_TO_END = `(() => {
+  const row = document.querySelector('[data-key="fleet-columns"]')
+  row.scrollTop = row.scrollHeight
+  return row.scrollTop
+})()`
 
 const COLUMN_LAYOUT_PROBE = `(() => {
   const row = document.querySelector('[data-key="fleet-columns"]')
@@ -34,9 +44,16 @@ const COLUMN_LAYOUT_PROBE = `(() => {
     flexWrap: style.flexWrap,
     scrollWidth: row.scrollWidth,
     clientWidth: row.clientWidth,
+    overflowY: style.overflowY,
+    scrollHeight: row.scrollHeight,
+    clientHeight: row.clientHeight,
+    scrollTop: row.scrollTop,
     columns
   }
 })()`
+
+// Short enough that three stacked backlog cards cannot fit under the header.
+const SHORT_VIEWPORT_HEIGHT = 330
 
 async function openPanel(host: DesktopGuiHost, url: string): Promise<void> {
     await host.navigate(url)
@@ -52,15 +69,21 @@ describe(
         let populatedServer: PluginHostServer
         let blockedServer: PluginHostServer
         let host: DesktopGuiHost
+        let shortHost: DesktopGuiHost
 
         beforeAll(async () => {
             populatedServer = await startPluginHostServer()
             blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
             host = await launchChromeGuiHost({ timeoutMs: timeouts.launchTimeoutMs })
+            shortHost = await launchChromeGuiHost({
+                timeoutMs: timeouts.launchTimeoutMs,
+                height: SHORT_VIEWPORT_HEIGHT,
+            })
         }, timeouts.hookTimeoutMs)
 
         afterAll(async () => {
             if (host) await host.close()
+            if (shortHost) await shortHost.close()
             if (populatedServer) await populatedServer.close()
             if (blockedServer) await blockedServer.close()
         })
@@ -90,6 +113,24 @@ describe(
                 expect(probe.columns[index].x).toBeGreaterThan(probe.columns[index - 1].x)
             }
         })
+
+        for (const mode of ["side", "inbox"] as const) {
+            it(`makes the board vertically scrollable when cards overflow the ${mode} layout`, async () => {
+                // Arrange
+                await openPanel(shortHost, `${populatedServer.url}/?mode=${mode}`)
+
+                // Act
+                await shortHost.evaluate<number>(SCROLL_BOARD_TO_END)
+
+                // Assert
+                const probe = await shortHost.evaluate<ColumnProbe | null>(COLUMN_LAYOUT_PROBE)
+                expect(probe).not.toBeNull()
+                if (!probe) return
+                expect(probe.overflowY).toBe("auto")
+                expect(probe.scrollHeight).toBeGreaterThan(probe.clientHeight)
+                expect(probe.scrollTop).toBeGreaterThan(0)
+            })
+        }
 
         it("opens task detail in a host dialog overlay while keeping the board behind", async () => {
             // Arrange

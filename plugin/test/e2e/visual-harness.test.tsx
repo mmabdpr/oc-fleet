@@ -82,6 +82,7 @@ function cleanBoardGeometry(): VisualElement[] {
             scrollWidth: 1800,
             clientWidth: 581,
             overflowX: "auto",
+            overflowY: "auto",
             flexWrap: "nowrap",
         }),
         element("fleet-column-backlog", "col", box(21, 60, 230, 300), "fleet-columns"),
@@ -188,6 +189,36 @@ describe("GUI layout analyzer", () => {
             key: "fleet-columns",
             message: "column row must scroll horizontally",
         })
+    })
+
+    it("reports a column row that does not scroll vertically", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-columns" ? { ...entry, overflowY: "hidden" } : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "column-layout",
+            key: "fleet-columns",
+            message: "column row must scroll vertically",
+        })
+    })
+
+    it("accepts a column row that scrolls vertically with overflow scroll", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key === "fleet-columns" ? { ...entry, overflowY: "scroll" } : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toEqual([])
     })
 
     it("accepts a column row that scrolls horizontally with overflow scroll", () => {
