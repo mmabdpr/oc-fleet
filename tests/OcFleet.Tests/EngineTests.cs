@@ -5317,6 +5317,43 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public void Dispatch_Recover_WithOwnerLiveness_AlsoRecoversDeadOwners()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Recovered = [new RecoveredTask { Id = "T-1", Status = TaskStatus.Ready }];
+        harness.Board.DeadRecovered =
+            [new RecoveredTask { Id = "T-2", Status = TaskStatus.Ready, Cause = "dead_owner_requeued" }];
+        var parameters = Parse("""{ "owner_liveness": { "T-2": { "state": "missing" } } }""");
+
+        // Act
+        var result = Json(harness.Dispatch("recover", parameters));
+
+        // Assert
+        Assert.Equal(2, result.GetArrayLength());
+        Assert.Equal("dead_owner_requeued", result[1].GetProperty("cause").GetString());
+        Assert.Equal(SessionLivenessState.Missing, harness.Board.LastLiveness!.Read("T-2").State);
+    }
+
+    [Fact]
+    public void Dispatch_Status_WithOwnerLiveness_AnnotatesInFlightTasks()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Status = MakeStatus() with
+        {
+            InFlight = [new InFlightTask { Id = "T-1", Title = "a", Size = TaskSize.Xs }],
+        };
+        var parameters = Parse("""{ "owner_liveness": { "T-1": { "state": "alive" } } }""");
+
+        // Act
+        var result = Json(harness.Dispatch("status", parameters));
+
+        // Assert
+        Assert.Equal("alive", result.GetProperty("in_flight")[0].GetProperty("owner_liveness").GetString());
+    }
+
+    [Fact]
     public void Dispatch_Recover_DefaultsActor()
     {
         // Arrange
