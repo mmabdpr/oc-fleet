@@ -175,13 +175,18 @@ right after lease recovery, so a stalled board is acted on instead of reported
 as "waiting":
 
 - A CI check that stays pending or in progress longer than `ci_stall_minutes`
-  (prompt-level default: 20 minutes) is treated as hung. The coordinator runs
-  `gh run cancel`, then `gh run rerun --failed`, at most 2 times per PR head
-  SHA, and then creates a fix task with the `gh run view --log-failed` output
-  as evidence.
-- A task whose owner session is no longer running is released with
+  (prompt-level default: 20 minutes) is treated as hung. The coordinator
+  records each retry attempt per PR and head SHA in a task checkpoint note and
+  reads that record before retrying, so the cap survives restarts and context
+  compaction. It runs `gh run cancel`, confirms the cancellation completed
+  without blocking the tick, then runs `gh run rerun --failed`, at most 2 times
+  per PR head SHA. After the cap it creates a fix task with the
+  `gh run view --log-failed` output as evidence, or the available job log and
+  cancellation status when failed-step logs are unavailable.
+- A `doing` task whose owner session is no longer running is released with
   `fleet_handoff` (or `fleet_recover` once the lease has expired) instead of
-  waiting for the lease.
+  waiting for the lease. A stale `review` task is not handed off: the
+  coordinator redispatches the reviewer and leaves the review state unchanged.
 - A review or blocked task with no progress since the previous tick gets a
   concrete action: unblock, re-review, a fix task, or escalation.
 

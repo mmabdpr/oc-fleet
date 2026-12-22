@@ -14,7 +14,7 @@ function readPrompt(name: string): string {
 
 function stuckWorkSection(prompt: string): string {
     const start = prompt.indexOf("### Stuck-work check")
-    assert.notEqual(start, -1, "prompt has a Stuck-work check section")
+    if (start === -1) return ""
     const end = prompt.indexOf("\n## ", start)
     return prompt.slice(start, end === -1 ? undefined : end)
 }
@@ -26,6 +26,13 @@ const requiredPhrases: ReadonlyArray<readonly [string, string]> = [
     ["failed-job rerun", "gh run rerun --failed"],
     ["the retry cap per head", "at most 2 times per PR head SHA"],
     ["a fix task with log evidence", "create a fix task whose evidence is the job log"],
+    ["a durable retry record on the board", "`ci-retry <attempt> of 2 for <PR> at <head SHA>`"],
+    ["reading the retry record before retrying", "read the retry record for this PR and head SHA"],
+    ["non-blocking cancellation confirmation", "do not block the tick waiting for the cancellation"],
+    ["rerun only after cancellation completes", "only then run\n     `gh run rerun --failed <run-id>`"],
+    ["unavailable log fallback", "attach the available job log and the cancellation status"],
+    ["handoff limited to doing tasks", "A task in `doing` whose owner session is not running"],
+    ["reviewer redispatch for stale reviews", "redispatch the reviewer and leave the review state unchanged"],
     ["the failed job log command", "gh run view <run-id> --log-failed"],
     ["dead-owner handoff", "`fleet_handoff`"],
     ["dead-owner recover", "`fleet_recover`"],
@@ -42,6 +49,7 @@ for (const file of promptFiles) {
             const section = stuckWorkSection(prompt)
 
             // Assert
+            assert.notEqual(section, "", "prompt has a Stuck-work check section")
             assert.ok(section.includes(phrase), `missing: ${phrase}`)
         })
     }
@@ -60,11 +68,14 @@ for (const file of promptFiles) {
 
 test("fleet and fleet-loop prompts carry identical stuck-work sections", () => {
     // Arrange
-    const sections = promptFiles.map((file) => stuckWorkSection(readPrompt(file)))
+    const [loopPrompt, foregroundPrompt] = promptFiles.map(readPrompt)
 
     // Act
-    const [loop, foreground] = sections
+    const loop = stuckWorkSection(loopPrompt)
+    const foreground = stuckWorkSection(foregroundPrompt)
 
     // Assert
+    assert.notEqual(loop, "", "fleet-loop prompt has a Stuck-work check section")
+    assert.notEqual(foreground, "", "fleet prompt has a Stuck-work check section")
     assert.equal(foreground, loop)
 })
