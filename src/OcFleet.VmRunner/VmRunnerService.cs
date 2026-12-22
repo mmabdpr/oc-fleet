@@ -40,9 +40,8 @@ internal sealed class MainRootLocator(IProcessPort process)
 
 internal sealed class VmRunnerService(
     PolicyGuard policyGuard,
-    Func<VmPolicy, IVmDriver> driverFactory,
+    Func<VmPolicy, string, IAuditLog, IVmDriver> driverFactory,
     Func<string, IAuditLog> auditFactory,
-    IClock clock,
     IRunIdSource runIds,
     IWaiter waiter,
     TextWriter output,
@@ -86,7 +85,7 @@ internal sealed class VmRunnerService(
     public int Check(string root)
     {
         var policy = policyGuard.Require(root);
-        var (_, driver) = Prepare(root, policy);
+        var driver = Prepare(root, policy);
         driver.Check();
         driver.VerifyIsolation();
         output.WriteLine("VM policy is valid; the selected allowlisted VM is available and isolated.");
@@ -96,7 +95,7 @@ internal sealed class VmRunnerService(
     public int Exec(VmExecRequest request)
     {
         var policy = policyGuard.Require(request.Root);
-        var (_, driver) = Prepare(request.Root, policy);
+        var driver = Prepare(request.Root, policy);
         driver.Check();
         driver.VerifyIsolation();
         var result = driver.Execute(new ExecCommand(
@@ -113,8 +112,7 @@ internal sealed class VmRunnerService(
     {
         var policy = policyGuard.Require(request.Root);
         var runId = runIds.Next();
-        var (auditPath, driver) = Prepare(request.Root, policy, runId);
-        _ = auditPath;
+        var driver = Prepare(request.Root, policy, runId);
         var runDirectory = Path.Combine(request.ArtifactsRoot, runId);
         if (Directory.Exists(runDirectory))
         {
@@ -131,6 +129,8 @@ internal sealed class VmRunnerService(
         string? primaryError = null;
         string? teardownError = null;
         string? collectError = null;
+        var verified = false;
+        var started = false;
         var logLines = new List<string>
         {
             $"run_id={runId}",
@@ -141,8 +141,10 @@ internal sealed class VmRunnerService(
         {
             driver.Check();
             driver.VerifyIsolation();
+            verified = true;
             driver.Start();
-            WaitForReady(driver, repo);
+            started = true;
+            WaitForReady(driver);
             driver.CopyIn(workspace, repo, CopyExcludes);
             StartChannel(driver, repo, runId, guestEnvironment);
             primaryError = RunSuites(driver, request, repo, guestEnvironment, commandsDirectory, logLines);
@@ -157,25 +159,48 @@ internal sealed class VmRunnerService(
             primaryError = exception.Message;
             logLines.Add($"failure={exception.Message}");
         }
-
-        try
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            CollectArtifacts(driver, repo, runDirectory, request.Suite, logLines);
+            primaryError = exception.Message;
+            logLines.Add($"failure={exception.Message}");
         }
-        catch (VmRunnerException exception)
-        {
-            collectError = exception.Message;
-        }
-
-        if (!request.Keep)
+        finally
         {
             try
             {
-                driver.Stop();
+                if (verified)
+                {
+                    try
+                    {
+                        CollectArtifacts(driver, repo, runDirectory, request.Suite, logLines);
+                    }
+                    catch (VmRunnerException exception)
+                    {
+                        collectError = exception.Message;
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        collectError = exception.Message;
+                    }
+                }
             }
-            catch (VmRunnerException exception)
+            finally
             {
-                teardownError = exception.Message;
+                if (started && !request.Keep)
+                {
+                    try
+                    {
+                        driver.Stop();
+                    }
+                    catch (VmRunnerException exception)
+                    {
+                        teardownError = exception.Message;
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        teardownError = exception.Message;
+                    }
+                }
             }
         }
 
@@ -211,24 +236,18 @@ internal sealed class VmRunnerService(
         return 0;
     }
 
-    private (string AuditPath, IVmDriver Driver) Prepare(string root, VmPolicy policy, string? runId = null)
+    private IVmDriver Prepare(string root, VmPolicy policy, string? runId = null)
     {
         var actualRunId = runId ?? runIds.Next();
         var auditPath = Path.Combine(root, ".fleet", "vm-audit", actualRunId + ".jsonl");
-        var driver = new AuditingVmDriver(
-            driverFactory(policy),
-            auditFactory(auditPath),
-            clock,
-            actualRunId,
-            policy.Selected);
-        return (auditPath, driver);
+        return driverFactory(policy, actualRunId, auditFactory(auditPath));
     }
 
-    private void WaitForReady(IVmDriver driver, string repo)
+    private void WaitForReady(IVmDriver driver)
     {
         for (var attempt = 0; attempt < readyAttempts; attempt++)
         {
-            var result = driver.Execute(new ExecCommand(["true"], repo));
+            var result = driver.Execute(new ExecCommand(["true"], "/"));
             if (result.Succeeded)
             {
                 return;
@@ -333,9 +352,20 @@ internal sealed class VmRunnerService(
             steps.Add(("install dependencies", "plugin", ["npm", "ci"], null));
         }
 
-        foreach (var suite in Suites(request.Suite))
+        if (request.UpdateBaselines)
         {
-            steps.Add(suite);
+            steps.Add((
+                "reviewed visual baseline update",
+                "plugin",
+                ["npm", "run", "test:visual:update", "--", "--review-note", request.ReviewNote.Trim()],
+                null));
+        }
+        else
+        {
+            foreach (var suite in Suites(request.Suite))
+            {
+                steps.Add(suite);
+            }
         }
 
         var index = 0;

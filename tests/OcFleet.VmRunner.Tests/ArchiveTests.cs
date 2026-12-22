@@ -22,12 +22,30 @@ public sealed class ArchiveTests
 
     // Test kind: state-based unit test.
     [Theory]
+    [InlineData("./file", "file")]
+    [InlineData("./dir/file/", "dir/file")]
+    [InlineData(".", "")]
+    [InlineData("./", "")]
+    [InlineData("././nested/file.txt", "nested/file.txt")]
+    public void SafeArchivePathNormalizesTarRelativeNames(string name, string expected)
+    {
+        // Arrange
+        // Act
+        var normalized = SafeArchivePath.Validate(name);
+
+        // Assert
+        Assert.Equal(expected, normalized);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
     [InlineData("")]
     [InlineData("   ")]
     [InlineData("/absolute")]
     [InlineData("back\\slash")]
     [InlineData("dir//file")]
-    [InlineData("./file")]
+    [InlineData("./dir/./file")]
+    [InlineData("./../file")]
     [InlineData("dir/../file")]
     public void SafeArchivePathRejectsUnsafeNames(string name)
     {
@@ -155,6 +173,82 @@ public sealed class ArchiveTests
         // Assert
         Assert.True(File.Exists(Path.Combine(destination, "empty.txt")));
         Assert.Equal(0, new FileInfo(Path.Combine(destination, "empty.txt")).Length);
+    }
+
+    // Test kind: contract test at the archive extraction boundary for real binary tar input.
+    [Fact]
+    public void WorkspaceTarRoundTripsBinaryTarWithDotSlashEntries()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var binary = new byte[] { 0x00, 0xff, 0x01, 0xfe, 0x7f, 0x80, 0x41 };
+        var tar = BuildTar(
+            new UstarTarEntry(TarEntryType.Directory, "./"),
+            new UstarTarEntry(TarEntryType.Directory, "./nested/"),
+            new UstarTarEntry(TarEntryType.RegularFile, "./nested/binary.bin")
+            {
+                DataStream = new MemoryStream(binary),
+                Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            });
+        var destination = workspace.PathFor("dest");
+
+        // Act
+        WorkspaceTar.Extract(tar, destination, skipModes: true);
+
+        // Assert
+        Assert.Contains("./nested/binary.bin", ReadEntries(tar).Keys);
+        Assert.Equal(binary, File.ReadAllBytes(Path.Combine(destination, "nested", "binary.bin")));
+    }
+
+    // Test kind: contract test at the archive extraction boundary.
+    [Fact]
+    public void WorkspaceTarRejectsNonDirectoryArchiveRoot()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tar = BuildTar(new UstarTarEntry(TarEntryType.RegularFile, ".")
+        {
+            DataStream = new MemoryStream([1]),
+        });
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() =>
+            WorkspaceTar.Extract(tar, workspace.PathFor("dest"), skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
+    }
+
+    // Test kind: contract test at the zip extraction boundary for dot-prefixed names.
+    [Fact]
+    public void WorkspaceTarExtractZipSkipsRootDirectoryAndNormalizesDotPrefix()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var zip = BuildZip(("./", null), ("./nested/file.txt", "zip-content"));
+        var destination = workspace.PathFor("zip-root");
+
+        // Act
+        WorkspaceTar.ExtractZip(zip, destination, skipModes: true);
+
+        // Assert
+        Assert.Equal("zip-content", File.ReadAllText(Path.Combine(destination, "nested", "file.txt")));
+    }
+
+    // Test kind: contract test at the zip extraction boundary for a root file member.
+    [Fact]
+    public void WorkspaceTarExtractZipRejectsNonDirectoryArchiveRoot()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var zip = BuildZip((".", "bad"));
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(() =>
+            WorkspaceTar.ExtractZip(zip, workspace.PathFor("zip-bad"), skipModes: true));
+
+        // Assert
+        Assert.Equal("unsafe_archive", error.Code);
     }
 
     // Test kind: contract test at the archive extraction boundary.

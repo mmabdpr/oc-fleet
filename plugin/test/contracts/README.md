@@ -88,24 +88,26 @@ write the case or record the risk. Do not let doubles drift.
 
 ## What runs in CI
 
-The plugin CI job starts the root-owned isolation channel with
-`scripts/start_ci_isolation_channel.sh`, then runs `npm ci`,
+The plugin CI job runs headless suites on the generic hosted runner: `npm ci`,
 `npm run lint:boundaries`, `npm run lint`, `npm run format:check`,
-`npm run typecheck`, `npm test`, `npm run test:jsx`,
-`npm run test:coverage`, and `npm run build:gui`. These contract modules are
+`npm run typecheck`, `npm test`, `npm run test:jsx:headless`,
+`npm run test:coverage:headless`, and `npm run build:gui`. It never sets a UI
+isolation marker or starts a guest channel, because it never launches real UI
+suites. The real UI suites and full coverage gate run only through the
+selected assigned-VM gate (`bash scripts/oc-fleet-vm.sh run --suite coverage`).
+These contract modules are
 `.ts` node test sources, not JSX or GUI sources: `npm test` and the node half of
-`npm run test:coverage` execute them through the collaboration test files that
-import the `define*Contracts()` functions. `npm run lint`, `npm run
+`npm run test:coverage:headless` execute them through the collaboration test
+files that import the `define*Contracts()` functions. `npm run lint`, `npm run
 format:check`, and `npm run typecheck` check the modules themselves, and the
 typecheck step also enforces the compile-time OpenCode SDK conformance in
-`session-client.ts`. `npm run test:jsx` and `npm run build:gui` do not execute
-these files. `npm run test:coverage` measures production code only, including
-the `gui/**/*.js` CommonJS modules executed through the test loader, so these
-suites raise behavior coverage without changing the 100% production metric
-floor. Because `npm run test:coverage` launches the real UI suites and is
-guarded against host execution, run it locally through
-`bash scripts/oc-fleet-vm.sh run --suite coverage`; CI uses the disposable
-runner described above.
+`session-client.ts`. `npm run test:jsx:headless` and `npm run build:gui` do not
+execute these files. `npm run test:coverage:headless` measures production code
+only, including the `gui/**/*.js` CommonJS modules executed through the test
+loader, so these suites raise behavior coverage without changing the 100%
+production metric floor. Because the full `npm run test:coverage` launches the
+real UI suites and is guarded against host execution, run it locally through
+`bash scripts/oc-fleet-vm.sh run --suite coverage`.
 
 ## Known gaps
 

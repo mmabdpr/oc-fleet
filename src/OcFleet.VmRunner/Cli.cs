@@ -73,26 +73,16 @@ internal sealed class CliApplication(
 
     private int RunCheck(string[] args, string currentDirectory)
     {
-        string? root = null;
-        for (var index = 0; index < args.Length; index++)
+        foreach (var flag in args)
         {
-            var flag = args[index];
-            if (flag == "--root")
-            {
-                root = TakeValue(args, ref index, flag);
-            }
-            else
-            {
-                throw new UsageException($"unknown check option '{flag}'");
-            }
+            throw new UsageException($"unknown check option '{flag}'");
         }
 
-        return VmService().Check(ResolveRoot(root, currentDirectory));
+        return VmService().Check(ResolveRoot(currentDirectory));
     }
 
     private int RunVm(string[] args, string currentDirectory)
     {
-        string? root = null;
         var workspace = currentDirectory;
         var suite = "e2e";
         string? artifacts = null;
@@ -106,9 +96,6 @@ internal sealed class CliApplication(
             var flag = args[index];
             switch (flag)
             {
-                case "--root":
-                    root = TakeValue(args, ref index, flag);
-                    break;
                 case "--workspace":
                     workspace = TakeValue(args, ref index, flag);
                     break;
@@ -158,7 +145,7 @@ internal sealed class CliApplication(
 
         var fullWorkspace = Path.GetFullPath(workspace);
         var request = new VmRunRequest(
-            ResolveRoot(root, currentDirectory),
+            ResolveRoot(currentDirectory),
             fullWorkspace,
             suite,
             Path.GetFullPath(artifacts ?? Path.Combine(fullWorkspace, "artifacts", "ui-vm")),
@@ -172,7 +159,6 @@ internal sealed class CliApplication(
 
     private int RunExec(string[] args, string currentDirectory)
     {
-        string? root = null;
         var workingDirectory = string.Empty;
         var asRoot = false;
         var command = new List<string>();
@@ -189,10 +175,6 @@ internal sealed class CliApplication(
             if (flag == "--")
             {
                 collecting = true;
-            }
-            else if (flag == "--root")
-            {
-                root = TakeValue(args, ref index, flag);
             }
             else if (flag == "--cwd")
             {
@@ -214,7 +196,7 @@ internal sealed class CliApplication(
         }
 
         return VmService().Exec(new VmExecRequest(
-            ResolveRoot(root, currentDirectory),
+            ResolveRoot(currentDirectory),
             currentDirectory,
             workingDirectory,
             command,
@@ -423,18 +405,19 @@ internal sealed class CliApplication(
     private VmRunnerService VmService() =>
         new(
             new PolicyGuard(policyStore),
-            driverFactory ?? (policy => new ParallelsDriver(policy, process)),
+            driverFactory is null
+                ? (policy, runId, audit) => new ParallelsDriver(
+                    policy,
+                    new AuditingProcessPort(process, audit, clock, runId, policy.Selected))
+                : (policy, _, _) => driverFactory(policy),
             path => new JsonlAuditLog(path),
-            clock,
             runIds,
             waiter,
             output,
             error);
 
-    private string ResolveRoot(string? explicitRoot, string currentDirectory) =>
-        explicitRoot is not null
-            ? Path.GetFullPath(explicitRoot)
-            : new MainRootLocator(process).Find(currentDirectory);
+    private string ResolveRoot(string currentDirectory) =>
+        new MainRootLocator(process).Find(currentDirectory);
 
     private static void RejectForbiddenOptions(string[] args)
     {

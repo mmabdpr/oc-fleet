@@ -44,9 +44,12 @@ public sealed class VmRunnerServiceTests
             var policy = new VmPolicy("parallels", "selected-vm", ["selected-vm", "a", "b"]);
             return new VmRunnerService(
                 new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy))),
-                seen => { SeenPolicies.Add(seen); return Driver; },
+                (seen, runId, audit) =>
+                {
+                    SeenPolicies.Add(seen);
+                    return new TestAuditedVmDriver(Driver, audit, runId, seen.Selected);
+                },
                 _ => Audit,
-                Clock,
                 RunIds,
                 Waiter,
                 Output,
@@ -142,6 +145,7 @@ public sealed class VmRunnerServiceTests
         Assert.Single(fixture.Driver.CopyIns);
         Assert.Contains("npm ci", fixture.Executes.Keys);
         Assert.Contains("npm run test:e2e", fixture.Executes.Keys);
+        Assert.Equal("/", fixture.Driver.Executes[0].WorkingDirectory);
         Assert.NotEmpty(fixture.Audit.Records);
         Assert.All(fixture.Audit.Records, record => Assert.Equal("selected-vm", record.Vm));
     }
@@ -170,30 +174,115 @@ public sealed class VmRunnerServiceTests
         Assert.Contains(fixture.Driver.Executes, command => command.Environment?.GetValueOrDefault("BOARD_PROTOTYPE_ARTIFACTS") == "artifacts/board-prototype/publish");
     }
 
-    // Test kind: collaboration test for all suites, visual/coverage options, skip setup, and baselines.
+    // Test kind: collaboration test for the all suite.
     [Fact]
-    public void RunAllSuiteAndBaselineUpdateAndVisualCoverage()
+    public void RunAllSuiteExecutesE2eThenCoverage()
     {
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
         var service = fixture.Build();
-        var all = fixture.Request(suite: "all", updateBaselines: true, skipSetup: true) with { Workspace = workspace.Root };
-        var visual = fixture.Request(suite: "visual", skipSetup: true) with { Workspace = workspace.Root, ArtifactsRoot = Path.Combine(workspace.Root, "artifacts-visual") };
-        var coverage = fixture.Request(suite: "coverage", skipSetup: true) with { Workspace = workspace.Root, ArtifactsRoot = Path.Combine(workspace.Root, "artifacts-coverage") };
+        var request = fixture.Request(suite: "all", skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
-        var exitAll = service.Run(all);
-        var exitVisual = service.Run(visual);
-        var exitCoverage = service.Run(coverage);
+        var exit = service.Run(request);
 
         // Assert
-        Assert.Equal(0, exitAll);
-        Assert.Equal(0, exitVisual);
-        Assert.Equal(0, exitCoverage);
-        Assert.Contains(fixture.Driver.CopyOuts, entry => entry.Contains("plugin/test/e2e/visual/baselines", StringComparison.Ordinal));
-        Assert.Contains("npm run test:coverage", fixture.Driver.Executes.Select(command => string.Join(' ', command.Arguments)));
+        Assert.Equal(0, exit);
+        var plugins = fixture.Driver.Executes
+            .Where(command => command.Arguments.Count > 0 && command.Arguments[0] == "npm")
+            .Select(command => string.Join(' ', command.Arguments))
+            .ToArray();
+        Assert.Equal(["npm run test:e2e", "npm run test:coverage"], plugins);
+    }
+
+    // Test kind: collaboration test for the visual suite.
+    [Fact]
+    public void RunVisualSuiteExecutesVisualCommand()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var service = fixture.Build();
+        var request = fixture.Request(suite: "visual", skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
         Assert.Contains("npm run test:visual", fixture.Driver.Executes.Select(command => string.Join(' ', command.Arguments)));
+    }
+
+    // Test kind: collaboration test for the coverage suite.
+    [Fact]
+    public void RunCoverageSuiteExecutesCoverageCommand()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var service = fixture.Build();
+        var request = fixture.Request(suite: "coverage", skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("npm run test:coverage", fixture.Driver.Executes.Select(command => string.Join(' ', command.Arguments)));
+    }
+
+    // Test kind: collaboration test for reviewed visual baseline updates.
+    [Fact]
+    public void RunBaselineUpdateRunsReviewedUpdateCommandBeforeCopyBack()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var service = fixture.Build();
+        var request = fixture.Request(
+            suite: "visual",
+            updateBaselines: true,
+            skipSetup: true) with
+        {
+            Workspace = workspace.Root,
+            ReviewNote = "  reviewed refreshed baselines  ",
+        };
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains(
+            "npm run test:visual:update -- --review-note reviewed refreshed baselines",
+            fixture.Driver.Executes.Select(command => string.Join(' ', command.Arguments)));
+        Assert.DoesNotContain("npm run test:visual", fixture.Driver.Executes.Select(command => string.Join(' ', command.Arguments)));
+        var copyOut = Assert.Single(fixture.Driver.CopyOuts);
+        Assert.Contains("plugin/test/e2e/visual/baselines", copyOut, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test for a failed reviewed baseline update.
+    [Fact]
+    public void RunBaselineUpdateFailureSkipsCopyBack()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments.Count > 0 && command.Arguments[0] == "npm"
+                ? new ProcessResult(4, [], [])
+                : DefaultExecute(command);
+        var service = fixture.Build();
+        var request = fixture.Request(suite: "visual", updateBaselines: true, skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("failed with exit 4", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.CopyOuts);
     }
 
     // Test kind: collaboration test for preparation failure and evidence still published.
@@ -213,8 +302,109 @@ public sealed class VmRunnerServiceTests
         // Assert
         Assert.Equal(1, exit);
         Assert.Contains("prlctl missing", fixture.Error.ToString(), StringComparison.Ordinal);
-        Assert.Equal(["check", "path-exists", "path-exists", "path-exists", "stop"], fixture.Driver.Operations);
+        Assert.Equal(["check"], fixture.Driver.Operations);
         Assert.True(File.Exists(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log")));
+    }
+
+    // Test kind: collaboration test for isolation refusal without guest cleanup probes.
+    [Fact]
+    public void RunRejectsFailedIsolationWithoutGuestProbesOrStop()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.VerifyIsolationError = new DriverUnavailableException("sharing enabled");
+        var request = fixture.Request() with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("sharing enabled", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(["check", "verify-isolation"], fixture.Driver.Operations);
+        Assert.True(File.Exists(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log")));
+    }
+
+    // Test kind: collaboration test for ordinary I/O errors after boot still tearing down the VM.
+    [Theory]
+    [InlineData("io")]
+    [InlineData("unauthorized")]
+    public void RunReportsIoFailureAndStillStopsVm(string failure)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.Arguments.Count > 0 && command.Arguments[0] == "npm")
+            {
+                throw failure == "io"
+                    ? new IOException("disk full")
+                    : new UnauthorizedAccessException("read only");
+            }
+
+            return DefaultExecute(command);
+        };
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains(failure == "io" ? "disk full" : "read only", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal("stop", fixture.Driver.Operations[^1]);
+        Assert.True(File.Exists(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log")));
+    }
+
+    // Test kind: collaboration test for ordinary I/O errors during artifact collection.
+    [Theory]
+    [InlineData("io")]
+    [InlineData("unauthorized")]
+    public void RunReportsArtifactIoFailureAndStillStopsVm(string failure)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.PathExistsError = failure == "io"
+            ? new IOException("collect disk")
+            : new UnauthorizedAccessException("collect denied");
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains(failure == "io" ? "collect disk" : "collect denied", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal("stop", fixture.Driver.Operations[^1]);
+    }
+
+    // Test kind: collaboration test for ordinary I/O errors during teardown.
+    [Theory]
+    [InlineData("io")]
+    [InlineData("unauthorized")]
+    public void RunReportsTeardownIoFailure(string failure)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.StopError = failure == "io"
+            ? new IOException("stop disk")
+            : new UnauthorizedAccessException("stop denied");
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains(failure == "io" ? "stop disk" : "stop denied", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test for command failure, timeout evidence, and stop ordering.
@@ -503,9 +693,8 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         var service = new VmRunnerService(
             new PolicyGuard(new FakePolicyStore(PolicyResult.Denied("policy missing"))),
-            seen => { fixture.SeenPolicies.Add(seen); return fixture.Driver; },
+            (seen, _, _) => { fixture.SeenPolicies.Add(seen); return fixture.Driver; },
             _ => fixture.Audit,
-            fixture.Clock,
             fixture.RunIds,
             fixture.Waiter,
             fixture.Output,

@@ -789,9 +789,10 @@ supervisor, terminal-host, fake-browser adapter, and visual-harness tests that
 inject fake processes or fixtures. It excludes only the suites that launch a
 real browser or real TUI (`desktop-interaction`, `desktop-workflow`,
 `gui-presentation-regression`, `tui-interaction`, `tui-workflow`, and
-`visual-regression`). The complete `npm run test:jsx` selection includes those
-real UI suites and must run through the isolated VM runner or the disposable CI
-environment.
+`visual-regression`). The complete `npm run test:jsx` selection includes those real UI suites and
+must run only through the selected assigned-VM runner gate described below.
+Generic hosted CI jobs run the headless suites (`test:jsx:headless`) and the
+headless coverage gate (`test:coverage:headless`), never the real UI suites.
 
 ## Isolated VM runner and board guard
 
@@ -859,9 +860,9 @@ kernel-reported virtualization, an absolute root-owned Unix isolation channel
 socket in a directory the non-root user cannot write, and a live nonce
 handshake whose attestation matches the fresh challenge, run id, and physical
 repository path. The runner starts the root-owned channel in the guest and
-proves it with the same guard before any suite runs. CI uses
-`scripts/start_ci_isolation_channel.sh` on the disposable GitHub-hosted runner
-with the `ci` marker and verifies the provider facts, run id, and workspace.
+proves it with the same guard before any suite runs. Real UI suites and the
+full plugin coverage gate run only through this selected-VM gate; generic
+hosted CI jobs run the headless suites and headless coverage command instead.
 
 ### Suites, evidence, and baseline updates
 
@@ -1061,21 +1062,21 @@ npx vitest run test/e2e/desktop-workflow.test.tsx
 npx vitest run test/e2e/tui-workflow.test.tsx
 ```
 
-The plugin CI gate runs the same files through `npm run test:jsx` and
-`npm run test:coverage` (both include `test/e2e`) on a disposable hosted runner
-with `OC_FLEET_UI_ISOLATION=ci` plus the root-owned isolation channel started
-by `scripts/start_ci_isolation_channel.sh`, alongside
-`npm run typecheck`,
+The plugin CI gate runs only headless suites on the hosted runner through
+`npm run test:jsx:headless` and `npm run test:coverage:headless` without any
+UI-isolation marker or isolation channel, alongside `npm run typecheck`,
 `npm run lint`, `npm run lint:boundaries`, `npm run format:check`,
 `npm run test`, `npm run test:guard:coverage`,
 `npm run test:harness:coverage`, the C# VM runner gate, and
-`npm run build:gui`. Desktop workflows require Chrome or
-Chromium (or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest; TUI
-workflows skip on platforms where `supportsRealTerminalHost` is false, while
-the harness contract and collaboration tests still run. Workflow tests are
-classified as true external-boundary integration tests; their deterministic
-fixture ports and contract cases back the assertions without mocking unowned
-host APIs.
+`npm run build:gui`. The real UI suites are never launched by generic hosted
+CI; run them only through the selected assigned-VM gate
+(`bash scripts/oc-fleet-vm.sh run --suite e2e` or `--suite coverage`). Desktop
+workflows require Chrome or Chromium (or
+`OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest; TUI workflows skip on
+platforms where `supportsRealTerminalHost` is false, while the harness contract
+and collaboration tests still run. Workflow tests are classified as true
+external-boundary integration tests; their deterministic fixture ports and
+contract cases back the assertions without mocking unowned host APIs.
 
 ## Automated visual and layout regression checks
 
@@ -1466,9 +1467,9 @@ bash scripts/oc-fleet-vm.sh run --suite visual
 
 The runner executes the gate inside the guest with
 `OC_FLEET_UI_ISOLATION=vm` and the root-owned run channel; the same tests run as
-part of `--suite e2e`, `--suite all`, and the CI job's
-`npm run test:jsx`/`npm run test:coverage` with `OC_FLEET_UI_ISOLATION=ci` and
-the CI isolation channel. The Desktop GUI scenarios require a Chrome or
+part of `--suite e2e`, `--suite visual`, `--suite coverage`, `--suite all`, and
+the local plugin `npm run test:coverage` gate inside that guest. Hosted CI jobs
+run only the headless suites and headless coverage command described above. The Desktop GUI scenarios require a Chrome or
 Chromium executable (or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) inside the guest;
 the TUI scenarios require macOS or Linux via `supportsRealTerminalHost` and
 skip on unsupported platforms while the analyzer unit/contract tests still run.

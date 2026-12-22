@@ -661,10 +661,10 @@ without adding a log-query CLI command; the process variant is skipped on
 Windows because that platform's default root is local application data rather
 than `HOME`/`XDG_STATE_HOME`.
 
-The full coverage gate for the storage slice uses the core test project and the
-board app test project, because the coverage checker pins the complete assembly
-set. Build both solutions, collect both reports into one directory, then run the
-checker:
+The full coverage gate for the storage slice uses the core, VM runner, and
+board app test projects, because the coverage checker pins the complete
+assembly set. Build both solutions, collect all three reports into one
+directory, then run the checker:
 
 ```sh
 dotnet restore OcFleet.slnx --locked-mode
@@ -672,7 +672,17 @@ dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
 dotnet build OcFleet.slnx -c Release --no-restore
 dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
 rm -rf artifacts/coverage
-dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build   --collect:"XPlat Code Coverage" --results-directory artifacts/coverage
-dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj   -c Release --no-build --collect:"XPlat Code Coverage"   --settings apps/board-prototype/coverlet.runsettings   --results-directory artifacts/coverage
+dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings tests/OcFleet.Tests/coverlet.runsettings \
+  --results-directory artifacts/coverage
+dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings tests/OcFleet.VmRunner.Tests/coverlet.runsettings \
+  --results-directory artifacts/coverage
+dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings apps/board-prototype/coverlet.runsettings \
+  --results-directory artifacts/coverage
 bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
 ```

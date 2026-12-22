@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -64,88 +63,115 @@ internal sealed class JsonlAuditLog : IAuditLog
     }
 }
 
-internal sealed class AuditingVmDriver(
-    IVmDriver inner,
+internal sealed class AuditingProcessPort(
+    IProcessPort inner,
     IAuditLog audit,
     IClock clock,
     string runId,
-    string vmName) : IVmDriver
+    string vmName) : IProcessPort
 {
-    public void Check() =>
-        RunVoid("check", $"prlctl --version", inner.Check);
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    public void VerifyIsolation() =>
-        RunVoid("isolation", $"prlctl list --info --json {vmName}", inner.VerifyIsolation);
-
-    public void Start() =>
-        RunVoid("start", $"prlctl start {vmName}", inner.Start);
-
-    public void Stop() =>
-        RunVoid("stop", $"prlctl stop {vmName}", inner.Stop);
-
-    public ProcessResult Execute(ExecCommand command) =>
-        Run(
-            "exec",
-            $"prlctl exec {vmName} {string.Join(' ', command.Arguments)}",
-            () => inner.Execute(command),
-            (result, startedAt) => new AuditResult(
-                result.ExitCode,
-                ElapsedSince(startedAt),
-                CombineOutput(result),
-                result.Succeeded ? null : (result.TimedOut ? "command timed out" : $"exit {result.ExitCode}")));
-
-    public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes) =>
-        RunVoid("copy-in", $"prlctl copy-in {hostDirectory} -> {guestDirectory}", () => inner.CopyIn(hostDirectory, guestDirectory, excludes));
-
-    public void CopyOut(string guestPath, string hostDirectory) =>
-        RunVoid("copy-out", $"prlctl copy-out {guestPath} -> {hostDirectory}", () => inner.CopyOut(guestPath, hostDirectory));
-
-    public bool PathExists(string guestPath) =>
-        Run(
-            "path-exists",
-            $"prlctl path-exists {guestPath}",
-            () => inner.PathExists(guestPath),
-            (exists, startedAt) => new AuditResult(exists ? 0 : 1, ElapsedSince(startedAt), null, null));
-
-    private void RunVoid(string action, string command, Action operation) =>
-        Run(
-            action,
-            command,
-            () =>
-            {
-                operation();
-                return true;
-            },
-            (_, startedAt) => new AuditResult(0, ElapsedSince(startedAt), null, null));
-
-    private T Run<T>(
-        string action,
-        string command,
-        Func<T> operation,
-        Func<T, DateTimeOffset, AuditResult> resultSelector)
+    public ProcessResult Run(ProcessRequest request)
     {
+        var action = ActionFor(request);
+        var command = CommandFor(request);
         var startedAt = AppendIntent(action, command);
-        Exception? failure = null;
-        T value = default!;
+        ProcessResult result;
         try
         {
-            value = operation();
+            result = inner.Run(request);
         }
-        catch (Exception error)
+        catch (Exception failure)
         {
-            failure = error;
+            AppendResult(
+                action,
+                command,
+                startedAt,
+                new AuditResult(null, ElapsedSince(startedAt), null, failure.Message));
+            throw;
         }
 
-        var result = failure is null
-            ? resultSelector(value, startedAt)
-            : new AuditResult(1, ElapsedSince(startedAt), null, SecretRedactor.Redact(failure.Message));
-        AppendResult(action, command, startedAt, result);
-        if (failure is not null)
+        var failureText = result.TimedOut
+            ? "command timed out"
+            : result.Succeeded ? null : $"exit {result.ExitCode}";
+        AppendResult(
+            action,
+            command,
+            startedAt,
+            new AuditResult(result.ExitCode, ElapsedSince(startedAt), FormatOutput(result), failureText));
+        return result;
+    }
+
+    public IProcessHandle Start(ProcessRequest request)
+    {
+        var action = ActionFor(request);
+        var command = CommandFor(request);
+        var startedAt = AppendIntent(action, command);
+        IProcessHandle handle;
+        try
         {
-            ExceptionDispatchInfo.Capture(failure).Throw();
+            handle = inner.Start(request);
+        }
+        catch (Exception failure)
+        {
+            AppendResult(
+                action,
+                command,
+                startedAt,
+                new AuditResult(null, ElapsedSince(startedAt), null, failure.Message));
+            throw;
         }
 
-        return value;
+        AppendResult(action, command, startedAt, new AuditResult(null, ElapsedSince(startedAt), null, null));
+        return handle;
+    }
+
+    private static string ActionFor(ProcessRequest request) =>
+        request.AuditAction
+        ?? (request.Arguments.Count > 0 ? request.Arguments[0] : request.FileName);
+
+    private static string CommandFor(ProcessRequest request) =>
+        ShellQuote.Join(new[] { request.FileName }.Concat(request.Arguments));
+
+    private static string? FormatOutput(ProcessResult result)
+    {
+        var stdout = Render(result.StandardOutput);
+        var stderr = Render(result.StandardError);
+        if (stdout.Length == 0 && stderr.Length == 0)
+        {
+            return null;
+        }
+
+        if (stdout.Length == 0)
+        {
+            return stderr;
+        }
+
+        if (stderr.Length == 0)
+        {
+            return stdout;
+        }
+
+        return stdout + Environment.NewLine + stderr;
+    }
+
+    private static string Render(byte[] bytes)
+    {
+        if (bytes.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            var text = StrictUtf8.GetString(bytes);
+            return text.Contains('\0', StringComparison.Ordinal) ? $"[binary output: {bytes.Length} bytes]" : text;
+        }
+        catch (DecoderFallbackException)
+        {
+            return $"[binary output: {bytes.Length} bytes]";
+        }
     }
 
     private DateTimeOffset AppendIntent(string action, string command)
@@ -177,18 +203,11 @@ internal sealed class AuditingVmDriver(
             result.ExitCode,
             result.DurationMs,
             result.Output is null ? null : SecretRedactor.Redact(result.Output),
-            result.Failure));
+            result.Failure is null ? null : SecretRedactor.Redact(result.Failure)));
     }
 
     private long ElapsedSince(DateTimeOffset startedAt) =>
         Math.Max(0, (long)(clock.UtcNow - startedAt).TotalMilliseconds);
-
-    private static string CombineOutput(ProcessResult result)
-    {
-        var stdout = result.StdOut;
-        var stderr = result.StdErr;
-        return stderr.Length == 0 ? stdout : stdout + (stdout.Length == 0 ? string.Empty : Environment.NewLine) + stderr;
-    }
 
     private static string FormatTime(DateTimeOffset time) =>
         time.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);

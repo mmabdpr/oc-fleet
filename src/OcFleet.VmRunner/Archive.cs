@@ -22,15 +22,23 @@ internal static class SafeArchivePath
 
         var normalized = name.TrimEnd('/');
         var parts = normalized.Split('/');
+        var safeParts = new List<string>();
         foreach (var part in parts)
         {
-            if (part is "" or "." or "..")
+            if (part.Length == 0 || part == ".." || (part == "." && safeParts.Count > 0))
             {
                 throw new ArchiveException("unsafe_archive", $"archive member path is unsafe: {name}");
             }
+
+            if (part == ".")
+            {
+                continue;
+            }
+
+            safeParts.Add(part);
         }
 
-        return normalized;
+        return string.Join('/', safeParts);
     }
 
     public static string Resolve(string destination, string relative)
@@ -97,6 +105,16 @@ internal sealed class WorkspaceTar
         while (reader.GetNextEntry(copyData: false) is { } entry)
         {
             var relative = SafeArchivePath.Validate(entry.Name);
+            if (relative.Length == 0)
+            {
+                if (entry.EntryType is TarEntryType.Directory)
+                {
+                    continue;
+                }
+
+                throw new ArchiveException("unsafe_archive", $"archive member is not a directory at the archive root: {entry.Name}");
+            }
+
             var target = SafeArchivePath.Resolve(destination, relative);
             if (entry.EntryType is TarEntryType.Directory)
             {
@@ -131,9 +149,20 @@ internal sealed class WorkspaceTar
         using var archive = new ZipArchive(input, ZipArchiveMode.Read);
         foreach (var entry in archive.Entries)
         {
+            var isDirectory = entry.FullName.EndsWith('/', StringComparison.Ordinal);
             var relative = SafeArchivePath.Validate(entry.FullName);
+            if (relative.Length == 0)
+            {
+                if (isDirectory)
+                {
+                    continue;
+                }
+
+                throw new ArchiveException("unsafe_archive", $"archive member is not a directory at the archive root: {entry.FullName}");
+            }
+
             var target = SafeArchivePath.Resolve(destination, relative);
-            if (entry.FullName[^1] == '/')
+            if (isDirectory)
             {
                 Directory.CreateDirectory(target);
                 continue;

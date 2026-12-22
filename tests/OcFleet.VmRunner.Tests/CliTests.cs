@@ -37,6 +37,9 @@ public sealed class CliTests
             Paths.Map["/repo/sub"] = "/repo/sub";
             Client.Handler = (_, nonce) => JsonSerializer.Serialize(new { nonce, run = "run-cli", repo = "/repo" });
             Driver.ExecuteHandler = DefaultExecute;
+            Process.RunHandler = request => request.FileName == "git"
+                ? new ProcessResult(0, Encoding.UTF8.GetBytes($"worktree {Workspace.Root}\n"), [])
+                : new ProcessResult(0, [], []);
         }
 
         public GuestGuard Guard() => new(Facts, Client, Probe, Nonces, Paths);
@@ -123,19 +126,30 @@ public sealed class CliTests
 
     // Test kind: collaboration test for check dispatch and default driver composition.
     [Fact]
-    public void CliCheckUsesExplicitRootAndDefaultDriverFactory()
+    public void CliCheckUsesInternalMainRootAndDefaultDriverFactory()
     {
         // Arrange
         using var fixture = new CliFixture();
-        fixture.Process.RunHandler = request => request.Arguments.Count > 0 && request.Arguments[0] == "--version"
-            ? new ProcessResult(0, Encoding.UTF8.GetBytes("prlctl"), [])
-            : new ProcessResult(0, Encoding.UTF8.GetBytes(
-                "[{\"Name\":\"selected-vm\",\"Startup and Shutdown\":{\"Startup view\":\"headless\"},"
+        fixture.Process.RunHandler = request =>
+        {
+            if (request.FileName == "git")
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes($"worktree {fixture.Workspace.Root}\n"), []);
+            }
+
+            if (request.Arguments[0] == "--version")
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes("prlctl"), []);
+            }
+
+            return new ProcessResult(0, Encoding.UTF8.GetBytes(
+                "[{\"ID\":\"vm-id\",\"Name\":\"selected-vm\",\"Startup and Shutdown\":{\"Startup view\":\"headless\"},"
                 + "\"Host Shared Folders\":{\"enabled\":false},\"Host defined sharing\":\"off\","
                 + "\"Shared Profile\":{\"enabled\":false},\"SmartMount\":{\"enabled\":false},"
                 + "\"Shared Applications\":{\"Host-to-guest apps sharing\":\"off\",\"Guest-to-host apps sharing\":\"off\"},"
                 + "\"Miscellaneous Sharing\":{\"Shared clipboard mode\":\"off\",\"Shared cloud\":\"off\"},"
                 + "\"Advanced\":{\"Share host location\":\"off\"}}]"), []);
+        };
         var application = new CliApplication(
             fixture.Process,
             fixture.Clock,
@@ -148,12 +162,17 @@ public sealed class CliTests
             fixture.Error);
 
         // Act
-        var exit = application.Run(["check", "--root", fixture.Workspace.Root], fixture.Environment, fixture.Workspace.Root);
+        var exit = application.Run(["check"], fixture.Environment, fixture.Workspace.Root);
 
         // Assert
         Assert.Equal(0, exit);
         Assert.Contains("VM policy is valid", fixture.Output.ToString(), StringComparison.Ordinal);
-        Assert.True(File.Exists(Path.Combine(fixture.Workspace.Root, ".fleet", "vm-audit", "run-cli.jsonl")));
+        var auditPath = Path.Combine(fixture.Workspace.Root, ".fleet", "vm-audit", "run-cli.jsonl");
+        Assert.True(File.Exists(auditPath));
+        var audit = File.ReadAllText(auditPath);
+        Assert.Contains("\"command\":\"prlctl --version\"", audit, StringComparison.Ordinal);
+        Assert.Contains("\"command\":\"prlctl list --info --json selected-vm\"", audit, StringComparison.Ordinal);
+        Assert.Contains("\"exitCode\":0", audit, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test for main-root discovery through git.
@@ -208,7 +227,6 @@ public sealed class CliTests
         var exit = fixture.Run(
         [
             "run",
-            "--root", fixture.Workspace.Root,
             "--workspace", workspace,
             "--suite", "board",
             "--artifacts", artifacts,
@@ -224,53 +242,85 @@ public sealed class CliTests
         Assert.DoesNotContain("stop", fixture.Driver.Operations);
     }
 
-    // Test kind: collaboration test for baseline update and all/visual/coverage suites.
+    // Test kind: collaboration test for baseline update options.
     [Fact]
-    public void CliRunParsesBaselineUpdateAndSuiteVariants()
+    public void CliRunParsesBaselineUpdateOptions()
     {
         // Arrange
         using var fixture = new CliFixture();
         var workspace = fixture.Workspace.PathFor("workspace");
         Directory.CreateDirectory(workspace);
-        var baseArtifacts = fixture.Workspace.PathFor("artifact-base");
+        var artifacts = fixture.Workspace.PathFor("artifact-base/update");
 
         // Act
         var updateExit = fixture.Run(
         [
             "run",
-            "--root", fixture.Workspace.Root,
             "--workspace", workspace,
             "--suite", "visual",
-            "--artifacts", Path.Combine(baseArtifacts, "update"),
+            "--artifacts", artifacts,
             "--update-baselines",
             "--review-note", "reviewed visual change",
             "--skip-setup",
         ]);
+
+        // Assert
+        Assert.Equal(0, updateExit);
+        Assert.Contains(fixture.Driver.Executes, command =>
+            string.Join(' ', command.Arguments) == "npm run test:visual:update -- --review-note reviewed visual change");
+        Assert.Contains(fixture.Driver.CopyOuts, entry => entry.Contains("plugin/test/e2e/visual/baselines", StringComparison.Ordinal));
+    }
+
+    // Test kind: collaboration test for the all suite option.
+    [Fact]
+    public void CliRunParsesAllSuiteOption()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var workspace = fixture.Workspace.PathFor("workspace");
+        Directory.CreateDirectory(workspace);
+        var artifacts = fixture.Workspace.PathFor("artifact-base/all");
+
+        // Act
         var allExit = fixture.Run(
         [
             "run",
-            "--root", fixture.Workspace.Root,
             "--workspace", workspace,
             "--suite", "all",
-            "--artifacts", Path.Combine(baseArtifacts, "all"),
+            "--artifacts", artifacts,
             "--skip-setup",
         ]);
+
+        // Assert
+        Assert.Equal(0, allExit);
+        Assert.Contains(fixture.Driver.Executes, command => string.Join(' ', command.Arguments) == "npm run test:e2e");
+        Assert.Contains(fixture.Driver.Executes, command => string.Join(' ', command.Arguments) == "npm run test:coverage");
+    }
+
+    // Test kind: collaboration test for the coverage suite option.
+    [Fact]
+    public void CliRunParsesCoverageSuiteOption()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var workspace = fixture.Workspace.PathFor("workspace");
+        Directory.CreateDirectory(workspace);
+        var artifacts = fixture.Workspace.PathFor("artifact-base/coverage");
+
+        // Act
         var coverageExit = fixture.Run(
         [
             "run",
-            "--root", fixture.Workspace.Root,
             "--workspace", workspace,
             "--suite", "coverage",
-            "--artifacts", Path.Combine(baseArtifacts, "coverage"),
+            "--artifacts", artifacts,
             "--skip-setup",
             "--review-note", "unused note",
         ]);
 
         // Assert
-        Assert.Equal(0, updateExit);
-        Assert.Equal(0, allExit);
         Assert.Equal(0, coverageExit);
-        Assert.Contains(fixture.Driver.CopyOuts, entry => entry.Contains("plugin/test/e2e/visual/baselines", StringComparison.Ordinal));
+        Assert.Contains(fixture.Driver.Executes, command => string.Join(' ', command.Arguments) == "npm run test:coverage");
     }
 
     // Test kind: state-based unit test.
@@ -299,15 +349,31 @@ public sealed class CliTests
         using var fixture = new CliFixture();
 
         // Act
-        var shortNote = fixture.Run(["run", "--update-baselines", "--review-note", "short", "--root", fixture.Workspace.Root]);
-        var unknown = fixture.Run(["run", "--bad", "--root", fixture.Workspace.Root]);
-        var missing = fixture.Run(["run", "--suite", "--root", fixture.Workspace.Root]);
+        var shortNote = fixture.Run(["run", "--update-baselines", "--review-note", "short"]);
+        var unknown = fixture.Run(["run", "--bad"]);
+        var missing = fixture.Run(["run", "--suite"]);
 
         // Assert
         Assert.Equal(2, shortNote);
         Assert.Equal(2, unknown);
         Assert.Equal(2, missing);
         Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CliRunRejectsRootOverrideBeforeDispatch()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["run", "--root", fixture.Workspace.Root]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Empty(fixture.Driver.Operations);
+        Assert.Empty(fixture.Process.Requests);
     }
 
     // Test kind: collaboration test for default workspace and artifacts paths.
@@ -319,7 +385,7 @@ public sealed class CliTests
         fixture.Driver.ExecuteHandler = CliFixture.DefaultExecute;
 
         // Act
-        var exit = fixture.Run(["run", "--root", fixture.Workspace.Root, "--skip-setup"]);
+        var exit = fixture.Run(["run", "--skip-setup"]);
 
         // Assert
         Assert.Equal(0, exit);
@@ -335,7 +401,7 @@ public sealed class CliTests
         fixture.Driver.ExecuteHandler = _ => new ProcessResult(4, Encoding.UTF8.GetBytes("stdout"), Encoding.UTF8.GetBytes("stderr"));
 
         // Act
-        var exit = fixture.Run(["exec", "--root", fixture.Workspace.Root, "--cwd", "/work", "--as-root", "--", "echo", "hi"]);
+        var exit = fixture.Run(["exec", "--cwd", "/work", "--as-root", "--", "echo", "hi"]);
 
         // Assert
         Assert.Equal(4, exit);
@@ -369,7 +435,7 @@ public sealed class CliTests
         using var fixture = new CliFixture();
 
         // Act
-        var exit = fixture.Run(["exec", "--root", fixture.Workspace.Root]);
+        var exit = fixture.Run(["exec"]);
 
         // Assert
         Assert.Equal(2, exit);
@@ -571,7 +637,7 @@ public sealed class CliTests
             fixture.Error);
 
         // Act
-        var exit = failing.Run(["check", "--root", fixture.Workspace.Root], fixture.Environment, fixture.Workspace.Root);
+        var exit = failing.Run(["check"], fixture.Environment, fixture.Workspace.Root);
 
         // Assert
         Assert.Equal(2, exit);
@@ -586,7 +652,7 @@ public sealed class CliTests
         using var fixture = new CliFixture();
 
         // Act
-        var exit = fixture.Run(["run", "--update-baselines", "--root", fixture.Workspace.Root]);
+        var exit = fixture.Run(["run", "--update-baselines"]);
 
         // Assert
         Assert.Equal(2, exit);
@@ -602,7 +668,7 @@ public sealed class CliTests
         fixture.Driver.ExecuteHandler = _ => throw new CommandPolicyException("denied command");
 
         // Act
-        var exit = fixture.Run(["exec", "--root", fixture.Workspace.Root, "--", "echo"]);
+        var exit = fixture.Run(["exec", "--", "echo"]);
 
         // Assert
         Assert.Equal(2, exit);

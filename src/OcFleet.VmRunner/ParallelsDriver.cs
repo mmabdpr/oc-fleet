@@ -92,6 +92,7 @@ internal static class ParallelsIsolation
             var root = document.RootElement[0];
             var problems = new List<string>();
             RequireString(root, "Name", expectedName, "the VM identity does not match the selected VM", problems);
+            RequireIdentityId(root, problems);
             RequireString(GetSection(root, "Startup and Shutdown"), "Startup view", "headless", "the VM does not start headless", problems);
             RequireBool(GetSection(root, "Host Shared Folders"), "enabled", false, "host shared folders are enabled", problems);
             RequireString(root, "Host defined sharing", Off, "host-defined sharing is enabled", problems);
@@ -102,6 +103,23 @@ internal static class ParallelsIsolation
             CheckMiscellaneousSharing(root, problems);
             RequireString(GetSection(root, "Advanced"), "Share host location", Off, "host location sharing is enabled", problems);
             return problems;
+        }
+    }
+
+    public static string IdentityId(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement[0].GetProperty("ID").GetString()!;
+    }
+
+    private static void RequireIdentityId(JsonElement root, List<string> problems)
+    {
+        var valid = root.TryGetProperty("ID", out var value)
+            && value.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(value.GetString());
+        if (!valid)
+        {
+            problems.Add("the VM identity ID is missing");
         }
     }
 
@@ -183,11 +201,13 @@ internal sealed class ParallelsDriver(
     string workingDirectory = "",
     bool skipModes = false) : IVmDriver
 {
+    private string? _pinnedIdentity;
+
     public void Check()
     {
         try
         {
-            RunChecked(["--version"], workingDirectory);
+            RunChecked("check", ["--version"], workingDirectory);
         }
         catch (ProcessUnavailableException error)
         {
@@ -197,36 +217,44 @@ internal sealed class ParallelsDriver(
 
     public void VerifyIsolation()
     {
-        var info = RunChecked(["list", "--info", "--json", policy.Selected], workingDirectory);
+        var info = RunChecked("isolation", ["list", "--info", "--json", policy.Selected], workingDirectory);
         var problems = ParallelsIsolation.Problems(info.StdOut, policy.Selected);
         if (problems.Count > 0)
         {
             throw new DriverUnavailableException(
                 "refusing to boot the selected VM because isolation is unverified: " + string.Join("; ", problems));
         }
+
+        var identity = ParallelsIsolation.IdentityId(info.StdOut);
+        if (_pinnedIdentity is not null && !string.Equals(_pinnedIdentity, identity, StringComparison.Ordinal))
+        {
+            throw new DriverUnavailableException("the selected VM identity changed after verification");
+        }
+
+        _pinnedIdentity = identity;
     }
 
     public void Start()
     {
-        RunChecked(["start", policy.Selected], workingDirectory);
+        RunChecked("start", ["start", Target()], workingDirectory);
     }
 
     public void Stop()
     {
-        RunChecked(["stop", policy.Selected], workingDirectory);
+        RunChecked("stop", ["stop", Target()], workingDirectory);
     }
 
     public ProcessResult Execute(ExecCommand command)
     {
         var line = GuestCommandFormatter.Format(command);
-        return RunGuest(line, standardInput: null);
+        return RunGuest("exec", line, standardInput: null);
     }
 
     public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes)
     {
         var tar = new WorkspaceTar(excludes).Create(hostDirectory);
         var script = $"mkdir -p {ShellQuote.Quote(guestDirectory)} && tar -C {ShellQuote.Quote(guestDirectory)} -x -f -";
-        var result = RunGuest(ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]), tar);
+        var result = RunGuest("copy-in", ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]), tar);
         if (!result.Succeeded)
         {
             throw new CommandPolicyException($"copy into the selected VM failed with exit {result.ExitCode}");
@@ -236,7 +264,7 @@ internal sealed class ParallelsDriver(
     public void CopyOut(string guestDirectory, string hostDirectory)
     {
         var script = $"tar -C {ShellQuote.Quote(guestDirectory)} -c -f - .";
-        var result = RunGuest(ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]), standardInput: null);
+        var result = RunGuest("copy-out", ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]), standardInput: null);
         if (!result.Succeeded)
         {
             throw new CommandPolicyException($"copy from the selected VM failed with exit {result.ExitCode}");
@@ -247,7 +275,8 @@ internal sealed class ParallelsDriver(
 
     public bool PathExists(string guestPath)
     {
-        var result = Execute(new ExecCommand(["test", "-e", guestPath], string.Empty));
+        var line = GuestCommandFormatter.Format(new ExecCommand(["test", "-e", guestPath], string.Empty));
+        var result = RunGuest("path-exists", line, standardInput: null);
         if (result.ExitCode == 0)
         {
             return true;
@@ -261,9 +290,17 @@ internal sealed class ParallelsDriver(
         throw new CommandPolicyException($"guest path probe failed with exit {result.ExitCode}");
     }
 
-    private ProcessResult RunChecked(IReadOnlyList<string> arguments, string cwd)
+    private string Target() =>
+        _pinnedIdentity
+        ?? throw new DriverUnavailableException("the selected VM identity has not been verified");
+
+    private ProcessResult RunChecked(string action, IReadOnlyList<string> arguments, string cwd)
     {
-        var result = process.Run(new ProcessRequest(prlctl, arguments, cwd));
+        var result = process.Run(new ProcessRequest(
+            prlctl,
+            arguments,
+            cwd,
+            AuditAction: action));
         if (!result.Succeeded)
         {
             var detail = result.StdErr.Trim();
@@ -278,12 +315,12 @@ internal sealed class ParallelsDriver(
         return result;
     }
 
-    private ProcessResult RunGuest(string commandLine, byte[]? standardInput)
+    private ProcessResult RunGuest(string action, string commandLine, byte[]? standardInput)
     {
         var arguments = new List<string>
         {
             "exec",
-            policy.Selected,
+            Target(),
             vmUser is null ? "--current-user" : "--user",
         };
         if (vmUser is not null)
@@ -292,6 +329,11 @@ internal sealed class ParallelsDriver(
         }
 
         arguments.Add(commandLine);
-        return process.Run(new ProcessRequest(prlctl, arguments, workingDirectory, StandardInput: standardInput));
+        return process.Run(new ProcessRequest(
+            prlctl,
+            arguments,
+            workingDirectory,
+            StandardInput: standardInput,
+            AuditAction: action));
     }
 }

@@ -135,8 +135,8 @@ bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
 
 ## Plugin coverage
 
-The plugin coverage gate includes the real UI suites, so run it through the
-disposable VM runner from the repository root:
+The complete plugin coverage gate includes the real UI suites, so run it
+through the selected assigned-VM gate from the repository root:
 
 ```sh
 bash scripts/oc-fleet-vm.sh run --suite coverage
@@ -145,8 +145,11 @@ bash scripts/oc-fleet-vm.sh run --suite coverage
 The runner installs dependencies in the guest, starts the root-owned isolation
 channel, executes `npm run test:coverage`, copies the coverage report to the
 run's evidence directory under `artifacts/ui-vm/<run-id>/`, and removes the
-guest. Running `npm run test:coverage` directly on the host is refused by the UI
-execution guard.
+guest. Generic hosted CI jobs run the headless subset through
+`npm run test:coverage:headless`, which uses the same product coverage roots
+and 100% merge check without launching real UI suites. Running
+`npm run test:coverage` directly on the host is refused by the UI execution
+guard.
 
 The plugin gate runs the Vitest V8 report for the JSX/TUI surfaces and the c8
 report for the `node:test` suite, then merges them in

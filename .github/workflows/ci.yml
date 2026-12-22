@@ -161,14 +161,6 @@ jobs:
     name: Plugin
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      # A GitHub-hosted runner is a disposable isolated machine, so it is the
-      # CI equivalent of the local Parallels guest. The real UI suites'
-      # host-execution guard also requires a live root-owned isolation channel
-      # started below, a matching run id, and the provider facts before it
-      # launches anything.
-      OC_FLEET_UI_ISOLATION: ci
-      OC_FLEET_UI_ISOLATION_RUN: ${{ github.run_id }}
     defaults:
       run:
         working-directory: plugin
@@ -185,10 +177,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Start root-owned isolation channel
-        working-directory: .
-        run: bash scripts/start_ci_isolation_channel.sh
 
       - name: Assert boundary guard file lists
         run: |
@@ -253,11 +241,11 @@ jobs:
           npm run test:guard:coverage
           npm run test:harness:coverage
 
-      - name: Run JSX harness tests
-        run: npm run test:jsx
+      - name: Run headless JSX harness tests
+        run: npm run test:jsx:headless
 
-      - name: Enforce 100% coverage
-        run: npm run test:coverage
+      - name: Enforce 100% headless coverage
+        run: npm run test:coverage:headless
 
       - name: Build GUI bundle
         run: npm run build:gui

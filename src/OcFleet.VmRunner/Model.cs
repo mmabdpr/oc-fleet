@@ -19,7 +19,8 @@ internal sealed record ProcessRequest(
     string WorkingDirectory,
     int TimeoutMilliseconds = 120_000,
     IReadOnlyDictionary<string, string>? Environment = null,
-    byte[]? StandardInput = null);
+    byte[]? StandardInput = null,
+    string? AuditAction = null);
 
 internal sealed record ProcessResult(
     int ExitCode,
@@ -53,7 +54,7 @@ internal sealed record AuditRecord(
     string? Failure);
 
 internal sealed record AuditResult(
-    int ExitCode,
+    int? ExitCode,
     long DurationMs,
     string? Output,
     string? Failure);

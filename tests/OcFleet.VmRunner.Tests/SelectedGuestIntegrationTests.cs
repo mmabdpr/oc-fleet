@@ -18,16 +18,29 @@ public sealed class SelectedGuestIntegrationTests
         }
 
         var process = new SystemProcessPort();
-        var root = new MainRootLocator(process).Find(Environment.CurrentDirectory);
-        var policy = new PolicyGuard(new FileVmPolicyStore()).Require(root);
-        var driver = new ParallelsDriver(policy, process);
+        var application = new CliApplication(
+            process,
+            new SystemClock(),
+            new GuidRunIdSource(),
+            new FileVmPolicyStore(),
+            new ThreadWaiter(),
+            new GuestGuard(
+                new SystemChannelFacts(process),
+                new UnixChannelClient(),
+                new SystemGuestHostProbe(process),
+                new SecureNonceSource(),
+                new ProcessPathResolver(process)),
+            null,
+            Console.Out,
+            Console.Error);
 
         // Act
-        driver.Check();
-        driver.VerifyIsolation();
-        var result = driver.Execute(new ExecCommand(["true"], string.Empty));
+        var exit = application.Run(
+            ["exec", "--", "true"],
+            new Dictionary<string, string?>(StringComparer.Ordinal),
+            Environment.CurrentDirectory);
 
         // Assert
-        Assert.True(result.Succeeded);
+        Assert.Equal(0, exit);
     }
 }

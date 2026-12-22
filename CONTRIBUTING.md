@@ -25,14 +25,22 @@ Run the same checks CI runs before opening a pull request.
 
 ```sh
 dotnet restore OcFleet.slnx --locked-mode
-dotnet format OcFleet.slnx --verify-no-changes
+dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
+dotnet format OcFleet.slnx --verify-no-changes --no-restore
+dotnet format apps/board-prototype/BoardPrototype.slnx --verify-no-changes --no-restore
 dotnet build OcFleet.slnx -c Release --no-restore
+dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
+rm -rf artifacts/coverage
 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" --settings tests/OcFleet.Tests/coverlet.runsettings \
   --results-directory artifacts/coverage
 dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" \
   --settings tests/OcFleet.VmRunner.Tests/coverlet.runsettings \
+  --results-directory artifacts/coverage
+dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings apps/board-prototype/coverlet.runsettings \
   --results-directory artifacts/coverage
 bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
 

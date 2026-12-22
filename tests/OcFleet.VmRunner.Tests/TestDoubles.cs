@@ -229,6 +229,69 @@ internal sealed class FakeVmDriver : IVmDriver
     }
 }
 
+internal sealed class TestAuditedVmDriver(
+    IVmDriver inner,
+    IAuditLog audit,
+    string runId,
+    string vmName) : IVmDriver
+{
+    public void Check() => Record("check", "prlctl --version", inner.Check);
+
+    public void VerifyIsolation() =>
+        Record("isolation", $"prlctl list --info --json {vmName}", inner.VerifyIsolation);
+
+    public void Start() => Record("start", $"prlctl start {vmName}", inner.Start);
+
+    public void Stop() => Record("stop", $"prlctl stop {vmName}", inner.Stop);
+
+    public ProcessResult Execute(ExecCommand command)
+    {
+        audit.Append(Record("intent", "exec", string.Join(' ', command.Arguments), null, null));
+        var result = inner.Execute(command);
+        audit.Append(Record("result", "exec", string.Join(' ', command.Arguments), result.ExitCode, result.StdOut));
+        return result;
+    }
+
+    public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes) =>
+        Record("copy-in", $"{hostDirectory} -> {guestDirectory}", () => inner.CopyIn(hostDirectory, guestDirectory, excludes));
+
+    public void CopyOut(string guestDirectory, string hostDirectory) =>
+        Record("copy-out", $"{guestDirectory} -> {hostDirectory}", () => inner.CopyOut(guestDirectory, hostDirectory));
+
+    public bool PathExists(string guestPath)
+    {
+        audit.Append(Record("intent", "path-exists", guestPath, null, null));
+        var exists = inner.PathExists(guestPath);
+        audit.Append(Record("result", "path-exists", guestPath, exists ? 0 : 1, null));
+        return exists;
+    }
+
+    private void Record(string action, string command, Action operation)
+    {
+        audit.Append(Record("intent", action, command, null, null));
+        operation();
+        audit.Append(Record("result", action, command, 0, null));
+    }
+
+    private AuditRecord Record(
+        string phase,
+        string action,
+        string command,
+        int? exitCode,
+        string? output) =>
+        new(
+            "2026-01-01T12:00:00.0000000Z",
+            runId,
+            vmName,
+            phase,
+            action,
+            command,
+            exitCode,
+            null,
+            output,
+            null);
+}
+
 internal sealed class FakeAuditLog : IAuditLog
 {
     public List<AuditRecord> Records { get; } = [];

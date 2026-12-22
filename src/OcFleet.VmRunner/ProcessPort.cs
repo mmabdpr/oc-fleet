@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Text;
 
 namespace OcFleet.VmRunner;
 
@@ -9,8 +8,8 @@ internal sealed class SystemProcessPort : IProcessPort
     public ProcessResult Run(ProcessRequest request)
     {
         using var process = StartProcess(request, redirectInput: request.StandardInput is not null);
-        var output = process.StandardOutput.ReadToEndAsync();
-        var error = process.StandardError.ReadToEndAsync();
+        var output = ReadAllBytesAsync(process.StandardOutput.BaseStream);
+        var error = ReadAllBytesAsync(process.StandardError.BaseStream);
         if (request.StandardInput is not null)
         {
             process.StandardInput.BaseStream.Write(request.StandardInput, 0, request.StandardInput.Length);
@@ -25,8 +24,8 @@ internal sealed class SystemProcessPort : IProcessPort
             process.WaitForExit();
         }
 
-        var stdout = Encoding.UTF8.GetBytes(output.GetAwaiter().GetResult());
-        var stderr = Encoding.UTF8.GetBytes(error.GetAwaiter().GetResult());
+        var stdout = output.GetAwaiter().GetResult();
+        var stderr = error.GetAwaiter().GetResult();
         return new ProcessResult(
             timedOut ? 124 : process.ExitCode,
             stdout,
@@ -38,6 +37,13 @@ internal sealed class SystemProcessPort : IProcessPort
     {
         var process = StartProcess(request, redirectInput: request.StandardInput is not null);
         return new SystemProcessHandle(process);
+    }
+
+    private static async Task<byte[]> ReadAllBytesAsync(Stream stream)
+    {
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer);
+        return buffer.ToArray();
     }
 
     private static Process StartProcess(ProcessRequest request, bool redirectInput)

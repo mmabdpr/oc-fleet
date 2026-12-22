@@ -232,149 +232,251 @@ public sealed class VmPolicyAuditTests
         Assert.Contains("cannot append the local VM audit record", error.Message, StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration test between auditing driver and owned ports.
+    // Test kind: collaboration test between auditing process port and owned ports.
     [Fact]
-    public void AuditingDriverRecordsIntentBeforeDispatchAndResultAfterwards()
+    public void AuditingProcessPortRecordsActualArgvBeforeDispatchAndResultAfterwards()
     {
         // Arrange
-        var inner = new FakeVmDriver();
+        var inner = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes("out"), Encoding.UTF8.GetBytes("err")),
+        };
         var audit = new FakeAuditLog();
         var clock = new FakeClock();
-        var driver = new AuditingVmDriver(inner, audit, clock, "run-1", "selected-vm");
+        var port = new AuditingProcessPort(inner, audit, clock, "run-1", "selected-vm");
+        var request = new ProcessRequest(
+            "prlctl",
+            ["exec", "vm-id", "--current-user", "echo hi"],
+            "/repo",
+            AuditAction: "exec");
 
         // Act
-        driver.Start();
+        var result = port.Run(request);
 
         // Assert
-        Assert.Equal(["start"], inner.Operations);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Single(inner.Requests);
         Assert.Equal(2, audit.Records.Count);
         Assert.Equal("intent", audit.Records[0].Phase);
         Assert.Equal("result", audit.Records[1].Phase);
         Assert.Equal("run-1", audit.Records[0].RunId);
         Assert.Equal("selected-vm", audit.Records[0].Vm);
-        Assert.Equal("prlctl start selected-vm", audit.Records[0].Command);
+        Assert.Equal("prlctl exec vm-id --current-user 'echo hi'", audit.Records[0].Command);
+        Assert.Equal(0, audit.Records[1].ExitCode);
+        Assert.Contains("out", audit.Records[1].Output, StringComparison.Ordinal);
+        Assert.Contains("err", audit.Records[1].Output, StringComparison.Ordinal);
+        Assert.Null(audit.Records[1].Failure);
     }
 
-    // Test kind: collaboration test for audit failure before dispatch.
+    // Test kind: collaboration test for audit failure before process dispatch.
     [Fact]
-    public void AuditingDriverStopsDispatchWhenIntentAuditFails()
+    public void AuditingProcessPortStopsDispatchWhenIntentAuditFails()
     {
         // Arrange
-        var inner = new FakeVmDriver();
+        var inner = new FakeProcessPort();
         var audit = new FakeAuditLog { AppendError = new AuditFailedException("disk full") };
-        var driver = new AuditingVmDriver(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest("prlctl", ["start", "vm-id"], "/repo", AuditAction: "start");
 
         // Act
-        var error = Assert.Throws<AuditFailedException>(() => driver.Start());
+        var error = Assert.Throws<AuditFailedException>(() => port.Run(request));
 
         // Assert
         Assert.Equal("disk full", error.Message);
-        Assert.Empty(inner.Operations);
-    }
-
-    // Test kind: collaboration test for auditing all control operations.
-    [Fact]
-    public void AuditingDriverAuditsCheckIsolationStopCopyAndPathProbe()
-    {
-        // Arrange
-        var inner = new FakeVmDriver { PathExistsHandler = () => true };
-        var audit = new FakeAuditLog();
-        var driver = new AuditingVmDriver(inner, audit, new FakeClock(), "run-1", "selected-vm");
-
-        // Act
-        driver.Check();
-        driver.VerifyIsolation();
-        driver.Stop();
-        driver.CopyIn("/host", "/guest", [".git"]);
-        driver.CopyOut("/guest", "/host");
-        var exists = driver.PathExists("/guest/file");
-
-        // Assert
-        Assert.True(exists);
-        Assert.Equal(12, audit.Records.Count);
-        Assert.Contains(audit.Records, record => record.Action == "check");
-        Assert.Contains(audit.Records, record => record.Action == "isolation");
-        Assert.Contains(audit.Records, record => record.Action == "stop");
-        Assert.Contains(audit.Records, record => record.Action == "copy-in");
-        Assert.Contains(audit.Records, record => record.Action == "copy-out");
-        var pathResult = audit.Records.Last();
-        Assert.Equal("path-exists", pathResult.Action);
-        Assert.Equal(0, pathResult.ExitCode);
-    }
-
-    // Test kind: collaboration test for execute auditing output and failures.
-    [Fact]
-    public void AuditingDriverAuditsExecuteOutputExitAndTimeout()
-    {
-        // Arrange
-        var inner = new FakeVmDriver
-        {
-            ExecuteHandler = command => command.Arguments[0] switch
-            {
-                "ok" => new ProcessResult(0, Encoding.UTF8.GetBytes("out"), Encoding.UTF8.GetBytes("err")),
-                "fail" => new ProcessResult(2, Encoding.UTF8.GetBytes("out"), []),
-                "timeout" => new ProcessResult(124, [], [], TimedOut: true),
-                "silent" => new ProcessResult(0, [], []),
-                "stderr" => new ProcessResult(0, [], Encoding.UTF8.GetBytes("err")),
-                _ => new ProcessResult(0, [], []),
-            },
-        };
-        var audit = new FakeAuditLog();
-        var driver = new AuditingVmDriver(inner, audit, new FakeClock(), "run-1", "selected-vm");
-
-        // Act
-        _ = driver.Execute(new ExecCommand(["ok"], "/repo"));
-        _ = driver.Execute(new ExecCommand(["fail"], "/repo"));
-        _ = driver.Execute(new ExecCommand(["timeout"], "/repo"));
-        _ = driver.Execute(new ExecCommand(["silent"], "/repo"));
-        _ = driver.Execute(new ExecCommand(["stderr"], "/repo"));
-
-        // Assert
-        Assert.Equal(10, audit.Records.Count);
-        var results = audit.Records.Where(record => record.Phase == "result").ToArray();
-        Assert.Contains("out", results[0].Output, StringComparison.Ordinal);
-        Assert.Contains("err", results[0].Output, StringComparison.Ordinal);
-        Assert.Equal("exit 2", results[1].Failure);
-        Assert.Equal("command timed out", results[2].Failure);
-        Assert.Equal(string.Empty, results[3].Output);
-        Assert.Equal("err", results[4].Output);
-    }
-
-    // Test kind: collaboration test for redacted and rethrown driver failures.
-    [Fact]
-    public void AuditingDriverAuditsFailureAndRethrows()
-    {
-        // Arrange
-        var inner = new FakeVmDriver { CheckError = new DriverUnavailableException("password=secret failed") };
-        var audit = new FakeAuditLog();
-        var driver = new AuditingVmDriver(inner, audit, new FakeClock(), "run-1", "selected-vm");
-
-        // Act
-        var error = Assert.Throws<DriverUnavailableException>(() => driver.Check());
-
-        // Assert
-        Assert.Equal("password=secret failed", error.Message);
-        Assert.Equal(2, audit.Records.Count);
-        Assert.Equal("result", audit.Records[1].Phase);
-        Assert.Equal("password=[REDACTED] failed", audit.Records[1].Failure);
+        Assert.Empty(inner.Requests);
     }
 
     // Test kind: collaboration test for result audit failure after dispatch.
     [Fact]
-    public void AuditingDriverPropagatesResultAuditFailure()
+    public void AuditingProcessPortPropagatesResultAuditFailure()
     {
         // Arrange
-        var inner = new FakeVmDriver();
+        var inner = new FakeProcessPort();
         var audit = new FakeAuditLog { AppendError = new AuditFailedException("full"), FailAfter = 1 };
-        var driver = new AuditingVmDriver(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest("prlctl", ["start", "vm-id"], "/repo", AuditAction: "start");
 
         // Act
-        var error = Assert.Throws<AuditFailedException>(() => driver.Start());
+        var error = Assert.Throws<AuditFailedException>(() => port.Run(request));
 
         // Assert
         Assert.Equal("full", error.Message);
-        Assert.Equal(["start"], inner.Operations);
+        Assert.Single(inner.Requests);
         Assert.Single(audit.Records);
+    }
+
+    // Test kind: collaboration test for nonzero process result auditing.
+    [Fact]
+    public void AuditingProcessPortAuditsNonzeroResultWithCombinedOutput()
+    {
+        // Arrange
+        var inner = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(2, Encoding.UTF8.GetBytes("out"), Encoding.UTF8.GetBytes("err")),
+        };
+        var audit = new FakeAuditLog();
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest("prlctl", ["exec", "vm-id", "false"], "/repo", AuditAction: "exec");
+
+        // Act
+        _ = port.Run(request);
+
+        // Assert
+        var result = audit.Records[1];
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("exit 2", result.Failure);
+        Assert.Equal("out" + Environment.NewLine + "err", result.Output);
+    }
+
+    // Test kind: collaboration test for timed-out process result auditing.
+    [Fact]
+    public void AuditingProcessPortAuditsTimeout()
+    {
+        // Arrange
+        var inner = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(124, [], [], TimedOut: true),
+        };
+        var audit = new FakeAuditLog();
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest("prlctl", ["exec", "vm-id", "slow"], "/repo", AuditAction: "exec");
+
+        // Act
+        _ = port.Run(request);
+
+        // Assert
+        var result = audit.Records[1];
+        Assert.Equal(124, result.ExitCode);
+        Assert.Equal("command timed out", result.Failure);
+        Assert.Null(result.Output);
+    }
+
+    // Test kind: collaboration test for success result output variants.
+    [Theory]
+    [InlineData("out", "", "out")]
+    [InlineData("", "err", "err")]
+    [InlineData("", "", null)]
+    [InlineData("token=secret", "", "token=[REDACTED]")]
+    public void AuditingProcessPortAuditsActualOutputAndRedactsSecrets(
+        string stdout,
+        string stderr,
+        string? expectedOutput)
+    {
+        // Arrange
+        var inner = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes(stdout), Encoding.UTF8.GetBytes(stderr)),
+        };
+        var audit = new FakeAuditLog();
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest(
+            "prlctl",
+            ["exec", "vm-id", "token=secret"],
+            "/repo",
+            AuditAction: "exec");
+
+        // Act
+        _ = port.Run(request);
+
+        // Assert
+        Assert.Equal(expectedOutput, audit.Records[1].Output);
+        Assert.Null(audit.Records[1].Failure);
+        Assert.Equal("prlctl exec vm-id token=[REDACTED]", audit.Records[0].Command);
+        Assert.Equal("prlctl exec vm-id token=[REDACTED]", audit.Records[1].Command);
+    }
+
+    // Test kind: collaboration test for binary output sanitization.
+    [Theory]
+    [InlineData(new byte[] { 0xff, 0x00, 0xfe }, "[binary output: 3 bytes]")]
+    [InlineData(new byte[] { 0x61, 0x00, 0x62 }, "[binary output: 3 bytes]")]
+    public void AuditingProcessPortSanitizesBinaryOutput(byte[] bytes, string expected)
+    {
+        // Arrange
+        var inner = new FakeProcessPort
+        {
+            RunHandler = _ => new ProcessResult(0, bytes, []),
+        };
+        var audit = new FakeAuditLog();
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest("prlctl", ["exec", "vm-id", "tar"], "/repo", AuditAction: "copy-out");
+
+        // Act
+        _ = port.Run(request);
+
+        // Assert
+        Assert.Equal(expected, audit.Records[1].Output);
+    }
+
+    // Test kind: collaboration test for redacted and rethrown process failures.
+    [Fact]
+    public void AuditingProcessPortAuditsFailureAndRethrows()
+    {
+        // Arrange
+        var inner = new FakeProcessPort
+        {
+            RunHandler = _ => throw new ProcessUnavailableException("password=secret unavailable"),
+        };
+        var audit = new FakeAuditLog();
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest(
+            "prlctl",
+            ["exec", "vm-id", "password=secret"],
+            "/repo",
+            AuditAction: "exec");
+
+        // Act
+        var error = Assert.Throws<ProcessUnavailableException>(() => port.Run(request));
+
+        // Assert
+        Assert.Equal("password=secret unavailable", error.Message);
+        Assert.Equal(2, audit.Records.Count);
+        Assert.Null(audit.Records[1].ExitCode);
+        Assert.Null(audit.Records[1].Output);
+        Assert.Equal("password=[REDACTED] unavailable", audit.Records[1].Failure);
+        Assert.Equal("prlctl exec vm-id password=[REDACTED]", audit.Records[0].Command);
+    }
+
+    // Test kind: collaboration test for start auditing.
+    [Fact]
+    public void AuditingProcessPortAuditsStartResult()
+    {
+        // Arrange
+        var inner = new FakeProcessPort();
+        var audit = new FakeAuditLog();
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest("service", ["start"], "/repo");
+
+        // Act
+        var handle = port.Start(request);
+
+        // Assert
+        Assert.Equal(4242, handle.Id);
+        Assert.Equal(2, audit.Records.Count);
+        Assert.Equal("start", audit.Records[0].Action);
+        Assert.Null(audit.Records[1].ExitCode);
+        Assert.Null(audit.Records[1].Failure);
+    }
+
+    // Test kind: collaboration test for start failure auditing.
+    [Fact]
+    public void AuditingProcessPortAuditsStartFailureAndRethrows()
+    {
+        // Arrange
+        var inner = new FakeProcessPort
+        {
+            StartHandler = _ => throw new ProcessUnavailableException("cannot start"),
+        };
+        var audit = new FakeAuditLog();
+        var port = new AuditingProcessPort(inner, audit, new FakeClock(), "run-1", "selected-vm");
+        var request = new ProcessRequest("service", [], "/repo");
+
+        // Act
+        var error = Assert.Throws<ProcessUnavailableException>(() => port.Start(request));
+
+        // Assert
+        Assert.Equal("cannot start", error.Message);
+        Assert.Equal("service", audit.Records[0].Action);
+        Assert.Equal("cannot start", audit.Records[1].Failure);
     }
 
     // Test kind: state-based unit test for policy result helpers.

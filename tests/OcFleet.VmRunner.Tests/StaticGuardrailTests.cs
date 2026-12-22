@@ -97,7 +97,7 @@ public sealed class StaticGuardrailTests
 
         // Assert
         Assert.Equal(["ProcessPort.cs"], processSpawners);
-        Assert.Equal(["Audit.cs", "ParallelsDriver.cs"], prlctlSources);
+        Assert.Equal(["ParallelsDriver.cs"], prlctlSources);
         Assert.Empty(forbiddenAdapterTokens);
         Assert.DoesNotContain("ProcessRequest(\"prlctl\"", sources.Single(source => source.Path == "Cli.cs").Text, StringComparison.Ordinal);
     }
