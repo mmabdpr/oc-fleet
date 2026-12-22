@@ -637,7 +637,7 @@ public sealed class FleetBackupRestoreTests
         using var temp = new TempDirectory();
         var emptyRoot = Path.Combine(temp.Root, "empty");
         Directory.CreateDirectory(emptyRoot);
-        var target = new SqliteBoardReplaceTarget(BoardPool);
+        var target = new SqliteBoardReplaceTarget(BoardPool, new SqliteBackupStagedBoardMigrator());
 
         // Act
         var empty = target.Inspect(emptyRoot);
@@ -659,7 +659,7 @@ public sealed class FleetBackupRestoreTests
         WriteText(populatedRoot, ".fleet/board.sqlite3", "board");
         WriteText(populatedRoot, ".fleet/attachments/T-0001/A-1", "bytes");
         WriteText(populatedRoot, ".fleet/config.json", "{}");
-        var target = new SqliteBoardReplaceTarget(BoardPool);
+        var target = new SqliteBoardReplaceTarget(BoardPool, new SqliteBackupStagedBoardMigrator());
 
         // Act
         var populated = target.Inspect(populatedRoot);
@@ -680,7 +680,7 @@ public sealed class FleetBackupRestoreTests
         var root = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(Path.Combine(root, FleetRoot.FleetDir, AttachmentRules.DirectoryName));
         WriteText(root, ".fleet/rules.json", "{}");
-        var target = new SqliteBoardReplaceTarget(TestFiles.FileSystem, BoardPool);
+        var target = new SqliteBoardReplaceTarget(TestFiles.FileSystem, BoardPool, new SqliteBackupStagedBoardMigrator());
 
         // Act
         var state = target.Inspect(root);
@@ -1233,7 +1233,8 @@ public sealed class FleetBackupRestoreTests
             new StubStagedBoardValidator(),
             restoreDirectory,
             false,
-            pool);
+            pool,
+            new SqliteBackupStagedBoardMigrator());
 
         // Act
         target.RecoverInterruptedRestore(root);
@@ -1261,7 +1262,7 @@ public sealed class FleetBackupRestoreTests
         var files = TestFiles.FileSystem;
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = new SqliteBoardReplaceTarget(files, store, restoreDirectory, false, BoardPool);
+        var target = new SqliteBoardReplaceTarget(files, store, restoreDirectory, false, BoardPool, new SqliteBackupStagedBoardMigrator());
 
         // Act
         target.ApplyReplace(root, staging, plan);
@@ -1406,7 +1407,7 @@ public sealed class FleetBackupRestoreTests
         {
             Failure = new FleetException("installed board invalid", "invalid_backup_board"),
         };
-        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool);
+        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool, new SqliteBackupStagedBoardMigrator());
 
         // Act
         var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
@@ -1705,7 +1706,7 @@ public sealed class FleetBackupRestoreTests
         using var temp = new TempDirectory();
         var root = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(root);
-        var target = new SqliteBoardReplaceTarget(TestFiles.FileSystem, BoardPool);
+        var target = new SqliteBoardReplaceTarget(TestFiles.FileSystem, BoardPool, new SqliteBackupStagedBoardMigrator());
 
         // Act
         target.RecoverInterruptedRestore(root);
@@ -1739,7 +1740,8 @@ public sealed class FleetBackupRestoreTests
             files,
             new FileBackupRestoreJournalStore(files),
             new StubStagedBoardValidator(),
-            BoardPool);
+            BoardPool,
+            new SqliteBackupStagedBoardMigrator());
 
         // Act
         target.ApplyReplace(root, staging, plan);
@@ -1813,7 +1815,8 @@ public sealed class FleetBackupRestoreTests
             new StubStagedBoardValidator(),
             restoreDirectory ?? Path.Combine(Path.GetTempPath(), "oc-fleet-restore-unused"),
             false,
-            BoardPool);
+            BoardPool,
+            new SqliteBackupStagedBoardMigrator());
     }
 
     private static BackupImportPlan Plan(params BackupArchiveEntry[] entries) =>

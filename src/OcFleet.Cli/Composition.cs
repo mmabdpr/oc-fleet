@@ -29,7 +29,8 @@ internal static class Composition
             fileSystem,
             backupJournal,
             backupStagedBoards,
-            boardConnectionPool);
+            boardConnectionPool,
+            new SqliteBackupStagedBoardMigrator());
         return new CliHost(
             console,
             environment,

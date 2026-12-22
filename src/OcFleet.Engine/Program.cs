@@ -573,7 +573,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
             fileSystem,
             journal,
             stagedBoards,
-            connectionPool);
+            connectionPool,
+            new SqliteBackupStagedBoardMigrator());
         return new FleetImportPort(
             new ImportFleetHandler(
                 reader,

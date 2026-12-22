@@ -434,15 +434,9 @@ public sealed class EngineCoverageTests
 
     private sealed class RecordingBoardConnectionPool : IBoardConnectionPool
     {
-        private readonly SqliteBoardConnectionPool _inner = new();
-
         public List<string> Cleared { get; } = [];
 
-        public void Clear(string root)
-        {
-            Cleared.Add(root);
-            _inner.Clear(root);
-        }
+        public void Clear(string root) => Cleared.Add(root);
     }
 
     private sealed class RecordingBackupPort : IEngineBackupPort
@@ -604,6 +598,7 @@ public sealed class EngineCoverageTests
         public void Dispose()
         {
             ClearBoardPool();
+            SqliteFixtureAdapter.ReleaseBoardPool(Root);
             try
             {
                 Directory.Delete(Root, recursive: true);

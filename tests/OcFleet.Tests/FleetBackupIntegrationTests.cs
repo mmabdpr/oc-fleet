@@ -1731,7 +1731,7 @@ public sealed class FleetBackupIntegrationTests
         };
         var validator = new SqliteBackupStagedBoardValidator(files);
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool);
+        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool, new SqliteBackupStagedBoardMigrator());
         var handler = new RestoreFleetHandler(
             new ZipBackupArchiveReader(files),
             new BackupArchiveValidator(),
@@ -1787,7 +1787,7 @@ public sealed class FleetBackupIntegrationTests
                 : null,
         };
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool);
+        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool, new SqliteBackupStagedBoardMigrator());
         var handler = new RestoreFleetHandler(
             new ZipBackupArchiveReader(files),
             new BackupArchiveValidator(),
@@ -1837,7 +1837,7 @@ public sealed class FleetBackupIntegrationTests
             static (_, _) => throw new IOException("cross-device link"));
         var validator = new SqliteBackupStagedBoardValidator(files);
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool);
+        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool, new SqliteBackupStagedBoardMigrator());
         var handler = new RestoreFleetHandler(
             new ZipBackupArchiveReader(files),
             new BackupArchiveValidator(),
@@ -1903,7 +1903,7 @@ public sealed class FleetBackupIntegrationTests
                 : null,
         };
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool);
+        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool, new SqliteBackupStagedBoardMigrator());
         var handler = new RestoreFleetHandler(
             new ZipBackupArchiveReader(files),
             new BackupArchiveValidator(),
@@ -1992,7 +1992,7 @@ public sealed class FleetBackupIntegrationTests
         });
         var archive = CreateReplaceArchiveWithAttachment(temp.Root);
         var validator = new SqliteBackupStagedBoardValidator(files);
-        var replaceTarget = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool);
+        var replaceTarget = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool, new SqliteBackupStagedBoardMigrator());
         var importTarget = new SqliteBoardImportTarget(files, replaceTarget);
         var handler = new ImportFleetHandler(
             new ZipBackupArchiveReader(files),
@@ -2118,7 +2118,7 @@ public sealed class FleetBackupIntegrationTests
         var corruptArchive = Path.Combine(temp.Root, "corrupt.zip");
         File.WriteAllText(corruptArchive, "not a zip archive");
         var validator = new SqliteBackupStagedBoardValidator(files);
-        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool);
+        var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool, new SqliteBackupStagedBoardMigrator());
         var handler = new RestoreFleetHandler(
             new ZipBackupArchiveReader(files),
             new BackupArchiveValidator(),

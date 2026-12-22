@@ -1207,19 +1207,25 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
     private readonly string? _restoreDirectory;
     private readonly bool _caseInsensitive;
 
-    public SqliteBoardReplaceTarget(IBoardConnectionPool connectionPool)
-        : this(new SystemFleetFileSystem(), connectionPool)
+    public SqliteBoardReplaceTarget(
+        IBoardConnectionPool connectionPool,
+        IBackupStagedBoardMigrator migrator)
+        : this(new SystemFleetFileSystem(), connectionPool, migrator)
     {
     }
 
-    public SqliteBoardReplaceTarget(IFleetFileSystem files, IBoardConnectionPool connectionPool)
+    public SqliteBoardReplaceTarget(
+        IFleetFileSystem files,
+        IBoardConnectionPool connectionPool,
+        IBackupStagedBoardMigrator migrator)
         : this(
             files,
             new FileBackupRestoreJournalStore(files),
             new ReplaceStagedBoardValidator(new SystemBackupFileSystem(files)),
             null,
             FleetRoot.CaseInsensitivePaths,
-            connectionPool)
+            connectionPool,
+            migrator)
     {
     }
 
@@ -1228,14 +1234,16 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         IBackupRestoreJournalStore journal,
         string restoreDirectory,
         bool caseInsensitive,
-        IBoardConnectionPool connectionPool)
+        IBoardConnectionPool connectionPool,
+        IBackupStagedBoardMigrator migrator)
         : this(
             files,
             journal,
             new ReplaceStagedBoardValidator(new SystemBackupFileSystem(files)),
             restoreDirectory,
             caseInsensitive,
-            connectionPool)
+            connectionPool,
+            migrator)
     {
     }
 
@@ -1243,14 +1251,16 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         IFleetFileSystem files,
         IBackupRestoreJournalStore journal,
         IBackupStagedBoardValidator validator,
-        IBoardConnectionPool connectionPool)
+        IBoardConnectionPool connectionPool,
+        IBackupStagedBoardMigrator migrator)
         : this(
             files,
             journal,
             validator,
             null,
             FleetRoot.CaseInsensitivePaths,
-            connectionPool)
+            connectionPool,
+            migrator)
     {
     }
 
@@ -1261,9 +1271,9 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         string? restoreDirectory,
         bool caseInsensitive,
         IBoardConnectionPool connectionPool,
-        IBackupStagedBoardMigrator? migrator = null)
+        IBackupStagedBoardMigrator migrator)
     {
-        _migrator = migrator ?? new SqliteBackupStagedBoardMigrator();
+        _migrator = migrator;
         _files = files;
         _journal = journal;
         _validator = validator;

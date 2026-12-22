@@ -234,7 +234,8 @@ public sealed class CliDispatchCoverageTests
             files,
             journal,
             staged,
-            new SqliteBoardConnectionPool());
+            new SqliteBoardConnectionPool(),
+            new SqliteBackupStagedBoardMigrator());
         var commands = new FleetBackupCommandAdapter(
             new ImportFleetHandler(
                 reader,
