@@ -19,6 +19,8 @@ type ColumnProbe = {
     scrollHeight: number
     clientHeight: number
     scrollTop: number
+    documentScrollHeight: number
+    windowInnerHeight: number
     columns: Array<{ key: string; x: number; y: number; width: number }>
 }
 
@@ -48,6 +50,8 @@ const COLUMN_LAYOUT_PROBE = `(() => {
     scrollHeight: row.scrollHeight,
     clientHeight: row.clientHeight,
     scrollTop: row.scrollTop,
+    documentScrollHeight: document.documentElement.scrollHeight,
+    windowInnerHeight: window.innerHeight,
     columns
   }
 })()`
@@ -115,7 +119,7 @@ describe(
         })
 
         for (const mode of ["side", "inbox"] as const) {
-            it(`makes the board vertically scrollable when cards overflow the ${mode} layout`, async () => {
+            it(`scrolls the board row vertically, not the document, in the ${mode} layout`, async () => {
                 // Arrange
                 await openPanel(shortHost, `${populatedServer.url}/?mode=${mode}`)
 
@@ -126,9 +130,15 @@ describe(
                 const probe = await shortHost.evaluate<ColumnProbe | null>(COLUMN_LAYOUT_PROBE)
                 expect(probe).not.toBeNull()
                 if (!probe) return
+                expect(probe.documentScrollHeight).toBeLessThanOrEqual(probe.windowInnerHeight)
                 expect(probe.overflowY).toBe("auto")
                 expect(probe.scrollHeight).toBeGreaterThan(probe.clientHeight)
                 expect(probe.scrollTop).toBeGreaterThan(0)
+                const tops = new Set(probe.columns.map((column) => Math.round(column.y)))
+                expect(tops.size).toBe(1)
+                const lefts = probe.columns.map((column) => column.x)
+                expect(lefts).toEqual([...lefts].sort((a, b) => a - b))
+                expect(new Set(lefts).size).toBe(lefts.length)
             })
         }
 

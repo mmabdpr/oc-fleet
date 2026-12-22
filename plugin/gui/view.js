@@ -282,12 +282,15 @@ function columnsNode(ui, view, model, handlers) {
         {
             key: "fleet-columns",
             w: "full",
+            h: "full",
             minW: 0,
+            minH: 0,
             shrink: true,
             gap: layout.gap,
             align: "start",
             clip: true,
             scrollX: true,
+            scrollY: true,
         },
         model.columns.map((column) => columnNode(ui, view, column, handlers, layout)),
     )
