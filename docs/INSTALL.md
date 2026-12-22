@@ -168,6 +168,26 @@ coordinator fails closed and blocks the task instead of using a host default.
 Keep every provider and model identifier in the gitignored local config; the
 repository templates use role placeholders only.
 
+## Stuck-work check
+
+Every coordinator tick (`fleet.md` and `fleet-loop.md`) runs a stuck-work check
+right after lease recovery, so a stalled board is acted on instead of reported
+as "waiting":
+
+- A CI check that stays pending or in progress longer than `ci_stall_minutes`
+  (prompt-level default: 20 minutes) is treated as hung. The coordinator runs
+  `gh run cancel`, then `gh run rerun --failed`, at most 2 times per PR head
+  SHA, and then creates a fix task with the `gh run view --log-failed` output
+  as evidence.
+- A task whose owner session is no longer running is released with
+  `fleet_handoff` (or `fleet_recover` once the lease has expired) instead of
+  waiting for the lease.
+- A review or blocked task with no progress since the previous tick gets a
+  concrete action: unblock, re-review, a fix task, or escalation.
+
+`ci_stall_minutes` is read by the coordinator prompt only; no engine setting
+exists for it.
+
 ## Global OpenCode configuration
 
 Configure the installed copy in your global `opencode.json(c)` using a path

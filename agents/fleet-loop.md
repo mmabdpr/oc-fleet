@@ -347,7 +347,8 @@ Run these in order. Stop early only when the board is empty and idle.
    `fleet_rules_review` ensures the maintenance task exists without duplicates.
    Call `fleet_board_review_status`; if due, `fleet_board_review` does the same
    for board hygiene.
-3. `fleet_recover` — requeue expired leases.
+3. `fleet_recover` — requeue expired leases, then run the
+   Stuck-work check below.
 4. For a local-only repository (no `origin` remote), `fleet_integrate` with
    `{ "auto": true }` merges finished branches into `fleet/integration` and
    promotes the local base branch when green. For a remote-backed repository,
@@ -377,6 +378,34 @@ Run these in order. Stop early only when the board is empty and idle.
    backlog.
 10. If nothing is actionable, finish with one line naming the blockers. The
    board panel is the shared UI; do not write board HTML files.
+
+### Stuck-work check
+
+Run this check right after `fleet_recover`, on every tick, before deciding the
+tick is idle. A tick that finds stuck work acts on it; it never ends with only
+"waiting" or "no action this tick".
+
+1. Hung CI. A CI check that stays `pending` or `in_progress` longer than
+   `ci_stall_minutes` (prompt-level default: 20 minutes) is hung, not slow.
+   Measure its age from the check start time reported by `fleet_delivery`
+   or the forge. For a hung check:
+   - run `gh run cancel <run-id>`, then `gh run rerun --failed <run-id>`;
+   - retry at most 2 times per PR head SHA; a new head SHA resets the count;
+   - after the cap, create a fix task whose evidence is the job log from
+     `gh run view <run-id> --log-failed`, and leave the PR with that task.
+2. Dead owner. A task in `doing` or `review` whose owner session is not
+   running (it is absent from the background-work list) is released at once
+   with `fleet_handoff`, or with `fleet_recover` when its lease has expired.
+   Do not wait for the lease to run out.
+3. No progress. A review or blocked task with no progress since the previous
+   tick needs a concrete action this tick: unblock it, re-run the review,
+   create a fix task, or escalate to the user. Name the action taken; never
+   only answer "waiting".
+4. Overlap-blocked work. When a task is blocked only because it overlaps a
+   task that is waiting on external CI, report the blocker task and how long
+   it has waited.
+
+Ticks are still respected: never queue-skip a tick to avoid this check.
 
 ## Stopping and resuming
 
