@@ -138,8 +138,8 @@ workspace served by the plugin gets serialized paused compaction.
 
 Every automatic tick is exactly the prompt `fleet tick`; an explicit operator
 tick uses the distinguishable prompt `fleet tick (forced)`. The loop begins
-every tick by calling the read-only `fleet_tick` tool, which reads the same
-pause marker through `loop_preflight`. A forced tick calls it with
+every tick by calling the `fleet_tick` tool, which reads the same pause marker
+through `loop_preflight`. A forced tick calls it with
 `{ "force": true }`:
 
 - `{ "action": "proceed", "paused": false }`: continue with normal board work.
@@ -187,6 +187,24 @@ Use `fleet_resume` or `/fleet resume`. Resuming removes the marker and returns
 does not replay every tick that was suppressed during the pause, and it does
 not need a new session: session restart or rotation preserves the marker and
 therefore preserves an intentional stop.
+
+## Owner liveness on every tick
+
+When the tick proceeds, `fleet_tick` also reconciles in-progress tasks with the
+host. The plugin reads each owner session through its read-only session query
+port and sends one reading per task to the engine: `alive`, `missing` (the
+host reports no such session or it is archived), `idle` (with the instant it
+went idle), or `unknown`. The engine decides: a task whose owner is `missing`,
+or `idle` for longer than `owner_idle_grace_minutes` (default 10), is requeued
+immediately instead of waiting for its lease to expire. Its worktree and
+checkpoint are kept, and a task that has used all its attempts is blocked
+instead. `alive`, `unknown`, and a transient lookup failure never release a
+task. The reply adds `owners` (each in-progress task's `liveness`) and
+`dead_owner_requeued` (the ids released this tick), and a `plugin.tick` log
+event with action `dead_owner_requeued` is emitted per released task. The same
+reconciliation runs in `fleet_recover` and `fleet_model_recover`, and
+`fleet_status` reports each in-flight task's `owner_liveness`. A paused,
+unforced tick does not reconcile.
 
 ## Forced ticks
 

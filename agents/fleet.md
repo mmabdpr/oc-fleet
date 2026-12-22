@@ -750,7 +750,8 @@ surface the blocker in the final line.
   and extract decisions.
 - If a compaction or restart happens, the next tick reads the board and
   continues. No state may exist only in conversation.
-- If a worker disappears, its lease expires; `fleet_recover` requeues it. The
+- If a worker disappears, the next tick requeues its task (or `fleet_recover`
+  does when the lease expires). The
   same worktree and branch are reused.
 - The engine-driven loop starts sessions; the board does not care which session
   runs.

@@ -323,7 +323,8 @@ or a security boundary. The generic `call` handler rejects `log_ingest`,
 engine call. Outward `ping` and `ensure` replies keep the strict protocol-12
 schema and strip the additive `capabilities` field. The server emits closed
 `plugin.rpc.call`, `plugin.port.call`, `plugin.engine.lifecycle`, and
-`plugin.tick` events through `PluginLog`; the engine client emits
+`plugin.tick` events through `PluginLog` (including the `dead_owner_requeued`
+action when a task is released because its owner session is gone or idle); the engine client emits
 `plugin.engine.lifecycle` (`spawn`, `ready`, `restart`, `stop`, `exit`) through
 the same port. The plugin no longer writes `.fleet/logs/loading.jsonl` and
 `ping`, `ensure`, and `status` replies no longer include the legacy
