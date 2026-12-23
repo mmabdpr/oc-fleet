@@ -60,12 +60,11 @@ jobs:
             --filter "FullyQualifiedName~OcFleet.Tests.ArchitectureTests" \
             --logger "trx;LogFileName=architecture.trx" \
             --results-directory artifacts/architecture
-          count=$(python3 -c 'import glob, xml.etree.ElementTree as ET; ns={"t":"http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}; print(sum(int(ET.parse(p).getroot().find(".//t:Counters", ns).get("total", "0")) for p in glob.glob("artifacts/architecture/**/*.trx", recursive=True)))')
-          echo "Architecture guardrails executed $count test(s)."
-          if [ "$count" -eq 0 ]; then
+          if ! count=$(dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release --no-build -- trx-count artifacts/architecture); then
             echo "::error::The architecture guardrail filter matched zero tests; the guard is not running."
             exit 1
           fi
+          echo "Architecture guardrails executed $count test(s)."
 
       - name: Run tests with coverage
         run: >-
@@ -80,12 +79,11 @@ jobs:
             --filter "Category=Benchmark" \
             --logger "trx;LogFileName=benchmark.trx" \
             --results-directory artifacts/benchmark
-          count=$(python3 -c 'import glob, xml.etree.ElementTree as ET; ns={"t":"http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}; print(sum(int(ET.parse(p).getroot().find(".//t:Counters", ns).get("total", "0")) for p in glob.glob("artifacts/benchmark/**/*.trx", recursive=True)))')
-          echo "Logging and storage benchmarks executed $count test(s)."
-          if [ "$count" -eq 0 ]; then
+          if ! count=$(dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release --no-build -- trx-count artifacts/benchmark); then
             echo "::error::The benchmark filter matched zero tests; the gate is not running."
             exit 1
           fi
+          echo "Logging and storage benchmarks executed $count test(s)."
 
       - name: Run board prototype tests with coverage
         run: >-
