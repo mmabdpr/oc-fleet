@@ -886,6 +886,7 @@ function setupHarness(
         restart: { ok: true, action: "restarted", session: "S-new" } as LoopRestartReply,
         add: { result: { id: "T-0002", title: "New", status: "ready" } },
         context: { result: { text: "context text" } } as { result: { text?: string } },
+        resume: undefined as unknown,
         error: undefined as unknown,
     }
     const ports: SetupPorts = {
@@ -916,6 +917,7 @@ function setupHarness(
             resume: async (input) => {
                 bridgeCalls.push(`resume:${input.root}`)
                 if (results.error) throw results.error
+                return results.resume
             },
             loop: async (input) => {
                 bridgeCalls.push(`loop:${input.root}`)
@@ -1464,6 +1466,7 @@ function actionsHarness() {
     let refreshCount = 0
     let paused = false
     const tick = { started: true, reason: undefined as string | undefined }
+    let resumeResult: unknown
     let bridgeError: unknown
     let restartReply: LoopRestartReply = { ok: true, action: "restarted", session: "S-new" }
     let loopSession: string | undefined = "S-old"
@@ -1492,6 +1495,7 @@ function actionsHarness() {
             resume: async (input) => {
                 bridgeCalls.push(`resume:${input.root}`)
                 if (bridgeError) throw bridgeError
+                return resumeResult
             },
             restartLoop: async (input) => {
                 bridgeCalls.push(`restart:${input.root}:${input.expectedSession ?? "-"}:${input.parent}`)
@@ -1553,6 +1557,9 @@ function actionsHarness() {
         tick,
         on(method: string, handler: (params: Record<string, unknown>) => unknown) {
             responses.set(method, handler)
+        },
+        setResumeResult(value: unknown) {
+            resumeResult = value
         },
         setPaused(value: boolean) {
             paused = value
@@ -2026,4 +2033,35 @@ test("setup restartLoop surfaces a bridge failure", async () => {
 
     // Assert
     assert.deepEqual(h.toasts, [{ description: "restart failed", variant: "error" }])
+})
+
+test("setup resume warns when the peak-hour schedule keeps auto ticks paused", async () => {
+    // Arrange
+    const h = setupHarness()
+    h.results.resume = { paused: true, paused_reason: "peak hours (01:00-04:00 UTC); auto-ticks resume at 04:00 UTC" }
+
+    // Act
+    await h.controller.resume()
+
+    // Assert
+    assert.deepEqual(h.toasts, [
+        {
+            description:
+                "Manual pause cleared. Auto-ticks remain paused: peak hours (01:00-04:00 UTC); auto-ticks resume at 04:00 UTC",
+            variant: "default",
+        },
+    ])
+})
+
+test("board togglePause warns when the schedule still pauses auto ticks", async () => {
+    // Arrange
+    const h = actionsHarness()
+    h.setPaused(true)
+    h.setResumeResult({ paused: true })
+
+    // Act
+    await h.controller.togglePause()
+
+    // Assert
+    assert.deepEqual(h.toasts, [{ description: "Manual pause cleared. Auto-ticks remain paused.", variant: "default" }])
 })

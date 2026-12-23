@@ -70,6 +70,7 @@ internal sealed class EngineHost(
         try
         {
             var defaultRoot = paths.Resolve(root ?? environment.CurrentDirectory);
+            var peakStates = new Dictionary<string, PeakHourObservation>(StringComparer.Ordinal);
             var enginesByRoot = new Dictionary<string, IEngine>(
                 environment.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             var output = console.OpenOutput();
@@ -131,6 +132,12 @@ internal sealed class EngineHost(
                                 EngineMethods.SessionIdentifier(method, parameters, loggingParameters));
                             var engine = EngineFor(enginesByRoot, engines, requestRoot);
                             var result = engine.Dispatch(method, parameters);
+                            if (engine.ObservePeakHours() is { } peak
+                                && PeakTransitions.Record(peakStates, requestRoot, peak))
+                            {
+                                logging.Log.PeakHourDecision(operation, peak.Active, peak.Window);
+                            }
+
                             RecordDispatch(
                                 logging,
                                 operation,
@@ -407,6 +414,28 @@ internal sealed class EngineHost(
     }
 }
 
+/// <summary>The derived peak-hour pause state at one instant.</summary>
+internal sealed record PeakHourObservation(bool Active, string? Window);
+
+/// <summary>Tracks the last observed peak-hour state per root so only changes are logged.</summary>
+internal static class PeakTransitions
+{
+    /// <summary>
+    /// Records the observation and reports whether it is worth logging: a change
+    /// from the previous observation, or a first observation that is already
+    /// paused. A schedule that never pauses logs nothing.
+    /// </summary>
+    public static bool Record(
+        Dictionary<string, PeakHourObservation> states,
+        string root,
+        PeakHourObservation observed)
+    {
+        var known = states.TryGetValue(root, out var last);
+        states[root] = observed;
+        return known ? last != observed : observed.Active;
+    }
+}
+
 internal interface IEngineFactory
 {
     IEngine Create(string root);
@@ -415,6 +444,13 @@ internal interface IEngineFactory
 internal interface IEngine
 {
     object Dispatch(string method, JsonElement parameters);
+
+    /// <summary>
+    /// The peak-hour pause state captured by the pause read that served the last
+    /// dispatch (the same snapshot that drove admission); null when that dispatch
+    /// read no pause state.
+    /// </summary>
+    PeakHourObservation? ObservePeakHours();
 }
 
 /// <summary>
@@ -634,6 +670,14 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     };
     private readonly string _root = root;
     private IEngineBoard? _board;
+    private PeakHourObservation? _peak;
+
+    public PeakHourObservation? ObservePeakHours()
+    {
+        var observed = _peak;
+        _peak = null;
+        return observed;
+    }
 
     public object Dispatch(string method, JsonElement parameters) => method switch
     {
@@ -791,6 +835,13 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private LoopPauseState ReadPauseState()
     {
         var pause = ports.Loop.PauseState();
+        var peakPause = string.Equals(pause.Source, FleetLoop.PeakHourSource, StringComparison.Ordinal);
+
+        // A manual marker or a config failure leaves the schedule unevaluated;
+        // recording that as "inactive" would log a false resume transition.
+        _peak = peakPause || pause.ScheduleEvaluated
+            ? new PeakHourObservation(peakPause, pause.Window)
+            : null;
         if (pause.Paused || !ports.Paths.FileExists(ports.Paths.PausePath(_root)))
         {
             return pause;
@@ -1019,7 +1070,8 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
     private OcFleet.Core.LoopDecision LoopDecide(JsonElement parameters)
     {
-        return ports.Loop.Decide(ParseObservation(parameters));
+        var pause = ReadPauseState();
+        return ports.Loop.Decide(ParseObservation(parameters), pause);
     }
 
     private OcFleet.Core.LoopStatusInfo LoopTick(JsonElement parameters)
@@ -1033,8 +1085,11 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             error);
     }
 
-    private OcFleet.Core.LoopStatusInfo LoopStatus(JsonElement parameters) =>
-        ports.Loop.StatusInfo(ParseObservation(parameters));
+    private OcFleet.Core.LoopStatusInfo LoopStatus(JsonElement parameters)
+    {
+        var pause = ReadPauseState();
+        return ports.Loop.StatusInfo(ParseObservation(parameters), pause);
+    }
 
     private OcFleet.Core.LoopStatusInfo LoopReset() => ports.Loop.Reset();
 
@@ -1046,6 +1101,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             initialized = ports.Paths.HasBoard(_root),
             paused = pause.Paused,
             paused_reason = pause.Paused ? pause.Reason : null,
+            config_diagnostic = pause.ConfigDiagnostic,
         };
     }
 
@@ -1069,7 +1125,13 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private object LoopResume()
     {
         _ = ports.Loop.Resume();
-        return new { paused = false };
+        var pause = ReadPauseState();
+        return new
+        {
+            paused = pause.Paused,
+            paused_reason = PauseReasonValue(pause),
+            paused_source = pause.Paused ? pause.Source : null,
+        };
     }
 
     private bool LoopTicker(JsonElement parameters)
@@ -3159,9 +3221,13 @@ internal interface IEngineLoopPort
 
     LoopDecision Decide(LoopObservation observation);
 
+    LoopDecision Decide(LoopObservation observation, LoopPauseState pause) => Decide(observation);
+
     LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error);
 
     LoopStatusInfo StatusInfo(LoopObservation observation);
+
+    LoopStatusInfo StatusInfo(LoopObservation observation, LoopPauseState pause) => StatusInfo(observation);
 
     LoopStatusInfo Reset();
 
@@ -3210,12 +3276,18 @@ internal sealed class FleetLoopPort : IEngineLoopPort
     public LoopDecision Decide(LoopObservation observation) =>
         new FleetLoop(_root, _clock, _boards, _probe, _files).Decide(observation);
 
+    public LoopDecision Decide(LoopObservation observation, LoopPauseState pause) =>
+        new FleetLoop(_root, _clock, _boards, _probe, _files).Decide(observation, pause);
+
     public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error) =>
         new FleetLoop(_root, _clock, _boards, _probe, _files)
             .RecordTick(success, waitingForUser, contextError, error);
 
     public LoopStatusInfo StatusInfo(LoopObservation observation) =>
         new FleetLoop(_root, _clock, _boards, _probe, _files).StatusInfo(observation);
+
+    public LoopStatusInfo StatusInfo(LoopObservation observation, LoopPauseState pause) =>
+        new FleetLoop(_root, _clock, _boards, _probe, _files).StatusInfo(observation, pause);
 
     public LoopStatusInfo Reset() => new FleetLoop(_root, _clock, _boards, _probe, _files).Reset();
 

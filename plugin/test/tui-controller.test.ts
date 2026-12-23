@@ -2437,3 +2437,38 @@ test("wrapped fleet actions emit one action record per invocation", async () => 
     // Assert
     assert.deepEqual(emitted, ["help"])
 })
+
+test("resume warns when the peak-hour schedule keeps auto-ticks paused", async () => {
+    // Arrange
+    const resumed = actionPorts({
+        resume: async () => ({ paused: true, paused_reason: "peak hours (06:00-10:00 UTC)" }),
+    })
+
+    // Act
+    await createFleetActions(resumed.ports).resume()
+
+    // Assert
+    assert.deepEqual(resumed.rec.toasts[0], {
+        message: "Manual pause cleared. Auto-ticks remain paused: peak hours (06:00-10:00 UTC)",
+        variant: "warning",
+    })
+})
+
+test("board togglePause warns when the schedule keeps auto-ticks paused", async () => {
+    // Arrange
+    const paused = boardPorts({
+        call: async (method) => (method === "list" ? [] : method === "status" ? status({ paused: true }) : {}),
+        resume: async () => ({ paused: true }),
+    })
+    const controller = createBoardController(paused.ports)
+    await controller.refresh()
+
+    // Act
+    await controller.togglePause()
+
+    // Assert
+    assert.deepEqual(paused.rec.toasts[0], {
+        message: "Manual pause cleared. Auto-ticks remain paused.",
+        variant: "warning",
+    })
+})

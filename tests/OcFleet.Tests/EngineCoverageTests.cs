@@ -11,7 +11,7 @@ namespace OcFleet.Tests;
 /// collaboration tests in EngineTests so they never touch a real board or
 /// filesystem; the byte-storage adapter is covered by its own boundary tests.
 /// </summary>
-public sealed class EngineCoverageTests
+public sealed partial class EngineCoverageTests
 {
     [Fact]
     public void StatusReportsPausedReasonAndSuppressesTicks()
@@ -659,6 +659,8 @@ public sealed class EngineCoverageTests
         public RecordingBackupPort Backup { get; } = new();
 
         public RecordingImportPort Import { get; } = new();
+
+        public PeakHourObservation? ObservePeakHours() => _engine.ObservePeakHours();
 
         public object Dispatch(string method, string? parameters = null)
         {

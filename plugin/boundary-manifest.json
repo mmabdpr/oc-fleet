@@ -8,6 +8,7 @@
     "src/loop-policy.ts",
     "src/loop-restart.ts",
     "src/loop-session.ts",
+    "src/resume-notice.ts",
     "src/log-catalog.generated.ts",
     "src/opencode-overrides.ts",
     "src/plugin-log.ts",

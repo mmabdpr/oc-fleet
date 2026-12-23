@@ -43,6 +43,7 @@ type HarnessOptions = {
     tickError?: Error
     pauseError?: Error
     resumeError?: Error
+    resumeResult?: unknown
     tickGate?: Promise<void>
     pauseGate?: Promise<void>
     resumeGate?: Promise<void>
@@ -103,6 +104,7 @@ function createBoardHarness(options: HarnessOptions = {}) {
         tickError: options.tickError,
         pauseError: options.pauseError,
         resumeError: options.resumeError,
+        resumeResult: options.resumeResult ?? {},
         tickGate: options.tickGate,
         pauseGate: options.pauseGate,
         resumeGate: options.resumeGate,
@@ -197,7 +199,7 @@ function createBoardHarness(options: HarnessOptions = {}) {
                 calls.resume.push(root)
                 if (config.resumeGate) await config.resumeGate
                 if (config.resumeError) throw config.resumeError
-                return {}
+                return config.resumeResult
             },
             async call(root, method, params) {
                 calls.command.push({ root, method, params })
@@ -871,6 +873,22 @@ test("resumeFleet resumes ticks through the command port", async () => {
     // Assert
     assert.deepEqual(harness.calls.resume, ["/repo"])
     assert.deepEqual(harness.calls.notify.at(-1), { text: "Auto ticks resumed.", variant: "success" })
+})
+
+test("resumeFleet notices instead of claiming a resume while a scheduled pause still holds", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        resumeResult: { paused: true, paused_reason: "peak hours 01:00-04:00 UTC" },
+    })
+
+    // Act
+    await harness.controller.resumeFleet()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Manual pause cleared. Auto ticks remain paused: peak hours 01:00-04:00 UTC",
+        variant: "default",
+    })
 })
 
 test("togglePause pauses when the board is running", async () => {

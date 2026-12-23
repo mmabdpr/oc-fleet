@@ -12,7 +12,7 @@ namespace OcFleet.Tests;
 /// - contract tests exercise the real board status query adapter over a SQLite
 ///   board and assert the read path leaves the board unchanged.
 /// </summary>
-public sealed class DaemonDispatchCoverageTests
+public sealed partial class DaemonDispatchCoverageTests
 {
     [Fact]
     public void StatusCommandQueriesTheBoardAndDoesNotRunTicks()

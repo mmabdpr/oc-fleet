@@ -1,6 +1,7 @@
 import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
 import { FORCE_TICK_PROMPT, TICK_PROMPT } from "./loop-session.ts"
 import { loopRestartToast, type LoopRestartReply, type RestartToastVariant } from "./loop-restart.ts"
+import { resumeNotice } from "./resume-notice.ts"
 import { filterTasks, LANES, type LaneId } from "./tui-format.ts"
 import { columnSort, sortTasks, type AttachmentTask, type ColumnSorts } from "./ui-model.ts"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "./tui-types.ts"
@@ -505,8 +506,8 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
 
     const resume = async () => {
         try {
-            await ports.resume()
-            ports.toast("Fleet auto-ticks resumed.")
+            const notice = resumeNotice(await ports.resume(), "Fleet auto-ticks resumed.")
+            ports.toast(notice.message, notice.variant)
             await refreshStatus()
         } catch (error) {
             ports.toast(message(error), "error")
@@ -1104,8 +1105,8 @@ export function createBoardController(ports: BoardPorts): BoardController {
     const togglePause = async () => {
         try {
             if (state.status?.paused) {
-                await ports.resume()
-                ports.toast("Fleet auto-ticks resumed.", "success")
+                const notice = resumeNotice(await ports.resume(), "Fleet auto-ticks resumed.")
+                ports.toast(notice.message, notice.variant)
             } else {
                 await ports.pause()
                 ports.toast("Fleet auto-ticks paused.", "warning")

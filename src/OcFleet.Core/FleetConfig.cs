@@ -41,17 +41,37 @@ public sealed class FleetConfig
     /// <summary>Public delivery-body gate settings (enabled by default).</summary>
     public DeliveryBodyConfig DeliveryBody { get; set; } = new();
 
+    /// <summary>
+    /// Opt-in automatic pause during UTC weekday peak hours. Disabled by
+    /// default; <c>true</c> enables the default schedule.
+    /// </summary>
+    [JsonConverter(typeof(PeakHourPauseConfigConverter))]
+    public PeakHourPauseConfig PeakHourAutoPause { get; set; } = new();
+
+    /// <summary>The validated peak-hour schedule for this config.</summary>
+    public PeakHourSchedule PeakHours(string path) => PeakHourSchedule.FromConfig(PeakHourAutoPause, path);
+
     public static FleetConfig Load(string root, IFleetFileSystem files)
     {
         var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
-        if (!files.FileExists(path))
+        string json;
+        try
         {
+            json = files.ReadAllText(path);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Only a genuinely absent file means "no config"; access and other I/O
+            // failures must surface rather than silently disabling settings.
             return new FleetConfig { QuotaProbe = DefaultQuotaProbe(files) };
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FleetException($"cannot read fleet config {path}: {exception.Message}", "invalid_config");
         }
 
         try
         {
-            var json = files.ReadAllText(path);
             var config = JsonSerializer.Deserialize<FleetConfig>(json, FleetJson.ConfigOptions)
                          ?? new FleetConfig();
             config.Wip ??= new WipConfig();
@@ -61,6 +81,7 @@ public sealed class FleetConfig
             config.DeliveryBody ??= new DeliveryBodyConfig();
             config.DeliveryBody.PlaceholderPatterns ??= [];
             config.DeliveryBody.PathPatterns ??= [];
+            config.PeakHourAutoPause ??= new PeakHourPauseConfig();
             config.AgentModels.Validate(path);
             if (config.OwnerIdleGraceMinutes < 1)
             {
@@ -80,7 +101,7 @@ public sealed class FleetConfig
 
             return config;
         }
-        catch (Exception exception) when (exception is IOException or JsonException)
+        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException)
         {
             throw new FleetException($"cannot read fleet config {path}: {exception.Message}", "invalid_config");
         }
