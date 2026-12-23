@@ -195,6 +195,21 @@ without a valid decision; the reviewer checks the diff against it. The
 architect never edits product code or tests, runs tests, writes the board, or
 delegates.
 
+The engine enforces the architect reply contract when the coordinator records a
+decision through `fleet_checkpoint` with a note that starts with
+`ARCHITECT DECIDED`. A decision is rejected with exact, actionable errors
+unless it is at most 40 lines and 3600 characters, starts with
+`DECISION: <token>` (`DESIGN`, `NO_DESIGN_NEEDED`, `SPLIT`, or
+`NEEDS_DECISION`), has a non-empty `WHY:`, has `BOUNDARIES/PORTS:` and a
+`CQRS:` section with `Read:` and `Write:` lines when it is a `DESIGN`, holds no
+pipe-separated choice list or unresolved `<...>` placeholder, and ends with
+`STATUS: DONE`. The limits live in one constant in the engine. A decision that
+was shortened by hand must carry `(TRIMMED BY ORCHESTRATOR` on the
+`ARCHITECT DECIDED` line; that flag exempts it from the size limits only. Other
+checkpoint notes are unchanged. The 3600-character limit was chosen after
+measuring recorded decisions: the longest was about 2500 characters and 22
+lines, so the limit leaves headroom for a full `DESIGN` decision.
+
 Architect model routing reuses the reviewer hierarchy from the local
 `.fleet/config.json`: the configured `review_models` primary, secondary, and
 fallback roles. The coordinator selects a healthy primary role first, then the
