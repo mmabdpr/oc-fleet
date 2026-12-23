@@ -73,12 +73,17 @@ public sealed class FleetBoardReviews
         }
     }
 
-    public BoardReviewStatus Status()
+    public BoardReviewStatus Status() =>
+        Status(_probe.HasBoard(_root) && _boards.Open(_root).ListTasks(limit: 1).Count > 0);
+
+    /// <summary>
+    /// Reports the review status for a caller that already knows whether the
+    /// board has tasks, so a query never opens the writable store itself.
+    /// </summary>
+    public BoardReviewStatus Status(bool hasTasks)
     {
         var state = Load();
         var interval = state.IntervalDays <= 0 ? 7 : state.IntervalDays;
-        var hasTasks = _probe.HasBoard(_root)
-                       && _boards.Open(_root).ListTasks(limit: 1).Count > 0;
         if (!hasTasks)
         {
             return new BoardReviewStatus { Due = false, IntervalDays = interval, TaskId = state.TaskId };

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using OcFleet.Core;
+using OcFleet.Engine;
 
 namespace OcFleet.Tests;
 
@@ -12,8 +13,13 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed partial class EngineCoverageTests
 {
-    [Fact]
-    public void CreatingTheEngineUpgradesALegacyBoardBeforeAnyRequest()
+    [Theory]
+    [InlineData("list", "{\"tag\":true}")]
+    [InlineData("add", "{\"title\":\"x\",\"tags\":\"x\"}")]
+    [InlineData("refine", "{\"id\":\"T-0001\",\"tags\":null}")]
+    [InlineData("tool", "{\"name\":\"fleet_list\",\"input\":{\"tag\":1}}")]
+    [InlineData("tool", "{\"name\":\"fleet_add\",\"input\":{\"title\":\"x\",\"tags\":[1]}}")]
+    public void MalformedTagInputOnAColdLegacyBoardIsRejectedBeforeTheBoardOpens(string method, string parameters)
     {
         // Arrange
         using var harness = new Harness();
@@ -21,33 +27,142 @@ public sealed partial class EngineCoverageTests
         var path = DropTagsColumn(harness);
 
         // Act
-        _ = harness.CreateEngine();
+        var error = Assert.Throws<FleetException>(() => harness.Dispatch(method, parameters));
 
         // Assert
-        Assert.Equal(1, TagsColumnCount(path));
+        Assert.Equal("invalid_params", error.Code);
+        Assert.Equal(0, TagsColumnCount(path));
+    }
+
+    [Fact]
+    public void VerifyOnlyImportOnAColdLegacyBoardNeverOpensTheTarget()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
+        var path = DropTagsColumn(harness);
+        var backup = new VerifyOnlyBackupPort();
+        var engine = harness.CreateEngine(backupPorts: _ => backup);
+        using var document = JsonDocument.Parse("{\"archive\":\"/imports/a.zip\",\"verify_only\":true}");
+
+        // Act
+        _ = engine.Dispatch("import", document.RootElement);
+
+        // Assert
+        Assert.Equal(["/imports/a.zip"], backup.Verified);
+        Assert.Equal(0, TagsColumnCount(path));
     }
 
     [Theory]
     [InlineData("list", "{}")]
-    [InlineData("show", "{\"id\":\"T-0001\"}")]
-    public void QueriesOnAnOpenedLegacyBoardNeverWriteTheDatabase(string method, string parameters)
+    [InlineData("board_review_status", "{}")]
+    [InlineData("board", "{}")]
+    public void QueriesOnABoundBoardExecuteNoSchemaStatements(string method, string parameters)
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
+        _ = harness.Dispatch("list", "{}");
+        DropAttachmentsTable(harness);
+
+        // Act
+        _ = harness.Dispatch(method, parameters);
+
+        // Assert
+        Assert.Equal(0, AttachmentsTableCount(FleetRoot.BoardPath(harness.Root)));
+    }
+
+    [Fact]
+    public void QueriesAfterInitExecuteNoSchemaStatements()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("init", "{\"force\":true}");
+        DropAttachmentsTable(harness);
+
+        // Act
+        _ = harness.Dispatch("list", "{}");
+
+        // Assert
+        Assert.Equal(0, AttachmentsTableCount(FleetRoot.BoardPath(harness.Root)));
+    }
+
+    [Fact]
+    public void FirstQueryOnAColdLegacyBoardUpgradesThroughTheBoardLifecycle()
     {
         // Arrange
         using var harness = new Harness();
         _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
         var path = DropTagsColumn(harness);
         var engine = harness.CreateEngine();
-        SqliteConnection.ClearAllPools();
-        var before = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
-        using var document = JsonDocument.Parse(parameters);
+        using var document = JsonDocument.Parse("{}");
 
         // Act
-        var result = engine.Dispatch(method, document.RootElement);
+        _ = engine.Dispatch("list", document.RootElement);
 
         // Assert
+        Assert.Equal(1, TagsColumnCount(path));
+    }
+
+    [Fact]
+    public void ReviewStatusReportsTheBoundBoardTaskPresence()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", "{\"title\":\"present\"}");
+
+        // Act
+        var status = Json(harness.Dispatch("board_review_status", "{}"));
+
+        // Assert
+        Assert.True(status.GetProperty("due").GetBoolean());
+    }
+
+    private sealed class VerifyOnlyBackupPort : IEngineBackupPort, IEngineBackupVerifyPort
+    {
+        public List<string> Verified { get; } = [];
+
+        public ExportFleetResult Export(string archive, bool includeConfig) =>
+            throw new NotSupportedException();
+
+        public VerifyFleetResult Verify(string archive)
+        {
+            Verified.Add(archive);
+            return new VerifyFleetResult
+            {
+                Archive = archive,
+                Schema = FleetBackupFormat.Schema,
+                Format = FleetBackupFormat.Format,
+                Status = new BackupVerifyStatus { Manifest = "valid", Checksums = "valid", Attachments = "none" },
+            };
+        }
+    }
+
+    private static void DropAttachmentsTable(Harness harness)
+    {
         SqliteConnection.ClearAllPools();
-        Assert.Equal(before, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))));
-        Assert.NotNull(result);
+        harness.ClearBoardPool();
+        using var connection = new SqliteConnection(
+            new SqliteConnectionStringBuilder
+            {
+                DataSource = FleetRoot.BoardPath(harness.Root),
+                Pooling = false,
+            }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DROP TABLE attachments";
+        _ = command.ExecuteNonQuery();
+    }
+
+    private static int AttachmentsTableCount(string path)
+    {
+        SqliteConnection.ClearAllPools();
+        using var connection = new SqliteConnection(
+            new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'attachments'";
+        return Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
     }
 
     [Theory]

@@ -581,7 +581,6 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new AnyEffortVariantSupport(),
                 new EngineEffortDecisionLog(_fileSystem, _clock),
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable)));
-        engine.OpenBoard();
         return engine;
     }
 
@@ -687,6 +686,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         // One request sees one config revision, so a mid-request edit cannot
         // split board, quota, and status reads across two configs.
         using var pin = ports.Configs.Pin(_root);
+        PrepareRequest(method, parameters);
         return DispatchCore(method, parameters);
     }
 
@@ -790,6 +790,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             ParamInt(parameters, "wip"),
             ParamBool(parameters, "force") ?? false);
         _board = null;
+        OpenBoard();
         return result;
     }
 
@@ -935,7 +936,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             created_at = item.CreatedAt,
         }).ToArray();
         var ruleReview = initialized ? ports.RuleReviews.Status() : null;
-        var boardReview = initialized ? ports.BoardReviews.Status() : null;
+        var boardReview = initialized ? ReviewStatus() : null;
         var text = ContextText(
             initialized,
             status,
@@ -1952,7 +1953,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
     private object BoardReview(JsonElement parameters)
     {
-        var status = ports.BoardReviews.Status();
+        var status = ReviewStatus();
         if (!status.Due)
         {
             return new { due = false, status, task_id = (string?)null, created = false };
@@ -1987,11 +1988,18 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             Actor = "fleet",
         });
         ports.BoardReviews.SetTask(task.Id);
-        return new { due = true, status = ports.BoardReviews.Status(), task_id = task.Id, created = true };
+        return new { due = true, status = ReviewStatus(), task_id = task.Id, created = true };
     }
 
     private BoardReviewStatus BoardReviewStatus(JsonElement parameters) =>
-        ports.BoardReviews.Status();
+        ReviewStatus();
+
+    // The bound board answers whether tasks exist, so the status query never
+    // opens the writable store.
+    private BoardReviewStatus ReviewStatus() =>
+        ports.BoardReviews.Status(
+            ports.Paths.HasBoard(_root)
+            && Board().ListTasks(null, false, 1, false, null).Count > 0);
 
     private BoardReviewStatus BoardReviewComplete(JsonElement parameters) =>
         ports.BoardReviews.MarkReviewed(ParamInt(parameters, "interval_days"));
@@ -2029,7 +2037,10 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
         var import = ports.Import
                      ?? throw new FleetException("backup import is not configured", "backup_unavailable");
-        return import.Import(Required(parameters, "archive"), ReplaceRequested(parameters));
+        var imported = import.Import(Required(parameters, "archive"), ReplaceRequested(parameters));
+        _board = null;
+        OpenBoard();
+        return imported;
     }
 
     // The plugin tool exposes only the canonical replace option; force stays
@@ -2230,10 +2241,35 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     }
 
     /// <summary>
-    /// Opens the board when the engine is created, before any request is
-    /// dispatched. Opening applies the additive schema upgrade, so query
-    /// handlers only ever read an already-upgraded board and never run DDL.
-    /// An uninitialized root has no board to open; init opens it later.
+    /// Validates request input, then binds the board. Input is checked first so
+    /// a malformed request never opens (and so never upgrades) the board. The
+    /// bind is the writable lifecycle step that applies the additive schema
+    /// upgrade; query handlers then read an already-upgraded board and run no
+    /// DDL. Only board queries bind here; commands open lazily, and init and
+    /// import own the board file, so read-only archive verification and
+    /// diagnostics never open the target.
+    /// </summary>
+    private void PrepareRequest(string method, JsonElement parameters)
+    {
+        switch (method)
+        {
+            case "list":
+                _ = ParamTag(parameters);
+                break;
+            case "add" or "refine":
+                _ = ParamTags(parameters);
+                break;
+        }
+
+        if (method is "list" or "show" or "board" or "board_tasks" or "stats" or "attachments" or "board_review_status")
+        {
+            OpenBoard();
+        }
+    }
+
+    /// <summary>
+    /// Binds the board once, applying the schema upgrade when the store opens.
+    /// An uninitialized root has no board to open; init binds it afterwards.
     /// </summary>
     internal void OpenBoard()
     {
@@ -3257,7 +3293,7 @@ internal sealed class FleetRuleReviewsPort(
 
 internal interface IEngineBoardReviewsPort
 {
-    BoardReviewStatus Status();
+    BoardReviewStatus Status(bool hasTasks);
 
     BoardReviewStatus SetTask(string taskId);
 
@@ -3295,8 +3331,8 @@ internal sealed class FleetBoardReviewsPort : IEngineBoardReviewsPort
         _files = files;
     }
 
-    public BoardReviewStatus Status() =>
-        new FleetBoardReviews(_root, _clock, _boards, _probe, _files).Status();
+    public BoardReviewStatus Status(bool hasTasks) =>
+        new FleetBoardReviews(_root, _clock, _boards, _probe, _files).Status(hasTasks);
 
     public BoardReviewStatus SetTask(string taskId) =>
         new FleetBoardReviews(_root, _clock, _boards, _probe, _files).SetTask(taskId);

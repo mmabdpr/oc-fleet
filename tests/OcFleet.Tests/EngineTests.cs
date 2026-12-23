@@ -2472,7 +2472,7 @@ public sealed partial class EngineTests
         var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         // Act
-        var status = reviews.Status();
+        var status = reviews.Status(false);
 
         // Assert
         Assert.False(status.Due);
@@ -8147,8 +8147,13 @@ public sealed partial class EngineTests
 
         public int? LastIntervalDays { get; private set; }
 
-        public BoardReviewStatus Status() =>
-            Statuses.Count > 0 ? Statuses.Dequeue() : StatusResult;
+        public bool? LastHasTasks { get; private set; }
+
+        public BoardReviewStatus Status(bool hasTasks)
+        {
+            LastHasTasks = hasTasks;
+            return Statuses.Count > 0 ? Statuses.Dequeue() : StatusResult;
+        }
 
         public BoardReviewStatus SetTask(string taskId)
         {
