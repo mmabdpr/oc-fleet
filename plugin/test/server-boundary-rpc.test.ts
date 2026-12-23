@@ -1022,11 +1022,49 @@ test("pause stays successful when loop inspection fails after the pause is recor
         const paused = (await h.handlers().pause({ root: ROOT })) as Record<string, unknown>
 
         // Assert
-        assert.deepEqual(paused, { paused: true })
+        assert.deepEqual(paused, { paused: true, session: "ses_live" })
         assert.match(
             h.logs.warn.find((line) => line.includes("cannot inspect loop state after pause")) ?? "",
             /status offline/,
         )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("pause without a tracked session stays successful when loop status fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.setEngine("loop_status", () => {
+            throw new Error("status offline")
+        })
+
+        // Act
+        const paused = (await h.handlers().pause({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(paused, { paused: true })
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("pause still interrupts the tracked session when loop status fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID)
+        h.setEngine("loop_status", () => {
+            throw new Error("status offline")
+        })
+
+        // Act
+        await h.handlers().pause({ root: ROOT })
+
+        // Assert
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live"])
     } finally {
         h.runCleanup()
     }

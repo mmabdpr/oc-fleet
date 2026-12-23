@@ -14,16 +14,16 @@ terminal emulator, covering behavior jsdom cannot observe: mouse press and
 release routing, host dialog dismissal, OpenTUI key dispatch, focus changes, and
 layout-dependent clicks.
 
-| Module (`harness/` unless noted) | Role |
-| --- | --- |
-| `input.ts` | Encodes keyboard bytes and SGR mouse press (`M`) and release (`m`) at 1-based cells. |
-| `pty.ts` | Owned `TerminalProcess` port and `@lydell/node-pty` adapter; `graceful` or `force` termination. |
-| `pty-supervisor.ts` | Supervisor control protocol (see below). |
-| `screen.ts` | Owned `TerminalScreen` port and `@xterm/headless` adapter; 1-based cell coordinates. |
-| `terminal-host.ts` | Composition root: launches the fixture with the native Bun executable (`node_modules/bun/bin/bun.exe`), exposes `press`, `release`, `click`, `key`, `sync`, `waitForText`, `waitForTextGone`. |
-| `sync.ts` | OSC request/acknowledgment markers; strips acknowledgments from PTY output. |
-| `board-data.ts` | Deterministic read-only board port, mutable `createWorkflowBoardPort`, and a fetch adapter serving RPC without network. |
-| `fixtures/tui-host.tsx` | Real OpenTUI/Solid host fixture: vendored host bundle (`fixtures/opencode-host/`, built from the OpenCode TUI sources, MIT; see its `README.md` and `LICENSE`), real plugin `setup`, real `session.panel` slot and `PanelHost`. Board data comes from the read-only port, or from the workflow port when `TUI_HOST_STATE_PATH` (launch option `statePath`) is set, in which case it atomically persists its snapshot after each port operation. |
+| Module (`harness/` unless noted) | Role                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `input.ts`                       | Encodes keyboard bytes and SGR mouse press (`M`) and release (`m`) at 1-based cells.                                                                                                                                                                                                                                                                                                                                                            |
+| `pty.ts`                         | Owned `TerminalProcess` port and `@lydell/node-pty` adapter; `graceful` or `force` termination.                                                                                                                                                                                                                                                                                                                                                 |
+| `pty-supervisor.ts`              | Supervisor control protocol (see below).                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `screen.ts`                      | Owned `TerminalScreen` port and `@xterm/headless` adapter; 1-based cell coordinates.                                                                                                                                                                                                                                                                                                                                                            |
+| `terminal-host.ts`               | Composition root: launches the fixture with the native Bun executable (`node_modules/bun/bin/bun.exe`), exposes `press`, `release`, `click`, `key`, `sync`, `waitForText`, `waitForTextGone`.                                                                                                                                                                                                                                                   |
+| `sync.ts`                        | OSC request/acknowledgment markers; strips acknowledgments from PTY output.                                                                                                                                                                                                                                                                                                                                                                     |
+| `board-data.ts`                  | Deterministic read-only board port, mutable `createWorkflowBoardPort`, and a fetch adapter serving RPC without network.                                                                                                                                                                                                                                                                                                                         |
+| `fixtures/tui-host.tsx`          | Real OpenTUI/Solid host fixture: vendored host bundle (`fixtures/opencode-host/`, built from the OpenCode TUI sources, MIT; see its `README.md` and `LICENSE`), real plugin `setup`, real `session.panel` slot and `PanelHost`. Board data comes from the read-only port, or from the workflow port when `TUI_HOST_STATE_PATH` (launch option `statePath`) is set, in which case it atomically persists its snapshot after each port operation. |
 
 Supervisor design: on POSIX a small supervisor process (spawned through node-pty)
 owns the target through Node's `ChildProcess` handle and listens on a per-spawn
@@ -131,10 +131,11 @@ host and never changes the user's OpenCode layout or edits `drafts.sqlite`.
 
 The fixture suite proves the packaged GUI modules, but the installed plugin is
 what users load. This click-through launches a live Desktop host, so it must run
-only inside a dedicated disposable VM or equivalent isolated environment, never
-against a user's live Desktop, OpenCode session, config, layout, or
-`drafts.sqlite`. After reinstalling the packaged plugin and reloading OpenCode
-there, verify in a disposable workspace:
+only inside the single assigned VM through the fail-closed allowlist guard
+described in [the isolated VM runner](testing-vm-runner.md), never against a
+user's live Desktop, OpenCode session, config, layout, or `drafts.sqlite`. After
+reinstalling the packaged plugin and reloading OpenCode there, verify in a
+disposable workspace:
 
 1. A project with no fleet board shows the missing-board guidance, names the
    `fleet_init` tool, and offers Check again instead of an opaque host timeout.
@@ -145,11 +146,10 @@ there, verify in a disposable workspace:
    release notes.
 
 A stalled engine produces a bounded message within seconds and Retry starts a
-fresh engine. Verification boundary: this click-through needs a prepared base VM
-or disk image that the operator provisions; none ships with the repository.
+fresh engine. Verification boundary: run this click-through only through the
+guarded assigned-VM procedure in [the isolated VM runner](testing-vm-runner.md).
 Headless fixture and contract tests cover the missing and timeout branches but do
-not replace it, and it must not be reported as executed until a prepared VM
-backend is available.
+not replace it, and it must not be reported as executed until that run completes.
 
 Set `OPENCODE_GUI_BROWSER` (preferred) or `CHROME_PATH` to a Chrome or Chromium
 executable when it is not in a standard macOS or Linux location. The real-browser

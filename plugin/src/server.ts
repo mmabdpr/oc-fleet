@@ -1439,9 +1439,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         // The pause is already recorded. A failed loop inspection must not turn
         // a successful pause into an error response, or the user may retry a
         // command that has already taken effect.
-        const info: Record<string, unknown> = await loopInfo(projectRoot).catch((error: unknown) => {
+        // The owned session is resolved independently so a status failure
+        // still interrupts the loop turn.
+        const info: Record<string, unknown> = await loopInfo(projectRoot).catch(async (error: unknown) => {
             deps.console.warn(`[oc-fleet] cannot inspect loop state after pause: ${message(error)}`)
-            return {}
+            const owned = await existingLoopSession(projectRoot)
+            return owned ? { session: owned } : {}
         })
         const session = typeof info.session === "string" ? info.session : undefined
         if (session) {

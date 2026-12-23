@@ -655,11 +655,11 @@ test("a query deadline stops a hanging transport with an actionable message", as
     const pending = bridge.query.call("/repo", "board_tasks", {})
 
     // Act
-    assert.equal(scheduled.length, 1)
     scheduled[0]?.run()
     const failure = await pending.catch((error: unknown) => error)
 
     // Assert
+    assert.equal(scheduled.length, 1)
     assert.ok(failure instanceof Error)
     assert.equal(
         failure.message,
