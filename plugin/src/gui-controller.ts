@@ -3,6 +3,8 @@ import { chooseFleetCommand, chooseTaskAction, runTaskAction, type ActionApi, ty
 
 import { riskToneColor, type RiskTone } from "./tui-format.ts"
 export { parseMarkdown, verdictTone } from "./tui-format.ts"
+import { loopRestartToast, type LoopRestartReply } from "./loop-restart.ts"
+export { loopRestartToast, type LoopRestartReply } from "./loop-restart.ts"
 
 /**
  * Map the shared semantic risk roles onto the legacy host theme tokens. The
@@ -55,42 +57,6 @@ export type LoopInfo = {
     title?: string
     running?: boolean
     ticks?: number
-}
-
-/** Result of the loop restart contract (the `fleet_loop_restart` tool reply). */
-export type LoopRestartReply = {
-    ok?: boolean
-    action?: string
-    session?: string
-    previous_session?: string
-    paused?: boolean
-    retirement_failed?: boolean
-    error?: string
-    next_step?: string
-}
-
-/** Pure mapping from a restart reply to the toast the board shows. */
-export function loopRestartToast(reply: LoopRestartReply): { text: string; variant: ToastVariant } {
-    const next = reply.next_step ? ` ${reply.next_step}` : ""
-    switch (reply.action) {
-        case "restarted": {
-            const text = `Loop restarted. New session ${reply.session ?? "unknown"}.`
-            return reply.retirement_failed
-                ? { text: `${text} The old session could not be retired.${next}`, variant: "default" }
-                : { text, variant: "success" }
-        }
-        case "already_replaced":
-            return { text: `Loop already replaced. Live session ${reply.session ?? "unknown"}.`, variant: "default" }
-        case "busy":
-            return { text: `Another loop operation is running.${next}`, variant: "default" }
-        case "no_session":
-            return { text: `No live loop session.${next}`, variant: "default" }
-        default:
-            return {
-                text: `Loop restart failed: ${reply.error ?? reply.action ?? "unknown error"}.${next}`,
-                variant: "error",
-            }
-    }
 }
 
 export type EngineEnsure = {

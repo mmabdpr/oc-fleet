@@ -6,6 +6,7 @@
     "src/gui-board.ts",
     "src/gui-controller.ts",
     "src/loop-policy.ts",
+    "src/loop-restart.ts",
     "src/loop-session.ts",
     "src/log-catalog.generated.ts",
     "src/opencode-overrides.ts",

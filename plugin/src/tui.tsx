@@ -240,6 +240,15 @@ export default Plugin.define({
                 (await rpc().tick({ root: root(), ...input }, { location: location() })) as TickResult,
             pause: async () => (await rpc().pause({ root: root() }, { location: location() })) as PauseResult,
             resume: async () => rpc().resume({ root: root() }, { location: location() }),
+            restartLoop: async (input) =>
+                await rpc().restart_loop(
+                    {
+                        root: root(),
+                        ...(input.expectedSession ? { expected_session: input.expectedSession } : {}),
+                        ...(input.parent ? { parent: input.parent } : {}),
+                    },
+                    { location: location() },
+                ),
             inboxList: async (sessionID) =>
                 (await ctx.client.session.inbox.list({ sessionID })).map((item) =>
                     item.type === "user" ? { id: item.id, text: item.payload.text } : { id: item.id },
@@ -258,6 +267,7 @@ export default Plugin.define({
                 run: "run",
                 pause: "pause",
                 resume: "resume",
+                restartLoop: "restart_loop",
                 rules: "rules",
                 maintenance: "maintenance",
                 sync: "sync",
@@ -371,6 +381,15 @@ function BoardPanel(props: {
         tick: async (input) => (await rpc().tick({ root: root(), ...input }, { location: location() })) as TickResult,
         pause: async () => (await rpc().pause({ root: root() }, { location: location() })) as PauseResult,
         resume: async () => rpc().resume({ root: root() }, { location: location() }),
+        restartLoop: async (input) =>
+            await rpc().restart_loop(
+                {
+                    root: root(),
+                    ...(input.expectedSession ? { expected_session: input.expectedSession } : {}),
+                    ...(input.parent ? { parent: input.parent } : {}),
+                },
+                { location: location() },
+            ),
         toast,
         focusSession: (sessionID) => ctx.ui.tabs.focus(sessionID),
         navigateSession: (sessionID) => ctx.ui.router.navigate({ type: "session", sessionID }),
@@ -386,6 +405,7 @@ function BoardPanel(props: {
             ensureAndRefresh: "refresh",
             tick: "tick",
             togglePause: "pause",
+            restartLoop: "restart_loop",
             openTask: "open_task",
             openFromColumn: "open_task",
             closeDetail: "close",
@@ -644,6 +664,9 @@ function BoardPanel(props: {
                     </text>
                     <text fg={muted} onMouseDown={() => void controller.togglePause()}>
                         {board().status?.paused ? "[ resume ]" : "[ pause ]"}
+                    </text>
+                    <text fg={muted} onMouseDown={() => void controller.restartLoop()}>
+                        [ restart loop ]
                     </text>
                     <Show when={board().loop?.session}>
                         <text fg={muted} onMouseDown={openLoop}>

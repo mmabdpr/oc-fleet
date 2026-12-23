@@ -26,6 +26,9 @@ function fakeActions(calls: string[]): FleetActions {
         resume: async () => {
             calls.push("resume")
         },
+        restartLoop: async () => {
+            calls.push("restartLoop")
+        },
         rules: async () => {
             calls.push("rules")
         },
@@ -109,6 +112,7 @@ test("global commands keep the fleet palette ids, groups, and bindings", () => {
             "oc-fleet.loop",
             "oc-fleet.pause",
             "oc-fleet.resume",
+            "oc-fleet.restartLoop",
             "oc-fleet.rules",
             "oc-fleet.maintenance",
             "oc-fleet.sync",
@@ -205,6 +209,22 @@ test("the resume command resumes auto ticks", async () => {
     await command.run()
 
     assert.deepEqual(calls, ["resume"])
+})
+
+test("the restart loop command restarts the loop session without a hotkey", async () => {
+    // Arrange
+    const calls: string[] = []
+    const command = globalCommand(
+        globalCommands(fakeActions(calls), () => true),
+        "oc-fleet.restartLoop",
+    )
+
+    // Act
+    await command.run()
+
+    // Assert
+    assert.deepEqual(calls, ["restartLoop"])
+    assert.equal(command.bind, undefined)
 })
 
 test("the rules command opens the rules menu", async () => {

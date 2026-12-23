@@ -169,6 +169,7 @@ type ActionRecorder = {
     ticks: Array<{ force: boolean; parent?: string }>
     pauses: number
     resumes: number
+    restarts: Array<{ expectedSession?: string; parent?: string }>
     inbox: string[]
 }
 
@@ -184,6 +185,7 @@ type ActionOptions = {
     tick?: (input: { force: boolean; parent?: string }) => Promise<TickResult>
     pause?: () => Promise<PauseResult>
     resume?: () => Promise<unknown>
+    restartLoop?: (input: { expectedSession?: string; parent?: string }) => Promise<unknown>
     currentSession?: () => string | undefined
     focusResult?: boolean
     inboxList?: (sessionID: string) => Promise<Array<{ id: string; text?: string }>>
@@ -203,6 +205,7 @@ function actionPorts(options: ActionOptions = {}) {
         ticks: [],
         pauses: 0,
         resumes: 0,
+        restarts: [],
         inbox: [],
     }
     const ports: FleetActionPorts = {
@@ -253,6 +256,12 @@ function actionPorts(options: ActionOptions = {}) {
             rec.resumes += 1
             return options.resume ? options.resume() : {}
         },
+        restartLoop: async (input: { expectedSession?: string; parent?: string }) => {
+            rec.restarts.push(input)
+            return options.restartLoop
+                ? options.restartLoop(input)
+                : { ok: true, action: "restarted", session: "S-new" }
+        },
         inboxList: async (sessionID) => {
             rec.inbox.push(`list:${sessionID}`)
             return options.inboxList ? options.inboxList(sessionID) : []
@@ -273,6 +282,7 @@ type BoardRecorder = {
     ticks: Array<{ force: boolean; parent?: string }>
     pauses: number
     resumes: number
+    restarts: Array<{ expectedSession?: string; parent?: string }>
 }
 
 type BoardOptions = {
@@ -282,13 +292,23 @@ type BoardOptions = {
     tick?: (input: { force: boolean; parent?: string }) => Promise<TickResult>
     pause?: () => Promise<PauseResult>
     resume?: () => Promise<unknown>
+    restartLoop?: (input: { expectedSession?: string; parent?: string }) => Promise<unknown>
     focusResult?: boolean
     currentSession?: () => string | undefined
     sorts?: () => ColumnSorts
 }
 
 function boardPorts(options: BoardOptions = {}) {
-    const rec: BoardRecorder = { calls: [], toasts: [], focus: [], navigate: [], ticks: [], pauses: 0, resumes: 0 }
+    const rec: BoardRecorder = {
+        calls: [],
+        toasts: [],
+        focus: [],
+        navigate: [],
+        ticks: [],
+        pauses: 0,
+        resumes: 0,
+        restarts: [],
+    }
     const ports = {
         call: async (method: string, params?: Record<string, unknown>) => {
             rec.calls.push({ method, params })
@@ -310,6 +330,12 @@ function boardPorts(options: BoardOptions = {}) {
         resume: async () => {
             rec.resumes += 1
             return options.resume ? options.resume() : {}
+        },
+        restartLoop: async (input: { expectedSession?: string; parent?: string }) => {
+            rec.restarts.push(input)
+            return options.restartLoop
+                ? options.restartLoop(input)
+                : { ok: true, action: "restarted", session: "S-new" }
         },
         toast: (text: string, variant?: string) => {
             rec.toasts.push({ message: text, variant })
@@ -704,6 +730,8 @@ test("routeFleetArgument maps every alias and unknown input", () => {
         ["pause", { kind: "pause" }],
         ["stop", { kind: "pause" }],
         ["resume", { kind: "resume" }],
+        ["restart-loop", { kind: "restart-loop" }],
+        ["restart", { kind: "restart-loop" }],
         ["rules", { kind: "rules" }],
         ["maintenance", { kind: "maintenance" }],
         ["reviews", { kind: "maintenance" }],
@@ -786,6 +814,7 @@ test("runFleetArgument dispatches every intent", async () => {
         loop: () => void seen.push("loop"),
         pause: () => void seen.push("pause"),
         resume: () => void seen.push("resume"),
+        restartLoop: () => void seen.push("restart-loop"),
         rules: () => void seen.push("rules"),
         maintenance: () => void seen.push("maintenance"),
         remember: () => void seen.push("remember"),
@@ -807,6 +836,7 @@ test("runFleetArgument dispatches every intent", async () => {
         "loop",
         "pause",
         "resume",
+        "restart-loop",
         "rules",
         "maintenance",
         "remember",
@@ -835,6 +865,7 @@ test("runFleetArgument dispatches every intent", async () => {
         "loop",
         "pause",
         "resume",
+        "restart-loop",
         "rules",
         "maintenance",
         "remember",
@@ -2040,6 +2071,58 @@ test("board controller togglePause picks pause or resume from status", async () 
     await failedController.refresh()
     await failedController.togglePause()
     assert.equal(failed.rec.toasts.at(-1)?.message, "resume down")
+})
+
+test("board controller restartLoop passes the live session, toasts, and refreshes", async () => {
+    // Arrange
+    const harness = boardPorts({
+        loop: async () => ({ paused: false, session: "S-old" }),
+        currentSession: () => "S-parent",
+    })
+    const controller = createBoardController(harness.ports)
+    await controller.refresh()
+    const listsBefore = harness.rec.calls.filter((call) => call.method === "list").length
+
+    // Act
+    await controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(harness.rec.restarts, [{ expectedSession: "S-old", parent: "S-parent" }])
+    assert.deepEqual(harness.rec.toasts.at(-1), { message: "Loop restarted. New session S-new.", variant: "success" })
+    assert.ok(harness.rec.calls.filter((call) => call.method === "list").length > listsBefore)
+})
+
+test("board controller restartLoop reports a thrown rejection as an error toast", async () => {
+    // Arrange
+    const harness = boardPorts({ restartLoop: async () => Promise.reject(new Error("restart down")) })
+    const controller = createBoardController(harness.ports)
+
+    // Act
+    await controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(harness.rec.toasts.at(-1), { message: "restart down", variant: "error" })
+    assert.deepEqual(harness.rec.restarts, [{ parent: undefined }])
+})
+
+test("board controller restartLoop ignores a second click while one is in flight", async () => {
+    // Arrange
+    let release: (value: unknown) => void = () => {}
+    const harness = boardPorts({ restartLoop: () => new Promise((resolve) => (release = resolve)) })
+    const controller = createBoardController(harness.ports)
+    const first = controller.restartLoop()
+
+    // Act
+    await controller.restartLoop()
+    release({ ok: true, action: "already_replaced", session: "S-live" })
+    await first
+
+    // Assert
+    assert.equal(harness.rec.restarts.length, 1)
+    assert.deepEqual(harness.rec.toasts.at(-1), {
+        message: "Loop already replaced. Live session S-live.",
+        variant: "info",
+    })
 })
 
 test("board controller opens task detail and keeps a trail", async () => {

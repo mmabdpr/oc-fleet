@@ -114,6 +114,7 @@ type Engine = {
     tick: (input: { force: boolean; parent?: string }) => Promise<unknown>
     pause: () => Promise<unknown>
     resume: () => Promise<unknown>
+    restart_loop: (input: { expected_session?: string; parent?: string }) => Promise<unknown>
     tui_log: (
         input: { root: string; records: Array<{ event: string; attrs: Record<string, unknown> }> },
         options?: { location?: { directory: string } },
@@ -138,6 +139,7 @@ function createEngine(): Engine {
         tick: (input) => run("tick", input),
         pause: () => run("pause"),
         resume: () => run("resume"),
+        restart_loop: (input) => run("restart_loop", input),
         tuiLogs,
         tui_log: async (input, options) => {
             tuiLogs.push({ input, options })
@@ -490,6 +492,7 @@ function createActionPorts(overrides: Partial<FleetActionPorts> = {}): FleetActi
         tick: async () => ({ started: false }),
         pause: async () => ({ paused: false }),
         resume: async () => ({}),
+        restartLoop: async () => ({}),
         inboxList: async () => [],
         inboxCancel: async () => ({}),
         ...overrides,
@@ -3904,6 +3907,153 @@ describe("TUI logging producers (collaboration tests)", () => {
             // Assert
             expect(rejections).toBeGreaterThan(0)
             expect(harness.toasts).toContainEqual({ message: "tick down", variant: "error" })
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
+
+describe("TUI restart loop action (headless render checks per layout)", () => {
+    const layouts: Array<{
+        name: string
+        options: Parameters<typeof createHarness>[0]
+        home: boolean
+        detail: boolean
+    }> = [
+        { name: "side panel", options: { viewMode: "panel" }, home: false, detail: false },
+        { name: "popup", options: { viewMode: "popup", width: 100, height: 30 }, home: false, detail: false },
+        { name: "task detail", options: { viewMode: "panel" }, home: false, detail: true },
+        {
+            name: "inbox (home route)",
+            options: { viewMode: "popup", withBackground: false },
+            home: true,
+            detail: false,
+        },
+    ]
+
+    for (const { name, options, home, detail } of layouts) {
+        it(`shows the restart control and reports the new session in the ${name} layout`, async () => {
+            // Arrange
+            const harness = createHarness(options)
+            wireFullBoard(harness)
+            harness.engine.on("restart_loop", () => ({ ok: true, action: "restarted", session: "s-new" }))
+            const mounted = await mount(harness)
+            try {
+                if (home) harness.setRoute({ type: "home" })
+                if (detail) {
+                    await command(harness, "oc-fleet.board.open").run()
+                    await settle()
+                }
+
+                // Act
+                press(mounted.container, "[ restart loop ]")
+                await settle()
+
+                // Assert
+                const call = harness.engine.calls.find((item) => item.method === "restart_loop")
+                expect(call?.params).toMatchObject({ expected_session: "s-loop" })
+                expect(harness.toasts.map((toast) => toast.message)).toContain("Loop restarted. New session s-new.")
+            } finally {
+                mounted.dispose()
+            }
+        })
+    }
+
+    it("reports an already replaced loop from the palette command", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("restart_loop", () => ({ ok: true, action: "already_replaced", session: "s-live" }))
+        const mounted = await mount(harness)
+        try {
+            // Act
+            await command(harness, "oc-fleet.restartLoop").run()
+            await settle()
+
+            // Assert
+            expect(harness.toasts.map((toast) => toast.message)).toContain(
+                "Loop already replaced. Live session s-live.",
+            )
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("restarts from the palette without an expected session or parent when none exist", async () => {
+        // Arrange
+        const harness = createHarness({ viewMode: "popup", withBackground: false })
+        wireFullBoard(harness)
+        harness.engine.on("loop", () => undefined)
+        harness.engine.on("restart_loop", () => ({ ok: true, action: "restarted", session: "s-new" }))
+        harness.setRoute({ type: "home" })
+        const mounted = await mount(harness)
+        try {
+            // Act
+            await command(harness, "oc-fleet.restartLoop").run()
+            await settle()
+
+            // Assert
+            const call = harness.engine.calls.find((item) => item.method === "restart_loop")
+            expect(Object.keys(call?.params ?? {})).toEqual(["root"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("restarts from the board control without an expected session when no loop exists", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("loop", () => undefined)
+        harness.engine.on("restart_loop", () => ({ ok: true, action: "restarted", session: "s-new" }))
+        const mounted = await mount(harness)
+        try {
+            // Act
+            press(mounted.container, "[ restart loop ]")
+            await settle()
+
+            // Assert
+            const call = harness.engine.calls.find((item) => item.method === "restart_loop")
+            expect(call?.params).not.toHaveProperty("expected_session")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("reports a failed restart", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("restart_loop", () => ({ ok: false, action: "failed", error: "boom" }))
+        const mounted = await mount(harness)
+        try {
+            // Act
+            press(mounted.container, "[ restart loop ]")
+            await settle()
+
+            // Assert
+            expect(harness.toasts.map((toast) => toast.message)).toContain("Loop restart failed: boom.")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("hides the board control when no board exists but keeps the palette command", async () => {
+        // Arrange
+        const harness = createHarness({ withLocation: false, withFeedback: "missing", withBackground: false })
+        harness.engine.on("list", () => {
+            throw new Error("fleet is not initialized")
+        })
+        harness.engine.on("status", () => makeStatus())
+        harness.engine.on("loop", () => fullLoop)
+        const mounted = await mount(harness)
+        try {
+            // Act
+            const present = text(mounted.container).includes("[ restart loop ]")
+
+            // Assert
+            expect(present).toBe(false)
+            expect(command(harness, "oc-fleet.restartLoop")).toBeDefined()
         } finally {
             mounted.dispose()
         }

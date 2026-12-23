@@ -1,5 +1,6 @@
 import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
 import { FORCE_TICK_PROMPT, TICK_PROMPT } from "./loop-session.ts"
+import { loopRestartToast, type LoopRestartReply, type RestartToastVariant } from "./loop-restart.ts"
 import { filterTasks, LANES, type LaneId } from "./tui-format.ts"
 import { columnSort, sortTasks, type AttachmentTask, type ColumnSorts } from "./ui-model.ts"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "./tui-types.ts"
@@ -17,6 +18,31 @@ export type ViewMode = "popup" | "panel"
 export type TickResult = { started: boolean; reason?: string; session?: string }
 export type PauseResult = { paused: boolean; session?: string }
 export type EnsureResult = { initialized?: boolean }
+export type RestartLoopInput = { expectedSession?: string; parent?: string }
+
+const RESTART_VARIANTS: Readonly<Record<RestartToastVariant, ToastVariant>> = {
+    default: "info",
+    success: "success",
+    error: "error",
+}
+
+/**
+ * Run the loop restart command and report the outcome as a toast. Shared by
+ * the slash command and the board action so both show the same result text.
+ */
+async function restartAndReport(
+    restart: (input: RestartLoopInput) => Promise<unknown>,
+    input: RestartLoopInput,
+    toast: Toast,
+): Promise<void> {
+    try {
+        const reply = (await restart(input)) as LoopRestartReply
+        const result = loopRestartToast(reply)
+        toast(result.text, RESTART_VARIANTS[result.variant])
+    } catch (cause) {
+        toast(message(cause), "error")
+    }
+}
 
 export type DialogPort = {
     alert(options: { title: string; message: string }): Promise<void>
@@ -140,6 +166,7 @@ export const HELP_TEXT = [
     "/fleet run           force a tick",
     "/fleet loop          focus the loop session",
     "/fleet pause/resume  pause or resume auto-ticks",
+    "/fleet restart-loop  replace the background loop session",
     "/fleet task          select a task and act",
     "/fleet rules         rules menu",
     "/fleet maintenance   reviews and postmortems",
@@ -164,6 +191,7 @@ export type FleetArgument =
     | { kind: "loop" }
     | { kind: "pause" }
     | { kind: "resume" }
+    | { kind: "restart-loop" }
     | { kind: "rules" }
     | { kind: "maintenance" }
     | { kind: "remember" }
@@ -199,6 +227,9 @@ export function routeFleetArgument(input?: string): FleetArgument {
             return { kind: "pause" }
         case "resume":
             return { kind: "resume" }
+        case "restart-loop":
+        case "restart":
+            return { kind: "restart-loop" }
         case "rules":
             return { kind: "rules" }
         case "maintenance":
@@ -244,6 +275,7 @@ export type FleetArgumentHandlers = {
     loop(): void | Promise<void>
     pause(): void | Promise<void>
     resume(): void | Promise<void>
+    restartLoop(): void | Promise<void>
     rules(): void | Promise<void>
     maintenance(): void | Promise<void>
     remember(): void | Promise<void>
@@ -274,6 +306,8 @@ export async function runFleetArgument(input: string | undefined, handlers: Flee
             return handlers.pause()
         case "resume":
             return handlers.resume()
+        case "restart-loop":
+            return handlers.restartLoop()
         case "rules":
             return handlers.rules()
         case "maintenance":
@@ -323,6 +357,7 @@ export type FleetActionPorts = {
     tick(input: { force: boolean; parent?: string }): Promise<TickResult>
     pause(): Promise<PauseResult>
     resume(): Promise<unknown>
+    restartLoop(input: RestartLoopInput): Promise<unknown>
     inboxList(sessionID: string): Promise<Array<{ id: string; text?: string }>>
     inboxCancel(sessionID: string, inboxID: string): Promise<unknown>
 }
@@ -337,6 +372,7 @@ export type FleetActions = {
     run(): Promise<void>
     pause(): Promise<void>
     resume(): Promise<void>
+    restartLoop(): Promise<void>
     rules(): Promise<void>
     maintenance(): Promise<void>
     sync(): Promise<void>
@@ -475,6 +511,19 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         } catch (error) {
             ports.toast(message(error), "error")
         }
+    }
+
+    const restartLoop = async () => {
+        const expectedSession = await ports
+            .loop()
+            .then((info) => info.session)
+            .catch(() => undefined)
+        await restartAndReport(
+            ports.restartLoop,
+            { ...(expectedSession ? { expectedSession } : {}), parent: ports.currentSession() },
+            ports.toast,
+        )
+        await refreshStatus()
     }
 
     const rules = async () => {
@@ -637,6 +686,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
             loop: openLoop,
             pause,
             resume,
+            restartLoop,
             rules,
             maintenance,
             remember,
@@ -663,6 +713,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         run,
         pause,
         resume,
+        restartLoop,
         rules,
         maintenance,
         sync,
@@ -722,6 +773,7 @@ export type BoardPorts = {
     tick(input: { force: boolean; parent?: string }): Promise<TickResult>
     pause(): Promise<PauseResult>
     resume(): Promise<unknown>
+    restartLoop(input: RestartLoopInput): Promise<unknown>
     toast: Toast
     focusSession(sessionID: string): boolean
     navigateSession(sessionID: string): void
@@ -736,6 +788,7 @@ export type BoardController = {
     ensureAndRefresh(): Promise<void>
     tick(): Promise<void>
     togglePause(): Promise<void>
+    restartLoop(): Promise<void>
     openTask(task: Pick<BoardTask, "id">): Promise<void>
     openFromColumn(task: BoardTask): Promise<void>
     closeDetail(): void
@@ -1063,6 +1116,23 @@ export function createBoardController(ports: BoardPorts): BoardController {
         }
     }
 
+    let restarting = false
+    const restartLoop = async () => {
+        if (restarting) return
+        restarting = true
+        try {
+            const expectedSession = state.loop?.session
+            await restartAndReport(
+                ports.restartLoop,
+                { ...(expectedSession ? { expectedSession } : {}), parent: ports.currentSession() },
+                ports.toast,
+            )
+            await refresh()
+        } finally {
+            restarting = false
+        }
+    }
+
     const openTask = async (task: Pick<BoardTask, "id">): Promise<void> => {
         try {
             const full = (await ports.call("show", { id: task.id, reviews: true })) as BoardTask
@@ -1145,6 +1215,7 @@ export function createBoardController(ports: BoardPorts): BoardController {
         ensureAndRefresh,
         tick,
         togglePause,
+        restartLoop,
         openTask,
         openFromColumn,
         closeDetail,
