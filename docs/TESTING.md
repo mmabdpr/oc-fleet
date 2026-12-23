@@ -17,7 +17,7 @@ lives in the linked pages.
 | End-to-end click-through workflows | [testing-e2e-workflow.md](testing-e2e-workflow.md) |
 | Visual and layout regression, baselines, seeded fixtures | [testing-visual-regression.md](testing-visual-regression.md) |
 | Coverage commands and exclusions | [COVERAGE.md](COVERAGE.md) |
-| CI checks | [CI.md](CI.md) |
+| CI checks | [CONTRIBUTING.md](../CONTRIBUTING.md#ci-and-security-automation) |
 | Logging budgets and gates | [LOGGING.md](LOGGING.md) |
 | Primary sources | [testing-sources.md](testing-sources.md) |
 
@@ -273,6 +273,6 @@ title`, CodeQL, and dependency review. macOS .NET coverage runs in the separate
 `CI macOS` workflow on pushes to `dev` and `main` and nightly, with a 15-minute
 timeout, and does not gate pull requests. A repository administrator must remove
 the macOS check from the required status checks on the forge, because a stale
-required check blocks pull requests. See [CI.md](CI.md) for the full list. Hosted
+required check blocks pull requests. See [CONTRIBUTING.md](../CONTRIBUTING.md#ci-and-security-automation) for the full list. Hosted
 plugin CI runs only the headless suites (`test:jsx:headless`,
 `test:coverage:headless`).
