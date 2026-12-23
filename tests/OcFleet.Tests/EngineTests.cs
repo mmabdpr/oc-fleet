@@ -5509,6 +5509,27 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public void Dispatch_Recover_WhenOnlyOneRoleHasCandidates_ResumesOnlyThatRole()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Waiting.AddRange(
+        [
+            MakeWaiting("T-1") with { Role = "architect", Since = "2026-01-01T00:00:00Z" },
+            MakeWaiting("T-2") with { Role = "reviewer", Since = "2026-01-02T00:00:00Z" },
+            MakeWaiting("T-3") with { Role = "reviewer", Since = "2026-01-03T00:00:00Z" },
+        ]);
+        harness.Quota.PickedQueue.Enqueue([]);
+        harness.Quota.PickedQueue.Enqueue([new ReviewerChoice { Family = "primary", Model = "m", Status = "ok" }]);
+
+        // Act
+        _ = harness.Dispatch("recover");
+
+        // Assert
+        Assert.Equal(["T-2", "T-3"], harness.Board.Resumed);
+    }
+
+    [Fact]
     public void Dispatch_Recover_WithQuotaStillExhausted_KeepsTasksWaiting()
     {
         // Arrange
@@ -8147,6 +8168,8 @@ public sealed class EngineTests
 
         public IReadOnlyList<ReviewerChoice> Picked { get; set; } = [];
 
+        public Queue<IReadOnlyList<ReviewerChoice>> PickedQueue { get; } = new();
+
         public Exception? CachedError { get; set; }
 
         public Exception? ProbeError { get; set; }
@@ -8185,7 +8208,7 @@ public sealed class EngineTests
         public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count)
         {
             LastCount = count;
-            return Picked;
+            return PickedQueue.Count > 0 ? PickedQueue.Dequeue() : Picked;
         }
     }
 
