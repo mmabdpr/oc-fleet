@@ -94,6 +94,78 @@ for (const file of promptFiles) {
     })
 }
 
+function dispatchSection(prompt: string): string {
+    const start = prompt.indexOf("## Dispatch workers")
+    if (start === -1) return ""
+    const end = prompt.indexOf("<!-- architect-dispatch:start -->", start)
+    return prompt.slice(start, end === -1 ? undefined : end).replace(/\s+/g, " ")
+}
+
+const dispatchPhrases: ReadonlyArray<readonly [string, string]> = [
+    ["a per-tick fill of all free capacity", "Every tick, fill all free capacity"],
+    ["reading free slots from fleet_status", "Read the free slots from `fleet_status`"],
+    ["one claim per free slot", "repeat the claim once per free slot"],
+    ["stopping at a full budget or no task", "Stop when the budget is full or a claim returns no task"],
+    [
+        "no load deferral while slots are free",
+        "Never defer a ready task to limit load while `fleet_status` reports free slots",
+    ],
+    ["the dependency skip reason", "dependency (a dependency is not done or cancelled)"],
+    [
+        "the overlap skip reason naming the active task",
+        "overlap (its `touches` overlap an active task; name that task)",
+    ],
+    ["the quota or budget skip reason", "quota or budget"],
+    ["the retry limit skip reason", "retry limit"],
+    ["skip reasons in the tick report", "state the reason for every skipped task in the tick report"],
+    ["idle only after a claim returned none", "only after a claim attempt returned no task"],
+    [
+        "touches filled by the architect at claim time",
+        "the architect fills `touches` from its decision with `fleet_refine`",
+    ],
+    ["overlap recheck and release", "release the task with an overlap reason"],
+]
+
+for (const file of promptFiles) {
+    for (const [label, phrase] of dispatchPhrases) {
+        test(`${file} dispatch section states ${label}`, () => {
+            // Arrange
+            const prompt = readPrompt(file)
+
+            // Act
+            const section = dispatchSection(prompt)
+
+            // Assert
+            assert.notEqual(section, "", "prompt has a Dispatch workers section")
+            assert.ok(section.includes(phrase), `missing: ${phrase}`)
+        })
+    }
+
+    test(`${file} never tells the loop to limit concurrent load`, () => {
+        // Arrange
+        const prompt = readPrompt(file)
+
+        // Act
+        const found = prompt.includes("limit concurrent load")
+
+        // Assert
+        assert.equal(found, false)
+    })
+}
+
+test("fleet and fleet-loop prompts carry identical dispatch sections", () => {
+    // Arrange
+    const [loopPrompt, foregroundPrompt] = promptFiles.map(readPrompt)
+
+    // Act
+    const loop = dispatchSection(loopPrompt)
+    const foreground = dispatchSection(foregroundPrompt)
+
+    // Assert
+    assert.notEqual(loop, "", "fleet-loop prompt has a Dispatch workers section")
+    assert.equal(foreground, loop)
+})
+
 test("fleet and fleet-loop prompts carry identical stuck-work sections", () => {
     // Arrange
     const [loopPrompt, foregroundPrompt] = promptFiles.map(readPrompt)

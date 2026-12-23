@@ -482,17 +482,33 @@ history.
 
 ## Dispatch workers
 
-Claim one task per worker:
+Every tick, fill all free capacity. Read the free slots from `fleet_status`
+(the automatic capacity budget minus the load), then repeat the claim once per
+free slot:
 
 ```text
 fleet_claim_next({ "owner": "fleet-worker" })
 ```
 
-The claim is atomic. A task may be skipped because a dependency is unmet (only
-done or cancelled dependencies are satisfied), its `touches` overlap an active
-task, the automatic capacity budget is full, or its retry limit is exhausted.
-Respect the skip; do not force it, and do not raise a WIP number just to fill
-lanes.
+For each claimed task, run the architect step below and launch its worker
+before the next claim. Stop when the budget is full or a claim returns no task.
+Never defer a ready task to limit load while `fleet_status` reports free slots.
+
+The claim is atomic. A task may be skipped for exactly one of these reasons:
+dependency (a dependency is not done or cancelled), overlap (its `touches`
+overlap an active task; name that task), quota or budget (the automatic
+capacity budget is full or quota is exhausted), or retry limit (its retries are
+exhausted). Respect the skip, do not force it, and state the reason for every
+skipped task in the tick report. Do not raise the capacity number to fill
+slots.
+
+"Nothing needs action" is valid only after a claim attempt returned no task.
+
+A claimed task with empty `touches` looks like it overlaps everything. At
+claim time the architect fills `touches` from its decision with `fleet_refine`,
+recorded on the task before the worker launches. Then recheck overlap against
+the active tasks; if it conflicts, release the task with an overlap reason
+that names the active task instead of launching the worker.
 
 <!-- architect-dispatch:start -->
 Before launching a worker for a claimed task, get a design decision for that
