@@ -446,6 +446,28 @@ test("resolves every configured agent role", () => {
     })
 })
 
+test("preserves a byte order mark at the edge of a configured model like the engine", () => {
+    // Arrange
+    const configText = MODEL_CONFIG.replace("worker-model", "worker-model\\ufeff")
+
+    // Act
+    const routing = resolveAgentModels(configText)
+
+    // Assert
+    assert.equal(routing.worker.id, "worker-model\ufeff")
+})
+
+test("rejects a configured model that begins with a .NET whitespace character", () => {
+    // Arrange
+    const configText = MODEL_CONFIG.replace("provider-x/worker-model", "\\u0085provider-x/worker-model")
+
+    // Act
+    const act = () => resolveAgentModels(configText)
+
+    // Assert
+    assert.throws(act, /is not valid JSON or is not accepted by the engine/)
+})
+
 test("rejects a missing config file", () => {
     // Arrange
     const configText = undefined

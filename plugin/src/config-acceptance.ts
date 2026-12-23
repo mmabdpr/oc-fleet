@@ -35,7 +35,8 @@ const INT_MIN = -2147483648n
 const INT_MAX = 2147483647n
 const INTEGER_TOKEN = /^-?(0|[1-9][0-9]*)$/
 const NUMBER_TOKEN = /-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/y
-const NET_WHITESPACE = /[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/
+/** Characters .NET `char.IsWhiteSpace` accepts (differs from JavaScript: U+0085 yes, U+FEFF no). */
+export const NET_WHITESPACE = /[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/
 
 const SHAPE: { [key: string]: Shape } = {
     schema: "int",
@@ -88,7 +89,7 @@ class SyntaxFailure extends Error {}
 
 /**
  * Strict JSON reader with the engine's reader options: JSON whitespace only,
- * `//` comments that end at a line feed or carriage return, block comments that must terminate,
+ * `//` comments that end at a line feed or carriage return and may not contain U+2028/U+2029, comments only where a value or separator may follow (never between a member name and its colon), block comments that must terminate,
  * and a trailing comma only after at least one element.
  */
 class Reader {
@@ -109,14 +110,20 @@ class Reader {
         return node
     }
 
-    private skip(): void {
+    /** Skip whitespace and comments; with `plain` only JSON whitespace (no comment is allowed there). */
+    private skip(plain = false): void {
         for (;;) {
             const ch = this.text[this.index]
             if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
                 this.index++
+            } else if (plain) {
+                return
             } else if (ch === "/" && this.text[this.index + 1] === "/") {
                 let end = this.index + 2
                 while (end < this.text.length && this.text[end] !== "\n" && this.text[end] !== "\r") {
+                    if (this.text[end] === "\u2028" || this.text[end] === "\u2029") {
+                        throw new SyntaxFailure("line separator in comment")
+                    }
                     end++
                 }
                 this.index = end
@@ -174,7 +181,7 @@ class Reader {
                 throw new SyntaxFailure("expected a member name")
             }
             const name = this.string()
-            this.skip()
+            this.skip(true)
             this.expect(":")
             this.skip()
             members.push({ name, value: this.value(depth) })
@@ -399,7 +406,7 @@ export function decodeConfigBytes(bytes: Uint8Array): string {
         return decodeUtf32(bytes, 4, false)
     }
     if (at(0) === 0xff && at(1) === 0xfe) {
-        return new TextDecoder("utf-16le").decode(bytes.subarray(2))
+        return new TextDecoder("utf-16le", { ignoreBOM: true }).decode(bytes.subarray(2))
     }
     if (at(0) === 0xfe && at(1) === 0xff) {
         const body = Uint8Array.from(bytes.subarray(2))
@@ -408,10 +415,10 @@ export function decodeConfigBytes(bytes: Uint8Array): string {
             body[i] = body[i + 1]
             body[i + 1] = first
         }
-        return new TextDecoder("utf-16le").decode(body)
+        return new TextDecoder("utf-16le", { ignoreBOM: true }).decode(body)
     }
     const start = at(0) === 0xef && at(1) === 0xbb && at(2) === 0xbf ? 3 : 0
-    return new TextDecoder("utf-8").decode(bytes.subarray(start))
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(start))
 }
 
 function decodeUtf32(bytes: Uint8Array, start: number, littleEndian: boolean): string {

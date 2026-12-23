@@ -44,6 +44,16 @@
     { "name": "StraySlash", "text": "{\"lease_minutes\": 5}/", "accepted": false },
     { "name": "CarriageReturnEndsLineComment", "text": "{\"lease_minutes\": 5 // note\r}", "accepted": true },
     { "name": "LineSeparatorDoesNotEndLineComment", "text": "{\"lease_minutes\": 5 // note\u2028}", "accepted": false },
+    { "name": "LineSeparatorInsideLineComment", "text": "{ // a\u2028b\n \"lease_minutes\": 5}", "accepted": false },
+    { "name": "ParagraphSeparatorInsideLineComment", "text": "{ // a\u2029b\n \"lease_minutes\": 5}", "accepted": false },
+    { "name": "LineSeparatorInsideBlockComment", "text": "{ /* a\u2028b */ \"lease_minutes\": 5}", "accepted": true },
+    { "name": "NewlineAfterSeparator", "text": "{\"lease_minutes\":\n 5}", "accepted": true },
+    { "name": "LineCommentAfterSeparator", "text": "{\"lease_minutes\": // c\n 5}", "accepted": true },
+    { "name": "BlockCommentAfterSeparator", "text": "{\"lease_minutes\": /* c */ 5}", "accepted": true },
+    { "name": "BlockCommentBeforeSeparator", "text": "{\"lease_minutes\" /* c */ : 5}", "accepted": false },
+    { "name": "LineCommentBeforeSeparator", "text": "{\"lease_minutes\" // c\n : 5}", "accepted": false },
+    { "name": "ModelWithEdgeByteOrderMark", "text": "{\"agent_models\": {\"worker\": \"\\ufeffp/m\\ufeff\"}}", "accepted": true, "routing": "~|~|\ufeffp/m\ufeff|~|~|~" },
+    { "name": "ModelWithEdgeNextLine", "text": "{\"agent_models\": {\"worker\": \"\\u0085p/m\"}}", "accepted": false },
     { "name": "CommentAtEndOfText", "text": "{} // done", "accepted": true },
     { "name": "LineFeedEndsLineComment", "text": "{\"lease_minutes\": 5 // note\n}", "accepted": true },
     { "name": "CommentMarkersInsideString", "text": "{\"agent_name\": \"a//b/*c*/\"}", "accepted": true },
@@ -78,5 +88,14 @@
     { "name": "EffortLevelWithByteOrderMark", "text": "{\"effort_levels\": [\"a\\ufeffb\"]}", "accepted": true },
     { "name": "NestingAtLimit", "text": "{\"extra\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}", "accepted": true },
     { "name": "NestingBeyondLimit", "text": "{\"extra\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}", "accepted": false }
+  ],
+  "fileCases": [
+    { "name": "PlainUtf8", "hex": "7b7d", "accepted": true },
+    { "name": "Utf8Bom", "hex": "efbbbf7b7d", "accepted": true },
+    { "name": "Utf8DoubleBom", "hex": "efbbbfefbbbf7b7d", "accepted": false },
+    { "name": "Utf16LittleEndianBom", "hex": "fffe7b007d00", "accepted": true },
+    { "name": "Utf16LittleEndianDoubleBom", "hex": "fffefffe7b007d00", "accepted": false },
+    { "name": "Utf16BigEndianBom", "hex": "feff007b007d", "accepted": true },
+    { "name": "Utf16BigEndianDoubleBom", "hex": "fefffeff007b007d", "accepted": false }
   ]
 }

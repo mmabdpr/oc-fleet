@@ -2971,6 +2971,54 @@ test("fleet_status reports loop-model drift after a live agent_models edit", asy
     }
 })
 
+// Collaboration tests: a tracked live loop must not be reused once the config
+// no longer carries complete routing; the tick fails closed and status says why.
+test("tick does not reuse a tracked live loop after agent_models is removed", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: CONFIGURED_LOOP_MODEL }) : sessionInfo(sessionID)
+        h.setConfig("{}")
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(
+            { started: result.started, reason: /missing the agent_models section/.test(String(result.reason)) },
+            { started: false, reason: true },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_status surfaces the config error when routing is missing for a tracked loop", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: CONFIGURED_LOOP_MODEL }) : sessionInfo(sessionID)
+        h.setEngine("tool", () => ({ content: JSON.stringify({ ok: true }) }))
+        h.setConfig("{}")
+
+        // Act
+        const result = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const status = JSON.parse(result.content) as { loop_model: { state: string; error: string } }
+        assert.deepEqual(
+            { state: status.loop_model.state, error: /agent_models section/.test(status.loop_model.error) },
+            { state: "unknown", error: true },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
 // Collaboration tests: a status reply that is not a JSON object is returned
 // untouched even while the live loop model has drifted from the config.
 for (const reply of ["plain text", "[1]", "null"]) {

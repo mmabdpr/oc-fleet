@@ -322,6 +322,36 @@ public sealed class FleetConfigCoverageTests
     }
 
     [Fact]
+    public void LoadTreatsAMissingConfigFileAsDefaults()
+    {
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(Path.GetDirectoryName(FleetConfigPath(temp.Root))!);
+
+        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
+
+        Assert.Equal(6, config.QuotaProbe.Count);
+    }
+
+    [Fact]
+    public void LoadTreatsAMissingFleetDirectoryAsDefaults()
+    {
+        using var temp = new TempDirectory();
+
+        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
+
+        Assert.Equal(6, config.QuotaProbe.Count);
+    }
+
+    [Fact]
+    public void LoadSurfacesAConfigPathThatCannotBeReadAsAFile()
+    {
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(FleetConfigPath(temp.Root));
+
+        Assert.ThrowsAny<Exception>(() => FleetConfig.Load(temp.Root, TestFiles.FileSystem));
+    }
+
+    [Fact]
     public void LoadRejectsReadFailures()
     {
         using var temp = new TempDirectory();

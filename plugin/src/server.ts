@@ -1152,17 +1152,28 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return content
         }
         const loopModel = await loopModelStatusFor(projectRoot)
-        if (loopModel.matches || loopModel.state === "unknown") {
+        // An unknown state with no config error is "nothing to compare";
+        // a config error is surfaced so missing routing is never hidden.
+        if (loopModel.matches || (loopModel.state === "unknown" && loopModel.error === undefined)) {
             return content
         }
         return JSON.stringify({
             ...parsed,
-            loop_model: { state: loopModel.state, matches: false, next_step: loopModel.next_step },
+            loop_model: {
+                state: loopModel.state,
+                matches: false,
+                next_step: loopModel.next_step,
+                ...(loopModel.error === undefined ? {} : { error: loopModel.error }),
+            },
         })
     }
 
-    const ensureLoopSessionFor = (projectRoot: string, parentSessionID?: string): Promise<string> =>
-        ensureLoopSession(projectRoot, parentSessionID, loopSessionDeps)
+    // Routing is validated before any live loop is reused, so a missing or
+    // incomplete agent_models section fails closed even for a tracked session.
+    const ensureLoopSessionFor = async (projectRoot: string, parentSessionID?: string): Promise<string> => {
+        resolveRouting(projectRoot)
+        return ensureLoopSession(projectRoot, parentSessionID, loopSessionDeps)
+    }
 
     const runTick = async (projectRoot: string, force = false, parentSessionID?: string) => {
         if (disposed) {

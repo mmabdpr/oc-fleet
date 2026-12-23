@@ -653,6 +653,7 @@ public sealed class FileSystemPortTests
 
         // Assert
         Assert.Equal("primary", loaded.ReviewModels.Primary);
+        Assert.DoesNotContain($"exists:{path}", files.Calls);
         Assert.Contains($"read:{path}", files.Calls);
     }
 
@@ -683,6 +684,7 @@ public sealed class FileSystemPortTests
         // Assert
         Assert.Equal("no quota probe configured", plan.ProbeError);
         Assert.Contains($"read:{configPath}", files.Calls);
+        Assert.DoesNotContain($"exists:{configPath}", files.Calls);
         Assert.Contains($"create-directory:{Path.GetDirectoryName(cachePath)!}", files.Calls);
         Assert.Contains($"write:{cachePath}", files.Calls);
     }

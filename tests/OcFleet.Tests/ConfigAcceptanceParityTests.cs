@@ -9,12 +9,14 @@ namespace OcFleet.Tests;
 /// </summary>
 public sealed class ConfigAcceptanceParityTests
 {
-    private static JsonElement Cases()
+    private static JsonElement Document()
     {
         var path = Path.Combine(RepositoryRoot(), "spec/config/acceptance.v1.json");
         using var document = JsonDocument.Parse(File.ReadAllText(path));
-        return document.RootElement.GetProperty("cases").Clone();
+        return document.RootElement.Clone();
     }
+
+    private static JsonElement Cases() => Document().GetProperty("cases");
 
     public static TheoryData<string, string, string> RoutingVectors()
     {
@@ -44,6 +46,56 @@ public sealed class ConfigAcceptanceParityTests
         }
 
         return data;
+    }
+
+    public static TheoryData<string, string, bool> FileVectors()
+    {
+        var data = new TheoryData<string, string, bool>();
+        foreach (var entry in Document().GetProperty("fileCases").EnumerateArray())
+        {
+            data.Add(
+                entry.GetProperty("name").GetString()!,
+                entry.GetProperty("hex").GetString()!,
+                entry.GetProperty("accepted").GetBoolean());
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(FileVectors))]
+    public void EngineFileDecisionMatchesTheSharedVector(string name, string hex, bool accepted)
+    {
+        // Arrange
+        var root = Directory.CreateTempSubdirectory("oc-fleet-config-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, ".fleet"));
+            File.WriteAllBytes(Path.Combine(root, ".fleet", "config.json"), Convert.FromHexString(hex));
+
+            // Act
+            var actual = LoadAccepts(root);
+
+            // Assert
+            Assert.True(accepted == actual, $"{name}: engine accepted={actual}, vector says {accepted}");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static bool LoadAccepts(string root)
+    {
+        try
+        {
+            FleetConfig.Load(root, TestFiles.FileSystem);
+            return true;
+        }
+        catch (FleetException)
+        {
+            return false;
+        }
     }
 
     [Theory]

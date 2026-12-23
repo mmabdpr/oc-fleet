@@ -12,11 +12,28 @@ import { nodeFilesystem } from "../src/ports.ts"
 import { readProjectConfig } from "../src/server.ts"
 
 type Vector = { name: string; text: string; accepted: boolean; routing?: string }
-const vectors = (
-    JSON.parse(
-        readFileSync(fileURLToPath(new URL("../../spec/config/acceptance.v1.json", import.meta.url)), "utf8"),
-    ) as { cases: Vector[] }
-).cases
+type FileVector = { name: string; hex: string; accepted: boolean }
+const spec = JSON.parse(
+    readFileSync(fileURLToPath(new URL("../../spec/config/acceptance.v1.json", import.meta.url)), "utf8"),
+) as { cases: Vector[]; fileCases: FileVector[] }
+const vectors = spec.cases
+
+for (const vector of spec.fileCases) {
+    test(`a real config file decides like the engine for ${vector.name}`, () => {
+        // Arrange
+        const root = mkdtempSync(join(tmpdir(), "oc-fleet-config-"))
+        mkdirSync(join(root, ".fleet"))
+        writeFileSync(join(root, ".fleet", "config.json"), Buffer.from(vector.hex, "hex"))
+
+        // Act
+        const text = readProjectConfig(nodeFilesystem, root)
+        const decision = evaluateConfig(text as string)
+        rmSync(root, { recursive: true, force: true })
+
+        // Assert
+        assert.equal(decision.accepted, vector.accepted)
+    })
+}
 
 for (const vector of vectors) {
     test(`plugin decision matches the engine for ${vector.name}`, () => {
@@ -258,14 +275,16 @@ test("an unreadable config path other than a missing one is reported to the call
     mkdirSync(join(root, ".fleet", "config.json"), { recursive: true })
 
     // Act
-    const read = () => readProjectConfig(nodeFilesystem, root)
+    let thrown: unknown
+    try {
+        readProjectConfig(nodeFilesystem, root)
+    } catch (error) {
+        thrown = error
+    }
+    rmSync(root, { recursive: true, force: true })
 
     // Assert
-    try {
-        assert.throws(read)
-    } finally {
-        rmSync(root, { recursive: true, force: true })
-    }
+    assert.equal((thrown as NodeJS.ErrnoException).code, "EISDIR")
 })
 
 test("an unknown escape in a member name is rejected", () => {

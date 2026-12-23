@@ -1,4 +1,4 @@
-import { evaluateConfig, type AgentModelBinding } from "./config-acceptance.ts"
+import { NET_WHITESPACE, evaluateConfig, type AgentModelBinding } from "./config-acceptance.ts"
 import type { SessionModel } from "./ports.ts"
 
 /** The prompt text that represents an automatic fleet tick. */
@@ -152,11 +152,11 @@ function configError(detail: string): Error {
  */
 export function parseAgentModel(role: AgentModelRole, value: unknown): SessionModel {
     const field = `agent_models["${role}"]`
-    if (typeof value !== "string" || value.trim().length === 0) {
+    if (typeof value !== "string" || value.length === 0 || [...value].every((ch) => NET_WHITESPACE.test(ch))) {
         throw configError(`is missing ${field}; set it to a provider/model reference.`)
     }
-    const raw = value.trim()
-    if (/\s/.test(raw)) {
+    const raw = value
+    if (NET_WHITESPACE.test(raw)) {
         throw configError(`${field} must not contain whitespace; use provider/model.`)
     }
     const hash = raw.indexOf("#")
