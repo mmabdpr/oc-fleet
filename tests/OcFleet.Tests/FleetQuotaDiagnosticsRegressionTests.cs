@@ -10,7 +10,7 @@ namespace OcFleet.Tests;
 /// query directly through owned ports; external probe JSON and file-cache
 /// contracts live in <see cref="QuotaProbeAdapterContractTests"/>.
 /// </summary>
-public sealed class FleetQuotaDiagnosticsRegressionTests
+public sealed partial class FleetQuotaDiagnosticsRegressionTests
 {
     // Test kind: collaboration test between the probe command and its owned
     // probe, cache, clock, and diagnostics ports.

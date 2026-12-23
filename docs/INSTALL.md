@@ -143,6 +143,17 @@ lands. It requires Node.js plus the standard `diff` and `cmp` utilities; it
 does not need the .NET SDK or npm, and it never stages, removes, or writes
 files.
 
+### Peak-hour auto-pause
+
+`.fleet/config.json` may set `peak_hour_auto_pause` to `true` to pause
+automatic ticks on UTC weekdays from 01:00 up to 04:00 and from 06:00 up to
+10:00 (in fixed Eastern Standard Time, 20:00-23:00 the previous day and
+01:00-05:00). The option is off by default; `false` or removing the key rolls it
+back. An object form customises `days` and `windows`. Manual pauses take
+priority, and forced ticks and in-flight work are unaffected. See
+[Loop pause and resume](loop-pause-resume.md#peak-hour-auto-pause) for the exact
+schedule and behaviour.
+
 ## Standard locations
 
 | Artifact | Standard location |

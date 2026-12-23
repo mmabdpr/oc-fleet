@@ -19,7 +19,7 @@ namespace OcFleet.Tests;
 /// - contract tests cover the thin real adapters at the process boundary
 ///   (console, environment, git/filesystem, SQLite-backed board, sync, loop).
 /// </summary>
-public sealed class EngineTests
+public sealed partial class EngineTests
 {
     private static readonly object ConsoleGate = new();
 
@@ -7219,6 +7219,10 @@ public sealed class EngineTests
 
         public Func<string, JsonElement, object>? Handler { get; set; }
 
+        public Func<PeakHourObservation?>? Peak { get; set; }
+
+        public PeakHourObservation? ObservePeakHours() => Peak?.Invoke();
+
         public List<(string Method, JsonElement Parameters)> Calls { get; } = [];
 
         public object Dispatch(string method, JsonElement parameters)
@@ -8542,6 +8546,9 @@ public sealed class EngineTests
                 outcome,
                 errorCode,
                 operation));
+
+        public void PeakHourDecision(OperationContext operation, bool active, string? window) =>
+            Events.Add(new EngineLogCall("peak_hours", null, null, $"{(active ? "paused" : "running")}:{window}", operation));
 
         public void UserAction(OperationContext operation, string method, LogOutcome outcome) =>
             Events.Add(new EngineLogCall("user", method, outcome, null, operation));

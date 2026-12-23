@@ -188,6 +188,64 @@ does not replay every tick that was suppressed during the pause, and it does
 not need a new session: session restart or rotation preserves the marker and
 therefore preserves an intentional stop.
 
+## Peak-hour auto-pause
+
+Peak-hour auto-pause is opt-in. When `peak_hour_auto_pause` is missing or
+`false` in `.fleet/config.json`, nothing changes. Set it to `true` to pause
+automatic ticks during the default peak windows, evaluated in UTC (never local
+time, so daylight-saving changes do not move it):
+
+| Days (UTC) | Window (UTC) |
+| --- | --- |
+| Monday to Friday | `01:00` up to but not including `04:00` |
+| Monday to Friday | `06:00` up to but not including `10:00` |
+
+Windows are half-open: `00:59:59` is outside, `01:00:00` is inside, and
+`03:59:59` is the last second inside the first window. Saturdays and Sundays
+are never paused, and the weekday is the UTC weekday of the instant, so
+`01:00` to `04:00` on a UTC Monday is Sunday evening in North America.
+
+For reference, against fixed Eastern Standard Time (UTC-5, ignoring daylight
+saving), `01:00-04:00` UTC Monday to Friday is `20:00-23:00` EST the previous
+day (Sunday to Thursday), and `06:00-10:00` UTC Monday to Friday is
+`01:00-05:00` EST the same day. This is documentation only; the schedule is
+always computed in UTC.
+
+To customise, use an object:
+
+```json
+{
+  "peak_hour_auto_pause": {
+    "enabled": true,
+    "days": ["mon", "tue", "wed", "thu", "fri"],
+    "windows": [{ "start": "01:00", "end": "04:00" }]
+  }
+}
+```
+
+`days` takes `sun` to `sat`; `windows` take 24-hour `HH:mm` times, where `end`
+may be `24:00`, `start` must be before `end`, and a window cannot cross
+midnight (split it in two). Omitted `days` or `windows` use the defaults. An
+invalid schedule is reported with a clear message naming the offending field
+while the option is enabled. To roll back, set `"peak_hour_auto_pause": false`
+or remove the key.
+
+Behaviour during a peak window:
+
+- status and preflight report `paused: true` with a reason such as
+  `peak hours (01:00-04:00 UTC); auto-ticks resume at 04:00 UTC`, and automatic
+  ticks and new worker spawns wait;
+- a manual pause always wins: its marker and reason are never overwritten, and
+  `fleet_resume` only clears the manual marker, so it does not lift a scheduled
+  pause;
+- forced ticks, context maintenance, and work already in flight are unchanged;
+- the schedule is derived on each check and never written to the marker, so the
+  loop resumes by itself when the window ends, with no cleanup;
+- if the configuration cannot be read, scheduled pausing is skipped rather than
+  stopping the fleet;
+- the engine logs one `engine.peak_hours.decision` event each time the state
+  changes, carrying only `state` (`paused` or `running`) and the window.
+
 ## Filling free capacity on every tick
 
 When a tick proceeds, the loop fills every free worker slot in that same tick.
