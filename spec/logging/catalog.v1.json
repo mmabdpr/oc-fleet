@@ -364,7 +364,9 @@
             "tick",
             "claim",
             "release",
-            "skip"
+            "skip",
+            "dead_owner_requeued",
+            "dead_owner_blocked"
           ]
         }
       ]

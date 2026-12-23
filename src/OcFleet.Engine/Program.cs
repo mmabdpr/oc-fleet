@@ -732,9 +732,16 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
     private object Status(JsonElement parameters)
     {
-        _ = parameters;
         var pause = ReadPauseState();
-        return EffectiveStatus(pause) with
+        var status = EffectiveStatus(pause);
+        if (Has(parameters, "owner_liveness"))
+        {
+            status = OwnerLivenessReport.Annotate(
+                status,
+                SessionLivenessMap.Parse(parameters.GetProperty("owner_liveness")));
+        }
+
+        return status with
         {
             Quota = StatusQuota(),
             EngineVersion = EngineVersion,
@@ -1584,8 +1591,18 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private FleetTask Retry(JsonElement parameters) =>
         Board().Retry(Required(parameters, "id"), Param(parameters, "actor") ?? "opencode");
 
-    private IReadOnlyList<RecoveredTask> Recover(JsonElement parameters) =>
-        Board().Recover(Param(parameters, "actor") ?? "opencode");
+    private IReadOnlyList<RecoveredTask> Recover(JsonElement parameters)
+    {
+        var actor = Param(parameters, "actor") ?? "opencode";
+        var recovered = Board().Recover(actor);
+        if (!Has(parameters, "owner_liveness"))
+        {
+            return recovered;
+        }
+
+        var liveness = SessionLivenessMap.Parse(parameters.GetProperty("owner_liveness"));
+        return [.. recovered, .. Board().RecoverDeadOwners(liveness, actor)];
+    }
 
     private object Assume(JsonElement parameters)
     {
@@ -2302,6 +2319,8 @@ internal interface IEngineBoard
 
     IReadOnlyList<RecoveredTask> Recover(string actor);
 
+    IReadOnlyList<RecoveredTask> RecoverDeadOwners(ISessionLiveness liveness, string actor);
+
     IReadOnlyList<AssumptionRecord> ListAssumptions();
 
     AssumptionRecord AddAssumption(string text, string why, string? taskId, bool reversible, string actor);
@@ -2364,6 +2383,8 @@ internal interface IBoardTaskCommandPort
     FleetTask Retry(string id, string actor);
 
     IReadOnlyList<RecoveredTask> Recover(string actor);
+
+    IReadOnlyList<RecoveredTask> RecoverDeadOwners(ISessionLiveness liveness, string actor);
 
     AssumptionRecord AddAssumption(
         string text,
@@ -2432,6 +2453,9 @@ internal sealed class BoardTaskCommandHandler(IBoardTaskCommandPort write)
 
     public IReadOnlyList<RecoveredTask> Recover(string actor) => write.Recover(actor);
 
+    public IReadOnlyList<RecoveredTask> RecoverDeadOwners(ISessionLiveness liveness, string actor) =>
+        write.RecoverDeadOwners(liveness, actor);
+
     public AssumptionRecord AddAssumption(
         string text,
         string why,
@@ -2499,6 +2523,9 @@ internal sealed class FleetBoardTaskCommandAdapter(FleetBoard board) : IBoardTas
     public FleetTask Retry(string id, string actor) => board.Retry(id, actor);
 
     public IReadOnlyList<RecoveredTask> Recover(string actor) => board.Recover(actor);
+
+    public IReadOnlyList<RecoveredTask> RecoverDeadOwners(ISessionLiveness liveness, string actor) =>
+        board.RecoverDeadOwners(liveness, actor);
 
     public AssumptionRecord AddAssumption(
         string text,
@@ -2693,6 +2720,9 @@ internal sealed class FleetBoardAdapter(
     public FleetTask Retry(string id, string actor) => taskCommands.Retry(id, actor);
 
     public IReadOnlyList<RecoveredTask> Recover(string actor) => taskCommands.Recover(actor);
+
+    public IReadOnlyList<RecoveredTask> RecoverDeadOwners(ISessionLiveness liveness, string actor) =>
+        taskCommands.RecoverDeadOwners(liveness, actor);
 
     public IReadOnlyList<AssumptionRecord> ListAssumptions() => details.Assumptions();
 

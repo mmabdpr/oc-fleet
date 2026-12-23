@@ -2136,14 +2136,55 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var board = TestBoards.Open(repo.Root);
         var idle = AddTask(board, "idle requeue");
+
+        var released = board.RequeueExpired(idle.Id, 1, TaskStatus.Ready, null, "fleetd");
+
+        Assert.False(released);
+        Assert.Equal(TaskStatus.Backlog, board.GetTask(idle.Id).Status);
+    }
+
+    [Fact]
+    public void RequeueExpiredReleasesExpiredDoingTasks()
+    {
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
         var doing = AddTask(board, "doing requeue");
         SetState(repo.Root, doing.Id, entity => entity.Status = TaskStatus.Doing);
 
-        Assert.False(board.RequeueExpired(idle.Id, 1, TaskStatus.Ready, null, "fleetd"));
-        Assert.True(board.RequeueExpired(doing.Id, 1, TaskStatus.Ready, null, "fleetd"));
+        var released = board.RequeueExpired(doing.Id, 0, TaskStatus.Ready, null, "fleetd");
+
+        Assert.True(released);
         Assert.Equal(TaskStatus.Ready, board.GetTask(doing.Id).Status);
-        Assert.Throws<FleetException>(
+    }
+
+    [Fact]
+    public void RequeueExpiredRejectsUnknownTasks()
+    {
+        using var repo = new Repo();
+        var board = TestBoards.Open(repo.Root);
+
+        var error = Assert.Throws<FleetException>(
             () => board.RequeueExpired("T-9999", 1, TaskStatus.Ready, null, "fleetd"));
+
+        Assert.Equal("unknown_task", error.Code);
+    }
+
+    [Theory]
+    [InlineData(90, 1)]
+    [InlineData(-5, 2)]
+    public void RequeueExpiredKeepsTasksWhoseLeaseWasRenewedOrClaimMoved(int leaseMinutesNow, int scannedAttempts)
+    {
+        using var repo = new Repo();
+        Configure(repo.Root, config => config.Wip.Doing = 8);
+        var board = TestBoards.Open(repo.Root);
+        var task = AddReady(board, "renewed");
+        var claimed = board.ClaimTask(task.Id, "worker", null, leaseMinutes: leaseMinutesNow);
+        Assert.Equal(1, claimed.Attempts);
+
+        var released = board.RequeueExpired(task.Id, scannedAttempts, TaskStatus.Ready, null, "fleetd");
+
+        Assert.False(released);
+        Assert.Equal(TaskStatus.Doing, board.GetTask(task.Id).Status);
     }
 
     // -------------------------------------------------------------- helpers

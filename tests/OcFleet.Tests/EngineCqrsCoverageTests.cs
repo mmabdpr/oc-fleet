@@ -660,6 +660,7 @@ public sealed class EngineCqrsCoverageTests
         public GcResult Gc { get; } = new();
 
         public IReadOnlyList<RecoveredTask> Recovered { get; } = [];
+        public IReadOnlyList<RecoveredTask> DeadRecovered { get; } = [];
 
         public AssumptionRecord Assumption { get; } =
             new() { At = "2026-01-01T00:00:00Z", Text = "assumption" };
@@ -768,6 +769,12 @@ public sealed class EngineCqrsCoverageTests
         {
             Calls.Add(nameof(Recover));
             return Recovered;
+        }
+
+        public IReadOnlyList<RecoveredTask> RecoverDeadOwners(ISessionLiveness liveness, string actor)
+        {
+            Calls.Add(nameof(RecoverDeadOwners));
+            return DeadRecovered;
         }
 
         public AssumptionRecord AddAssumption(

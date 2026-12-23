@@ -348,7 +348,15 @@ Run these in order. Stop early only when the board is empty and idle.
    Call `fleet_board_review_status`; if due, `fleet_board_review` does the same
    for board hygiene.
 3. `fleet_recover` — requeue expired leases, then run the
-   Stuck-work check below.
+   Stuck-work check below. It also releases tasks whose owner session is gone or
+   idle past the grace; it is no longer expiry-only. The
+   `fleet_tick` result already carries each in-flight owner's liveness and
+   disposition (`requeued`, `blocked`, `alive`, `idle`, `unknown`) and the
+   `dead_owner_requeued` list; relay it in the tick report. If the tick result
+   has no `owners` field (reconciliation unavailable), call `fleet_recover`
+   once, because it reconciles through the engine. Never infer that a worker
+   died, and never hand a task off, from a failed or missing session lookup:
+   an `unknown` liveness means do nothing.
 4. For a local-only repository (no `origin` remote), `fleet_integrate` with
    `{ "auto": true }` merges finished branches into `fleet/integration` and
    promotes the local base branch when green. For a remote-backed repository,
@@ -770,8 +778,8 @@ surface the blocker in the final line.
   and extract decisions.
 - If a compaction or restart happens, the next tick reads the board and
   continues. No state may exist only in conversation.
-- If a worker disappears, its lease expires; `fleet_recover` requeues it. The
-  same worktree and branch are reused.
+- If a worker disappears, the next tick or `fleet_recover` requeues its task
+  through the engine; the lease need not expire. The same worktree and branch are reused.
 - The engine-driven loop starts sessions; the board does not care which session
   runs.
 

@@ -205,6 +205,12 @@ public sealed record InFlightTask
     public bool LeaseExpired { get; init; }
     public string? Worktree { get; init; }
     public int Attempts { get; init; }
+
+    /// <summary>Owner session liveness: alive, missing, idle, or unknown when no reading was supplied.</summary>
+    public string OwnerLiveness { get; init; } = "unknown";
+
+    /// <summary>When an idle owner session went idle, as a UTC timestamp.</summary>
+    public string? OwnerIdleSince { get; init; }
 }
 
 public sealed record ReviewPendingTask
@@ -336,6 +342,9 @@ public sealed record RecoveredTask
     public required string Id { get; init; }
     public required TaskStatus Status { get; init; }
     public string? Reason { get; init; }
+
+    /// <summary>Why the task was released: <c>lease_expired</c> or <c>dead_owner_requeued</c>.</summary>
+    public string Cause { get; init; } = "lease_expired";
 }
 
 public sealed record AssumptionRecord
