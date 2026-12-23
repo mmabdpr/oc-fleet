@@ -44,7 +44,7 @@ public sealed class BoardPackageTests
 
         public string OutputDirectory => Workspace.PathFor("dist");
 
-        public BoardPackage Build(string? hostRid = null) => new(
+        public BoardPackage Build(string? hostRid = "osx-arm64") => new(
             Workspace.Root,
             new BoardCommandRunner(Process),
             new BoardAppLauncher(Process, Waiter, Clock, pollAttempts: 3),
@@ -220,6 +220,22 @@ public sealed class BoardPackageTests
         // Assert
         Assert.Equal(0, build);
         Assert.Equal(2, fixture.PublishedRids.Count);
+    }
+
+    // Test kind: collaboration test for the default host RID taken from the running platform.
+    [Fact]
+    public void BuildDefaultsHostRidToCurrentPlatform()
+    {
+        // Arrange
+        using var fixture = new PackageFixture();
+        var package = fixture.Build(hostRid: null);
+
+        // Act
+        var build = package.Run(fixture.Options(version: "2.0.0", rids: "host"));
+
+        // Assert
+        Assert.Equal(0, build);
+        Assert.Equal([BoardMeasure.HostRid()], fixture.PublishedRids);
     }
 
     // Test kind: collaboration test for manifest verification output.
