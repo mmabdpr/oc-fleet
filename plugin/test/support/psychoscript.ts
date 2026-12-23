@@ -69,10 +69,20 @@ export type RpcTransport = {
     send(request: RpcTransportRequest): Promise<OwnedRpcResponse>
 }
 
+export type BridgeTimers = {
+    setTimer(run: () => void, ms: number): unknown
+    clearTimer(handle: unknown): void
+}
+
 export type BridgeModule = {
     QUERY_METHODS: readonly string[]
     COMMAND_METHODS: readonly string[]
-    createRpcBridge(options: { transport?: RpcTransport }): {
+    createRpcBridge(options: {
+        transport?: RpcTransport
+        timeoutMs?: number
+        commandTimeoutMs?: number
+        timers?: BridgeTimers
+    }): {
         query: {
             ping(root: string): Promise<unknown>
             loop(root: string): Promise<unknown>
@@ -622,7 +632,10 @@ export type HostModule = {
         dialogs: BoardDialogsPort
         signal: { fire(): void; version(): number }
         spawn(callback: () => unknown): void
-        timers: { every(callback: () => void, ms: number): { clear(): void } }
+        timers: {
+            every(callback: () => void, ms: number): { clear(): void }
+            once(callback: () => void, ms: number): { clear(): void }
+        }
         notify(text: string, variant?: BoardNotifyVariant): void
         routedSession(): RoutedSession | null
         togglePanel(): void

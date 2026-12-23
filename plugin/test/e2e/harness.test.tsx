@@ -1452,6 +1452,36 @@ describe("Desktop GUI plugin host server", () => {
         expect(body.output.result[0]).toMatchObject({ id: "T-0101", title: "Backlog alpha" })
     })
 
+    it("records each board RPC with its routed directory", async () => {
+        // Arrange
+        server.clearRpcCalls()
+        const rpcUrl = `${server.url}/api/rpc/oc-fleet/call?location%5Bdirectory%5D=%2Fworkspace-routed`
+
+        // Act
+        const rpc = await fetch(rpcUrl, {
+            method: "POST",
+            body: JSON.stringify({ input: { method: "board_tasks" } }),
+        })
+
+        // Assert
+        expect(rpc.status).toBe(200)
+        expect(server.rpcCalls()).toEqual([{ method: "call", inner: "board_tasks", directory: "/workspace-routed" }])
+    })
+
+    it("clears recorded board RPC calls", async () => {
+        // Arrange
+        await fetch(`${server.url}/api/rpc/oc-fleet/call`, {
+            method: "POST",
+            body: JSON.stringify({ input: { method: "board_tasks" } }),
+        })
+
+        // Act
+        server.clearRpcCalls()
+
+        // Assert
+        expect(server.rpcCalls()).toEqual([])
+    })
+
     it("rejects an invalid plugin path", async () => {
         // Arrange
         const traversalUrl = `${server.url}/plugin/..%2Fsecret.js`

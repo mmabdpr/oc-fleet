@@ -104,6 +104,26 @@ function createPsychoscriptHost(ctx, ui, task) {
                 schedule()
                 return timer
             },
+            once(callback, ms) {
+                let handle = null
+                const timer = {
+                    clear() {
+                        activeTimers.delete(timer)
+                        if (handle !== null) {
+                            const pending = handle
+                            handle = null
+                            task.cancel(pending)
+                        }
+                    },
+                }
+                activeTimers.add(timer)
+                handle = task.delay(ms / 1000, () => {
+                    handle = null
+                    activeTimers.delete(timer)
+                    callback()
+                })
+                return timer
+            },
         },
         notify(text, variant) {
             Toast.Show({ title: text, variant })

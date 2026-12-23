@@ -128,7 +128,15 @@ and review manifest above close each gap. The remaining coverage gap: the plugin
 suite cannot launch the real OpenCode Desktop host. It loads the actual packaged
 GUI modules in real Chromium through the isolated fixture host, and screenshots
 are browser-fixture renders, not Desktop application captures; direct Desktop
-host verification remains manual until a launchable host harness exists.
+host verification runs only inside the isolated VM described in
+[Installed-panel operator verification](testing-tui-harness.md#installed-panel-operator-verification).
+
+Message-only variants are covered by the real Desktop interaction suite rather
+than dedicated screenshot baselines. The long deadline text uses the same
+error-line layout as `gui-side-error`, with its exact wording and Retry control
+asserted on the rendered panel, and the missing-board empty state has its own
+`gui-side-missing` baseline. A baseline per message length would repeat the same
+layout coverage without a new layout risk.
 
 Geometry thresholds are deterministic and platform tolerant:
 

@@ -299,6 +299,21 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
+        "captures the missing-board guidance state without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&state=missing`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-missing-title"])
+
+            // Assert
+            await expectGuiBaseline("gui-side-missing", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
         "captures the reviewed card token fixture without layout violations",
         async () => {
             // Arrange
