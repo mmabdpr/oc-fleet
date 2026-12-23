@@ -19,15 +19,29 @@ public sealed partial class EngineCoverageTests
     [InlineData("refine", "{\"id\":\"T-0001\",\"tags\":null}")]
     [InlineData("tool", "{\"name\":\"fleet_list\",\"input\":{\"tag\":1}}")]
     [InlineData("tool", "{\"name\":\"fleet_add\",\"input\":{\"title\":\"x\",\"tags\":[1]}}")]
+    [InlineData("list", "{\"tag\":\" \"}")]
+    [InlineData("list", "{\"tag\":\"\"}")]
+    [InlineData("list", "{\"tag\":\"a\\u0001b\"}")]
+    [InlineData("list", "{\"tag\":\"a,b\"}")]
+    [InlineData("add", "{\"title\":\"x\",\"tags\":[\" \"]}")]
+    [InlineData("add", "{\"title\":\"x\",\"tags\":[\"a\\u0001b\"]}")]
+    [InlineData("add", "{\"title\":\"x\",\"tags\":[\"a,b\"]}")]
+    [InlineData("refine", "{\"id\":\"T-0001\",\"tags\":[\"ok\",\"\\t\"]}")]
+    [InlineData("refine", "{\"id\":\"T-0001\",\"tags\":[\"a b\"]}")]
+    [InlineData("tool", "{\"name\":\"fleet_list\",\"input\":{\"tag\":\"  \"}}")]
+    [InlineData("tool", "{\"name\":\"fleet_add\",\"input\":{\"title\":\"x\",\"tags\":[\"a,b\"]}}")]
+    [InlineData("tool", "{\"name\":\"fleet_refine\",\"input\":{\"id\":\"T-0001\",\"tags\":[\" \"]}}")]
     public void MalformedTagInputOnAColdLegacyBoardIsRejectedBeforeTheBoardOpens(string method, string parameters)
     {
         // Arrange
         using var harness = new Harness();
         _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
         var path = DropTagsColumn(harness);
+        var engine = harness.CreateEngine();
+        using var document = JsonDocument.Parse(parameters);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Dispatch(method, parameters));
+        var error = Assert.Throws<FleetException>(() => engine.Dispatch(method, document.RootElement));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);

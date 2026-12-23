@@ -2254,10 +2254,18 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         switch (method)
         {
             case "list":
-                _ = ParamTag(parameters);
+                if (ParamTag(parameters) is { } tag)
+                {
+                    _ = FleetValues.NormalizeTag(tag);
+                }
+
                 break;
             case "add" or "refine":
-                _ = ParamTags(parameters);
+                if (ParamTags(parameters) is { } tags)
+                {
+                    _ = FleetValues.NormalizeTags(tags);
+                }
+
                 break;
         }
 
