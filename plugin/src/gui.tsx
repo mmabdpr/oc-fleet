@@ -1383,6 +1383,7 @@ export function TaskDetailPanel(props: {
             "z-index": 5,
             display: "flex",
             "min-height": "0",
+            overflow: "hidden",
             background: "var(--surface, #141414)",
         },
         inlinePanel: {
@@ -1406,6 +1407,8 @@ export function TaskDetailPanel(props: {
             "align-items": "center",
             "justify-content": "center",
             padding: "24px",
+            "box-sizing": "border-box",
+            overflow: "hidden",
         },
         panel: {
             display: "flex",
@@ -1442,14 +1445,21 @@ export function TaskDetailPanel(props: {
             "text-transform": "uppercase",
             "letter-spacing": "0.03em",
         },
+        // The single vertical scroller. A grid (not a flex column) keeps every
+        // section at its content height: flex items would shrink to fit the
+        // viewport, so nothing would ever overflow and there would be nothing to scroll.
         scroll: {
             flex: "1 1 auto",
-            overflow: "auto",
+            "overflow-y": "auto",
+            "overflow-x": "hidden",
             padding: "16px 20px 24px",
-            display: "flex",
-            "flex-direction": "column",
+            display: "grid",
+            "grid-template-columns": "minmax(0, 1fr)",
+            "grid-auto-rows": "max-content",
+            "align-content": "start",
             gap: "18px",
             "min-height": "0",
+            "overscroll-behavior": "contain",
         },
         section: { display: "flex", "flex-direction": "column", gap: "7px", "min-width": "0" },
         sectionTitle: {
