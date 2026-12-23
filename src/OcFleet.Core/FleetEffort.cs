@@ -159,7 +159,7 @@ public static class EffortPolicy
         var lastKnown = -1;
         foreach (var level in levels)
         {
-            if (string.IsNullOrWhiteSpace(level) || level.Any(char.IsWhiteSpace) || level.Contains('#'))
+            if (string.IsNullOrWhiteSpace(level) || level.Any(char.IsWhiteSpace) || level.Contains('#', StringComparison.Ordinal))
             {
                 throw new FleetException(
                     $"{field} entries must be non-empty tokens without whitespace or '#'",

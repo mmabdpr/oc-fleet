@@ -22,7 +22,7 @@ public sealed class OpenCodeOverrideTests : IDisposable
         new OpenCodeOverrideReader(new SystemFleetFileSystem(), env).Read(Path.Combine(_dir, "project"));
 
     [Fact]
-    public void Read_FindsPinsInGlobalCustomAndProjectConfigs()
+    public void ReadFindsPinsInGlobalCustomAndProjectConfigs()
     {
         // Arrange
         var global = Write("xdg/opencode/opencode.jsonc", "{ // note\n \"agent\": {\"fleet\": {\"model\": \"g/one\",},} }");
@@ -48,7 +48,7 @@ public sealed class OpenCodeOverrideTests : IDisposable
     }
 
     [Fact]
-    public void Read_UsesHomeConfigWhenNoEnvironmentAndReportsUnparseableFile()
+    public void ReadUsesHomeConfigWhenNoEnvironmentAndReportsUnparseableFile()
     {
         // Arrange
         var project = Write("project/opencode.json", "{ nope");
@@ -61,7 +61,7 @@ public sealed class OpenCodeOverrideTests : IDisposable
     }
 
     [Fact]
-    public void Read_ReportsUnreadableFileWhenReadFails()
+    public void ReadReportsUnreadableFileWhenReadFails()
     {
         // Arrange
         var directoryAsFile = Path.Combine(_dir, "project", "opencode.json");
@@ -76,7 +76,7 @@ public sealed class OpenCodeOverrideTests : IDisposable
     }
 
     [Fact]
-    public void Read_ReportsFileAsUnreadableWhenAccessIsDenied()
+    public void ReadReportsFileAsUnreadableWhenAccessIsDenied()
     {
         // Arrange
         var reader = new OpenCodeOverrideReader(
@@ -91,7 +91,7 @@ public sealed class OpenCodeOverrideTests : IDisposable
     }
 
     [Fact]
-    public void Detect_IgnoresMatchingPinsAndUnconfiguredRoles()
+    public void DetectIgnoresMatchingPinsAndUnconfiguredRoles()
     {
         // Arrange
         var models = new AgentModels { Fleet = "a/b", FleetLoop = "c/d", Scout = "s/t" };
