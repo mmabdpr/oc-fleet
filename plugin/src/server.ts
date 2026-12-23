@@ -65,6 +65,7 @@ import {
     type OwnerReport,
     type RecoveredOwner,
 } from "./session-liveness.ts"
+import { engineAcceptsConfig, relaxConfigText } from "./config-acceptance.ts"
 import { detectOverrides, readOpenCodeOverrides } from "./opencode-overrides.ts"
 import type { OverrideScan } from "./opencode-overrides.ts"
 import { FleetRpc } from "./rpc.ts"
@@ -344,7 +345,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             const text = deps.config(projectRoot)
             observation = text ?? "absent"
             reason = "invalid_config"
-            const routing = resolveAgentModels(text)
+            // The engine decides which revisions are accepted; adopt routing
+            // only from text it would also accept, read the way it reads it.
+            if (text !== undefined && !engineAcceptsConfig(text)) {
+                throw new Error(`Fleet config ${FLEET_CONFIG_PATH} is not accepted by the engine`)
+            }
+            const routing = resolveAgentModels(text === undefined ? text : relaxConfigText(text))
             lastGoodRouting.set(projectRoot, routing)
             rejectedObservation.delete(projectRoot)
             return routing

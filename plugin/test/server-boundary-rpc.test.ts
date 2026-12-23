@@ -1324,6 +1324,12 @@ const ROUTED_AGENT_MODELS = {
 }
 const ROUTED_CONFIG = JSON.stringify({ agent_models: ROUTED_AGENT_MODELS })
 
+// The routed config with some agent roles replaced and any other top-level
+// settings added, as an operator edit would leave it.
+function editedConfig(roles: Record<string, string>, extra: Record<string, unknown> = {}): string {
+    return JSON.stringify({ ...extra, agent_models: { ...ROUTED_AGENT_MODELS, ...roles } })
+}
+
 // Collaboration test: setupFleetServer applies the configuration through the
 // narrow host agent port, which is the only writer of agent model state.
 test("applies each configured agent model through the host agent transform", async () => {
@@ -2944,8 +2950,9 @@ test("fleet_status reports loop-model drift after a live agent_models edit", asy
     try {
         h.storage.values.set(loopSessionKey(ROOT), "ses_live")
         h.behavior.get = async (sessionID) =>
-            sessionID === "ses_live" ? loopInfo("ses_live", { model: STALE_LOOP_MODEL }) : sessionInfo(sessionID)
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: CONFIGURED_LOOP_MODEL }) : sessionInfo(sessionID)
         h.setEngine("tool", () => ({ content: JSON.stringify({ ok: true }) }))
+        h.setConfig(editedConfig({ "fleet-loop": "provider-loop/edited-loop-model" }))
         const setsBefore = h.storage.sets.length
 
         // Act
@@ -3143,6 +3150,52 @@ test("an absent config after startup keeps the last good routing", async () => {
             (JSON.parse(result.content) as { configured_model: unknown }).configured_model,
             CONFIGURED_LOOP_MODEL,
         )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration tests: the plugin adopts a routing revision only when the
+// engine also accepts that config, so both halves run on the same revision.
+test("an edit the engine rejects keeps the last good routing even though its models parse", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(editedConfig({ "fleet-loop": "provider-loop/edited-loop-model" }, { owner_idle_grace_minutes: 0 }))
+
+        // Act
+        const result = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(
+            (JSON.parse(result.content) as { configured_model: unknown }).configured_model,
+            CONFIGURED_LOOP_MODEL,
+        )
+        assert.deepEqual(
+            h.logs.warn.filter((line) => line.includes("config_reload_rejected")),
+            ["[oc-fleet] config_reload_rejected: keeping the last good agent models (reason=invalid_config)"],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an edit with trailing commas that the engine accepts is adopted", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(
+            `{"agent_models": ${JSON.stringify({ ...ROUTED_AGENT_MODELS, "fleet-loop": "provider-loop/edited-loop-model" })},}`,
+        )
+
+        // Act
+        const result = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual((JSON.parse(result.content) as { configured_model: unknown }).configured_model, {
+            providerID: "provider-loop",
+            id: "edited-loop-model",
+        })
     } finally {
         h.runCleanup()
     }
