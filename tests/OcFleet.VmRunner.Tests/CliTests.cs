@@ -256,6 +256,51 @@ public sealed class CliTests
         Assert.DoesNotContain("stop", fixture.Driver.Operations);
     }
 
+    // Test kind: collaboration test; dry run validates policy without any VM operation.
+    [Fact]
+    public void CliRunDryRunValidatesPolicyWithoutBooting()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["run", "--suite", "e2e", "--dry-run"]);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("policy ok", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("selected-vm", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("11111111-2222-3333-4444-555555555555", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test; dry run reports a denied policy as a usage-class failure.
+    [Fact]
+    public void CliRunDryRunReportsDeniedPolicy()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        var application = new CliApplication(
+            fixture.Process,
+            fixture.Clock,
+            fixture.RunIds,
+            new FakePolicyStore(VmPolicyParser.Parse("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",\"a\",\"b\"]}")),
+            fixture.Waiter,
+            fixture.Guard(),
+            _ => fixture.Driver,
+            fixture.Output,
+            fixture.Error);
+
+        // Act
+        var exit = application.Run(["run", "--dry-run"], fixture.Environment, fixture.Workspace.Root);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Contains("selectedId", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("docs/TESTING.md", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
     // Test kind: collaboration test for baseline update options.
     [Fact]
     public void CliRunParsesBaselineUpdateOptions()
