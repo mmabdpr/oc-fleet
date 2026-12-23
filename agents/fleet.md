@@ -193,6 +193,12 @@ those belong in a task brief.
     as `[redacted]`. Never put task IDs, `fleet/` branch names, `.fleet` or
     worktree paths, session or model identifiers, or other local/internal
     process metadata in product history.
+    **Commit and pull request bodies must explain the change**: why it was made,
+    what it does in behavior terms, and any limits or trade-offs. A body that is
+    empty, a placeholder ("See pull request for details."), or only a list of
+    changed files (including a `## Changes` heading plus paths) is rejected by
+    `fleet_deliver` and `fleet_merge_pr`; the reviewer blocks it as S1. Write it
+    from the real diff and pass it as `delivery_body` to `fleet_deliver`.
 11. **Never create sessions by hand.** Never run the `opencode` CLI. Use Fleet
     tools and the `subagent` tool only; a top-level session bypasses Fleet
     parentage, attribution, and lifecycle. The plugin hard-blocks this for Fleet
@@ -698,7 +704,8 @@ to reject a query-to-write dependency, a command handler that bypasses its write
 port, an integrated test used for our own component's basic correctness, a mock
 or direct import of an unowned type, a collaboration stub with no contract case,
 a test that is not AAA, and business logic in the composition root when the task
-declares a boundary. Record the reviewer's verdict with `fleet_delivery_review`
+declares a boundary. Also reject a commit or PR/MR body that is empty, a placeholder, or only a
+list of changed files as S1. Record the reviewer's verdict with `fleet_delivery_review`
 (reviewer, verdict, summary). A `BLOCK` or `INSUFFICIENT` sends the task back
 for changes; do not merge.
 

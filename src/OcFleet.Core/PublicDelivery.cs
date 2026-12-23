@@ -126,11 +126,12 @@ public static class PublicDelivery
     public static PublicDeliveryText Compose(
         FleetTask task,
         FleetConfig? config = null,
-        string? configJson = null)
+        string? configJson = null,
+        string? prose = null)
     {
         var sensitive = SensitiveValues(config, configJson);
         var title = ComposeTitle(task, sensitive);
-        return new PublicDeliveryText(title, ComposeBody(task, title, sensitive));
+        return new PublicDeliveryText(title, ComposeBody(task, title, sensitive, prose));
     }
 
     /// <summary>
@@ -143,13 +144,15 @@ public static class PublicDelivery
         FleetTask task,
         string title,
         FleetConfig? config = null,
-        string? configJson = null)
+        string? configJson = null,
+        string? prose = null)
     {
         var sensitive = SensitiveValues(config, configJson);
         return ComposeBody(
             task,
             RequireSafe("pull request title", title, sensitive),
-            sensitive);
+            sensitive,
+            prose);
     }
 
     private static string ComposeTitle(FleetTask task, IEnumerable<string> sensitive)
@@ -161,7 +164,11 @@ public static class PublicDelivery
             sensitive);
     }
 
-    private static string ComposeBody(FleetTask task, string title, IEnumerable<string> sensitive)
+    private static string ComposeBody(
+        FleetTask task,
+        string title,
+        IEnumerable<string> sensitive,
+        string? prose = null)
     {
         var paths = task.Touches
             .Where(touch => IsCleanPublicText(touch, sensitive))
@@ -179,15 +186,15 @@ public static class PublicDelivery
             : task.Risk == TaskRisk.Trivial
                 ? "Low risk: small, contained change."
                 : "Standard risk: reviewed before merge.";
+        var explanation = string.IsNullOrWhiteSpace(prose)
+            ? new[] { "## Changes", string.Empty, changes, string.Empty }
+            : new[] { prose.Trim(), string.Empty };
         var body = string.Join('\n', [
             "## Summary",
             string.Empty,
             title,
             string.Empty,
-            "## Changes",
-            string.Empty,
-            changes,
-            string.Empty,
+            .. explanation,
             "## Verification",
             string.Empty,
             verification,

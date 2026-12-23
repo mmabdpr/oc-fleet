@@ -58,6 +58,13 @@ public sealed record DeliveryRecord
     /// </summary>
     public string? PendingRetargetBaseBranch { get; init; }
 
+    /// <summary>
+    /// Worker-written explanation (why, what, limits) published as the request
+    /// and squash-commit body. Persisted so the merge reuses the text that was
+    /// validated at delivery.
+    /// </summary>
+    public string? Prose { get; init; }
+
     public int? PullRequestNumber { get; init; }
     public string? Url { get; init; }
 
