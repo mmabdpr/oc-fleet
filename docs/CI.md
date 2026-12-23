@@ -29,8 +29,10 @@ intentionally not part of the pull request checks:
 - A macOS failure or runner outage therefore cannot block a merge, while macOS
   regressions are still caught shortly after they land.
 
-Analyzer, warning, and coverage settings are the same as in the Linux job; only
-the Linux-only packaging and coverage-checker steps are omitted.
+The macOS job runs the same restore, format, build, architecture guardrail,
+main test, VM runner test, benchmark, and board prototype test steps as the
+Linux job, with the same coverage runsettings files; only the Linux-only
+packaging and coverage-checker steps are omitted.
 
 ## Branch protection note for repository administrators
 
