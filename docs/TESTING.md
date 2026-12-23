@@ -247,6 +247,9 @@ via the VM runner.
   and pass afterward. The recorded gap (the plugin suite cannot launch the real
   Desktop host; screenshots are browser-fixture renders) and coverage are in
   [the contracts section](testing-visual-regression.md#structural-design-contracts).
+- **No empty chips.** Card chips (size, risk, priority) are omitted entirely
+  when their value is blank, and the GUI layout analyzer reports an
+  `empty-chip` violation for any rendered chip element without text.
 
 ## Commands
 

@@ -23,6 +23,7 @@ import {
     detailTrail,
     loadLine,
     message,
+    hasText,
     riskColor,
     statusTone,
     taskLinkOf,
@@ -278,6 +279,14 @@ test("tickLine renders tick state, reasons, and loop status", () => {
 
 // Boundary kind: state-based unit test for mapping shared risk roles onto the
 // legacy GUI theme tokens.
+
+test("hasText accepts only values with visible text", () => {
+    const values = [undefined, null, "", "   ", "L"]
+
+    const results = values.map((value) => hasText(value))
+
+    assert.deepEqual(results, [false, false, false, false, true])
+})
 
 test("riskColor maps shared risk roles to GUI theme tones", () => {
     // Arrange

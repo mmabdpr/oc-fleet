@@ -18,6 +18,11 @@ const GUI_RISK_COLORS: Readonly<Record<RiskTone, string>> = {
     neutral: "var(--text-weak, #888)",
 }
 
+/** True when a chip value has visible text; blank chips render as empty rectangles and must be omitted. */
+export function hasText(value: string | undefined | null): value is string {
+    return typeof value === "string" && value.trim() !== ""
+}
+
 export function riskColor(risk: string | undefined): string {
     return riskToneColor(risk, GUI_RISK_COLORS)
 }
