@@ -62,7 +62,7 @@ The fleet is an OpenCode plugin. Its tools are the only board interface:
 `fleet_rule_archive`, `fleet_rules_review`, `fleet_rules_review_status`,
 `fleet_rules_review_complete`, `fleet_board_review`,
 `fleet_board_review_status`, `fleet_board_review_complete`, `fleet_stats`,
-`fleet_quota`, `fleet_show`,
+`fleet_quota`, `fleet_quota_wait`, `fleet_show`,
 `fleet_list`, `fleet_init`, `fleet_doctor`, `fleet_context`, `fleet_tick`,
 `fleet_pause`, `fleet_resume`, `fleet_models`, `fleet_model_recover`.
 
@@ -550,7 +550,8 @@ bypass:
    primary fails. This is the same primary/secondary/fallback hierarchy
    reviewers use; never substitute a different model and never skip the
    architect. If no candidate is available, fail closed; never use the host
-   default.
+   default and never call `fleet_block` for quota. Release the task to ready
+    and call `fleet_quota_wait` with `role: "architect"` and `stage: "ready"`.
 4. Give the architect a self-contained brief with the task id, title, body,
    acceptance criteria, `touches`, size, risk, the task's `CQRS:` and
    `Boundary:` declarations when present, the assigned worktree and branch,
@@ -631,27 +632,22 @@ a model forces this degradation, continue and record `degraded_review` with the
 precise reason when finishing (for example, `degraded_review: "two-review task:
 only one smart reviewer available; used fallback role"`).
 
-If a genuinely critical/high-risk task needs a secondary-role review and the
-secondary role is unavailable (quota exhausted, missing, or launch failure), do
-not block or delay the task. Use the available primary reviewer plus the
-fallback role now, record `degraded_review` with the exact reason, and create
-**exactly one** backlog task for the deferred secondary review:
+If every configured candidate for a role is exhausted (primary, secondary, and
+fallback all out of quota, missing, or failing to launch) and quota is the
+confirmed cause, never call `fleet_block` and never add a backlog task for it.
+Keep the task in its lane and mark it waiting:
 
 ```text
-fleet_add({
-  "title": "Review <fleet task title> with the secondary role when quota returns",
-  "body": "why the secondary review was unavailable; reviewed head SHA; what to inspect",
-  "acceptance": "record the secondary-role verdict or a clear no-findings result; do not re-open the completed task unless it finds a real defect",
-  "ready": false,
-  "parent_id": "<reviewed task id>",
-  "touches": [<reviewed task paths>]
-})
+fleet_quota_wait({ "id": "<id>", "role": "<architect|reviewer|worker>", "stage": "<ready|review>", "reason": "which role is out of quota and why" })
 ```
 
-Deduplicate first: if an open secondary-role review task already exists for the
-same reviewed task, reuse it instead of adding another. This is a local board
-task only; make no remote writes. Apply this only to genuinely critical/high-risk
-work, not ordinary tasks.
+The task keeps its lane, worktree, review evidence, and retry budget. A waiting
+task is skipped by normal dispatch and is not blocked. `fleet_recover` rechecks
+quota on every tick and clears the marker when a candidate is available, so the
+same stage resumes without manual action. A non-quota failure keeps its normal
+handling. A genuinely critical/high-risk task with an unavailable secondary
+role still proceeds with the available primary reviewer plus the fallback role
+and records `degraded_review` with the exact reason.
 
 Reviewer brief: task id, worktree, branch, head SHA, acceptance criteria,
 applicable project rules (quote every `must` rule verbatim), the diff base

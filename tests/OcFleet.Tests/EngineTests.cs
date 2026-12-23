@@ -5431,6 +5431,159 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public void Dispatch_QuotaWait_ForwardsRoleStageAndReason()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var parameters = Parse("""{"id":"T-0001","role":"reviewer","stage":"review","reason":"exhausted"}""");
+
+        // Act
+        _ = harness.Dispatch("quota_wait", parameters);
+
+        // Assert
+        Assert.Equal(("T-0001", "reviewer", "review", "exhausted"),
+            (harness.Board.LastId, harness.Board.LastQuotaRole, harness.Board.LastQuotaStage, harness.Board.LastQuotaReason));
+    }
+
+    [Fact]
+    public void Dispatch_QuotaWait_DefaultsReasonToEmpty()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("quota_wait", Parse("""{"id":"T-0001","role":"reviewer","stage":"review"}"""));
+
+        // Assert
+        Assert.Equal(string.Empty, harness.Board.LastQuotaReason);
+    }
+
+    [Fact]
+    public void Dispatch_Recover_WithoutWaitingTasks_DoesNotProbeQuota()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("recover");
+
+        // Assert
+        Assert.Equal(0, harness.Quota.ProbeCalls);
+    }
+
+    // Test kind: collaboration test. Guardrail for the read/write split: read
+    // dispatch exposes waiting tasks but never probes quota or resumes them.
+    [Theory]
+    [InlineData("status")]
+    [InlineData("list")]
+    [InlineData("show")]
+    [InlineData("board_tasks")]
+    public void Dispatch_ReadMethods_WithWaitingTasks_NeverProbeQuotaOrResume(string method)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Waiting.Add(MakeWaiting("T-1"));
+        harness.Quota.Picked = [new ReviewerChoice { Family = "primary", Model = "m", Status = "ok" }];
+
+        // Act
+        _ = harness.Dispatch(method, Parse("""{"id":"T-0001"}"""));
+
+        // Assert
+        Assert.Equal((0, 0), (harness.Quota.ProbeCalls, harness.Board.Resumed.Count));
+    }
+
+    [Fact]
+    public void Dispatch_Recover_WithQuotaBack_ResumesEveryWaitingTaskOnce()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Waiting.AddRange([MakeWaiting("T-1"), MakeWaiting("T-2")]);
+        harness.Quota.Picked = [new ReviewerChoice { Family = "primary", Model = "m", Status = "ok" }];
+
+        // Act
+        _ = harness.Dispatch("recover");
+
+        // Assert
+        Assert.Equal(["T-1", "T-2"], harness.Board.Resumed);
+        Assert.Equal(1, harness.Quota.ProbeCalls);
+    }
+
+    [Fact]
+    public void Dispatch_Recover_WhenOnlyOneRoleHasCandidates_ResumesOnlyThatRole()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Waiting.AddRange(
+        [
+            MakeWaiting("T-1") with { Role = "architect", Since = "2026-01-01T00:00:00Z" },
+            MakeWaiting("T-2") with { Role = "reviewer", Since = "2026-01-02T00:00:00Z" },
+            MakeWaiting("T-3") with { Role = "reviewer", Since = "2026-01-03T00:00:00Z" },
+        ]);
+        harness.Quota.PickedQueue.Enqueue([]);
+        harness.Quota.PickedQueue.Enqueue([new ReviewerChoice { Family = "primary", Model = "m", Status = "ok" }]);
+
+        // Act
+        _ = harness.Dispatch("recover");
+
+        // Assert
+        Assert.Equal(["T-2", "T-3"], harness.Board.Resumed);
+    }
+
+    [Fact]
+    public void Dispatch_Recover_WithQuotaStillExhausted_KeepsTasksWaiting()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Waiting.Add(MakeWaiting("T-1"));
+        harness.Quota.Picked = [];
+
+        // Act
+        _ = harness.Dispatch("recover");
+
+        // Assert
+        Assert.Empty(harness.Board.Resumed);
+    }
+
+    [Fact]
+    public void Dispatch_Recover_WhenProbeFails_KeepsTasksWaiting()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Waiting.Add(MakeWaiting("T-1"));
+        harness.Quota.ProbeError = new InvalidOperationException("probe down");
+
+        // Act
+        _ = harness.Dispatch("recover");
+
+        // Assert
+        Assert.Empty(harness.Board.Resumed);
+    }
+
+    [Fact]
+    public void Dispatch_Recover_WhenProbeRunsOutOfMemory_Propagates()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Waiting.Add(MakeWaiting("T-1"));
+        harness.Quota.ProbeError = new InsufficientMemoryException("oom");
+
+        // Act
+        var exception = Record.Exception(() => harness.Dispatch("recover"));
+
+        // Assert
+        Assert.IsType<InsufficientMemoryException>(exception);
+    }
+
+    private static QuotaWaitingTask MakeWaiting(string id) => new()
+    {
+        Id = id,
+        Title = "t",
+        Stage = "review",
+        Role = "reviewer",
+        Since = "2026-01-01T00:00:00Z",
+    };
+
+    [Fact]
     public void Dispatch_Archive_ForwardsReasonAndActor()
     {
         // Arrange
@@ -7367,6 +7520,39 @@ public sealed class EngineTests
             return Task;
         }
 
+        public List<QuotaWaitingTask> Waiting { get; } = [];
+
+        public string? LastQuotaRole { get; private set; }
+
+        public string? LastQuotaStage { get; private set; }
+
+        public string? LastQuotaReason { get; private set; }
+
+        public List<string> Resumed { get; } = [];
+
+        public FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor)
+        {
+            Calls.Add("quota_wait");
+            LastId = id;
+            LastQuotaRole = role;
+            LastQuotaStage = stage;
+            LastQuotaReason = reason;
+            return Task;
+        }
+
+        public FleetTask ResumeFromQuota(string id, string actor)
+        {
+            Calls.Add("quota_resume");
+            Resumed.Add(id);
+            return Task;
+        }
+
+        public IReadOnlyList<QuotaWaitingTask> QuotaWaiting()
+        {
+            Calls.Add("quota_waiting");
+            return Waiting;
+        }
+
         public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease)
         {
             Calls.Add("checkpoint");
@@ -7982,7 +8168,13 @@ public sealed class EngineTests
 
         public IReadOnlyList<ReviewerChoice> Picked { get; set; } = [];
 
+        public Queue<IReadOnlyList<ReviewerChoice>> PickedQueue { get; } = new();
+
         public Exception? CachedError { get; set; }
+
+        public Exception? ProbeError { get; set; }
+
+        public int ProbeCalls { get; private set; }
 
         public bool? LastRefresh { get; private set; }
 
@@ -8004,13 +8196,19 @@ public sealed class EngineTests
         {
             LastRefresh = refresh;
             LastMaxAge = maxAgeSeconds;
+            ProbeCalls++;
+            if (ProbeError is not null)
+            {
+                throw ProbeError;
+            }
+
             return ProbeResult;
         }
 
         public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count)
         {
             LastCount = count;
-            return Picked;
+            return PickedQueue.Count > 0 ? PickedQueue.Dequeue() : Picked;
         }
     }
 

@@ -158,6 +158,7 @@ export type BoardTask = {
     started_at?: string
     integrated_at?: string
     lease_until?: string
+    quota_wait?: { role: string; stage: string; since: string; reason: string }
     branch?: string
     attempts?: number
     sync_reference?: string
