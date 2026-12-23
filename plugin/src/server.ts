@@ -41,11 +41,14 @@ import {
     loopParentKey,
     loopRoutingMarkerKey,
     loopSessionArchiveFailure,
+    type LoopRestartPlan,
+    type LoopRestartResult,
     loopSessionKey,
     migrateLoopSession,
     parseAppliedModel,
     pickLoopParent,
     recoverLoopModel,
+    restartLoopSession,
     resolveAgentModels,
     routingFingerprint,
     selectLoopParent,
@@ -984,7 +987,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     // tool calls share the in-flight promise; the file-backed maintenance lease
     // serializes separate plugin instances that serve the same project root, so
     // they cannot both create a replacement when the host lacks model retarget.
-    const modelRecoveryByRoot = new Map<string, Promise<LoopModelRecoveryResult>>()
+    const loopOperationByRoot = new Map<string, Promise<unknown>>()
     const modelRecoveryBusy = (): LoopModelRecoveryResult => ({
         ok: false,
         action: "busy",
@@ -996,23 +999,30 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_model_recover.",
         error: "a Fleet loop operation is already in progress for this project",
     })
-    const recoverModelsFor = (projectRoot: string, parentSessionID?: string): Promise<LoopModelRecoveryResult> => {
-        const running = modelRecoveryByRoot.get(projectRoot)
+    const loopRestartBusy = (): LoopRestartResult => ({
+        ok: false,
+        action: "busy",
+        error: "a Fleet loop operation is already in progress for this project",
+        next_step:
+            "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_loop_restart.",
+    })
+    const withLoopOperation = <T>(projectRoot: string, busy: () => T, run: () => Promise<T>): Promise<T> => {
+        const running = loopOperationByRoot.get(projectRoot)
         if (running) {
-            return running
+            return running as Promise<T>
         }
         // Register the in-flight promise before any wait so duplicate calls
         // share it instead of racing for the shared lease. A compaction in this
         // instance holds that same lease, so wait for it rather than reporting a
         // competing operation that does not exist.
-        const recovery = (async () => {
+        const operation = (async () => {
             const localMaintenance = localMaintenanceDone.get(projectRoot)
             if (localMaintenance) {
                 await localMaintenance
             }
             const owner = deps.ids.uuid()
             if (!deps.maintenanceLease.tryAcquire(projectRoot, owner)) {
-                return modelRecoveryBusy()
+                return busy()
             }
             const release = () => {
                 try {
@@ -1022,16 +1032,36 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 }
             }
             try {
-                return await recoverLoopModel(projectRoot, parentSessionID, loopModelRecoveryDeps)
+                return await run()
             } finally {
                 release()
             }
         })().finally(() => {
-            modelRecoveryByRoot.delete(projectRoot)
+            loopOperationByRoot.delete(projectRoot)
         })
-        modelRecoveryByRoot.set(projectRoot, recovery)
-        return recovery
+        loopOperationByRoot.set(projectRoot, operation)
+        return operation
     }
+    // One loop operation per project root at a time. Within this instance
+    // concurrent tool calls share the in-flight promise; the file-backed
+    // maintenance lease serializes separate plugin instances that serve the
+    // same project root, so they cannot both create a replacement.
+    const recoverModelsFor = (projectRoot: string, parentSessionID?: string): Promise<LoopModelRecoveryResult> =>
+        withLoopOperation(projectRoot, modelRecoveryBusy, () =>
+            recoverLoopModel(projectRoot, parentSessionID, loopModelRecoveryDeps),
+        )
+    const restartLoopFor = (
+        projectRoot: string,
+        parentSessionID?: string,
+        expectedSession?: string,
+    ): Promise<LoopRestartResult> =>
+        withLoopOperation(projectRoot, loopRestartBusy, () =>
+            restartLoopSession(projectRoot, parentSessionID, expectedSession, {
+                ...loopModelRecoveryDeps,
+                planRestart: (input) =>
+                    enginePort(projectRoot).call<LoopRestartPlan>("loop_restart_plan", input, projectRoot),
+            }),
+        )
 
     const loopModelStatusFor = (projectRoot: string) => describeLoopModel(projectRoot, loopModelStatusDeps)
 
@@ -1664,6 +1694,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 const content = JSON.stringify({ ...result, ...owners })
                 return { content }
             }
+            if (name === "fleet_loop_restart") {
+                const expected = typeof params.expected_session === "string" ? params.expected_session : undefined
+                const result = await restartLoopFor(projectRoot, requestSession, expected)
+                // A replaced loop may have orphaned workers; reconcile them now.
+                const owners = result.action === "restarted" ? await reconcileOwnersSafely(projectRoot) : {}
+                const content = JSON.stringify({ ...result, ...owners })
+                return { content }
+            }
             if (name === "fleet_capture_attachment") {
                 const taskId = typeof params.id === "string" ? params.id : ""
                 const reference = typeof params.reference === "string" ? params.reference : undefined
@@ -1782,6 +1820,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 "Apply the configured agent models and retarget or safely replace the live loop session without restarting the host.",
             input: schema({}),
             execute: runTool("fleet_model_recover"),
+        })
+
+        editor.add({
+            name: "fleet_loop_restart",
+            description:
+                "Stop the background loop session and start a fresh one with empty context, even when its model already matches. Board state, checkpoints, leases, workers, and the pause marker are untouched; pass expected_session to replace only that session.",
+            input: schema({ expected_session: { type: "string" } }),
+            execute: runTool("fleet_loop_restart"),
         })
 
         editor.add({

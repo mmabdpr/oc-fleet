@@ -652,6 +652,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         "context" => Context(),
         "needs_tick" => NeedsTick(parameters),
         "loop_preflight" => LoopPreflight(),
+        "loop_restart_plan" => LoopRestartPlan(parameters),
         "loop_decision" => LoopDecide(parameters),
         "loop_tick" => LoopTick(parameters),
         "loop_status" => LoopStatus(parameters),
@@ -1045,6 +1046,15 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             paused = pause.Paused,
             paused_reason = pause.Paused ? pause.Reason : null,
         };
+    }
+
+    private object LoopRestartPlan(JsonElement parameters)
+    {
+        var plan = LoopRestartArbiter.Decide(
+            Param(parameters, "current"),
+            Param(parameters, "expected"),
+            ReadPauseState().Paused);
+        return new { action = plan.Action, session = plan.Session, paused = plan.Paused };
     }
 
     private object LoopPause(JsonElement parameters)

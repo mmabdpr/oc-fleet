@@ -33,6 +33,7 @@ internal static class EngineMethods
         "needs_tick",
         "loop_preflight",
         "loop_decision",
+        "loop_restart_plan",
         "loop_status",
         "sync_plan",
         "sync_status",
