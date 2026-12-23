@@ -76,6 +76,20 @@ fails the next tick with a clear configuration error instead of falling back to
 the host default. Reviewer and architect effort variants are chosen per task
 from `effort_levels` and `effort_pins`; see [EFFORT.md](EFFORT.md).
 
+#### Precedence over OpenCode model pins
+
+`.fleet/config.json` `agent_models` always wins. OpenCode user-level
+configuration (the `opencode` directory under the XDG config home, or the
+directory named by `OPENCODE_CONFIG_DIR`) and the project `opencode.json[c]`
+may also pin a model for a fleet agent, but those pins never override the fleet
+config: the plugin rewrites the agent model from `agent_models` every time.
+A competing pin that names a different model is reported as a conflict,
+together with the file it came from, by `fleet_models` and `fleet_doctor`, and
+`fleet_quota` lists it among its configuration errors. An unparseable OpenCode
+configuration file is reported the same way instead of being ignored, so the
+effective model is never guessed. Remove the pin, or set it to the same model
+as `agent_models`, to clear the report.
+
 #### Model changes and recovery
 
 Editing `agent_models` takes effect for newly placed sessions. An already
