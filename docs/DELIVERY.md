@@ -123,10 +123,17 @@ published through the child.
 
 - An explicit base branch override on the child still wins; no rebase happens.
 - The cut point is the recorded stack base, falling back to the parent's last
-  delivered head. If neither exists, or the cut point is no longer an ancestor
+  delivered head. If neither exists, or the cut point is not an ancestor
   of the child head, delivery fails before any rewrite or push.
+- The push uses a lease pinned to the remote branch tip that was read. That tip
+  must be a head the fleet reviewed or produced; any other remote commit is
+  refused (`delivery_remote_changed`) rather than overwritten.
 - The retargeted state is saved before the provider edit, so a failed edit is
-  retried without rebasing again.
+  retried without rebasing again. Until the edit succeeds, the old base is kept
+  as unconfirmed: a rerun or a merge retries the edit first, and the merge is
+  refused if it still fails.
+- A cancelled parent is left even when another live dependency becomes the
+  planned parent: the child is rebased onto that parent's branch instead.
 - A deleted parent, a parent whose request closed without merging, or a parent
   that is done or blocked without a merged request still refuses delivery. The
   merge step also refuses a cancelled parent and asks for a refresh first.
