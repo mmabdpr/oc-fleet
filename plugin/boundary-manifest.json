@@ -1,6 +1,7 @@
 {
   "pureCore": [
     "src/attachment-capture.ts",
+    "src/config-acceptance.ts",
     "src/fleet-guard.ts",
     "src/fleet-state.ts",
     "src/gui-board.ts",

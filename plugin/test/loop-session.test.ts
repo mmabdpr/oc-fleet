@@ -446,6 +446,28 @@ test("resolves every configured agent role", () => {
     })
 })
 
+test("preserves a byte order mark at the edge of a configured model like the engine", () => {
+    // Arrange
+    const configText = MODEL_CONFIG.replace("worker-model", "worker-model\\ufeff")
+
+    // Act
+    const routing = resolveAgentModels(configText)
+
+    // Assert
+    assert.equal(routing.worker.id, "worker-model\ufeff")
+})
+
+test("rejects a configured model that begins with a .NET whitespace character", () => {
+    // Arrange
+    const configText = MODEL_CONFIG.replace("provider-x/worker-model", "\\u0085provider-x/worker-model")
+
+    // Act
+    const act = () => resolveAgentModels(configText)
+
+    // Assert
+    assert.throws(act, /is not valid JSON or is not accepted by the engine/)
+})
+
 test("rejects a missing config file", () => {
     // Arrange
     const configText = undefined
@@ -465,7 +487,7 @@ test("rejects invalid config JSON", () => {
     const act = () => resolveAgentModels(configText)
 
     // Assert
-    assert.throws(act, /is not valid JSON/)
+    assert.throws(act, /is not valid JSON or is not accepted by the engine/)
 })
 
 test("rejects a null config document", () => {
@@ -476,7 +498,7 @@ test("rejects a null config document", () => {
     const act = () => resolveAgentModels(configText)
 
     // Assert
-    assert.throws(act, /must contain a JSON object/)
+    assert.throws(act, /missing the agent_models section/)
 })
 
 test("rejects a non-object config document", () => {
@@ -487,7 +509,7 @@ test("rejects a non-object config document", () => {
     const act = () => resolveAgentModels(configText)
 
     // Assert
-    assert.throws(act, /must contain a JSON object/)
+    assert.throws(act, /not accepted by the engine/)
 })
 
 test("rejects an array config document", () => {
@@ -498,7 +520,7 @@ test("rejects an array config document", () => {
     const act = () => resolveAgentModels(configText)
 
     // Assert
-    assert.throws(act, /must contain a JSON object/)
+    assert.throws(act, /not accepted by the engine/)
 })
 
 test("rejects a config document without an agent_models section", () => {
@@ -531,7 +553,7 @@ test("rejects an array agent_models section", () => {
     const act = () => resolveAgentModels(configText)
 
     // Assert
-    assert.throws(act, /missing the agent_models section/)
+    assert.throws(act, /not accepted by the engine/)
 })
 
 test("rejects a config that omits a required agent role", () => {

@@ -500,6 +500,16 @@ public sealed class LogCatalog
                 LogSubsystem.Logging,
                 [LogFieldDefinition.Text("reason", "store_busy", "store_unavailable")]),
             new LogEventDefinition(
+                "engine.config.reloaded",
+                LogLevel.Info,
+                LogSubsystem.Storage,
+                [LogFieldDefinition.Number("revision", 1, 1000000)]),
+            new LogEventDefinition(
+                "engine.config.reload_rejected",
+                LogLevel.Warn,
+                LogSubsystem.Storage,
+                [LogFieldDefinition.Text("reason", "invalid_config", "unreadable")]),
+            new LogEventDefinition(
                 "plugin.rpc.call",
                 LogLevel.Info,
                 LogSubsystem.Rpc,

@@ -49,7 +49,9 @@ import {
     pickLoopParent,
     recoverLoopModel,
     restartLoopSession,
+    rejectedConfigError,
     resolveAgentModels,
+    routingFromBinding,
     routingFingerprint,
     selectLoopParent,
     serializeAppliedModel,
@@ -65,6 +67,7 @@ import {
     type OwnerReport,
     type RecoveredOwner,
 } from "./session-liveness.ts"
+import { decodeConfigBytes, evaluateConfig } from "./config-acceptance.ts"
 import { detectOverrides, readOpenCodeOverrides } from "./opencode-overrides.ts"
 import type { OverrideScan } from "./opencode-overrides.ts"
 import { FleetRpc } from "./rpc.ts"
@@ -329,11 +332,59 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
     let disposed = false
 
+    // Config edits apply on the next read. The plugin and the engine observe
+    // the file independently; this reader applies the same accept/reject rule.
+    // A rejected edit (unreadable, or one the engine would refuse) keeps the
+    // last good routing for that root and warns once per distinct bad
+    // observation with a closed reason code only (never the parser text). A
+    // config the engine accepts but that carries no usable routing (file
+    // removed, agent_models absent or incomplete) fails closed like the engine,
+    // which publishes defaults for it. A root that never had a good config
+    // fails loudly. Startup seeds the last good routing through the same path.
+    const lastGoodRouting = new Map<string, AgentModelRouting>()
+    const rejectedObservation = new Map<string, string>()
+    const resolveRouting = (projectRoot: string): AgentModelRouting => {
+        const keepLastGood = (reason: string, observation: string, failure: Error): AgentModelRouting => {
+            const good = lastGoodRouting.get(projectRoot)
+            if (!good) {
+                throw failure
+            }
+            if (rejectedObservation.get(projectRoot) !== observation) {
+                rejectedObservation.set(projectRoot, observation)
+                deps.console.warn(
+                    `[oc-fleet] config_reload_rejected: keeping the last good agent models (reason=${reason})`,
+                )
+            }
+            return good
+        }
+        let text: string | undefined
+        try {
+            text = deps.config(projectRoot)
+        } catch (error) {
+            return keepLastGood("unreadable", "unreadable", error as Error)
+        }
+        const decision = text === undefined ? undefined : evaluateConfig(text)
+        if (decision !== undefined && !decision.accepted) {
+            return keepLastGood("invalid_config", text as string, rejectedConfigError())
+        }
+        try {
+            const routing =
+                decision === undefined ? resolveAgentModels(undefined) : routingFromBinding(decision.agentModels)
+            lastGoodRouting.set(projectRoot, routing)
+            rejectedObservation.delete(projectRoot)
+            return routing
+        } catch (error) {
+            lastGoodRouting.delete(projectRoot)
+            rejectedObservation.delete(projectRoot)
+            throw error
+        }
+    }
+
     // Model routing comes from the project's local configuration, never from
     // public agent frontmatter. A missing or invalid section is reported here
     // and fails each loop session creation with the same clear config error.
     try {
-        const routing = resolveAgentModels(deps.config(root))
+        const routing = resolveRouting(root)
         await ctx.agent.transform((editor) => {
             applyAgentModels(editor, routing)
         })
@@ -540,8 +591,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             .call("loop_reset", {}, projectRoot)
             .catch(() => undefined)
     }
-
-    const resolveRouting = (projectRoot: string): AgentModelRouting => resolveAgentModels(deps.config(projectRoot))
 
     // The persisted marker records the model the loop was last placed on when
     // the host does not report a live session model. It never replaces config.
@@ -1090,8 +1139,41 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
               }
     }
 
-    const ensureLoopSessionFor = (projectRoot: string, parentSessionID?: string): Promise<string> =>
-        ensureLoopSession(projectRoot, parentSessionID, loopSessionDeps)
+    // Query only: a status read reports loop-model drift and the explicit
+    // recovery step, and never retargets or replaces a session itself.
+    const withLoopModelNotice = async (projectRoot: string, content: string): Promise<string> => {
+        let parsed: unknown
+        try {
+            parsed = JSON.parse(content)
+        } catch {
+            return content
+        }
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            return content
+        }
+        const loopModel = await loopModelStatusFor(projectRoot)
+        // An unknown state with no config error is "nothing to compare";
+        // a config error is surfaced so missing routing is never hidden.
+        if (loopModel.matches || (loopModel.state === "unknown" && loopModel.error === undefined)) {
+            return content
+        }
+        return JSON.stringify({
+            ...parsed,
+            loop_model: {
+                state: loopModel.state,
+                matches: false,
+                next_step: loopModel.next_step,
+                ...(loopModel.error === undefined ? {} : { error: loopModel.error }),
+            },
+        })
+    }
+
+    // Routing is validated before any live loop is reused, so a missing or
+    // incomplete agent_models section fails closed even for a tracked session.
+    const ensureLoopSessionFor = async (projectRoot: string, parentSessionID?: string): Promise<string> => {
+        resolveRouting(projectRoot)
+        return ensureLoopSession(projectRoot, parentSessionID, loopSessionDeps)
+    }
 
     const runTick = async (projectRoot: string, force = false, parentSessionID?: string) => {
         if (disposed) {
@@ -1809,7 +1891,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     return { content: JSON.stringify(all) }
                 }
             }
-            return { content: result.content ?? "" }
+            const reply = result.content ?? ""
+            return { content: name === "fleet_status" ? await withLoopModelNotice(projectRoot, reply) : reply }
         } catch (error) {
             return { content: `fleet error: ${message(error)}` }
         }
@@ -2647,7 +2730,17 @@ export const serverDeps: FleetServerDeps = {
 /** Read the optional project fleet config through the narrow filesystem port. */
 export function readProjectConfig(filesystem: PluginFilesystem, projectRoot: string): string | undefined {
     const path = filesystem.join(projectRoot, ".fleet", "config.json")
-    return filesystem.exists(path) ? filesystem.read(path) : undefined
+    let bytes: Uint8Array
+    try {
+        bytes = filesystem.readBytes(path)
+    } catch (error) {
+        const code = (error as { code?: string }).code
+        if (code === "ENOENT" || code === "ENOTDIR") {
+            return undefined
+        }
+        throw error
+    }
+    return decodeConfigBytes(bytes)
 }
 
 export default Plugin.define({

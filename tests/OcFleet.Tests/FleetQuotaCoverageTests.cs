@@ -431,8 +431,7 @@ public sealed class FleetQuotaCoverageTests : IDisposable
 
     private void WriteCache(QuotaPlan plan)
     {
-        var path = CachePath();
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, JsonSerializer.Serialize(plan, FleetJson.Options) + Environment.NewLine);
+        var key = QuotaSettings.KeyOf(FleetConfig.Load(_root, TestFiles.FileSystem));
+        new QuotaPlanFileCache(TestFiles.FileSystem).Write(_root, plan, key);
     }
 }

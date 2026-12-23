@@ -85,7 +85,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         // Arrange
         (string Section, string Source)[] fixture =
         [
-            ("FleetQuotaQuery", "cacheWriter.Write(root, plan);"),
+            ("FleetQuotaQuery", "cacheWriter.Write(root, plan, QuotaSettings.KeyOf(config));"),
             ("FleetQuotaProbeCommand", "var result = processes.Run(command[0], [], root, 45_000);"),
             ("QuotaPlanBuilder", "using var document = JsonDocument.Parse(text);"),
         ];
@@ -466,7 +466,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     {
         public List<string> Reads { get; } = [];
 
-        public QuotaPlan? Read(string root)
+        public QuotaPlan? Read(string root, string settingsKey)
         {
             Reads.Add(root);
             return plan;
@@ -477,7 +477,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     {
         public List<QuotaPlan> Written { get; } = [];
 
-        public void Write(string root, QuotaPlan plan) => Written.Add(plan);
+        public void Write(string root, QuotaPlan plan, string settingsKey) => Written.Add(plan);
     }
 
     private sealed class FakeDiagnosticsLog : IQuotaDiagnosticsLog

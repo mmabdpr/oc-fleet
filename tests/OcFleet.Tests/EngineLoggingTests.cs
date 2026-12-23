@@ -289,6 +289,42 @@ public sealed class EngineLoggingTests
 
     // Test kind: state-based unit test.
     [Fact]
+    public void ConfigReloadedEventCarriesOnlyTheRevision()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+        var operation = log.NewOperation();
+
+        // Act
+        log.ConfigReloaded(operation, 3);
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.config.reloaded", spec.EventCode);
+        Assert.Equal(3, spec.Fields.Values["revision"].IntegerValue);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ConfigReloadRejectedEventCarriesOnlyTheClosedReason()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+        var operation = log.NewOperation();
+
+        // Act
+        log.ConfigReloadRejected(operation, "invalid_config");
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.config.reload_rejected", spec.EventCode);
+        Assert.Equal("invalid_config", spec.Fields.Values["reason"].Text);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
     public void ReportDropsEmitsOneWarningPerNonZeroReason()
     {
         // Arrange
@@ -928,6 +964,8 @@ public sealed class EngineLoggingTests
     [InlineData("user-action")]
     [InlineData("rejected")]
     [InlineData("peak-hours")]
+    [InlineData("config-reloaded")]
+    [InlineData("config-rejected")]
     [InlineData("fallback")]
     [InlineData("host-stop")]
     [InlineData("pipeline-stop")]
@@ -960,6 +998,12 @@ public sealed class EngineLoggingTests
                 break;
             case "fallback":
                 log.LoggingFallback("store_busy");
+                break;
+            case "config-reloaded":
+                log.ConfigReloaded(operation, 2);
+                break;
+            case "config-rejected":
+                log.ConfigReloadRejected(operation, "invalid_config");
                 break;
             case "host-stop":
                 log.HostStopped(12, TimeSpan.Zero);

@@ -225,6 +225,12 @@ internal interface IEngineLog
     void PeakHourDecision(OperationContext operation, bool active, string? window);
 
     void LoggingFallback(string reason);
+
+    /// <summary>A changed, valid fleet config was published as a new revision.</summary>
+    void ConfigReloaded(OperationContext operation, int revision);
+
+    /// <summary>A changed fleet config was rejected and the last good one kept.</summary>
+    void ConfigReloadRejected(OperationContext operation, string reason);
 }
 
 /// <summary>
@@ -410,6 +416,20 @@ internal sealed class EngineLog : IEngineLog
             "engine.logging.fallback",
             LogLevel.Warn,
             LogFields.From(("reason", LogValue.FromText(reason))));
+
+    public void ConfigReloaded(OperationContext operation, int revision) =>
+        Emit(
+            operation,
+            "engine.config.reloaded",
+            LogLevel.Info,
+            fields: LogFields.From(("revision", LogValue.FromInteger(revision))));
+
+    public void ConfigReloadRejected(OperationContext operation, string reason) =>
+        Emit(
+            operation,
+            "engine.config.reload_rejected",
+            LogLevel.Warn,
+            fields: LogFields.From(("reason", LogValue.FromText(reason))));
 
     /// <summary>
     /// Emits one cataloged warning per drop reason whose total grew since the
@@ -660,6 +680,14 @@ internal sealed class NullEngineLog : IEngineLog
     }
 
     public void LoggingFallback(string reason)
+    {
+    }
+
+    public void ConfigReloaded(OperationContext operation, int revision)
+    {
+    }
+
+    public void ConfigReloadRejected(OperationContext operation, string reason)
     {
     }
 }

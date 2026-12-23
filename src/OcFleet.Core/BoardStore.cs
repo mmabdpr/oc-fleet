@@ -148,14 +148,17 @@ public sealed class SqliteBoardSource : IBoardSource
     private readonly IDeliveryProcess _deliveryProcess;
     private readonly IFleetFileSystem _fileSystem;
     private readonly IClock _clock;
+    private readonly Func<string, FleetConfig> _loadConfig;
 
     public SqliteBoardSource(
         IGit git,
         IProcessRunner processes,
         IDeliveryProcess deliveryProcess,
         IFleetFileSystem fileSystem,
-        IClock clock)
+        IClock clock,
+        Func<string, FleetConfig>? loadConfig = null)
     {
+        _loadConfig = loadConfig ?? (root => FleetConfig.Load(root, fileSystem));
         _git = git;
         _processes = processes;
         _deliveryProcess = deliveryProcess;
@@ -170,7 +173,7 @@ public sealed class SqliteBoardSource : IBoardSource
             root,
             new SqliteBoardStore(root),
             _clock,
-            FleetConfig.Load(root, _fileSystem),
+            _loadConfig(root),
             new FileSystemAttachmentStore(root),
             _deliveryProcess,
             _processes,

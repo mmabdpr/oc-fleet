@@ -124,6 +124,34 @@ result reports `reload_required` with the reload step instead of silently
 keeping the old model. A missing or invalid `agent_models` entry fails closed
 before any session change; the fleet never falls back to the host default.
 
+#### Live configuration reload
+
+Edits to `.fleet/config.json` apply without restarting OpenCode. The engine
+hashes the config text (decoded, then re-encoded as UTF-8, so a byte-order mark or encoding-only change does not count as an edit) at every request, tick, and tool call, and
+publishes a validated snapshot in memory. Each operation pins one snapshot, so
+board, quota, and routing reads within a single operation never see two
+different configurations.
+
+An invalid or unreadable edit is rejected: the last accepted snapshot stays in
+force, and `engine.config.reload_rejected` (with a reason code only) is logged
+once for that text; the plugin warns once with `config_reload_rejected`. A
+valid edit logs `engine.config.reloaded` once with its revision. Fixing the file
+is picked up on the next request; restoring the exact bytes of the last
+accepted file clears the rejection without a new revision. A file that stays
+unreadable (for example a permission error) is reported once, not on every
+request. The plugin warning carries only the reason code (`invalid_config` or
+`unreadable`), never parser text. A cold start with an invalid file still fails
+with the validation error, and that rejection stays pinned for the whole dispatch even if the file is repaired mid-request; config-independent methods such as `ping` still proceed. The plugin and the engine observe the file independently, each on its own read, so the single-snapshot guarantee holds within one engine operation only; an edit made between a plugin read and an engine read can be seen by one side a moment before the other. The plugin applies the same accept or reject rule as the engine: it decodes the file bytes like the engine (a byte-order mark is stripped and UTF-16 or UTF-32 marks are honored), reads JSON with comments and trailing commas, validates every occurrence of a repeated or case-different key, and lets the last occurrence win. An edit the engine rejects (for example `owner_idle_grace_minutes` of 0, an out-of-range integer, or malformed JSON) keeps the last good routing. A config the engine accepts but that carries no usable routing (the file removed, or `agent_models` absent, null, or incomplete) fails closed, as the engine falls back to defaults for it; the plugin reports the missing section instead of keeping stale models. Shared acceptance vectors keep the two in step. Raw configuration content and model identifiers are
+never logged.
+
+A valid edit reaches the next request on every consumer: board policy (leases, retry limits, worktree locations, delivery gates) is rebound in place without reopening the board database, and a cached quota plan is reused only when it was built under the same review models, status keys, and probe command, so an edit to those settings forces a fresh probe instead of serving a stale reviewer choice. Cache files written before this behavior carry no settings identity and are treated as misses.
+
+Delivery sanitization is the one fail-closed exception: it rereads the live config text so every configured model value is scrubbed from public delivery text, and a read failure aborts the delivery instead of publishing unsanitized text.
+
+Reload never changes running sessions. When the live loop model differs from
+the accepted `fleet-loop` entry, `fleet_status` adds a `loop_model` notice with
+the next step; run `fleet_model_recover` to apply it.
+
 After installing, confirm that the active local installation matches the
 checkout you built from:
 

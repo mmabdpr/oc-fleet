@@ -1324,6 +1324,12 @@ const ROUTED_AGENT_MODELS = {
 }
 const ROUTED_CONFIG = JSON.stringify({ agent_models: ROUTED_AGENT_MODELS })
 
+// The routed config with some agent roles replaced and any other top-level
+// settings added, as an operator edit would leave it.
+function editedConfig(roles: Record<string, string>, extra: Record<string, unknown> = {}): string {
+    return JSON.stringify({ ...extra, agent_models: { ...ROUTED_AGENT_MODELS, ...roles } })
+}
+
 // Collaboration test: setupFleetServer applies the configuration through the
 // narrow host agent port, which is the only writer of agent model state.
 test("applies each configured agent model through the host agent transform", async () => {
@@ -2930,6 +2936,404 @@ test("fleet_loop_restart leaves the old loop when no parent session exists", asy
         assert.equal(parsed.action, "failed")
         assert.match(String(parsed.error), /no parent/)
         assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test: a live config edit is picked up by the next status read
+// without a restart, and the explicit recovery step is reported without any
+// session or host write.
+test("fleet_status reports loop-model drift after a live agent_models edit", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: CONFIGURED_LOOP_MODEL }) : sessionInfo(sessionID)
+        h.setEngine("tool", () => ({ content: JSON.stringify({ ok: true }) }))
+        h.setConfig(editedConfig({ "fleet-loop": "provider-loop/edited-loop-model" }))
+        const setsBefore = h.storage.sets.length
+
+        // Act
+        const result = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const status = JSON.parse(result.content) as { ok: boolean; loop_model: { state: string; next_step: string } }
+        assert.equal(status.ok, true)
+        assert.equal(status.loop_model.state, "mismatch")
+        assert.match(status.loop_model.next_step, /fleet_model_recover/)
+        assert.equal(h.storage.sets.length, setsBefore)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.remove, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration tests: a tracked live loop must not be reused once the config
+// no longer carries complete routing; the tick fails closed and status says why.
+test("tick does not reuse a tracked live loop after agent_models is removed", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: CONFIGURED_LOOP_MODEL }) : sessionInfo(sessionID)
+        h.setConfig("{}")
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(
+            { started: result.started, reason: /missing the agent_models section/.test(String(result.reason)) },
+            { started: false, reason: true },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_status surfaces the config error when routing is missing for a tracked loop", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: CONFIGURED_LOOP_MODEL }) : sessionInfo(sessionID)
+        h.setEngine("tool", () => ({ content: JSON.stringify({ ok: true }) }))
+        h.setConfig("{}")
+
+        // Act
+        const result = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const status = JSON.parse(result.content) as { loop_model: { state: string; error: string } }
+        assert.deepEqual(
+            { state: status.loop_model.state, error: /agent_models section/.test(status.loop_model.error) },
+            { state: "unknown", error: true },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration tests: a status reply that is not a JSON object is returned
+// untouched even while the live loop model has drifted from the config.
+for (const reply of ["plain text", "[1]", "null"]) {
+    test(`fleet_status returns a non-object reply untouched: ${reply}`, async () => {
+        // Arrange
+        const h = await loopModelHarness()
+        try {
+            h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+            h.behavior.get = async (sessionID) =>
+                sessionID === "ses_live" ? loopInfo("ses_live", { model: STALE_LOOP_MODEL }) : sessionInfo(sessionID)
+            h.setEngine("tool", () => ({ content: reply }))
+
+            // Act
+            const result = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+
+            // Assert
+            assert.equal(result.content, reply)
+        } finally {
+            h.runCleanup()
+        }
+    })
+}
+
+test("fleet_status adds no notice when the tracked loop already runs the configured model", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: CONFIGURED_LOOP_MODEL }) : sessionInfo(sessionID)
+        h.setEngine("tool", () => ({ content: JSON.stringify({ ok: true }) }))
+
+        // Act
+        const result = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.equal(result.content, JSON.stringify({ ok: true }))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_status adds no notice when no loop model can be determined", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setEngine("tool", () => ({ content: JSON.stringify({ ok: true }) }))
+
+        // Act
+        const result = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.equal(result.content, JSON.stringify({ ok: true }))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration tests for plugin routing across config edits. The plugin keeps
+// the last good routing the engine also keeps, and warns with a closed reason
+// code only, once per distinct bad observation.
+test("an invalid edit right after startup keeps the seeded routing and warns with a reason code only", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: CONFIGURED_LOOP_MODEL }) : sessionInfo(sessionID)
+        h.setConfig("{ not json")
+
+        // Act
+        const result = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(
+            (JSON.parse(result.content) as { configured_model: unknown }).configured_model,
+            CONFIGURED_LOOP_MODEL,
+        )
+        assert.deepEqual(
+            h.logs.warn.filter((line) => line.includes("config_reload_rejected")),
+            ["[oc-fleet] config_reload_rejected: keeping the last good agent models (reason=invalid_config)"],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the same bad config text does not warn again on the next read", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig("{ not json")
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Act
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.equal(h.logs.warn.filter((line) => line.includes("config_reload_rejected")).length, 1)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a different bad config text warns again", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig("{ bad one")
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+        h.setConfig("{ bad two")
+
+        // Act
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.equal(h.logs.warn.filter((line) => line.includes("config_reload_rejected")).length, 2)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the same bad text warns again after a valid edit repaired the config", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig("{ bad one")
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+        h.setConfig(ROUTED_CONFIG)
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+        h.setConfig("{ bad one")
+
+        // Act
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.equal(h.logs.warn.filter((line) => line.includes("config_reload_rejected")).length, 2)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an unreadable config keeps the last good routing and reports the unreadable reason", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(new Error("EACCES: permission denied"))
+
+        // Act
+        const result = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(
+            (JSON.parse(result.content) as { configured_model: unknown }).configured_model,
+            CONFIGURED_LOOP_MODEL,
+        )
+        assert.deepEqual(
+            h.logs.warn.filter((line) => line.includes("config_reload_rejected")),
+            ["[oc-fleet] config_reload_rejected: keeping the last good agent models (reason=unreadable)"],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an absent config after startup fails closed like the engine's defaults", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(undefined)
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.match(String(result.reason), /is missing/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an accepted config without agent_models fails closed instead of keeping the previous routing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(JSON.stringify({ lease_minutes: 5 }))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.match(String(result.reason), /missing the agent_models section/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a rejected edit after an accepted config without routing does not revive the old routing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(JSON.stringify({ lease_minutes: 5 }))
+        await h.handlers().tick({ root: ROOT })
+        h.setConfig("{oops")
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.match(String(result.reason), /not accepted by the engine/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the models status tool is registered", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        // Act
+        const registered = h.registrations.tools.has("fleet_models")
+
+        // Assert
+        assert.equal(registered, true)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration tests: the plugin adopts a routing revision only when the
+// engine also accepts that config, so both halves run on the same revision.
+test("an edit the engine rejects keeps the last good routing even though its models parse", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(editedConfig({ "fleet-loop": "provider-loop/edited-loop-model" }, { owner_idle_grace_minutes: 0 }))
+
+        // Act
+        const result = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(
+            (JSON.parse(result.content) as { configured_model: unknown }).configured_model,
+            CONFIGURED_LOOP_MODEL,
+        )
+        assert.deepEqual(
+            h.logs.warn.filter((line) => line.includes("config_reload_rejected")),
+            ["[oc-fleet] config_reload_rejected: keeping the last good agent models (reason=invalid_config)"],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an edit whose model carries an escaped lone surrogate keeps the last good routing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(`{"agent_models": {"fleet-loop": "provider-loop/edited\\ud800"}}`)
+
+        // Act
+        const result = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(
+            (JSON.parse(result.content) as { configured_model: unknown }).configured_model,
+            CONFIGURED_LOOP_MODEL,
+        )
+        assert.deepEqual(
+            h.logs.warn.filter((line) => line.includes("config_reload_rejected")),
+            ["[oc-fleet] config_reload_rejected: keeping the last good agent models (reason=invalid_config)"],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test: a loop started after a live config edit is created with
+// the edited loop model read from the file, not the model routed at startup.
+test("tick started after a live agent_models edit creates the loop with the edited model", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(editedConfig({ "fleet-loop": "provider-loop/edited-loop-model" }))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(
+            { started: result.started, model: h.sessionCalls.create[0]?.model },
+            { started: true, model: { providerID: "provider-loop", id: "edited-loop-model" } },
+        )
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
+test("an edit with trailing commas that the engine accepts is adopted", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(
+            `{"agent_models": ${JSON.stringify({ ...ROUTED_AGENT_MODELS, "fleet-loop": "provider-loop/edited-loop-model" })},}`,
+        )
+
+        // Act
+        const result = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual((JSON.parse(result.content) as { configured_model: unknown }).configured_model, {
+            providerID: "provider-loop",
+            id: "edited-loop-model",
+        })
     } finally {
         h.runCleanup()
     }

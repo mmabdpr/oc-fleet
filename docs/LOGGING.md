@@ -137,6 +137,8 @@ The host records these cataloged events:
 | `engine.user.action`                               | info  | successful or failed command method token and outcome                     |
 | `engine.request.rejected`                          | warn  | closed request-shape reason and optional method token                     |
 | `engine.logging.fallback`                          | warn  | store busy or store unavailable                                           |
+| `engine.config.reloaded`                           | info  | revision of a changed, valid fleet config that was published              |
+| `engine.config.reload_rejected`                    | warn  | closed reason (`invalid_config`, `unreadable`) for a rejected edit        |
 | `logging.pipeline.dropped`                         | warn  | new nonzero drop count per reason during the request loop and at shutdown |
 
 Each request starts one correlation context, and every dispatch, rejection, and
