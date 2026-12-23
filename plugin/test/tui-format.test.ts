@@ -219,6 +219,20 @@ test("task flags describe every lane of task state", () => {
     assert.ok(cancelled.includes("cancelled: superseded"))
 })
 
+test("task flags show a quota wait without a blocked reason", () => {
+    // Arrange
+    const waiting = task({
+        status: "review",
+        quota_wait: { role: "reviewer", stage: "review", since: "2026-01-01T00:00:00Z", reason: "exhausted" },
+    })
+
+    // Act
+    const flags = taskFlags(waiting)
+
+    // Assert
+    assert.deepEqual(flags, ["waiting for quota"])
+})
+
 test("delivery summaries combine pull request, checks, review, and merge state", () => {
     assert.equal(deliverySummary(), "no delivery")
 

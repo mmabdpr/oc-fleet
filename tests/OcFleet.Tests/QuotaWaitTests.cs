@@ -11,7 +11,7 @@ namespace OcFleet.Tests;
 public sealed class QuotaWaitTests
 {
     [Fact]
-    public void WaitForQuota_KeepsTheLaneAndRetryBudget()
+    public void WaitForQuotaKeepsTheLaneAndRetryBudget()
     {
         // Arrange
         using var repo = new WaitRepo();
@@ -28,7 +28,7 @@ public sealed class QuotaWaitTests
     }
 
     [Fact]
-    public void WaitForQuota_RepeatingTheSameWaitRecordsNoSecondEvent()
+    public void WaitForQuotaRepeatingTheSameWaitRecordsNoSecondEvent()
     {
         // Arrange
         using var repo = new WaitRepo();
@@ -45,7 +45,7 @@ public sealed class QuotaWaitTests
     }
 
     [Fact]
-    public void WaitForQuota_ADifferentRoleReplacesTheMarker()
+    public void WaitForQuotaADifferentRoleReplacesTheMarker()
     {
         // Arrange
         using var repo = new WaitRepo();
@@ -64,7 +64,7 @@ public sealed class QuotaWaitTests
     [InlineData("", "ready", "invalid_quota_wait")]
     [InlineData("reviewer", "doing", "invalid_quota_wait")]
     [InlineData("reviewer", "review", "stale_stage")]
-    public void WaitForQuota_RejectsInvalidAndStaleRequests(string role, string stage, string code)
+    public void WaitForQuotaRejectsInvalidAndStaleRequests(string role, string stage, string code)
     {
         // Arrange
         using var repo = new WaitRepo();
@@ -80,7 +80,7 @@ public sealed class QuotaWaitTests
     }
 
     [Fact]
-    public void WaitForQuota_UnknownTaskFails()
+    public void WaitForQuotaUnknownTaskFails()
     {
         // Arrange
         using var repo = new WaitRepo();
@@ -94,7 +94,7 @@ public sealed class QuotaWaitTests
     }
 
     [Fact]
-    public void ClaimNext_SkipsAWaitingTaskUntilItResumes()
+    public void ClaimNextSkipsAWaitingTaskUntilItResumes()
     {
         // Arrange
         using var repo = new WaitRepo();
@@ -113,7 +113,7 @@ public sealed class QuotaWaitTests
     }
 
     [Fact]
-    public void ResumeFromQuota_ClearsOnceAndIsIdempotent()
+    public void ResumeFromQuotaClearsOnceAndIsIdempotent()
     {
         // Arrange
         using var repo = new WaitRepo();
@@ -132,7 +132,7 @@ public sealed class QuotaWaitTests
     }
 
     [Fact]
-    public void ResumeFromQuota_UnknownTaskFails()
+    public void ResumeFromQuotaUnknownTaskFails()
     {
         // Arrange
         using var repo = new WaitRepo();
@@ -146,7 +146,7 @@ public sealed class QuotaWaitTests
     }
 
     [Fact]
-    public void Marker_IsIgnoredOnceTheTaskLeavesTheWaitingLane()
+    public void MarkerIsIgnoredOnceTheTaskLeavesTheWaitingLane()
     {
         // Arrange
         using var repo = new WaitRepo();
@@ -163,7 +163,7 @@ public sealed class QuotaWaitTests
     }
 
     [Fact]
-    public void Marker_ShowsInStatusBoardListAndSurvivesReopen()
+    public void MarkerShowsInStatusBoardListAndSurvivesReopen()
     {
         // Arrange
         using var repo = new WaitRepo();

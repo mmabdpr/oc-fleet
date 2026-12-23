@@ -27,6 +27,7 @@ public sealed class EngineCqrsCoverageTests
     [InlineData("attachment", "detail", "ReadAttachment")]
     [InlineData("attachment-content", "detail", "ReadAttachmentContent")]
     [InlineData("assumptions", "detail", "ReadAssumptions")]
+    [InlineData("quota-waiting", "detail", "ReadQuotaWaiting")]
     [InlineData("stats", "detail", "ReadStats")]
     [InlineData("delivery-status", "delivery", "ReadDelivery")]
     [InlineData("delivery-list", "delivery", "ReadDeliveries")]
@@ -104,6 +105,8 @@ public sealed class EngineCqrsCoverageTests
     [InlineData("gc", "task", "GarbageCollect")]
     [InlineData("cancel", "task", "CancelTask")]
     [InlineData("unblock", "task", "Unblock")]
+    [InlineData("quota-wait", "task", "WaitForQuota")]
+    [InlineData("quota-resume", "task", "ResumeFromQuota")]
     [InlineData("retry", "task", "Retry")]
     [InlineData("recover", "task", "Recover")]
     [InlineData("assume", "task", "AddAssumption")]
@@ -300,6 +303,9 @@ public sealed class EngineCqrsCoverageTests
             case "assumptions":
                 _ = board.ListAssumptions();
                 break;
+            case "quota-waiting":
+                _ = board.QuotaWaiting();
+                break;
             case "stats":
                 _ = board.Stats();
                 break;
@@ -399,6 +405,12 @@ public sealed class EngineCqrsCoverageTests
                 break;
             case "unblock":
                 _ = board.Unblock("T-0001", "worker");
+                break;
+            case "quota-wait":
+                _ = board.WaitForQuota("T-0001", "reviewer", "review", "exhausted", "worker");
+                break;
+            case "quota-resume":
+                _ = board.ResumeFromQuota("T-0001", "worker");
                 break;
             case "retry":
                 _ = board.Retry("T-0001", "worker");

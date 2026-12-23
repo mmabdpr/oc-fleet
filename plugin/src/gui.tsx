@@ -1069,6 +1069,9 @@ export function Board(props: {
                                                                 {required > 0 ? (
                                                                     <span>{`review ${item.approvals}/${required}`}</span>
                                                                 ) : null}
+                                                                {item.quota_wait ? (
+                                                                    <span style={s.warning}>waiting for quota</span>
+                                                                ) : null}
                                                                 {item.lease_expired ? (
                                                                     <span style={s.warning}>lease expired</span>
                                                                 ) : null}

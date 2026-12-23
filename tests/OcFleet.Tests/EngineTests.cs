@@ -5471,6 +5471,27 @@ public sealed class EngineTests
         Assert.Equal(0, harness.Quota.ProbeCalls);
     }
 
+    // Test kind: collaboration test. Guardrail for the read/write split: read
+    // dispatch exposes waiting tasks but never probes quota or resumes them.
+    [Theory]
+    [InlineData("status")]
+    [InlineData("list")]
+    [InlineData("show")]
+    [InlineData("board_tasks")]
+    public void Dispatch_ReadMethods_WithWaitingTasks_NeverProbeQuotaOrResume(string method)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Board.Waiting.Add(MakeWaiting("T-1"));
+        harness.Quota.Picked = [new ReviewerChoice { Family = "primary", Model = "m", Status = "ok" }];
+
+        // Act
+        _ = harness.Dispatch(method, Parse("""{"id":"T-0001"}"""));
+
+        // Assert
+        Assert.Equal((0, 0), (harness.Quota.ProbeCalls, harness.Board.Resumed.Count));
+    }
+
     [Fact]
     public void Dispatch_Recover_WithQuotaBack_ResumesEveryWaitingTaskOnce()
     {
