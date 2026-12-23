@@ -497,7 +497,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
             capacity,
             configs,
             clock,
-            new SqliteBoardSource(boardGit, processRunner, deliveryProcess, fileSystem, clock),
+            new SqliteBoardSource(boardGit, processRunner, deliveryProcess, fileSystem, clock, configs.Load),
             new SqliteBoardStoreFactory(),
             new SqliteBoardProbe(fileSystem),
             boardGit,
@@ -546,7 +546,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     public IEngine Create(string root)
     {
         var quotaCache = new QuotaPlanFileCache(_fileSystem);
-        var quotaConfigs = new FleetQuotaConfigReader(_fileSystem);
+        var quotaConfigs = new EngineQuotaConfigReader(_configs);
         var quotaPort = new FleetQuotaPort(
             new FleetQuotaProbeCommand(
                 _clock,
@@ -678,8 +678,17 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         _peak = null;
         return observed;
     }
+    private int _boardRevision;
 
-    public object Dispatch(string method, JsonElement parameters) => method switch
+    public object Dispatch(string method, JsonElement parameters)
+    {
+        // One request sees one config revision, so a mid-request edit cannot
+        // split board, quota, and status reads across two configs.
+        using var pin = ports.Configs.Pin(_root);
+        return DispatchCore(method, parameters);
+    }
+
+    private object DispatchCore(string method, JsonElement parameters) => method switch
     {
         "ping" => new
         {
@@ -2213,11 +2222,28 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         }
     }
 
-    private IEngineBoard Board() =>
-        _board ??= ports.Boards.Open(_root)
-            ?? throw new FleetException(
-                $"fleet is not initialized at {_root}",
-                "not_initialized");
+    private IEngineBoard Board()
+    {
+        if (_board is null)
+        {
+            _board = ports.Boards.Open(_root)
+                     ?? throw new FleetException(
+                         $"fleet is not initialized at {_root}",
+                         "not_initialized");
+            _boardRevision = ports.Configs.Snapshot(_root).Revision;
+            return _board;
+        }
+
+        // A valid config edit rebinds policy in place; the store is not reopened.
+        var snapshot = ports.Configs.Snapshot(_root);
+        if (snapshot.Revision != _boardRevision)
+        {
+            _board.BindConfig(snapshot.Config);
+            _boardRevision = snapshot.Revision;
+        }
+
+        return _board;
+    }
 
     private static string Required(JsonElement parameters, string name) =>
         Param(parameters, name) ?? throw new FleetException($"missing {name}", "invalid_params");
@@ -2425,12 +2451,14 @@ internal sealed class FleetCapacityProbe(
 
 internal interface IEngineConfigPort
 {
+    /// <summary>Returns the accepted config for the root (last good on a rejected edit).</summary>
     FleetConfig Load(string root);
-}
 
-internal sealed class FleetConfigLoader(IFleetFileSystem files) : IEngineConfigPort
-{
-    public FleetConfig Load(string root) => FleetConfig.Load(root, files);
+    /// <summary>Returns the accepted config with its revision and any rejected-edit reason.</summary>
+    ConfigSnapshot Snapshot(string root);
+
+    /// <summary>Holds one snapshot for the root until disposed, so one operation sees one config.</summary>
+    IDisposable Pin(string root);
 }
 
 internal interface IEngineBoardSource
@@ -2483,6 +2511,9 @@ internal sealed class FleetBoardSource : IEngineBoardSource
 
 internal interface IEngineBoard
 {
+    /// <summary>Rebinds board policy to a newly accepted config without reopening the store.</summary>
+    void BindConfig(FleetConfig config);
+
     FleetTask AddTask(AddTaskRequest request);
 
     FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes);
@@ -2889,6 +2920,8 @@ internal sealed class FleetBoardAdapter(
     BoardTaskCommandHandler taskCommands,
     BoardDetailQueryHandler details) : IEngineBoard
 {
+    public void BindConfig(FleetConfig config) => board.BindConfig(config);
+
     public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
 
     public FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes) =>

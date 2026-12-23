@@ -97,7 +97,7 @@ internal sealed class FakeQuotaPlanCacheReader(QuotaPlan? plan) : IQuotaPlanCach
 {
     public List<string> Reads { get; } = [];
 
-    public QuotaPlan? Read(string root)
+    public QuotaPlan? Read(string root, string settingsKey)
     {
         Reads.Add(root);
         return plan;
@@ -108,7 +108,7 @@ internal sealed class FakeQuotaPlanCacheWriter : IQuotaPlanCacheWriter
 {
     public List<QuotaPlan> Written { get; } = [];
 
-    public void Write(string root, QuotaPlan plan) => Written.Add(plan);
+    public void Write(string root, QuotaPlan plan, string settingsKey) => Written.Add(plan);
 }
 
 internal sealed class FakeQuotaDiagnosticsLog : IQuotaDiagnosticsLog

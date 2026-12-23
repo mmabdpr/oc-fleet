@@ -421,7 +421,24 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
 
     // Test kind: contract test at the cache adapter's owned filesystem port.
     [Fact]
-    public void CacheReadReturnsNullWhenTheFilesystemThrowsAnIOException()
+    public void CacheReadTreatsAMissingCacheFileAsAMiss()
+    {
+        // Arrange
+        var files = new RecordingFileSystem();
+        var cache = new QuotaPlanFileCache(files);
+
+        // Act
+        var plan = cache.Read(_root, "k");
+
+        // Assert
+        Assert.Null(plan);
+    }
+
+    // Test kind: contract test at the cache adapter's owned filesystem port.
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(UnauthorizedAccessException))]
+    public void CacheReadSurfacesReadFailuresThatAreNotAbsence(Type failure)
     {
         // Arrange
         var cachePath = Path.Combine(_root, FleetRoot.FleetDir, "cache", "quota.json");
@@ -429,15 +446,15 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         File.WriteAllText(cachePath, "{}");
         var files = new RecordingFileSystem
         {
-            BeforeReadAllText = _ => throw new IOException("simulated read failure"),
+            BeforeReadAllText = _ => throw (Exception)Activator.CreateInstance(failure, "simulated read failure")!,
         };
         var cache = new QuotaPlanFileCache(files);
 
         // Act
-        var plan = cache.Read(_root);
+        var thrown = Record.Exception(() => cache.Read(_root, "k"));
 
         // Assert
-        Assert.Null(plan);
+        Assert.IsType(failure, thrown);
         Assert.Contains($"read:{cachePath}", files.Calls);
     }
 
@@ -466,10 +483,10 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
                 },
             ],
         };
-        cache.Write(_root, plan);
+        cache.Write(_root, plan, "k");
 
         // Act
-        var read = cache.Read(_root);
+        var read = cache.Read(_root, "k");
 
         // Assert
         Assert.NotNull(read);

@@ -255,7 +255,7 @@ public sealed class LoggingCatalogManifestTests
             .ToArray();
 
         // Assert
-        Assert.Equal(22, catalog.Definitions.Count);
+        Assert.Equal(24, catalog.Definitions.Count);
         Assert.Equal(approved.Order(), events.Select(definition => definition.Code).Order());
         Assert.DoesNotContain(catalog.Definitions, definition => definition.Code.StartsWith("board.", StringComparison.Ordinal));
         Assert.Equal(LogLevel.Info, events.Single(def => def.Code == "plugin.rpc.call").DefaultLevel);

@@ -403,13 +403,25 @@ export function createHarness(options: HarnessOptions = {}) {
         },
     }
 
+    let liveConfig: { value: string | Error | undefined } | undefined
+    const setConfig = (value: string | Error | undefined): void => {
+        liveConfig = { value }
+    }
+    const readConfig = (): string | undefined => {
+        const value = liveConfig ? liveConfig.value : (options.config ?? AGENT_MODEL_CONFIG)
+        if (value instanceof Error) {
+            throw value
+        }
+        return value
+    }
+
     const deps: FleetServerDeps = {
         engine: (projectRoot) => {
             engineRoots.push(projectRoot)
             return engine
         },
         ...(options.realPluginLog ? (options.realLogTimer ? {} : { logTimer }) : { pluginLog }),
-        config: () => options.config ?? AGENT_MODEL_CONFIG,
+        config: readConfig,
         overrides: () => options.overrides ?? { overrides: [], unreadable: [] },
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
         ids: { uuid: () => "ticker-owner" },
@@ -439,13 +451,17 @@ export function createHarness(options: HarnessOptions = {}) {
     })
 
     function handlers(): FleetServerRpcHandlers {
-        assert.ok(registrations.handlers, "rpc handlers were registered")
+        if (!registrations.handlers) {
+            throw new Error("rpc handlers were not registered")
+        }
         return registrations.handlers
     }
 
     function tool(name: string): ToolRegistration {
         const registration = registrations.tools.get(name)
-        assert.ok(registration, `${name} was registered`)
+        if (!registration) {
+            throw new Error(`${name} was not registered`)
+        }
         return registration
     }
 
@@ -454,6 +470,7 @@ export function createHarness(options: HarnessOptions = {}) {
     }
 
     return {
+        setConfig,
         root,
         host,
         deps,
@@ -487,8 +504,7 @@ export function createHarness(options: HarnessOptions = {}) {
             }
         },
         runCleanup() {
-            assert.ok(cleanup, "setup returned a cleanup")
-            cleanup()
+            cleanup?.()
         },
         flush,
     }

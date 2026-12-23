@@ -178,6 +178,33 @@ const filesystemCases: readonly ContractCase<FilesystemContractSubject>[] = [
         },
     },
     {
+        name: "readBytes returns the raw bytes of a file",
+        run(_t, subject) {
+            // Arrange
+            const path = subject.filesystem.join(subject.root, "package.json")
+            subject.filesystem.writeNew(path, "caf\u00e9")
+
+            // Act
+            const bytes = subject.filesystem.readBytes(path)
+
+            // Assert
+            assert.deepEqual([...bytes], [0x63, 0x61, 0x66, 0xc3, 0xa9])
+        },
+    },
+    {
+        name: "readBytes reports a missing file as ENOENT",
+        run(_t, subject) {
+            // Arrange
+            const path = subject.filesystem.join(subject.root, "absent.json")
+
+            // Act
+            const attempt = () => subject.filesystem.readBytes(path)
+
+            // Assert
+            assert.throws(attempt, (error: unknown) => errorCode(error) === "ENOENT")
+        },
+    },
+    {
         name: "read accepts a file URL",
         run(_t, subject) {
             // Arrange
@@ -400,6 +427,9 @@ export function missingFileFilesystem(): PluginFilesystem {
         read: (path) => {
             throw filesystemFailure("read", String(path), "ENOENT")
         },
+        readBytes: (path) => {
+            throw filesystemFailure("read", path, "ENOENT")
+        },
         append: (path) => {
             throw filesystemFailure("append", path, "ENOENT")
         },
@@ -429,6 +459,7 @@ export function existingLeaseFilesystem(): PluginFilesystem {
         exists: () => true,
         stat: () => ({ size: 1, mtimeMs: 0 }),
         read: () => "content",
+        readBytes: () => new TextEncoder().encode("content"),
         append: () => undefined,
         writeNew: (path) => {
             throw filesystemFailure("writeNew", path, "EEXIST")
@@ -450,6 +481,7 @@ export function readOnlyFilesystem(): PluginFilesystem {
         exists: () => true,
         stat: () => ({ size: 1, mtimeMs: 0 }),
         read: () => "content",
+        readBytes: () => new TextEncoder().encode("content"),
         append: (path) => {
             throw filesystemFailure("append", path, "EACCES")
         },
@@ -645,6 +677,7 @@ export function memoryFilesystem(options: MemoryFilesystemOptions = {}): MemoryF
                 size: Buffer.byteLength(inode(path).content),
                 mtimeMs: options.mtimeMs ?? DEFAULT_MTIME_MS,
             }),
+            readBytes: (path) => new TextEncoder().encode(inode(path).content),
             read: (path) => {
                 if (typeof path !== "string") {
                     const direct = files.get(path.href)

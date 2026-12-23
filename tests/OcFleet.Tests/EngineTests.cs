@@ -2889,6 +2889,41 @@ public sealed partial class EngineTests
     }
 
 
+    [Fact]
+    public void BoardRebindsPolicyOnlyWhenTheConfigRevisionChanges()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var engine = harness.CreateEngine();
+        engine.Dispatch("board_tasks", default);
+        var edited = new FleetConfig { MaxAttempts = 9 };
+        harness.Configs.Config = edited;
+        harness.Configs.Revision = 2;
+
+        // Act
+        engine.Dispatch("board_tasks", default);
+
+        // Assert
+        Assert.Same(edited, Assert.Single(harness.Board.BoundConfigs));
+        Assert.Equal(["/root"], harness.Boards.Opened);
+    }
+
+    [Fact]
+    public void BoardKeepsItsPolicyWhenTheConfigRevisionIsUnchanged()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var engine = harness.CreateEngine();
+        engine.Dispatch("board_tasks", default);
+
+        // Act
+        engine.Dispatch("board_tasks", default);
+
+        // Assert
+        Assert.Empty(harness.Board.BoundConfigs);
+        Assert.Equal(["/root"], harness.Boards.Opened);
+    }
+
     // ----- Engine command tests -----
 
     // -- ping / init / status / board_tasks --
@@ -6574,6 +6609,17 @@ public sealed partial class EngineTests
     {
         public FleetConfig Load(string root) =>
             throw new FleetException("agent_models.worker must be a provider/model reference", "invalid_config");
+
+        public ConfigSnapshot Snapshot(string root) => throw new NotSupportedException();
+
+        public IDisposable Pin(string root) => new NoPin();
+
+        private sealed class NoPin : IDisposable
+        {
+            public void Dispose()
+            {
+            }
+        }
     }
 
     private static OpenCodeOverrideScan Pinned(string role, string model) =>
@@ -7248,6 +7294,10 @@ public sealed partial class EngineTests
     private sealed class FakeBoard : IEngineBoard
     {
         public List<string> Calls { get; } = [];
+
+        public List<FleetConfig> BoundConfigs { get; } = [];
+
+        public void BindConfig(FleetConfig config) => BoundConfigs.Add(config);
 
         public FleetTask Task { get; set; } = MakeTask();
 
@@ -8289,6 +8339,19 @@ public sealed partial class EngineTests
             LastRoot = root;
             return Config;
         }
+
+        public int Revision { get; set; } = 1;
+
+        public ConfigSnapshot Snapshot(string root) => new(Revision, Load(root), null);
+
+        public IDisposable Pin(string root) => new NullScope();
+
+        private sealed class NullScope : IDisposable
+        {
+            public void Dispose()
+            {
+            }
+        }
     }
 
     private sealed class FakeClock : IClock
@@ -8437,6 +8500,40 @@ public sealed partial class EngineTests
         }
     }
 
+    // Test kind: collaboration test. Reload observations reach the engine log
+    // for the workspace and carry only the revision or the closed reason.
+    [Fact]
+    public void ConfigReloadLogAdapterEmitsAWorkspaceScopedReloadedEvent()
+    {
+        // Arrange
+        var logging = new RecordingEngineLogging();
+        var adapter = new EngineConfigReloadLog(logging);
+
+        // Act
+        adapter.Reloaded("/workspace", 2);
+
+        // Assert
+        Assert.Equal(["config_reloaded"], logging.Events.Events.Select(call => call.Event));
+        Assert.Equal(["/workspace"], logging.Events.OperationRequests.Select(request => request.Workspace));
+    }
+
+    // Test kind: collaboration test. A rejected edit reaches the engine log for
+    // the workspace with the closed reason.
+    [Fact]
+    public void ConfigReloadLogAdapterEmitsAWorkspaceScopedRejectedEvent()
+    {
+        // Arrange
+        var logging = new RecordingEngineLogging();
+        var adapter = new EngineConfigReloadLog(logging);
+
+        // Act
+        adapter.Rejected("/workspace", "invalid_config");
+
+        // Assert
+        Assert.Equal(["config_reload_rejected"], logging.Events.Events.Select(call => call.Event));
+        Assert.Equal(["/workspace"], logging.Events.OperationRequests.Select(request => request.Workspace));
+    }
+
     private sealed class RecordingEngineLogging : IEngineLogging
     {
         public RecordingEngineLog Events { get; } = new();
@@ -8555,5 +8652,11 @@ public sealed partial class EngineTests
 
         public void LoggingFallback(string reason) =>
             Events.Add(new EngineLogCall("fallback", null, null, reason, null));
+
+        public void ConfigReloaded(OperationContext operation, int revision) =>
+            Events.Add(new EngineLogCall("config_reloaded", null, null, revision.ToString(System.Globalization.CultureInfo.InvariantCulture), null));
+
+        public void ConfigReloadRejected(OperationContext operation, string reason) =>
+            Events.Add(new EngineLogCall("config_reload_rejected", null, null, reason, null));
     }
 }
