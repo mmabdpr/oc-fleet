@@ -147,6 +147,7 @@ export type FleetServerRpcHandlers = {
     pause: FleetServerRpcHandler
     resume: FleetServerRpcHandler
     loop: FleetServerRpcHandler
+    restart_loop: FleetServerRpcHandler
 }
 
 export type FleetEnginePing = {
@@ -1590,6 +1591,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         loop: traceRpc("loop", async (input) => {
             const projectRoot = rpcRoot(input)
             return await loopInfo(projectRoot)
+        }),
+        restart_loop: traceRpc("restart_loop", async (input) => {
+            const { expected_session: expected, parent } = input as { expected_session?: string; parent?: string }
+            const projectRoot = rpcRoot(input)
+            const result = await restartLoopFor(projectRoot, parent, expected)
+            // A replaced loop may have orphaned workers; reconcile them now.
+            const owners = result.action === "restarted" ? await reconcileOwnersSafely(projectRoot) : {}
+            return { ...result, ...owners }
         }),
     })
 

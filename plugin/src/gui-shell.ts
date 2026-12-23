@@ -8,6 +8,7 @@ export type GuiBridge = {
     pause(input: { root: string }): Promise<unknown>
     resume(input: { root: string }): Promise<unknown>
     loop(input: { root: string }): Promise<unknown>
+    restartLoop(input: { root: string; expectedSession?: string; parent?: string }): Promise<unknown>
 }
 
 /** The narrow host surface the JSX shell needs; the setup context and test doubles both provide it. */

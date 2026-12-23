@@ -258,6 +258,11 @@ function createHarness(handlers: Record<string, Handler> = {}) {
             const handler = handlers.loop
             return handler ? await handler(input) : null
         }),
+        restartLoop: vi.fn(async (input: Record<string, unknown>) => {
+            calls.push({ method: "restartLoop", input })
+            const handler = handlers.restartLoop
+            return handler ? await handler(input) : { ok: true, action: "restarted", session: "ses_new", next_step: "" }
+        }),
         log: vi.fn(async (input: Record<string, unknown>) => {
             logs.push(input as { root: string; records: Array<{ event: string; attrs: Record<string, unknown> }> })
             const handler = handlers.log
@@ -507,6 +512,7 @@ describe("gui shell", () => {
             "log",
             "loop",
             "pause",
+            "restartLoop",
             "resume",
             "tick",
         ])
@@ -588,6 +594,20 @@ describe("gui shell", () => {
 
         // Assert
         expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "resume", {})
+    })
+
+    it("forwards restartLoop through the host IPC bridge with the expected session", async () => {
+        // Arrange
+        const { host, bridge } = providedBridge()
+
+        // Act
+        await bridge.restartLoop({ root: "/repo", expectedSession: "ses_old", parent: "ses_parent" })
+
+        // Assert
+        expect(ipc.callServer).toHaveBeenLastCalledWith(host, "/repo", "restart_loop", {
+            expected_session: "ses_old",
+            parent: "ses_parent",
+        })
     })
 
     it("forwards loop through the host IPC bridge", async () => {
@@ -1496,6 +1516,21 @@ describe("gui setup actions (collaboration tests)", () => {
         expect(harness.toasts.at(-1)?.description).toBe("Auto ticks resumed.")
     })
 
+    it("restarts the loop session when the restart command runs", async () => {
+        // Arrange
+        const harness = createHarness()
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const restart = commandRegistration(harness, "restart-loop")
+
+        // Act
+        await restart.run()
+
+        // Assert
+        expect(harness.bridge.restartLoop).toHaveBeenCalledWith({ root: "/repo", parent: "ses_current" })
+        expect(harness.toasts.at(-1)?.description).toBe("Loop restarted. New session ses_new.")
+    })
+
     it("adds a task with acceptance criteria when the add command runs", async () => {
         // Arrange
         const harness = createHarness({
@@ -1846,6 +1881,47 @@ describe("gui board interactions (collaboration tests)", () => {
             mounted.dispose()
         }
     })
+
+    it("restarts the loop session from the board restart control", async () => {
+        // Arrange
+        const harness = boardHarness({ loop: () => loopInfo({ session: "ses_old" }) })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            button(mounted.container, "board.restartLoop").click()
+            await flush()
+
+            // Assert
+            expect(harness.bridge.restartLoop).toHaveBeenCalledWith({
+                root: "/repo",
+                expectedSession: "ses_old",
+                parent: "ses_current",
+            })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    for (const view of ["side", "popup"] as const) {
+        it(`renders the restart loop control in the ${view} layout`, async () => {
+            // Arrange
+            const harness = boardHarness()
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} view={view} />)
+            try {
+                await flush()
+
+                // Act
+                const present = hasButton(mounted.container, "board.restartLoop")
+
+                // Assert
+                expect(present).toBe(true)
+            } finally {
+                mounted.dispose()
+            }
+        })
+    }
 
     it("resumes auto ticks from the board resume control", async () => {
         // Arrange

@@ -341,6 +341,7 @@ test("FleetGui validates the root and method on every call frame", () => {
         "log",
         "loop",
         "pause",
+        "restartLoop",
         "resume",
         "tick",
     ])

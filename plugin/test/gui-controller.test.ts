@@ -3,6 +3,7 @@ import test from "node:test"
 import { formatWhen, statusTone as tuiStatusTone } from "../src/tui-format.ts"
 import type { SelectOption } from "../src/ui-actions.ts"
 import {
+    loopRestartToast,
     BOARD_TAB_ID,
     EMPTY_DETAIL_STATE,
     boardPresenceOf,
@@ -34,6 +35,7 @@ import {
     type DetailState,
     type GuiSession,
     type LoopInfo,
+    type LoopRestartReply,
     type ProjectRule,
     type RefreshPorts,
     type RefreshState,
@@ -872,6 +874,7 @@ function setupHarness(
     const results = {
         tick: { started: true } as { started: boolean; reason?: string },
         loop: loopInfo(),
+        restart: { ok: true, action: "restarted", session: "S-new" } as LoopRestartReply,
         add: { result: { id: "T-0002", title: "New", status: "ready" } },
         context: { result: { text: "context text" } } as { result: { text?: string } },
         error: undefined as unknown,
@@ -909,6 +912,11 @@ function setupHarness(
                 bridgeCalls.push(`loop:${input.root}`)
                 if (results.error) throw results.error
                 return results.loop
+            },
+            restartLoop: async (input) => {
+                bridgeCalls.push(`restart:${input.root}:${input.parent}`)
+                if (results.error) throw results.error
+                return results.restart
             },
         },
         openTab: (server, id) => tabs.push({ server, id }),
@@ -1448,6 +1456,8 @@ function actionsHarness() {
     let paused = false
     const tick = { started: true, reason: undefined as string | undefined }
     let bridgeError: unknown
+    let restartReply: LoopRestartReply = { ok: true, action: "restarted", session: "S-new" }
+    let loopSession: string | undefined = "S-old"
     const ports: BoardActionsPorts = {
         root: () => "/repo",
         sessionId: () => "S-1",
@@ -1474,7 +1484,13 @@ function actionsHarness() {
                 bridgeCalls.push(`resume:${input.root}`)
                 if (bridgeError) throw bridgeError
             },
+            restartLoop: async (input) => {
+                bridgeCalls.push(`restart:${input.root}:${input.expectedSession ?? "-"}:${input.parent}`)
+                if (bridgeError) throw bridgeError
+                return restartReply
+            },
         },
+        loopSession: () => loopSession,
         dialogs: {
             alert: async (options) => {
                 alerts.push(options)
@@ -1534,6 +1550,12 @@ function actionsHarness() {
         },
         setBridgeError(value: unknown) {
             bridgeError = value
+        },
+        setRestartReply(value: LoopRestartReply) {
+            restartReply = value
+        },
+        setLoopSession(value: string | undefined) {
+            loopSession = value
         },
         refreshCount: () => refreshCount,
     }
@@ -1840,4 +1862,159 @@ test("tick line shows the pause reason instead of hidden reasons", () => {
 
     // Assert
     assert.equal(line, "needs tick: suppressed (paused: maintenance) · loop idle")
+})
+
+// Boundary kind (R-0003): state-based unit tests of the pure restart-result formatter.
+const toastCases: ReadonlyArray<readonly [string, LoopRestartReply, ToastVariant, string]> = [
+    ["restarted", { ok: true, action: "restarted", session: "S-new" }, "success", "Loop restarted. New session S-new."],
+    [
+        "restarted without a session id",
+        { ok: true, action: "restarted" },
+        "success",
+        "Loop restarted. New session unknown.",
+    ],
+    [
+        "restarted with a failed retirement",
+        { ok: true, action: "restarted", session: "S-new", retirement_failed: true, next_step: "Archive it." },
+        "default",
+        "Loop restarted. New session S-new. The old session could not be retired. Archive it.",
+    ],
+    [
+        "already replaced",
+        { ok: true, action: "already_replaced", session: "S-live" },
+        "default",
+        "Loop already replaced. Live session S-live.",
+    ],
+    [
+        "already replaced without a session id",
+        { ok: true, action: "already_replaced" },
+        "default",
+        "Loop already replaced. Live session unknown.",
+    ],
+    [
+        "busy",
+        { ok: false, action: "busy", next_step: "Retry." },
+        "default",
+        "Another loop operation is running. Retry.",
+    ],
+    [
+        "no session",
+        { ok: true, action: "no_session", next_step: "Run a tick." },
+        "default",
+        "No live loop session. Run a tick.",
+    ],
+    [
+        "failed",
+        { ok: false, action: "failed", error: "boom", next_step: "Retry." },
+        "error",
+        "Loop restart failed: boom. Retry.",
+    ],
+    [
+        "config error",
+        { ok: false, action: "config-error", next_step: "Fix config." },
+        "error",
+        "Loop restart failed: config-error. Fix config.",
+    ],
+    ["empty reply", {}, "error", "Loop restart failed: unknown error."],
+]
+
+for (const [name, reply, variant, text] of toastCases) {
+    test(`loopRestartToast maps ${name}`, () => {
+        // Arrange
+        const input = reply
+
+        // Act
+        const toast = loopRestartToast(input)
+
+        // Assert
+        assert.deepEqual(toast, { text, variant })
+    })
+}
+
+test("board restartLoop passes the expected session and toasts the new session", async () => {
+    // Arrange
+    const h = actionsHarness()
+
+    // Act
+    await h.controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(h.bridgeCalls, ["restart:/repo:S-old:S-1"])
+    assert.deepEqual(h.toasts, [{ description: "Loop restarted. New session S-new.", variant: "success" }])
+    assert.deepEqual(h.busy, [true, false])
+    assert.equal(h.refreshCount(), 1)
+})
+
+test("board restartLoop omits the expected session when none is known", async () => {
+    // Arrange
+    const h = actionsHarness()
+    h.setLoopSession(undefined)
+
+    // Act
+    await h.controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(h.bridgeCalls, ["restart:/repo:-:S-1"])
+})
+
+test("board restartLoop reports an already replaced loop", async () => {
+    // Arrange
+    const h = actionsHarness()
+    h.setRestartReply({ ok: true, action: "already_replaced", session: "S-live" })
+
+    // Act
+    await h.controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(h.toasts, [{ description: "Loop already replaced. Live session S-live.", variant: "default" }])
+})
+
+test("board restartLoop surfaces a bridge failure and clears busy", async () => {
+    // Arrange
+    const h = actionsHarness()
+    h.setBridgeError(new Error("server down"))
+
+    // Act
+    await h.controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(h.toasts, [{ description: "server down", variant: "error" }])
+    assert.deepEqual(h.busy, [true, false])
+    assert.equal(h.refreshCount(), 0)
+})
+
+test("setup restartLoop toasts the restart result for the current session", async () => {
+    // Arrange
+    const h = setupHarness()
+
+    // Act
+    await h.controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(h.bridgeCalls, [`restart:/repo:${session().id}`])
+    assert.deepEqual(h.toasts, [{ description: "Loop restarted. New session S-new.", variant: "success" }])
+})
+
+test("setup restartLoop does nothing without a session", async () => {
+    // Arrange
+    const h = setupHarness()
+    h.setSession(undefined)
+
+    // Act
+    await h.controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(h.bridgeCalls, [])
+})
+
+test("setup restartLoop surfaces a bridge failure", async () => {
+    // Arrange
+    const h = setupHarness()
+    h.results.error = new Error("restart failed")
+
+    // Act
+    await h.controller.restartLoop()
+
+    // Assert
+    assert.deepEqual(h.toasts, [{ description: "restart failed", variant: "error" }])
 })

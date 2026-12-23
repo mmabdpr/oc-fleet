@@ -99,6 +99,14 @@ export const FleetGui = Ipc.define({
             input: Schema.Struct({ root: Schema.String }),
             output: Schema.Unknown,
         },
+        restartLoop: {
+            input: Schema.Struct({
+                root: Schema.String,
+                expectedSession: Schema.optional(Schema.String),
+                parent: Schema.optional(Schema.String),
+            }),
+            output: Schema.Unknown,
+        },
     },
 })
 
@@ -139,7 +147,7 @@ export const bridgeHttp: BridgeHttp = {
 export async function callServer(
     ctx: BridgeContext,
     root: string,
-    path: "ensure" | "call" | "tick" | "pause" | "resume" | "loop" | "gui_log",
+    path: "ensure" | "call" | "tick" | "pause" | "resume" | "loop" | "restart_loop" | "gui_log",
     input: Record<string, unknown>,
     http: BridgeHttp = bridgeHttp,
 ): Promise<unknown> {

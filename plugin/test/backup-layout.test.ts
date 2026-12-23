@@ -75,6 +75,7 @@ test("Inbox layout opens the board as a popup without changing layout or drafts 
             pause: async () => ({ ok: true }),
             resume: async () => ({ ok: true }),
             loop: async () => ({ paused: false, ticks: 0 }),
+            restartLoop: async () => ({ ok: true, action: "restarted" }),
         },
         openTab: (server, id) => tabs.push({ server, id }),
         boardPresence: async () => "present",

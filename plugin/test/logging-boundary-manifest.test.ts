@@ -25,6 +25,7 @@ const RPC_EVENT_MANIFEST: Readonly<Record<string, string>> = {
     pause: "plugin.rpc.call",
     resume: "plugin.rpc.call",
     loop: "plugin.rpc.call",
+    restart_loop: "plugin.rpc.call",
 }
 
 const UI_ACTION_EVENT_MANIFEST: Readonly<Record<string, string>> = {
@@ -65,6 +66,7 @@ const UI_ACTION_EVENT_MANIFEST: Readonly<Record<string, string>> = {
     refine: "ui.action.invoke",
     refresh: "ui.action.invoke",
     remember: "ui.action.invoke",
+    restart_loop: "ui.action.invoke",
     restore: "ui.action.invoke",
     resume: "ui.action.invoke",
     retry: "ui.action.invoke",
