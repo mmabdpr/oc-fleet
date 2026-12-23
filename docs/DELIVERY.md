@@ -30,6 +30,33 @@ these sections:
   not required for the task.
 - **Risk**: the task's recorded risk level described in product terms.
 
+## Body gate
+
+The body must explain the change. `fleet_deliver` (with `delivery_body`) and
+`fleet_merge_pr` reject, before any push, provider call, or squash, a body that
+is empty, a placeholder such as "See pull request for details.", or only a list
+of file paths and generic headings such as `## Changes`. A body needs enough
+prose (`min_prose_chars`, default 80) explaining why, what, and limits; a short
+path mention inside prose is accepted. The rejection reason says how to fix it;
+rewrite the body from the real diff and retry. An existing request whose body
+fails the gate is rewritten on reuse. `fleet_init` seeds a prevention rule for
+new projects.
+
+Configure it in `.fleet/config.json` (see `config/fleet.example.json`):
+
+```json
+"delivery_body": {
+  "enabled": true,
+  "placeholder_patterns": [],
+  "path_patterns": [],
+  "min_prose_chars": 80
+}
+```
+
+`enabled: false` turns the gate off. Non-empty pattern lists (case-insensitive
+regular expressions) replace the built-in defaults; invalid expressions are
+ignored.
+
 Merge uses the request's resolved public title for the squash commit: the
 preserved clean title when the request already has one, otherwise the freshly
 composed sanitized subject.

@@ -38,6 +38,9 @@ public sealed class FleetConfig
     public string OpencodeBin { get; set; } = "opencode";
     public string AgentName { get; set; } = "fleet";
 
+    /// <summary>Public delivery-body gate settings (enabled by default).</summary>
+    public DeliveryBodyConfig DeliveryBody { get; set; } = new();
+
     public static FleetConfig Load(string root, IFleetFileSystem files)
     {
         var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
@@ -55,6 +58,9 @@ public sealed class FleetConfig
             config.QuotaStatusKeys ??= new QuotaStatusKeys();
             config.ReviewModels ??= new ReviewModels();
             config.AgentModels ??= new AgentModels();
+            config.DeliveryBody ??= new DeliveryBodyConfig();
+            config.DeliveryBody.PlaceholderPatterns ??= [];
+            config.DeliveryBody.PathPatterns ??= [];
             config.AgentModels.Validate(path);
             if (config.OwnerIdleGraceMinutes < 1)
             {

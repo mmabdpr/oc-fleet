@@ -2010,8 +2010,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
         editor.add({
             name: "fleet_deliver",
-            description: "Push a reviewed task branch and open or reuse its GitHub/GitLab pull request.",
-            input: schema({ id: { type: "string" } }, ["id"]),
+            description:
+                "Push a reviewed task branch and open or reuse its GitHub/GitLab pull request. delivery_body is the public explanation (why, what in behavior terms, limits/trade-offs); a file list, placeholder, or empty body is rejected.",
+            input: schema({ id: { type: "string" }, delivery_body: { type: "string" } }, ["id"]),
             execute: runTool("fleet_deliver"),
         })
 

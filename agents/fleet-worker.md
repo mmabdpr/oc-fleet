@@ -199,6 +199,9 @@ delegate, push, or ask the user.
   Never add `Co-authored-by`, `Signed-off-by`, or any other fabricated
   identity/trailer. Never invent a bot name or email. Do not amend, rebase
   published history, or push.
+- Every commit body explains why the change was made, what it does in behavior
+  terms, and its limits or trade-offs. Never write a body that is empty, a
+  placeholder, or only a list of changed files; the diff already shows files.
 - Write **Conventional Commits** product messages, not board metadata. Use
   `type(scope): imperative summary` (for example
   `fix(site): reject colliding output paths`); add a short body explaining why

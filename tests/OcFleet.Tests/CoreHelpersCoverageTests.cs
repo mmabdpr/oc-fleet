@@ -486,6 +486,23 @@ public sealed class FleetInitializerCoverageTests
     }
 
     [Fact]
+    public void InitializeSeedsDeliveryBodyRuleOnceAcrossForcedReinit()
+    {
+        // Arrange
+        using var repo = new TestRepository();
+        var git = new SystemGitProbe();
+        _ = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), git, TestFiles.FileSystem);
+
+        // Act
+        _ = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), git, TestFiles.FileSystem, force: true);
+
+        // Assert
+        var rule = Assert.Single(new FleetRules(repo.Root, TestClocks.Real(), TestFiles.FileSystem).List());
+        Assert.Equal("prevention", rule.Kind);
+        Assert.Contains("only a list of changed files", rule.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void InitializeRejectsExistingBoardWithoutForce()
     {
         using var repo = new TestRepository();

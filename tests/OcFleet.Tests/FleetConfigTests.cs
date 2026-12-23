@@ -84,6 +84,40 @@ public sealed class FleetConfigTests : IDisposable
         Assert.Equal("provider-a/group/loop-agent#fast", loaded.AgentModels.FleetLoop);
     }
 
+    [Fact]
+    public void LoadRestoresDefaultsForANullDeliveryBodySection()
+    {
+        // Arrange
+        var config = new FleetConfig { DeliveryBody = null! };
+        config.Save(_root, TestFiles.FileSystem);
+
+        // Act
+        var loaded = FleetConfig.Load(_root, TestFiles.FileSystem);
+
+        // Assert
+        Assert.True(loaded.DeliveryBody.Enabled);
+        Assert.Empty(loaded.DeliveryBody.PlaceholderPatterns);
+        Assert.Empty(loaded.DeliveryBody.PathPatterns);
+    }
+
+    [Fact]
+    public void LoadRestoresEmptyListsForNullDeliveryBodyPatterns()
+    {
+        // Arrange
+        var config = new FleetConfig
+        {
+            DeliveryBody = new DeliveryBodyConfig { PlaceholderPatterns = null!, PathPatterns = null! },
+        };
+        config.Save(_root, TestFiles.FileSystem);
+
+        // Act
+        var loaded = FleetConfig.Load(_root, TestFiles.FileSystem);
+
+        // Assert
+        Assert.Empty(loaded.DeliveryBody.PlaceholderPatterns);
+        Assert.Empty(loaded.DeliveryBody.PathPatterns);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("provider-a/model b")]

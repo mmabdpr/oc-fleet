@@ -71,6 +71,7 @@ public static class FleetInitializer
 
         config.Save(mainRoot, files);
         AddExcludeEntry(mainRoot, git, files);
+        SeedDeliveryBodyRule(mainRoot, clock, files);
 
         var store = stores.Create(mainRoot);
         store.EnsureCreated();
@@ -106,6 +107,32 @@ public static class FleetInitializer
             BaseBranch = chosenBase,
             WipDoing = config.Wip.Doing,
         };
+    }
+
+    /// <summary>
+    /// A fresh project starts with the delivery-body prevention rule so every
+    /// worker and reviewer brief carries it with no manual setup. An existing
+    /// rule book is never touched, which keeps forced re-init idempotent.
+    /// </summary>
+    private static void SeedDeliveryBodyRule(string mainRoot, IClock clock, IFleetFileSystem files)
+    {
+        var rules = new FleetRules(mainRoot, clock, files);
+        if (rules.List(includeInactive: true).Count > 0)
+        {
+            return;
+        }
+
+        rules.Add(
+            "Explain commits and pull request bodies",
+            "A commit message body and a pull/merge request body must explain why the change was made, "
+            + "what it does in behavior terms, and its limits or trade-offs. A body that is empty, a "
+            + "placeholder, or only a list of changed files (including a Changes heading followed by "
+            + "paths) is S1 and must be rewritten from the real diff before delivery or merge.",
+            kind: "prevention",
+            severity: "must",
+            enforcement: "command",
+            check: "fleet_deliver and fleet_merge_pr reject such a body (set delivery_body; tune the gate with delivery_body in .fleet/config.json).",
+            source: "agent");
     }
 
     private static void AddExcludeEntry(string mainRoot, IGitProbe git, IFleetFileSystem files)
