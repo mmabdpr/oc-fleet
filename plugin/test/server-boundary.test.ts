@@ -32,9 +32,7 @@ const RPC_KINDS = {
 } as const satisfies Record<keyof typeof FleetRpc.methods, "query" | "command" | "bridge">
 
 // Tools that only read. The query contract asserted here is "no board, session,
-// or host-storage mutation". `fleet_tick` is a read despite its name: the tool
-// asks the engine for a tick decision through `loop_preflight`; the tick
-// command itself is the `tick` RPC. `fleet_models` reads the host loop session
+// or host-storage mutation". `fleet_models` reads the host loop session
 // and the persisted model marker through owned plugin ports, never through the
 // engine dispatcher. `fleet_quota` is a command because probing refreshes the
 // engine quota cache and emits diagnostics; cached quota reads happen through
@@ -43,7 +41,6 @@ const QUERY_TOOLS = [
     "fleet_board",
     "fleet_status",
     "fleet_models",
-    "fleet_tick",
     "fleet_context",
     "fleet_list",
     "fleet_show",
@@ -63,7 +60,8 @@ const QUERY_TOOLS = [
 ] as const
 
 // Tools that can mutate. `fleet_pause` and `fleet_resume` use the engine loop
-// commands; `fleet_model_recover` mutates host sessions through owned plugin
+// commands; `fleet_tick` is a command because it asks the engine to release
+// dead-owner tasks through `recover`; `fleet_model_recover` mutates host sessions through owned plugin
 // ports; every other command tool goes through the engine tool dispatcher.
 // `fleet_assume` is mixed: list mode reads, the default mode records.
 const COMMAND_TOOLS = [
@@ -71,6 +69,7 @@ const COMMAND_TOOLS = [
     "fleet_pause",
     "fleet_resume",
     "fleet_model_recover",
+    "fleet_tick",
     "fleet_add",
     "fleet_quota",
     "fleet_claim_next",
@@ -453,13 +452,7 @@ for (const name of QUERY_TOOLS) {
             assertNoBoardMutation(board)
             assertNoSessionCommands(h)
             assertNoStorageWrites(h)
-            if (name === "fleet_tick") {
-                assert.deepEqual(
-                    h.engineCalls.map((call) => call.method),
-                    ["loop_preflight"],
-                )
-                assert.deepEqual(JSON.parse(result.content), { action: "proceed", paused: false })
-            } else if (name === "fleet_models") {
+            if (name === "fleet_models") {
                 const status = JSON.parse(result.content) as Record<string, unknown>
                 assert.deepEqual(h.engineCalls, [])
                 assert.equal(status.state, "unknown")
@@ -469,9 +462,9 @@ for (const name of QUERY_TOOLS) {
                 const method = name.slice("fleet_".length)
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    ["tool"],
+                    name === "fleet_status" ? ["status", "tool"] : ["tool"],
                 )
-                assert.deepEqual(board.reads, [method])
+                assert.deepEqual(board.reads, name === "fleet_status" ? [method, method] : [method])
                 assert.deepEqual(board.toolCalls, [{ name, input: {}, session: "ses_query" }])
                 assert.deepEqual(JSON.parse(result.content), { read: method })
             }
@@ -579,9 +572,23 @@ for (const name of COMMAND_TOOLS) {
                     },
                 ])
                 assert.deepEqual(JSON.parse(result.content), { command: "attach_file" })
+            } else if (name === "fleet_tick") {
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["loop_preflight", "status"],
+                )
+                assert.deepEqual(JSON.parse(result.content), {
+                    action: "proceed",
+                    paused: false,
+                    owners: [],
+                    dead_owner_requeued: [],
+                })
             } else if (name === "fleet_model_recover") {
                 const recovery = JSON.parse(result.content) as Record<string, unknown>
-                assert.deepEqual(h.engineCalls, [])
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["status"],
+                )
                 assert.equal(recovery.action, "no-live-session")
                 assert.equal(recovery.agents_applied, true)
                 assert.equal(h.agentModels.size, 5)
@@ -589,7 +596,7 @@ for (const name of COMMAND_TOOLS) {
                 const method = name.slice("fleet_".length)
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    ["tool"],
+                    name === "fleet_recover" ? ["status", "tool"] : ["tool"],
                 )
                 assert.deepEqual(board.mutations, [method])
                 assert.deepEqual(board.toolCalls, [{ name, input, session: "ses_command" }])

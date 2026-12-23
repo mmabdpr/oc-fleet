@@ -12,6 +12,12 @@ public sealed class FleetConfig
     public WipConfig Wip { get; set; } = new();
     public int LeaseMinutes { get; set; } = 90;
     public int MaxAttempts { get; set; } = 3;
+
+    /// <summary>
+    /// Minutes an owner session may sit idle before its in-progress task is
+    /// treated as abandoned and requeued.
+    /// </summary>
+    public int OwnerIdleGraceMinutes { get; set; } = 10;
     public int PollSeconds { get; set; } = 30;
     public int TickMinutes { get; set; } = 5;
     public int MaxTickMinutes { get; set; } = 30;
@@ -48,6 +54,13 @@ public sealed class FleetConfig
             config.ReviewModels ??= new ReviewModels();
             config.AgentModels ??= new AgentModels();
             config.AgentModels.Validate(path);
+            if (config.OwnerIdleGraceMinutes < 1)
+            {
+                throw new FleetException(
+                    $"invalid fleet config {path}: owner_idle_grace_minutes must be at least 1",
+                    "invalid_config");
+            }
+
             config.QuotaProbe ??= [];
             if (!HasQuotaProbeProperty(json))
             {

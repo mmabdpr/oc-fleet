@@ -383,7 +383,12 @@ test("fleet_tick proceeds when preflight has no pause state", async () => {
         const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
 
         // Assert
-        assert.deepEqual(JSON.parse(result.content), { action: "proceed", paused: false })
+        assert.deepEqual(JSON.parse(result.content), {
+            action: "proceed",
+            paused: false,
+            owners: [],
+            dead_owner_requeued: [],
+        })
     } finally {
         h.runCleanup()
         await flush()
@@ -407,6 +412,8 @@ test("fleet_tick proceeds on a forced tick while paused", async () => {
         assert.deepEqual(JSON.parse(result.content), {
             action: "proceed",
             paused: true,
+            owners: [],
+            dead_owner_requeued: [],
             forced: true,
             reason: "maintenance",
         })
@@ -445,7 +452,12 @@ test("fleet_tick admits normal work after resume", async () => {
         const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
 
         // Assert
-        assert.deepEqual(JSON.parse(result.content), { action: "proceed", paused: false })
+        assert.deepEqual(JSON.parse(result.content), {
+            action: "proceed",
+            paused: false,
+            owners: [],
+            dead_owner_requeued: [],
+        })
         assert.equal(
             h.engineCalls.some((call) => call.method === "tool"),
             false,
