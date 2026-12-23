@@ -182,8 +182,10 @@ a previous turn said "stopped".
 
 ## Resuming
 
-Use `fleet_resume` or `/fleet resume`. Resuming removes the marker and returns
-`paused: false`. The next eligible tick performs normal work exactly once. It
+Use `fleet_resume` or `/fleet resume`. Resuming removes the manual marker and returns the effective
+pause: `paused: false` normally, or `paused: true` with the reason when the
+peak-hour schedule still pauses automatic ticks (the plugin then says so
+instead of announcing that ticks resumed). The next eligible tick performs normal work exactly once. It
 does not replay every tick that was suppressed during the pause, and it does
 not need a new session: session restart or rotation preserves the marker and
 therefore preserves an intentional stop.
@@ -225,7 +227,8 @@ To customise, use an object:
 
 `days` takes `sun` to `sat`; `windows` take 24-hour `HH:mm` times, where `end`
 may be `24:00`, `start` must be before `end`, and a window cannot cross
-midnight (split it in two). Omitted `days` or `windows` use the defaults. An
+midnight (split it in two). Overlapping or adjacent windows are merged, so the
+reported resume time is the end of the continuous paused span. Omitted `days` or `windows` use the defaults. An
 invalid schedule is reported with a clear message naming the offending field
 while the option is enabled. To roll back, set `"peak_hour_auto_pause": false`
 or remove the key.
@@ -241,10 +244,11 @@ Behaviour during a peak window:
 - forced ticks, context maintenance, and work already in flight are unchanged;
 - the schedule is derived on each check and never written to the marker, so the
   loop resumes by itself when the window ends, with no cleanup;
-- if the configuration cannot be read, scheduled pausing is skipped rather than
-  stopping the fleet;
+- if the configuration cannot be read (including access denied), scheduled
+  pausing is skipped with a diagnostic rather than stopping the fleet;
 - the engine logs one `engine.peak_hours.decision` event each time the state
-  changes, carrying only `state` (`paused` or `running`) and the window.
+  changes, whether observed through preflight, status, or an automatic tick
+  admission; an always-disabled schedule logs nothing. The event carries only `state` (`paused` or `running`) and the window.
 
 ## Filling free capacity on every tick
 

@@ -177,6 +177,7 @@ export const FleetRpc = Rpc.define({
                 type: "object",
                 properties: {
                     paused: { type: "boolean" },
+                    paused_reason: { type: "string" },
                 },
                 required: ["paused"],
                 additionalProperties: false,
