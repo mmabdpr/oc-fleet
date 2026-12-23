@@ -408,6 +408,14 @@ the durable retry counter, so every step is safe to repeat on the next tick.
    - Stalled and within budget: if the run is still active, request `gh run
      cancel <run-id>`; this is idempotent, so repeat it each tick until the run
      completes. Never rerun a run that has not completed.
+    - Cancel check before any cancel: before issuing any `gh run cancel`, look up
+      the keyed fix task (`PR <number> head <sha> run <run-id>`) with `fleet_list`
+      including archived tasks, whether open, closed, or archived; if one exists,
+      skip the cancel for that key.
+    - Cancel rejected: if `gh run cancel` is definitively rejected (for example
+      HTTP 403), the run stays active at the same attempt, so do not retry it:
+      create or reuse the keyed fix task (below) with the forge error and skip
+      further cancels for that key.
    - Completed-cancelled branch: a run of the current head that completed as
      cancelled is eligible for one `gh run rerun --failed <run-id>`, within
      budget, only if it was active past `ci_stall_minutes` before it was

@@ -47,6 +47,16 @@ const requiredPhrases: ReadonlyArray<readonly [string, string]> = [
         "whether open, closed, or archived; if one exists, skip the rerun for that key",
     ],
     ["no retry of a rejected rerun", "skip further reruns for that key"],
+    ["the keyed-task check before any cancel", "before issuing any `gh run cancel`, look up the keyed fix task"],
+    [
+        "archived tasks included in the cancel check",
+        "whether open, closed, or archived; if one exists, skip the cancel for that key",
+    ],
+    [
+        "a rejected cancel creating the keyed fix task",
+        "if `gh run cancel` is definitively rejected (for example HTTP 403)",
+    ],
+    ["no retry of a rejected cancel", "skip further cancels for that key"],
     ["the forge error on the fix task", "with the forge error"],
     [
         "completed-cancelled runs in the budget-spent branch",
