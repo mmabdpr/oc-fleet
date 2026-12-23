@@ -1,0 +1,235 @@
+using System.Text.Json;
+using OcFleet.Core;
+using OcFleet.Engine;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// Guardrail and collaboration tests for the engine's board lifecycle. Every
+/// dispatch route is classified once in the route table; the lifecycle binds
+/// the board before a non-exempt handler runs, and handlers can never open
+/// the board writably on their own.
+/// </summary>
+public sealed partial class EngineTests
+{
+    private static readonly string[] ExemptRoutes =
+    [
+        "ping", "loop_preflight", "loop_restart_plan",
+        "loop_status", "loop_reset", "loop_pause", "loop_resume", "loop_ticker",
+        "sync_enable", "sync_status", "sync_disable", "tool", "rules", "rule_show",
+        "rule_add", "rule_update", "rule_archive", "postmortems", "postmortem_show", "postmortem_add",
+        "postmortem_update", "postmortem_close", "rules_review_status", "rules_review_complete",
+        "board_review_complete", "export", "doctor",
+    ];
+
+    private static readonly string[] ProductionProjects = ["OcFleet.Core", "OcFleet.Engine"];
+
+    public static TheoryData<string> BoundRoutes() => RoutesWhere(BoardLifecycle.Bound);
+
+    public static TheoryData<string> ExemptRouteNames()
+    {
+        var data = new TheoryData<string>();
+        foreach (var route in ExemptRoutes)
+        {
+            data.Add(route);
+        }
+
+        return data;
+    }
+
+    // Test kind: contract (guardrail) test.
+    [Fact]
+    public void EveryDispatchRouteIsClassifiedAndOnlyDiagnosticsAreExempt()
+    {
+        // Arrange
+        var lifecycles = new EngineHarness().CreateEngine().RouteLifecycles;
+
+        // Act
+        var exempt = lifecycles.Where(pair => pair.Value == BoardLifecycle.Exempt).Select(pair => pair.Key);
+
+        // Assert
+        Assert.DoesNotContain(BoardLifecycle.Unclassified, lifecycles.Values);
+        Assert.Equal(ExemptRoutes.Order(StringComparer.Ordinal), exempt.Order(StringComparer.Ordinal));
+        Assert.Equal(["import", "init"], NamesWhere(BoardLifecycle.Owner).Order(StringComparer.Ordinal));
+        Assert.Equal(["quota"], NamesWhere(BoardLifecycle.BoundForTask));
+    }
+
+    // Test kind: contract (guardrail) test.
+    [Fact]
+    public void OnlyTheLifecycleBindingStepOpensTheBoardInProductionCode()
+    {
+        // Arrange
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent ?? throw new InvalidOperationException("repository root not found");
+        }
+
+        var source = File.ReadAllText(Path.Combine(directory.FullName, "src", "OcFleet.Engine", "Program.cs"));
+
+        // Act
+        var opens = System.Text.RegularExpressions.Regex.Count(source, @"ports\.Boards\.Open\(");
+
+        // Assert
+        Assert.Equal(1, opens);
+    }
+
+    // Test kind: collaboration test.
+    [Theory]
+    [MemberData(nameof(BoundRoutes))]
+    public void BoundRoutesBindTheBoardOnceBeforeTheHandlerTouchesIt(string method)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var engine = harness.CreateEngine();
+        using var parameters = JsonDocument.Parse("{}");
+
+        // Act
+        _ = Record.Exception(() => engine.Dispatch(method, parameters.RootElement));
+
+        // Assert
+        Assert.Equal(["/root"], harness.Boards.Opened);
+        Assert.Equal([0], harness.Boards.CallsAtOpen);
+    }
+
+    // Test kind: collaboration test.
+    [Theory]
+    [MemberData(nameof(ExemptRouteNames))]
+    public void ExemptRoutesNeverOpenTheBoard(string method)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var engine = harness.CreateEngine();
+        using var parameters = JsonDocument.Parse("{}");
+
+        // Act
+        _ = Record.Exception(() => engine.Dispatch(method, parameters.RootElement));
+
+        // Assert
+        Assert.Empty(harness.Boards.Opened);
+    }
+
+    // Test kind: collaboration test.
+    [Theory]
+    [InlineData("status")]
+    [InlineData("delivery_list")]
+    [InlineData("list")]
+    public void QueryOnAnUninitializedRootReportsNotInitializedWithoutALazyOpen(string method)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Boards.Board = null;
+        var engine = harness.CreateEngine();
+        using var parameters = JsonDocument.Parse("{}");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => engine.Dispatch(method, parameters.RootElement));
+
+        // Assert
+        Assert.Equal("not_initialized", error.Code);
+        Assert.Equal(["/root"], harness.Boards.Opened);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void QuotaWithoutATaskDoesNotBindTheBoard()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var engine = harness.CreateEngine();
+        using var parameters = JsonDocument.Parse("{}");
+
+        // Act
+        _ = Record.Exception(() => engine.Dispatch("quota", parameters.RootElement));
+
+        // Assert
+        Assert.Empty(harness.Boards.Opened);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void QuotaWithATaskButNoReviewerCountSucceedsWithoutOpeningTheBoard()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var engine = harness.CreateEngine();
+        using var parameters = JsonDocument.Parse("{\"task\":\"T-0001\"}");
+
+        // Act
+        var result = engine.Dispatch("quota", parameters.RootElement);
+
+        // Assert
+        Assert.NotNull(result);
+        Assert.Empty(harness.Boards.Opened);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void QuotaWithATaskAndReviewerCountBindsTheBoardBeforeReadingIt()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var engine = harness.CreateEngine();
+        using var parameters = JsonDocument.Parse("{\"task\":\"T-0001\",\"for_review\":1}");
+
+        // Act
+        _ = Record.Exception(() => engine.Dispatch("quota", parameters.RootElement));
+
+        // Assert
+        Assert.Equal(["/root"], harness.Boards.Opened);
+    }
+
+    // Test kind: contract (guardrail) test. Pins every production call site that
+    // opens the writable board store, so a collaborator cannot open it behind
+    // the lifecycle bind unnoticed.
+    [Fact]
+    public void OnlyThePinnedCollaboratorsOpenTheBoardStoreInProductionCode()
+    {
+        // Arrange
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent ?? throw new InvalidOperationException("repository root not found");
+        }
+
+        var pattern = new System.Text.RegularExpressions.Regex(@"\b_?boards\.Open\(|\bports\.Boards\.Open\(");
+        var sources = ProductionProjects
+            .SelectMany(project => Directory.EnumerateFiles(
+                Path.Combine(directory.FullName, "src", project),
+                "*.cs",
+                SearchOption.AllDirectories))
+            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"));
+
+        // Act
+        var opens = sources
+            .Select(path => (File: Path.GetFileName(path), Count: pattern.Count(File.ReadAllText(path))))
+            .Where(entry => entry.Count > 0)
+            .OrderBy(entry => entry.File, StringComparer.Ordinal)
+            .Select(entry => $"{entry.File}:{entry.Count}")
+            .ToList();
+
+        // Assert
+        Assert.Equal(
+            [
+                "FleetBoardReviews.cs:1",
+                "FleetLoop.cs:2",
+                "FleetSync.cs:1",
+                "Program.cs:2",
+            ],
+            opens);
+    }
+
+    private static List<string> NamesWhere(BoardLifecycle lifecycle) =>
+        [.. new EngineHarness().CreateEngine().RouteLifecycles.Where(p => p.Value == lifecycle).Select(p => p.Key)];
+
+    private static TheoryData<string> RoutesWhere(BoardLifecycle lifecycle)
+    {
+        var data = new TheoryData<string>();
+        foreach (var name in NamesWhere(lifecycle))
+        {
+            data.Add(name);
+        }
+
+        return data;
+    }
+}

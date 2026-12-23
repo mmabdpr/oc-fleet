@@ -241,6 +241,17 @@ function stripCapabilities(value: object): Record<string, unknown> {
     return copy
 }
 
+const TASK_TAGS_CAPABILITY = "task_tags"
+const TASK_TAGS_UPGRADE_MESSAGE =
+    "the running oc-fleet engine does not support task tags; engine upgrade needed (rebuild and reinstall the engine and plugin together)"
+
+/** True when the call carries tag inputs that an older engine would silently ignore. */
+function usesTaskTags(name: string, params: JsonObject): boolean {
+    if (name === "fleet_add" || name === "fleet_refine") return params.tags !== undefined
+    if (name === "fleet_list") return params.tag !== undefined
+    return false
+}
+
 function methodNotCallable(method: string): Error & { code: string } {
     const error = new Error(`fleet RPC method ${method} is not callable through call`) as Error & { code: string }
     error.code = "method_not_allowed"
@@ -1863,6 +1874,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     content: result.ok ? result.content : JSON.stringify({ ok: false, error: result.error }),
                 }
             }
+            // An older engine would silently ignore tag inputs, so require the
+            // advertised capability on the serving engine before forwarding them.
+            if (usesTaskTags(name, params)) {
+                const info = await enginePort(projectRoot).ping(projectRoot)
+                if (!info.capabilities?.includes(TASK_TAGS_CAPABILITY)) {
+                    return { content: `fleet error: ${TASK_TAGS_UPGRADE_MESSAGE}` }
+                }
+            }
             // Recover and status carry owner liveness so dead workers are
             // released and reported without the loop agent inferring anything.
             const observed =
@@ -2006,6 +2025,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     priority: { type: "integer" },
                     parent_id: { type: "string" },
                     depends_on: { type: "array", items: { type: "string" } },
+                    tags: { type: "array", items: { type: "string" } },
                     ready: { type: "boolean" },
                 },
                 ["title"],
@@ -2015,9 +2035,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
         editor.add({
             name: "fleet_list",
-            description: "List tasks, optionally filtered by status or readiness.",
+            description: "List tasks, optionally filtered by status, readiness, or one tag.",
             input: schema({
                 status: { type: "string" },
+                tag: { type: "string" },
                 ready: { type: "boolean" },
                 limit: { type: "integer" },
                 offset: { type: "integer" },
@@ -2517,6 +2538,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     risk: { type: "string", enum: ["trivial", "standard", "risky"] },
                     priority: { type: "integer" },
                     body: { type: "string" },
+                    tags: { type: "array", items: { type: "string" } },
                     ready: { type: "boolean" },
                 },
                 ["id"],

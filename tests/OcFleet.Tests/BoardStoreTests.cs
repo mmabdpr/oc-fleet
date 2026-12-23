@@ -178,6 +178,18 @@ public sealed class BoardStoreTests : IDisposable
     }
 
     [Fact]
+    public void OpenedBoardReadsReportNoTasksWithoutOpeningWhenTheProbeFindsNoBoard()
+    {
+        var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
+        var reads = new OpenedBoardReads(_root, source, new RecordingProbe { Result = false });
+
+        var hasTasks = reads.HasTasks();
+
+        Assert.False(hasTasks);
+        Assert.Equal(0, source.Opened);
+    }
+
+    [Fact]
     public void CliBoardSourceUsesTheInjectedCoreSource()
     {
         CreateBoard(_root);

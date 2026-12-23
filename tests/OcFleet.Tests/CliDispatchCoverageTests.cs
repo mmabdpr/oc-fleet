@@ -403,6 +403,7 @@ public sealed class CliDispatchCoverageTests
         };
 
         public IReadOnlyList<FleetTask> Tasks { get; } = [MakeTask()];
+        public string? TagFilter { get; private set; }
 
         public FleetTask TaskValue { get; } = MakeTask();
 
@@ -419,9 +420,11 @@ public sealed class CliDispatchCoverageTests
             bool readyOnly,
             int? limit,
             bool includeArchived,
-            int? offset)
+            int? offset,
+            string? tag = null)
         {
             Calls.Add(nameof(ReadTasks));
+            TagFilter = tag;
             return Tasks;
         }
 

@@ -330,6 +330,7 @@ public sealed class PersistenceCoverageTests : IDisposable
                 "created_at",
                 "updated_at",
                 "completed_at",
+                "tags_json",
             ]);
         AssertColumns<DependencyEntity>(model, "deps", ["task_id", "depends_on"]);
         AssertColumns<EventEntity>(model, "events", ["id", "task_id", "at", "kind", "actor", "data"]);

@@ -556,7 +556,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 quotaCache,
                 new EngineQuotaDiagnosticsLog(_fileSystem)),
             new FleetQuotaQuery(_clock, quotaConfigs, quotaCache));
-        return new FleetEngine(
+        var engine = new FleetEngine(
             root,
             new EnginePorts(
                 new FleetBoardSource(_paths, _boards, _clock, _fileSystem),
@@ -567,13 +567,13 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 _capacity,
                 _configs,
                 _clock,
-                new FleetLoopPort(root, _clock, _boards, _probe, _fileSystem),
+                new FleetLoopPort(root, _clock, _fileSystem),
                 new FleetTickerPort(root, _clock, _fileSystem),
-                new FleetSyncPort(root, _clock, _boards, _boardGit, _processRunner, _fileSystem),
+                new FleetSyncPort(root, _clock, _boardGit, _processRunner, _fileSystem),
                 new FleetRulesPort(root, _clock, _fileSystem),
                 new FleetPostmortemsPort(root, _clock, _fileSystem),
                 new FleetRuleReviewsPort(root, _clock, _fileSystem),
-                new FleetBoardReviewsPort(root, _clock, _boards, _probe, _fileSystem),
+                new FleetBoardReviewsPort(root, _clock, _fileSystem, new SqliteBoardTaskProbe(_fileSystem, _clock)),
                 new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
                 quotaPort,
                 _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root),
@@ -581,6 +581,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new AnyEffortVariantSupport(),
                 new EngineEffortDecisionLog(_fileSystem, _clock),
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable)));
+        return engine;
     }
 
     internal static IEngineBackupPort CreateBackupPort(string root, IFleetFileSystem? fileSystem = null)
@@ -655,6 +656,27 @@ internal sealed record EnginePorts(
     IEffortDecisionLog? EffortLog = null,
     IOpenCodeOverrideReader? Overrides = null);
 
+/// <summary>
+/// How a dispatch route relates to the board. Zero is deliberately
+/// <see cref="Unclassified"/> so a forgotten route is detectable.
+/// </summary>
+internal enum BoardLifecycle
+{
+    Unclassified = 0,
+
+    /// <summary>The lifecycle binds the board (single schema upgrade) before the handler runs.</summary>
+    Bound,
+
+    /// <summary>Binds the board only when the request names a task and asks for reviewers (the only path that reads the task).</summary>
+    BoundForTask,
+
+    /// <summary>The handler creates or replaces the board file and binds the result itself.</summary>
+    Owner,
+
+    /// <summary>Never touches the board; must work without an openable board.</summary>
+    Exempt,
+}
+
 internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 {
     internal const string EngineVersion = "0.8.1";
@@ -685,99 +707,117 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         // One request sees one config revision, so a mid-request edit cannot
         // split board, quota, and status reads across two configs.
         using var pin = ports.Configs.Pin(_root);
-        return DispatchCore(method, parameters);
+        var route = Routes.TryGetValue(method, out var found)
+            ? found
+            : throw new FleetException($"unknown method {method}", "unknown_method");
+        PrepareRequest(route.Lifecycle, method, parameters);
+        return route.Handle(parameters);
     }
 
-    private object DispatchCore(string method, JsonElement parameters) => method switch
+    private Dictionary<string, Route>? _routes;
+
+    /// <summary>
+    /// The single dispatch table view: every method is registered together
+    /// with its board lifecycle, so a route cannot exist unclassified.
+    /// </summary>
+    internal IReadOnlyDictionary<string, BoardLifecycle> RouteLifecycles =>
+        Routes.ToDictionary(static pair => pair.Key, static pair => pair.Value.Lifecycle, StringComparer.Ordinal);
+
+    private Dictionary<string, Route> Routes => _routes ??= BuildRoutes();
+
+    private readonly record struct Route(BoardLifecycle Lifecycle, Func<JsonElement, object> Handle);
+
+    private Dictionary<string, Route> BuildRoutes() => new(StringComparer.Ordinal)
     {
-        "ping" => new
-        {
-            ok = true,
-            root = _root,
-            initialized = ports.Paths.HasBoard(_root),
-            version = EngineVersion,
-            protocol = EngineProtocol,
-            capabilities = new[] { "log_ingest" },
-        },
-        "init" => Init(parameters),
-        "status" => Status(parameters),
-        "board_tasks" => BoardTasks(),
-        "context" => Context(),
-        "needs_tick" => NeedsTick(parameters),
-        "loop_preflight" => LoopPreflight(),
-        "loop_restart_plan" => LoopRestartPlan(parameters),
-        "loop_decision" => LoopDecide(parameters),
-        "loop_tick" => LoopTick(parameters),
-        "loop_status" => LoopStatus(parameters),
-        "loop_reset" => LoopReset(),
-        "loop_pause" => LoopPause(parameters),
-        "loop_resume" => LoopResume(),
-        "loop_ticker" => LoopTicker(parameters),
-        "sync_plan" => SyncPlan(parameters),
-        "sync_enable" => SyncEnable(parameters),
-        "sync_status" => SyncStatus(parameters),
-        "sync_now" => SyncNow(parameters),
-        "sync_disable" => SyncDisable(parameters),
-        "tool" => Tool(parameters),
-        "board" => Board(parameters),
-        "list" => List(parameters),
-        "show" => Show(parameters),
-        "add" => Add(parameters),
-        "refine" => Refine(parameters),
-        "dep" => Dependency(parameters),
-        "claim_next" => ClaimNext(parameters),
-        "claim" => Claim(parameters),
-        "attach" => Attach(parameters),
-        "attach_file" => AttachFile(parameters),
-        "attachments" => Attachments(parameters),
-        "open_attachment" => OpenAttachment(parameters),
-        "remove_attachment" => RemoveAttachment(parameters),
-        "heartbeat" => Heartbeat(parameters),
-        "quota_wait" => QuotaWait(parameters),
-        "checkpoint" => Checkpoint(parameters),
-        "handoff" => Handoff(parameters),
-        "submit" => Submit(parameters),
-        "review" => Review(parameters),
-        "verify" => Verify(parameters),
-        "finish" => Finish(parameters),
-        "deliver" => Deliver(parameters),
-        "delivery" => Delivery(parameters),
-        "delivery_status" => DeliveryStatus(parameters),
-        "delivery_list" => DeliveryList(),
-        "delivery_review" => DeliveryReview(parameters),
-        "merge_pr" => MergeDelivery(parameters),
-        "integrate" => Integrate(parameters),
-        "gc" => GarbageCollect(parameters),
-        "block" => Block(parameters),
-        "cancel" => Cancel(parameters),
-        "unblock" => Unblock(parameters),
-        "retry" => Retry(parameters),
-        "recover" => Recover(parameters),
-        "assume" => Assume(parameters),
-        "rules" => Rules(parameters),
-        "rule_show" => RuleShow(parameters),
-        "rule_add" => RuleAdd(parameters),
-        "rule_update" => RuleUpdate(parameters),
-        "rule_archive" => RuleArchive(parameters),
-        "postmortems" => Postmortems(parameters),
-        "postmortem_show" => PostmortemShow(parameters),
-        "postmortem_add" => PostmortemAdd(parameters),
-        "postmortem_update" => PostmortemEdit(parameters),
-        "postmortem_close" => PostmortemClose(parameters),
-        "rules_review" => RuleReview(parameters),
-        "rules_review_status" => RuleReviewStatus(parameters),
-        "rules_review_complete" => RuleReviewComplete(parameters),
-        "board_review" => BoardReview(parameters),
-        "board_review_status" => BoardReviewStatus(parameters),
-        "board_review_complete" => BoardReviewComplete(parameters),
-        "archive" => Archive(parameters),
-        "restore" => Restore(parameters),
-        "export" => Export(parameters),
-        "import" => Import(parameters),
-        "stats" => Board().Stats(),
-        "quota" => Quota(parameters),
-        "doctor" => Doctor(),
-        _ => throw new FleetException($"unknown method {method}", "unknown_method"),
+        ["ping"] = new(BoardLifecycle.Exempt, _ => Ping()),
+        ["init"] = new(BoardLifecycle.Owner, p => Init(p)),
+        ["status"] = new(BoardLifecycle.Bound, p => Status(p)),
+        ["board_tasks"] = new(BoardLifecycle.Bound, p => BoardTasks()),
+        ["context"] = new(BoardLifecycle.Bound, p => Context()),
+        ["needs_tick"] = new(BoardLifecycle.Bound, p => NeedsTick(p)),
+        ["loop_preflight"] = new(BoardLifecycle.Exempt, p => LoopPreflight()),
+        ["loop_restart_plan"] = new(BoardLifecycle.Exempt, p => LoopRestartPlan(p)),
+        ["loop_decision"] = new(BoardLifecycle.Bound, p => LoopDecide(p)),
+        ["loop_tick"] = new(BoardLifecycle.Bound, p => LoopTick(p)),
+        ["loop_status"] = new(BoardLifecycle.Exempt, p => LoopStatus(p)),
+        ["loop_reset"] = new(BoardLifecycle.Exempt, p => LoopReset()),
+        ["loop_pause"] = new(BoardLifecycle.Exempt, p => LoopPause(p)),
+        ["loop_resume"] = new(BoardLifecycle.Exempt, p => LoopResume()),
+        ["loop_ticker"] = new(BoardLifecycle.Exempt, p => LoopTicker(p)),
+        ["sync_plan"] = new(BoardLifecycle.Bound, p => SyncPlan(p)),
+        ["sync_enable"] = new(BoardLifecycle.Exempt, p => SyncEnable(p)),
+        ["sync_status"] = new(BoardLifecycle.Exempt, p => SyncStatus(p)),
+        ["sync_now"] = new(BoardLifecycle.Bound, p => SyncNow(p)),
+        ["sync_disable"] = new(BoardLifecycle.Exempt, p => SyncDisable(p)),
+        ["tool"] = new(BoardLifecycle.Exempt, p => Tool(p)),
+        ["board"] = new(BoardLifecycle.Bound, p => Board(p)),
+        ["list"] = new(BoardLifecycle.Bound, p => List(p)),
+        ["show"] = new(BoardLifecycle.Bound, p => Show(p)),
+        ["add"] = new(BoardLifecycle.Bound, p => Add(p)),
+        ["refine"] = new(BoardLifecycle.Bound, p => Refine(p)),
+        ["dep"] = new(BoardLifecycle.Bound, p => Dependency(p)),
+        ["claim_next"] = new(BoardLifecycle.Bound, p => ClaimNext(p)),
+        ["claim"] = new(BoardLifecycle.Bound, p => Claim(p)),
+        ["attach"] = new(BoardLifecycle.Bound, p => Attach(p)),
+        ["attach_file"] = new(BoardLifecycle.Bound, p => AttachFile(p)),
+        ["attachments"] = new(BoardLifecycle.Bound, p => Attachments(p)),
+        ["open_attachment"] = new(BoardLifecycle.Bound, p => OpenAttachment(p)),
+        ["remove_attachment"] = new(BoardLifecycle.Bound, p => RemoveAttachment(p)),
+        ["heartbeat"] = new(BoardLifecycle.Bound, p => Heartbeat(p)),
+        ["quota_wait"] = new(BoardLifecycle.Bound, p => QuotaWait(p)),
+        ["checkpoint"] = new(BoardLifecycle.Bound, p => Checkpoint(p)),
+        ["handoff"] = new(BoardLifecycle.Bound, p => Handoff(p)),
+        ["submit"] = new(BoardLifecycle.Bound, p => Submit(p)),
+        ["review"] = new(BoardLifecycle.Bound, p => Review(p)),
+        ["verify"] = new(BoardLifecycle.Bound, p => Verify(p)),
+        ["finish"] = new(BoardLifecycle.Bound, p => Finish(p)),
+        ["deliver"] = new(BoardLifecycle.Bound, p => Deliver(p)),
+        ["delivery"] = new(BoardLifecycle.Bound, p => Delivery(p)),
+        ["delivery_status"] = new(BoardLifecycle.Bound, p => DeliveryStatus(p)),
+        ["delivery_list"] = new(BoardLifecycle.Bound, p => DeliveryList()),
+        ["delivery_review"] = new(BoardLifecycle.Bound, p => DeliveryReview(p)),
+        ["merge_pr"] = new(BoardLifecycle.Bound, p => MergeDelivery(p)),
+        ["integrate"] = new(BoardLifecycle.Bound, p => Integrate(p)),
+        ["gc"] = new(BoardLifecycle.Bound, p => GarbageCollect(p)),
+        ["block"] = new(BoardLifecycle.Bound, p => Block(p)),
+        ["cancel"] = new(BoardLifecycle.Bound, p => Cancel(p)),
+        ["unblock"] = new(BoardLifecycle.Bound, p => Unblock(p)),
+        ["retry"] = new(BoardLifecycle.Bound, p => Retry(p)),
+        ["recover"] = new(BoardLifecycle.Bound, p => Recover(p)),
+        ["assume"] = new(BoardLifecycle.Bound, p => Assume(p)),
+        ["rules"] = new(BoardLifecycle.Exempt, p => Rules(p)),
+        ["rule_show"] = new(BoardLifecycle.Exempt, p => RuleShow(p)),
+        ["rule_add"] = new(BoardLifecycle.Exempt, p => RuleAdd(p)),
+        ["rule_update"] = new(BoardLifecycle.Exempt, p => RuleUpdate(p)),
+        ["rule_archive"] = new(BoardLifecycle.Exempt, p => RuleArchive(p)),
+        ["postmortems"] = new(BoardLifecycle.Exempt, p => Postmortems(p)),
+        ["postmortem_show"] = new(BoardLifecycle.Exempt, p => PostmortemShow(p)),
+        ["postmortem_add"] = new(BoardLifecycle.Exempt, p => PostmortemAdd(p)),
+        ["postmortem_update"] = new(BoardLifecycle.Exempt, p => PostmortemEdit(p)),
+        ["postmortem_close"] = new(BoardLifecycle.Exempt, p => PostmortemClose(p)),
+        ["rules_review"] = new(BoardLifecycle.Bound, p => RuleReview(p)),
+        ["rules_review_status"] = new(BoardLifecycle.Exempt, p => RuleReviewStatus(p)),
+        ["rules_review_complete"] = new(BoardLifecycle.Exempt, p => RuleReviewComplete(p)),
+        ["board_review"] = new(BoardLifecycle.Bound, p => BoardReview(p)),
+        ["board_review_status"] = new(BoardLifecycle.Bound, p => BoardReviewStatus(p)),
+        ["board_review_complete"] = new(BoardLifecycle.Exempt, p => BoardReviewComplete(p)),
+        ["archive"] = new(BoardLifecycle.Bound, p => Archive(p)),
+        ["restore"] = new(BoardLifecycle.Bound, p => Restore(p)),
+        ["export"] = new(BoardLifecycle.Exempt, p => Export(p)),
+        ["import"] = new(BoardLifecycle.Owner, p => Import(p)),
+        ["stats"] = new(BoardLifecycle.Bound, p => Board().Stats()),
+        ["quota"] = new(BoardLifecycle.BoundForTask, p => Quota(p)),
+        ["doctor"] = new(BoardLifecycle.Exempt, p => Doctor()),
+    };
+
+    private object Ping() => new
+    {
+        ok = true,
+        root = _root,
+        initialized = ports.Paths.HasBoard(_root),
+        version = EngineVersion,
+        protocol = EngineProtocol,
+        capabilities = new[] { "log_ingest", "task_tags" },
     };
 
     private InitResult Init(JsonElement parameters)
@@ -788,6 +828,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             ParamInt(parameters, "wip"),
             ParamBool(parameters, "force") ?? false);
         _board = null;
+        OpenBoard();
         return result;
     }
 
@@ -933,7 +974,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             created_at = item.CreatedAt,
         }).ToArray();
         var ruleReview = initialized ? ports.RuleReviews.Status() : null;
-        var boardReview = initialized ? ports.BoardReviews.Status() : null;
+        var boardReview = initialized ? ReviewStatus() : null;
         var text = ContextText(
             initialized,
             status,
@@ -1066,7 +1107,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private object NeedsTick(JsonElement parameters)
     {
         var force = ParamBool(parameters, "force") ?? false;
-        var status = ports.Loop.Status(force);
+        var status = ports.Loop.Status(force, LoopBoardReads());
         return new
         {
             needs_tick = status.NeedsTick,
@@ -1080,7 +1121,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private OcFleet.Core.LoopDecision LoopDecide(JsonElement parameters)
     {
         var pause = ReadPauseState();
-        return ports.Loop.Decide(ParseObservation(parameters), pause);
+        return ports.Loop.Decide(ParseObservation(parameters), pause, LoopBoardReads());
     }
 
     private OcFleet.Core.LoopStatusInfo LoopTick(JsonElement parameters)
@@ -1091,8 +1132,14 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             ParamBool(parameters, "success") ?? false,
             ParamBool(parameters, "waiting_for_user") ?? observation.PendingForms > 0,
             ParamBool(parameters, "context_error") ?? LooksLikeContextError(error),
-            error);
+            error,
+            LoopBoardReads());
     }
+
+    // The loop reads the board the lifecycle already bound, resolved only when an
+    // evaluation needs it, so board-free tick reports work on an uninitialized root.
+    // It has no board source of its own, so it can never open the writable store.
+    private EngineLoopBoardReads LoopBoardReads() => new(Board);
 
     private OcFleet.Core.LoopStatusInfo LoopStatus(JsonElement parameters)
     {
@@ -1163,7 +1210,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private SyncPlan SyncPlan(JsonElement parameters)
     {
         var (config, explicitConfig) = ParseSyncConfig(parameters);
-        return ports.Sync.Plan(explicitConfig ? config : null);
+        return ports.Sync.Plan(explicitConfig ? config : null, BoundBoards());
     }
 
     private SyncStatus SyncEnable(JsonElement parameters)
@@ -1180,7 +1227,12 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     }
 
     private SyncRunResult SyncNow(JsonElement parameters) =>
-        ports.Sync.Now(ParamBool(parameters, "dry_run") ?? false);
+        ports.Sync.Now(ParamBool(parameters, "dry_run") ?? false, BoundBoards());
+
+    // Sync reads and writes local tasks through the board the lifecycle already
+    // bound; it resolves it only when a run touches a task, so a disabled sync
+    // needs no board and nothing here can open the writable store.
+    private DeferredBoardSource BoundBoards() => new(() => Board().Source);
 
     private SyncStatus SyncDisable(JsonElement parameters)
     {
@@ -1439,12 +1491,14 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         TaskStatus? status = Param(parameters, "status") is { } value
             ? FleetValues.ParseStatus(value)
             : null;
+        var tag = ParamTag(parameters);
         return Board().ListTasks(
             status,
             ParamBool(parameters, "ready") ?? false,
             ParamInt(parameters, "limit"),
             ParamBool(parameters, "include_archived") ?? false,
-            ParamInt(parameters, "offset"));
+            ParamInt(parameters, "offset"),
+            tag);
     }
 
     private FleetTask Show(JsonElement parameters)
@@ -1467,12 +1521,14 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private FleetTask Add(JsonElement parameters)
     {
         var touches = ParamStrings(parameters, "touches");
+        var tags = ParamTags(parameters);
         return Board().AddTask(new AddTaskRequest
         {
             Title = Required(parameters, "title"),
             Body = Param(parameters, "body") ?? string.Empty,
             Acceptance = Param(parameters, "acceptance") ?? string.Empty,
             Touches = touches is null ? null : FleetValues.NormalizeTouches(touches),
+            Tags = tags,
             Size = Param(parameters, "size") is { } size ? FleetValues.ParseSize(size) : TaskSize.S,
             Risk = Param(parameters, "risk") is { } risk ? FleetValues.ParseRisk(risk) : TaskRisk.Standard,
             Priority = ParamInt(parameters, "priority") ?? 50,
@@ -1495,6 +1551,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             Touches = ParamStrings(parameters, "touches") is { } touches
                 ? FleetValues.NormalizeTouches(touches)
                 : null,
+            Tags = ParamTags(parameters),
             Size = Param(parameters, "size") is { } size ? FleetValues.ParseSize(size) : null,
             Risk = Param(parameters, "risk") is { } risk ? FleetValues.ParseRisk(risk) : null,
             Priority = ParamInt(parameters, "priority"),
@@ -1945,7 +2002,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
     private object BoardReview(JsonElement parameters)
     {
-        var status = ports.BoardReviews.Status();
+        var status = ReviewStatus();
         if (!status.Due)
         {
             return new { due = false, status, task_id = (string?)null, created = false };
@@ -1979,12 +2036,19 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             Ready = true,
             Actor = "fleet",
         });
-        ports.BoardReviews.SetTask(task.Id);
-        return new { due = true, status = ports.BoardReviews.Status(), task_id = task.Id, created = true };
+        ports.BoardReviews.SetTask(task.Id, hasTasks: true);
+        return new { due = true, status = ReviewStatus(), task_id = task.Id, created = true };
     }
 
     private BoardReviewStatus BoardReviewStatus(JsonElement parameters) =>
-        ports.BoardReviews.Status();
+        ReviewStatus();
+
+    // The bound board answers whether tasks exist, so the status query never
+    // opens the writable store.
+    private BoardReviewStatus ReviewStatus() =>
+        ports.BoardReviews.Status(
+            ports.Paths.HasBoard(_root)
+            && Board().ListTasks(null, false, 1, false, null).Count > 0);
 
     private BoardReviewStatus BoardReviewComplete(JsonElement parameters) =>
         ports.BoardReviews.MarkReviewed(ParamInt(parameters, "interval_days"));
@@ -2022,7 +2086,10 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
         var import = ports.Import
                      ?? throw new FleetException("backup import is not configured", "backup_unavailable");
-        return import.Import(Required(parameters, "archive"), ReplaceRequested(parameters));
+        var imported = import.Import(Required(parameters, "archive"), ReplaceRequested(parameters));
+        _board = null;
+        OpenBoard();
+        return imported;
     }
 
     // The plugin tool exposes only the canonical replace option; force stays
@@ -2222,16 +2289,64 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         }
     }
 
+    /// <summary>
+    /// Validates request input, then binds the board. Input is checked first so
+    /// a malformed request never opens (and so never upgrades) the board. The
+    /// bind is the writable lifecycle step that applies the additive schema
+    /// upgrade; query handlers then read an already-upgraded board and run no
+    /// DDL. Only board queries bind here; commands open lazily, and init and
+    /// import own the board file, so read-only archive verification and
+    /// diagnostics never open the target.
+    /// </summary>
+    private void PrepareRequest(BoardLifecycle lifecycle, string method, JsonElement parameters)
+    {
+        switch (method)
+        {
+            case "list":
+                if (ParamTag(parameters) is { } tag)
+                {
+                    _ = FleetValues.NormalizeTag(tag);
+                }
+
+                break;
+            case "add" or "refine":
+                if (ParamTags(parameters) is { } tags)
+                {
+                    _ = FleetValues.NormalizeTags(tags);
+                }
+
+                break;
+        }
+
+        if (lifecycle is BoardLifecycle.Bound
+            || (lifecycle is BoardLifecycle.BoundForTask
+                && Param(parameters, "task") is not null
+                && ParamInt(parameters, "for_review") is not null))
+        {
+            OpenBoard();
+        }
+    }
+
+    /// <summary>
+    /// Binds the board once, applying the schema upgrade when the store opens.
+    /// An uninitialized root has no board to open; init binds it afterwards.
+    /// </summary>
+    internal void OpenBoard()
+    {
+        if (_board is null && ports.Boards.Open(_root) is { } opened)
+        {
+            _board = opened;
+            _boardRevision = ports.Configs.Snapshot(_root).Revision;
+        }
+    }
+
+    // Handlers only read the board the lifecycle already bound; none can reach
+    // a writable open, so a query never runs schema changes itself.
     private IEngineBoard Board()
     {
         if (_board is null)
         {
-            _board = ports.Boards.Open(_root)
-                     ?? throw new FleetException(
-                         $"fleet is not initialized at {_root}",
-                         "not_initialized");
-            _boardRevision = ports.Configs.Snapshot(_root).Revision;
-            return _board;
+            throw new FleetException($"fleet is not initialized at {_root}", "not_initialized");
         }
 
         // A valid config edit rebinds policy in place; the store is not reopened.
@@ -2307,6 +2422,45 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             "0" or "false" or "no" => false,
             _ => throw new FleetException($"{name} must be a boolean", "invalid_params"),
         };
+    }
+
+    /// <summary>
+    /// Reads the optional tag filter. Absent means no filter; a present value
+    /// must be a JSON string so a number, boolean, or null is never coerced.
+    /// </summary>
+    private static string? ParamTag(JsonElement parameters)
+    {
+        if (parameters.ValueKind != JsonValueKind.Object
+            || !parameters.TryGetProperty("tag", out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : throw new FleetException("tag must be a string", "invalid_params");
+    }
+
+    /// <summary>
+    /// Reads the optional tags array. Absent means omitted; null, a non-array,
+    /// or a non-string element is rejected so malformed input never reaches
+    /// the board. Blank tags are rejected by the shared normalizer.
+    /// </summary>
+    private static string[]? ParamTags(JsonElement parameters)
+    {
+        if (parameters.ValueKind != JsonValueKind.Object
+            || !parameters.TryGetProperty("tags", out var value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind != JsonValueKind.Array
+            || value.EnumerateArray().Any(static item => item.ValueKind != JsonValueKind.String))
+        {
+            throw new FleetException("tags must be an array of strings", "invalid_params");
+        }
+
+        return value.EnumerateArray().Select(static item => item.GetString()!).ToArray();
     }
 
     private static IReadOnlyList<string>? ParamStrings(JsonElement parameters, string name)
@@ -2511,6 +2665,9 @@ internal sealed class FleetBoardSource : IEngineBoardSource
 
 internal interface IEngineBoard
 {
+    /// <summary>The already-open board as a source, so collaborators never open the store themselves.</summary>
+    IBoardSource Source { get; }
+
     /// <summary>Rebinds board policy to a newly accepted config without reopening the store.</summary>
     void BindConfig(FleetConfig config);
 
@@ -2525,7 +2682,8 @@ internal interface IEngineBoard
         bool ready,
         int? limit,
         bool includeArchived,
-        int? offset);
+        int? offset,
+        string? tag = null);
 
     FleetTask GetTask(string id, bool includeReviews, bool includeAttachments);
 
@@ -2920,6 +3078,8 @@ internal sealed class FleetBoardAdapter(
     BoardTaskCommandHandler taskCommands,
     BoardDetailQueryHandler details) : IEngineBoard
 {
+    public IBoardSource Source { get; } = new BoundBoardSource(board);
+
     public void BindConfig(FleetConfig config) => board.BindConfig(config);
 
     public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
@@ -2934,8 +3094,9 @@ internal sealed class FleetBoardAdapter(
         bool ready,
         int? limit,
         bool includeArchived,
-        int? offset) =>
-        queries.List(status, ready, limit, includeArchived, offset).Tasks;
+        int? offset,
+        string? tag = null) =>
+        queries.List(status, ready, limit, includeArchived, offset, tag).Tasks;
 
     public FleetTask GetTask(string id, bool includeReviews, bool includeAttachments) =>
         queries.Show(id, includeReviews, includeAttachments).Task;
@@ -3194,52 +3355,35 @@ internal sealed class FleetRuleReviewsPort(
 
 internal interface IEngineBoardReviewsPort
 {
-    BoardReviewStatus Status();
+    BoardReviewStatus Status(bool hasTasks);
 
-    BoardReviewStatus SetTask(string taskId);
+    BoardReviewStatus SetTask(string taskId, bool hasTasks);
 
     BoardReviewStatus MarkReviewed(int? intervalDays);
 }
 
 internal sealed class FleetBoardReviewsPort : IEngineBoardReviewsPort
 {
+    private readonly FleetBoardReviews _reviews;
     private readonly string _root;
-    private readonly IClock _clock;
-    private readonly IBoardSource _boards;
-    private readonly IBoardProbe _probe;
-    private readonly IFleetFileSystem _files;
+    private readonly IBoardTaskProbe _tasks;
 
-    public FleetBoardReviewsPort(
-        string root,
-        IClock clock,
-        IBoardSource boards,
-        IFleetFileSystem files)
-        : this(root, clock, boards, new SqliteBoardProbe(files), files)
-    {
-    }
-
-    public FleetBoardReviewsPort(
-        string root,
-        IClock clock,
-        IBoardSource boards,
-        IBoardProbe probe,
-        IFleetFileSystem files)
+    // The reviews collaborator has no board source: task presence arrives from
+    // the lifecycle-bound board or from a read-only probe, so it can never
+    // reopen the writable store.
+    public FleetBoardReviewsPort(string root, IClock clock, IFleetFileSystem files, IBoardTaskProbe tasks)
     {
         _root = root;
-        _clock = clock;
-        _boards = boards;
-        _probe = probe;
-        _files = files;
+        _tasks = tasks;
+        _reviews = new FleetBoardReviews(root, clock, files);
     }
 
-    public BoardReviewStatus Status() =>
-        new FleetBoardReviews(_root, _clock, _boards, _probe, _files).Status();
+    public BoardReviewStatus Status(bool hasTasks) => _reviews.Status(hasTasks);
 
-    public BoardReviewStatus SetTask(string taskId) =>
-        new FleetBoardReviews(_root, _clock, _boards, _probe, _files).SetTask(taskId);
+    public BoardReviewStatus SetTask(string taskId, bool hasTasks) => _reviews.SetTask(taskId, hasTasks);
 
     public BoardReviewStatus MarkReviewed(int? intervalDays) =>
-        new FleetBoardReviews(_root, _clock, _boards, _probe, _files).MarkReviewed(intervalDays);
+        _reviews.MarkReviewed(intervalDays, _tasks.HasTasks(_root));
 }
 
 internal interface IEngineLoopPort
@@ -3250,13 +3394,16 @@ internal interface IEngineLoopPort
         ? new LoopPauseState { Paused = true }
         : new LoopPauseState();
 
-    BoardStatus Status(bool force);
+    BoardStatus Status(bool force, ILoopBoardReads board);
 
-    LoopDecision Decide(LoopObservation observation);
+    LoopDecision Decide(LoopObservation observation, LoopPauseState pause, ILoopBoardReads board);
 
-    LoopDecision Decide(LoopObservation observation, LoopPauseState pause) => Decide(observation);
-
-    LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error);
+    LoopStatusInfo RecordTick(
+        bool success,
+        bool waitingForUser,
+        bool contextError,
+        string? error,
+        ILoopBoardReads board);
 
     LoopStatusInfo StatusInfo(LoopObservation observation);
 
@@ -3271,64 +3418,47 @@ internal interface IEngineLoopPort
     bool Resume();
 }
 
-internal sealed class FleetLoopPort : IEngineLoopPort
+internal sealed class FleetLoopPort(string root, IClock clock, IFleetFileSystem files) : IEngineLoopPort
 {
-    private readonly string _root;
-    private readonly IClock _clock;
-    private readonly IBoardSource _boards;
-    private readonly IBoardProbe _probe;
-    private readonly IFleetFileSystem _files;
+    private FleetLoop Loop => new(root, clock, files);
 
-    public FleetLoopPort(string root, IClock clock, IBoardSource boards, IFleetFileSystem files)
-        : this(root, clock, boards, new SqliteBoardProbe(files), files)
-    {
-    }
+    public bool Paused() => Loop.Paused();
 
-    public FleetLoopPort(
-        string root,
-        IClock clock,
-        IBoardSource boards,
-        IBoardProbe probe,
-        IFleetFileSystem files)
-    {
-        _root = root;
-        _clock = clock;
-        _boards = boards;
-        _probe = probe;
-        _files = files;
-    }
+    public LoopPauseState PauseState() => Loop.PauseState();
 
-    public bool Paused() => new FleetLoop(_root, _clock, _boards, _probe, _files).Paused();
+    public BoardStatus Status(bool force, ILoopBoardReads board) => Loop.Status(force, board);
 
-    public LoopPauseState PauseState() =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).PauseState();
+    public LoopDecision Decide(LoopObservation observation, LoopPauseState pause, ILoopBoardReads board) =>
+        Loop.Decide(observation, pause, board);
 
-    public BoardStatus Status(bool force) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).Status(force);
+    public LoopStatusInfo RecordTick(
+        bool success,
+        bool waitingForUser,
+        bool contextError,
+        string? error,
+        ILoopBoardReads board) =>
+        Loop.RecordTick(success, waitingForUser, contextError, error, board);
 
-    public LoopDecision Decide(LoopObservation observation) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).Decide(observation);
-
-    public LoopDecision Decide(LoopObservation observation, LoopPauseState pause) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).Decide(observation, pause);
-
-    public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files)
-            .RecordTick(success, waitingForUser, contextError, error);
-
-    public LoopStatusInfo StatusInfo(LoopObservation observation) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).StatusInfo(observation);
+    public LoopStatusInfo StatusInfo(LoopObservation observation) => Loop.StatusInfo(observation);
 
     public LoopStatusInfo StatusInfo(LoopObservation observation, LoopPauseState pause) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).StatusInfo(observation, pause);
+        Loop.StatusInfo(observation, pause);
 
-    public LoopStatusInfo Reset() => new FleetLoop(_root, _clock, _boards, _probe, _files).Reset();
+    public LoopStatusInfo Reset() => Loop.Reset();
 
-    public bool Pause() => new FleetLoop(_root, _clock, _boards, _probe, _files).Pause();
+    public bool Pause() => Loop.Pause();
 
-    public bool Pause(string? reason) => new FleetLoop(_root, _clock, _boards, _probe, _files).Pause(reason);
+    public bool Pause(string? reason) => Loop.Pause(reason);
 
-    public bool Resume() => new FleetLoop(_root, _clock, _boards, _probe, _files).Resume();
+    public bool Resume() => Loop.Resume();
+}
+
+/// <summary>Adapts the bound engine board to the reads a loop evaluation needs.</summary>
+internal sealed class EngineLoopBoardReads(Func<IEngineBoard> board) : ILoopBoardReads
+{
+    public BoardStatus StatusSummary() => board().StatusSummary();
+
+    public bool HasTasks() => board().ListTasks(null, false, 1, false, null).Count > 0;
 }
 
 internal interface IEngineTickerPort
@@ -3350,13 +3480,13 @@ internal sealed class FleetTickerPort(
 
 internal interface IEngineSyncPort
 {
-    SyncPlan Plan(FleetSyncConfig? config);
+    SyncPlan Plan(FleetSyncConfig? config, IBoardSource boards);
 
     SyncStatus Enable(FleetSyncConfig config, bool confirmed);
 
     SyncStatus Status();
 
-    SyncRunResult Now(bool dryRun);
+    SyncRunResult Now(bool dryRun, IBoardSource boards);
 
     SyncStatus Disable();
 }
@@ -3365,42 +3495,43 @@ internal sealed class FleetSyncPort : IEngineSyncPort
 {
     private readonly string _root;
     private readonly IClock _clock;
-    private readonly IBoardSource _boards;
     private readonly IGit _git;
     private readonly IProcessRunner _processes;
     private readonly IFleetFileSystem _files;
 
+    // Enable, status and disable never read tasks, so they get a source that
+    // throws; plan and now receive the lifecycle-bound board per call.
+    private static readonly UnboundBoardSource NoBoards = new();
+
     public FleetSyncPort(
         string root,
         IClock clock,
-        IBoardSource boards,
         IGit git,
         IProcessRunner processes,
         IFleetFileSystem files)
     {
         _root = root;
         _clock = clock;
-        _boards = boards;
         _git = git;
         _processes = processes;
         _files = files;
     }
 
-    public SyncPlan Plan(FleetSyncConfig? config) =>
-        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Plan(config);
+    public SyncPlan Plan(FleetSyncConfig? config, IBoardSource boards) =>
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, boards).Plan(config);
 
     public SyncStatus Enable(FleetSyncConfig config, bool confirmed) =>
-        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards)
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, NoBoards)
             .Enable(config, confirmed);
 
     public SyncStatus Status() =>
-        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Status();
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, NoBoards).Status();
 
-    public SyncRunResult Now(bool dryRun) =>
-        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Now(dryRun);
+    public SyncRunResult Now(bool dryRun, IBoardSource boards) =>
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, boards).Now(dryRun);
 
     public SyncStatus Disable() =>
-        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Disable();
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, NoBoards).Disable();
 }
 
 internal interface IEngineInitializerPort
@@ -3548,4 +3679,23 @@ internal sealed class FleetImportPort(
             new RestoreFleetQuery { Root = root, Replace = true },
             replace);
     }
+}
+
+/// <summary>A board source that always yields the board the engine already opened.</summary>
+internal sealed class BoundBoardSource(FleetBoard board) : IBoardSource
+{
+    public FleetBoard Open(string root) => board;
+}
+
+/// <summary>A board source for collaborators that must never open the board themselves.</summary>
+internal sealed class UnboundBoardSource : IBoardSource
+{
+    public FleetBoard Open(string root) =>
+        throw new FleetException("this collaborator has no board source; use the bound board", "board_not_bound");
+}
+
+/// <summary>Resolves the bound board source on first use instead of at construction.</summary>
+internal sealed class DeferredBoardSource(Func<IBoardSource> resolve) : IBoardSource
+{
+    public FleetBoard Open(string root) => resolve().Open(root);
 }
