@@ -600,9 +600,13 @@ test("call times out, restarts a stuck engine, and ignores a late write callback
 
     // Act
     t.mock.timers.tick(25)
-    await assert.rejects(result, /oc-fleet engine timed out on slow/)
+    const rejection = await result.then(
+        () => undefined,
+        (error: unknown) => error,
+    )
 
     // Assert
+    assert.match((rejection as Error).message, /oc-fleet engine timed out on slow/)
     child.deliverWriteError(new Error("late failure"))
     assert.deepEqual(child.killSignals, ["SIGTERM"])
     client.stop()
@@ -749,9 +753,13 @@ test("a timed-out read keeps a pending file write alive instead of killing it", 
 
     // Act
     t.mock.timers.tick(50)
-    await assert.rejects(read, /oc-fleet engine timed out on board_tasks/)
+    const rejection = await read.then(
+        () => undefined,
+        (error: unknown) => error,
+    )
 
     // Assert
+    assert.match((rejection as Error).message, /oc-fleet engine timed out on board_tasks/)
     assert.deepEqual(child.killSignals, [])
     respond(child, { id: "req-1", result: { attached: true } })
     assert.deepEqual(await write, { attached: true })
@@ -774,9 +782,13 @@ test("a timed-out read keeps a long request in flight instead of killing it", as
 
     // Act
     t.mock.timers.tick(50)
-    await assert.rejects(read, /oc-fleet engine timed out on board_tasks/)
+    const rejection = await read.then(
+        () => undefined,
+        (error: unknown) => error,
+    )
 
     // Assert
+    assert.match((rejection as Error).message, /oc-fleet engine timed out on board_tasks/)
     assert.deepEqual(child.killSignals, [])
     respond(child, { id: "req-1", result: { integrated: true } })
     assert.deepEqual(await long, { integrated: true })

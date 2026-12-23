@@ -1045,6 +1045,7 @@ test("pause without a tracked session stays successful when loop status fails", 
 
         // Assert
         assert.deepEqual(paused, { paused: true })
+        assert.deepEqual(h.sessionCalls.interrupt, [])
     } finally {
         h.runCleanup()
     }
