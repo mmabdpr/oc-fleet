@@ -186,6 +186,99 @@ public sealed class AgentPromptTests
         }
     }
 
+    // Test kind: thin external-boundary integration. The real install script
+    // stamps the staged package version with the build suffix and leaves the
+    // tracked manifest untouched.
+    [Fact]
+    public void InstallScriptStampsStagedPackageVersionWithBuildStamp()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var repositoryRoot = RepositoryRoot();
+        var trackedManifest = Path.Combine(repositoryRoot, "plugin", "package.json");
+        var trackedBefore = File.ReadAllText(trackedManifest);
+        var baseVersion = ReadPackageVersion(trackedBefore);
+        using var harness = new InstallHarness();
+
+        // Act
+        var result = harness.RunInstall(repositoryRoot, buildStamp: "abc1234-dirty");
+
+        // Assert
+        Assert.True(result.ExitCode == 0, result.StdErr);
+        var installedManifest = File.ReadAllText(Path.Combine(harness.PluginDirectory, "package.json"));
+        Assert.Equal($"{baseVersion}+abc1234-dirty", ReadPackageVersion(installedManifest));
+        Assert.Contains($"installed oc-fleet {baseVersion}+abc1234-dirty", result.StdOut, StringComparison.Ordinal);
+        Assert.Contains($"oc-fleet-{baseVersion}.tar.gz", result.StdOut, StringComparison.Ordinal);
+        Assert.Equal(trackedBefore, File.ReadAllText(trackedManifest));
+    }
+
+    // Test kind: thin external-boundary integration. Without an override the
+    // script derives the suffix from the git checkout it runs in.
+    [Fact]
+    public void InstallScriptStampsShortCommitHashFromCheckout()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var repositoryRoot = RepositoryRoot();
+        var baseVersion = ReadPackageVersion(File.ReadAllText(Path.Combine(repositoryRoot, "plugin", "package.json")));
+        using var harness = new InstallHarness();
+
+        // Act
+        var result = harness.RunInstall(repositoryRoot);
+
+        // Assert
+        Assert.True(result.ExitCode == 0, result.StdErr);
+        var stamped = ReadPackageVersion(File.ReadAllText(Path.Combine(harness.PluginDirectory, "package.json")));
+        Assert.Matches($"^{Regex.Escape(baseVersion)}\\+[0-9a-f]{{7,}}(-dirty)?$", stamped);
+        Assert.Contains($"installed oc-fleet {stamped}", result.StdOut, StringComparison.Ordinal);
+    }
+
+    // Test kind: thin external-boundary integration. A checkout outside git
+    // has no commit to report, so the version is left unstamped.
+    [Fact]
+    public void InstallScriptLeavesVersionUnstampedOutsideGit()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var checkout = CreateInstallCheckout(missingAgent: string.Empty);
+        try
+        {
+            var baseVersion = ReadPackageVersion(File.ReadAllText(Path.Combine(checkout, "plugin", "package.json")));
+            using var harness = new InstallHarness();
+
+            // Act
+            var result = harness.RunInstall(checkout);
+
+            // Assert
+            Assert.True(result.ExitCode == 0, result.StdErr);
+            var installed = ReadPackageVersion(File.ReadAllText(Path.Combine(harness.PluginDirectory, "package.json")));
+            Assert.Equal(baseVersion, installed);
+            Assert.Contains($"installed oc-fleet {baseVersion}{Environment.NewLine}", result.StdOut, StringComparison.Ordinal);
+        }
+        finally
+        {
+            DeleteTree(checkout);
+        }
+    }
+
+    private static string ReadPackageVersion(string manifestJson)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(manifestJson);
+        return document.RootElement.GetProperty("version").GetString()!;
+    }
+
     [Fact]
     public void InstallScriptStagesAndBacksUpOutsidePluginDiscoveryDirectory()
     {
@@ -1071,7 +1164,7 @@ public sealed class AgentPromptTests
 
         public string BashEnv { get; }
 
-        public ProcessResult RunInstall(string repositoryRoot)
+        public ProcessResult RunInstall(string repositoryRoot, string? buildStamp = null)
         {
             var environment = new Dictionary<string, string?>
             {
@@ -1083,6 +1176,11 @@ public sealed class AgentPromptTests
                 ["INSTALL_STUB_LOG"] = StubLog,
                 ["PATH"] = Environment.GetEnvironmentVariable("PATH") ?? string.Empty,
             };
+            if (buildStamp is not null)
+            {
+                environment["OC_FLEET_BUILD_STAMP"] = buildStamp;
+            }
+
             return ProcessRunner.Run("/bin/bash", ["install.sh"], repositoryRoot, 60_000, environment);
         }
 

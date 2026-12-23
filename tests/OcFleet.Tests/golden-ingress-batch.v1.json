@@ -26,6 +26,12 @@
           }
         },
         {
+          "event": "plugin.started",
+          "attrs": {
+            "plugin_version": "0.8.23_abc1234-dirty"
+          }
+        },
+        {
           "event": "plugin.tick",
           "attrs": {
             "action": "tick"

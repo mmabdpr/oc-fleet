@@ -222,7 +222,7 @@ const baseState: BoardState = {
         capacity: { reason: "ok" },
         needs_tick: true,
         reasons: ["dirty"],
-        plugin_version: "0.8.23",
+        plugin_version: "0.8.23+abc1234-dirty",
         engine_version: "0.8.1",
         engine_protocol: 12,
     },
@@ -473,7 +473,10 @@ const cases: ContractCase<BoardUiSubject>[] = [
             // Assert
             assert.equal(findUiNode(rendered.node, "fleet-directory")?.text, "/repo")
             assert.match(String(findUiNode(rendered.node, "fleet-counts")?.text), /1 ready/)
-            assert.equal(findUiNode(rendered.node, "fleet-version")?.text, "plugin 0.8.23 · engine 0.8.1 · protocol 12")
+            assert.equal(
+                findUiNode(rendered.node, "fleet-version")?.text,
+                "plugin 0.8.23+abc1234-dirty · engine 0.8.1 · protocol 12",
+            )
         },
     },
     {

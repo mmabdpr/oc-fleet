@@ -33,6 +33,20 @@ The script is repeatable and performs the full local release/install:
    engine, the agent prompts, and a `RELEASE.json` version marker. If an archive
    for the same version already exists, it is kept as
    `oc-fleet-<version>-<timestamp>.tar.gz` before the new archive is written.
+   The staged `package.json` is stamped with the build, so the installed
+   version reads `<version>+<short-hash>` (for example `0.8.23+3b8fd2b`), or
+   `<version>+<short-hash>-dirty` when the checkout has uncommitted changes. The
+   hash comes from `git rev-parse --short HEAD`; the tracked
+   `plugin/package.json` is never modified, and archive and directory names keep
+   the unstamped version. Set `OC_FLEET_BUILD_STAMP` to override the suffix, for
+   example in an automated build. Outside a git checkout no suffix is added. The
+   installer prints the stamped version when it finishes, `./install.sh --verify`
+   compares the installed plugin against the stamped checkout version, and the
+   Fleet board header in the GUI and TUI shows the same value
+   (`plugin 0.8.23+3b8fd2b · engine … · protocol …`), so you can confirm which
+   commit is loaded. The plugin also records a `plugin.started` log event at
+   startup; its `plugin_version` attribute uses the log token form, where `+`
+   becomes `_` (`0.8.23_3b8fd2b`).
 4. Replaces the installed plugin, engine, and agent prompt copies under the
    standard local locations below, and stores the release archive in the local
    oc-fleet data directory. Each new copy is prepared outside OpenCode's plugin

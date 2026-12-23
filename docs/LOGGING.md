@@ -323,7 +323,8 @@ or a security boundary. The generic `call` handler rejects `log_ingest`,
 engine call. Outward `ping` and `ensure` replies keep the strict protocol-12
 schema and strip the additive `capabilities` field. The server emits closed
 `plugin.rpc.call`, `plugin.port.call`, `plugin.engine.lifecycle`, and
-`plugin.tick` events through `PluginLog` (including the task-correlated `dead_owner_requeued` and
+`plugin.tick` events, plus a single `plugin.started` event at startup carrying the
+normalized `plugin_version` token, through `PluginLog` (including the task-correlated `dead_owner_requeued` and
 `dead_owner_blocked` actions when a task is released because its owner session
 is gone or idle, blocked once its attempts are exhausted); the engine client emits
 `plugin.engine.lifecycle` (`spawn`, `ready`, `restart`, `stop`, `exit`) through
@@ -373,7 +374,7 @@ outside the v1.1 logging scope until that owner defines them.
 
 The shared catalog at `spec/logging/catalog.v1.json` and the compiled
 `LogCatalog.CreateCore()` add the approved closed events: `plugin.rpc.call`,
-`plugin.engine.lifecycle`, `plugin.tick`, `plugin.port.call` (trace level),
+`plugin.engine.lifecycle`, `plugin.started`, `plugin.tick`, `plugin.port.call` (trace level),
 `ui.action.invoke`, `ui.view.open`, `ui.error`, and `logging.ingress.dropped`
 with closed `origin`, bounded `reason`, and nonnegative `count` attributes.
 Every field is a closed enum, bounded integer, or bounded token; `origin` is
