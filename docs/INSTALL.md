@@ -235,7 +235,7 @@ as "waiting":
   is the retry counter, with one shared budget of 2 reruns per PR head: the
   sum over the head's runs of (attempt number - 1) must be below 2 before
   another rerun is requested. Within budget, an active stalled run gets
-  `gh run cancel` (safe to repeat each tick); a run that completed as cancelled
+  `gh run cancel` (safe to repeat each tick while the forge accepts it); a run that completed as cancelled
   gets one `gh run rerun --failed` only if it was active past
   `ci_stall_minutes` before cancellation (createdAt or startedAt compared with
   updatedAt), so an intentional earlier cancel is never undone. A run that has
@@ -243,7 +243,12 @@ as "waiting":
   keyed fix task with `fleet_list` (open, closed, or archived) and skips the
   rerun if one exists, so a rejected rerun is never reissued. A definitively rejected rerun (for example
   HTTP 403) is not retried: the coordinator creates or reuses the keyed fix task
-  with the forge error and skips further reruns for that run. Once the budget is
+  with the forge error and skips further reruns for that run. The same applies
+  to `gh run cancel`: the coordinator looks up the keyed fix task before any
+  cancel and skips it if one exists, and a definitively rejected cancel (for
+  example when the credential can read runs but not cancel them) creates or
+  reuses that task with the forge error and skips further cancels for that run,
+  so a rejected cancel is not retried every tick. Once the budget is
   spent, for a stalled, failed, or threshold-eligible completed-cancelled run,
   the coordinator stops retrying and creates a fix task with the run link, status, and the
   failed-job log when the run has completed, or an explicit log-unavailable
