@@ -31,6 +31,16 @@ public sealed partial class FleetBoard
     internal const string QuotaResumedEvent = "quota_resumed";
 
     /// <summary>
+    /// Events that move a task into a lane or hand it to a new attempt. A quota
+    /// wait belongs to the lane entry that recorded it, so any of these ends it.
+    /// </summary>
+    private static readonly string[] LaneEntryEvents =
+    [
+        "claimed", "submitted", "handoff", "review_blocked", "verification", "unblocked", "retry",
+        "restored", "lease_expired", "dead_owner_requeued", "blocked", "cancelled", "finished",
+    ];
+
+    /// <summary>
     /// Marks a task as waiting for quota while it keeps its lane, attempts,
     /// worktree, and review evidence. The write is conditional on the task
     /// still being in the expected stage; repeating an identical wait is a
@@ -147,7 +157,7 @@ public sealed partial class FleetBoard
 
     /// <summary>
     /// Derives the active wait per task from the activity log: the latest
-    /// wait or resume event decides, and a wait recorded for another lane than
+    /// wait, resume, or lane-entry event decides, and a wait recorded for another lane than
     /// the task is in now is stale and ignored. No schema column is needed.
     /// </summary>
     internal static Dictionary<string, QuotaWait> ReadQuotaWaitByTask(
@@ -159,7 +169,9 @@ public sealed partial class FleetBoard
             .AsNoTracking()
             .Where(item => item.TaskId != null
                            && ids.Contains(item.TaskId)
-                           && (item.Kind == QuotaWaitEvent || item.Kind == QuotaResumedEvent))
+                           && (item.Kind == QuotaWaitEvent
+                               || item.Kind == QuotaResumedEvent
+                               || LaneEntryEvents.Contains(item.Kind)))
             .OrderBy(item => item.Id)
             .Select(item => new { item.TaskId, item.Kind, item.At, item.DataJson })
             .ToArray();
