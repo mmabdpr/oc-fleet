@@ -223,6 +223,31 @@ public sealed class BoardStoreTests : IDisposable
         Assert.Equal(1, source.Opened);
     }
 
+    [Fact]
+    public void BindConfigReplacesBoardPolicyWithoutReopeningTheStore()
+    {
+        // Arrange
+        CreateBoard(_root);
+        var core = TestBoards.Source(new SystemGitProbe()).Open(_root);
+        var engine = new OcFleet.Engine.FleetBoardSource(
+            new OcFleet.Engine.FleetRootPaths(TestFiles.FileSystem),
+            new FixedSource(core),
+            TestClocks.Real(),
+            TestFiles.FileSystem).Open(_root)!;
+        var edited = new FleetConfig { MaxAttempts = 9 };
+
+        // Act
+        engine.BindConfig(edited);
+
+        // Assert
+        Assert.Same(edited, core.Config);
+    }
+
+    private sealed class FixedSource(FleetBoard board) : IBoardSource
+    {
+        public FleetBoard Open(string root) => board;
+    }
+
     private string NewRoot()
     {
         var root = Path.Combine(_root, Guid.NewGuid().ToString("N"));

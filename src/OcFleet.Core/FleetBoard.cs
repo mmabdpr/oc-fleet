@@ -9,7 +9,7 @@ public sealed partial class FleetBoard
 {
     private readonly IBoardStore _store;
     private readonly IClock _clock;
-    private readonly FleetConfig _config;
+    private FleetConfig _config;
     private readonly IGit _git;
     private readonly IAttachmentFileReader _attachmentReader;
     private readonly IAttachmentFileWriter _attachmentWriter;
@@ -79,6 +79,12 @@ public sealed partial class FleetBoard
 
     public string Root { get; }
     public FleetConfig Config => _config;
+
+    /// <summary>
+    /// Replaces the board policy with a newly accepted config without reopening
+    /// the store. Policy only: no board state is read or written.
+    /// </summary>
+    public void BindConfig(FleetConfig config) => _config = config;
     public string DatabasePath => _store.DatabasePath;
     public bool HasRemote => _hasRemote ??=
         !string.IsNullOrWhiteSpace(_git.Out(Root, ["remote", "get-url", "origin"]));

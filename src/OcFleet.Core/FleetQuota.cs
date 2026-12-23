@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
 using System.Text.Json;
 
 namespace OcFleet.Core;
@@ -37,13 +40,14 @@ public interface IQuotaProbeSource
 /// <summary>Read port for a previously cached quota plan.</summary>
 public interface IQuotaPlanCacheReader
 {
-    QuotaPlan? Read(string root);
+    /// <summary>Returns the cached plan only when it was built under the same quota settings identity.</summary>
+    QuotaPlan? Read(string root, string settingsKey);
 }
 
 /// <summary>Write port for the cached quota plan; only the probe command takes this port.</summary>
 public interface IQuotaPlanCacheWriter
 {
-    void Write(string root, QuotaPlan plan);
+    void Write(string root, QuotaPlan plan, string settingsKey);
 }
 
 /// <summary>Owned structured diagnostics write port for quota probe commands.</summary>
@@ -69,7 +73,9 @@ public sealed class NullQuotaDiagnosticsLog : IQuotaDiagnosticsLog
 /// <summary>File-backed quota plan cache behind the owned read/write ports.</summary>
 public sealed class QuotaPlanFileCache(IFleetFileSystem files) : IQuotaPlanCacheReader, IQuotaPlanCacheWriter
 {
-    public QuotaPlan? Read(string root)
+    private const string SettingsKeyProperty = "settings_key";
+
+    public QuotaPlan? Read(string root, string settingsKey)
     {
         var path = CachePath(root);
         if (!files.FileExists(path))
@@ -79,21 +85,25 @@ public sealed class QuotaPlanFileCache(IFleetFileSystem files) : IQuotaPlanCache
 
         try
         {
-            return JsonSerializer.Deserialize<QuotaPlan>(files.ReadAllText(path), FleetJson.Options);
+            var text = files.ReadAllText(path);
+            return JsonNode.Parse(text) is JsonObject entry
+                   && entry[SettingsKeyProperty]?.GetValue<string>() == settingsKey
+                ? entry.Deserialize<QuotaPlan>(FleetJson.Options)
+                : null;
         }
-        catch (Exception exception) when (exception is IOException or JsonException)
+        catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException or FormatException)
         {
             return null;
         }
     }
 
-    public void Write(string root, QuotaPlan plan)
+    public void Write(string root, QuotaPlan plan, string settingsKey)
     {
         var path = CachePath(root);
         files.CreateDirectory(Path.GetDirectoryName(path)!);
-        files.WriteAllText(
-            path,
-            JsonSerializer.Serialize(plan with { Cached = false }, FleetJson.Options) + files.NewLine);
+        var entry = (JsonObject)JsonSerializer.SerializeToNode(plan with { Cached = false }, FleetJson.Options)!;
+        entry[SettingsKeyProperty] = settingsKey;
+        files.WriteAllText(path, entry.ToJsonString(FleetJson.Options) + files.NewLine);
     }
 
     private static string CachePath(string root) =>
@@ -305,7 +315,7 @@ public sealed class FleetQuotaProbeCommand(
         var maxAge = maxAgeSeconds ?? config.QuotaCacheSeconds;
         if (!refresh)
         {
-            var cached = cacheReader.Read(root);
+            var cached = cacheReader.Read(root, QuotaSettings.KeyOf(config));
             if (cached is not null
                 && FleetTime.Parse(cached.GeneratedAt) is { } cachedAt
                 && (clock.UtcNow - cachedAt).TotalSeconds < maxAge)
@@ -341,7 +351,7 @@ public sealed class FleetQuotaProbeCommand(
         }
 
         var plan = QuotaPlanBuilder.BuildPlan(config, clock, final.Report, final.Error, attempts);
-        cacheWriter.Write(root, plan);
+        cacheWriter.Write(root, plan, QuotaSettings.KeyOf(config));
         diagnostics.Record(root, new QuotaProbeDiagnostics(plan, attempts));
         return plan;
     }
@@ -372,7 +382,7 @@ public sealed class FleetQuotaQuery(
             return QuotaPlanBuilder.UnconfiguredPlan(clock);
         }
 
-        var cached = cacheReader.Read(root);
+        var cached = cacheReader.Read(root, QuotaSettings.KeyOf(config));
         if (cached is not null)
         {
             return cached with { Cached = true };
@@ -613,5 +623,21 @@ public static class FleetQuota
         }
 
         return chosen;
+    }
+}
+
+/// <summary>
+/// Stable identity of the quota-relevant settings (review models, status keys,
+/// probe command). A cached plan is reusable only when built under the same
+/// identity; legacy cache files without one are misses.
+/// </summary>
+internal static class QuotaSettings
+{
+    internal static string KeyOf(FleetConfig config)
+    {
+        var canonical = JsonSerializer.Serialize(
+            new { review = config.ReviewModels, keys = config.QuotaStatusKeys, probe = config.QuotaProbe },
+            FleetJson.Options);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 }

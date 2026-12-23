@@ -434,7 +434,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         var cache = new QuotaPlanFileCache(files);
 
         // Act
-        var plan = cache.Read(_root);
+        var plan = cache.Read(_root, "k");
 
         // Assert
         Assert.Null(plan);
@@ -466,10 +466,10 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
                 },
             ],
         };
-        cache.Write(_root, plan);
+        cache.Write(_root, plan, "k");
 
         // Act
-        var read = cache.Read(_root);
+        var read = cache.Read(_root, "k");
 
         // Assert
         Assert.NotNull(read);

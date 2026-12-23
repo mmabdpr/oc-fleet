@@ -678,6 +678,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         _peak = null;
         return observed;
     }
+    private int _boardRevision;
 
     public object Dispatch(string method, JsonElement parameters)
     {
@@ -2221,11 +2222,28 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         }
     }
 
-    private IEngineBoard Board() =>
-        _board ??= ports.Boards.Open(_root)
-            ?? throw new FleetException(
-                $"fleet is not initialized at {_root}",
-                "not_initialized");
+    private IEngineBoard Board()
+    {
+        if (_board is null)
+        {
+            _board = ports.Boards.Open(_root)
+                     ?? throw new FleetException(
+                         $"fleet is not initialized at {_root}",
+                         "not_initialized");
+            _boardRevision = ports.Configs.Snapshot(_root).Revision;
+            return _board;
+        }
+
+        // A valid config edit rebinds policy in place; the store is not reopened.
+        var snapshot = ports.Configs.Snapshot(_root);
+        if (snapshot.Revision != _boardRevision)
+        {
+            _board.BindConfig(snapshot.Config);
+            _boardRevision = snapshot.Revision;
+        }
+
+        return _board;
+    }
 
     private static string Required(JsonElement parameters, string name) =>
         Param(parameters, name) ?? throw new FleetException($"missing {name}", "invalid_params");
@@ -2493,6 +2511,9 @@ internal sealed class FleetBoardSource : IEngineBoardSource
 
 internal interface IEngineBoard
 {
+    /// <summary>Rebinds board policy to a newly accepted config without reopening the store.</summary>
+    void BindConfig(FleetConfig config);
+
     FleetTask AddTask(AddTaskRequest request);
 
     FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes);
@@ -2899,6 +2920,8 @@ internal sealed class FleetBoardAdapter(
     BoardTaskCommandHandler taskCommands,
     BoardDetailQueryHandler details) : IEngineBoard
 {
+    public void BindConfig(FleetConfig config) => board.BindConfig(config);
+
     public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
 
     public FleetTask Refine(string id, bool ready, string actor, UpdateTaskRequest changes) =>

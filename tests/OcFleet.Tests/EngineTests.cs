@@ -2889,6 +2889,26 @@ public sealed partial class EngineTests
     }
 
 
+    [Fact]
+    public void BoardRebindsPolicyOnlyWhenTheConfigRevisionChanges()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var engine = harness.CreateEngine();
+        engine.Dispatch("board_tasks", default);
+        var edited = new FleetConfig { MaxAttempts = 9 };
+        harness.Configs.Config = edited;
+        harness.Configs.Revision = 2;
+
+        // Act
+        engine.Dispatch("board_tasks", default);
+        engine.Dispatch("board_tasks", default);
+
+        // Assert
+        Assert.Same(edited, Assert.Single(harness.Board.BoundConfigs));
+        Assert.Equal(["/root"], harness.Boards.Opened);
+    }
+
     // ----- Engine command tests -----
 
     // -- ping / init / status / board_tasks --
@@ -7260,6 +7280,10 @@ public sealed partial class EngineTests
     {
         public List<string> Calls { get; } = [];
 
+        public List<FleetConfig> BoundConfigs { get; } = [];
+
+        public void BindConfig(FleetConfig config) => BoundConfigs.Add(config);
+
         public FleetTask Task { get; set; } = MakeTask();
 
         public Exception? GetTaskError { get; set; }
@@ -8301,7 +8325,9 @@ public sealed partial class EngineTests
             return Config;
         }
 
-        public ConfigSnapshot Snapshot(string root) => new(1, Load(root), null);
+        public int Revision { get; set; } = 1;
+
+        public ConfigSnapshot Snapshot(string root) => new(Revision, Load(root), null);
 
         public IDisposable Pin(string root) => new NullScope();
 

@@ -140,6 +140,8 @@ is picked up on the next request. A cold start with an invalid file still fails
 with the validation error. Raw configuration content and model identifiers are
 never logged.
 
+A valid edit reaches the next request on every consumer: board policy (leases, retry limits, worktree locations, delivery gates) is rebound in place without reopening the board database, and a cached quota plan is reused only when it was built under the same review models, status keys, and probe command, so an edit to those settings forces a fresh probe instead of serving a stale reviewer choice. Cache files written before this behavior carry no settings identity and are treated as misses.
+
 Reload never changes running sessions. When the live loop model differs from
 the accepted `fleet-loop` entry, `fleet_status` adds a `loop_model` notice with
 the next step; run `fleet_model_recover` to apply it.

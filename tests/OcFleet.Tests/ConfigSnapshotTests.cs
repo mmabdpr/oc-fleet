@@ -294,3 +294,108 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 }
 
+
+/// <summary>
+/// Collaboration and contract tests for quota cache reuse across config edits:
+/// a cached plan is a hit only under the same quota settings identity.
+/// </summary>
+public sealed class QuotaSettingsCacheTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"fleet-qcache-{Guid.NewGuid():N}");
+    private readonly QuotaPlanFileCache _cache = new(TestFiles.FileSystem);
+
+    public QuotaSettingsCacheTests() => Directory.CreateDirectory(Path.Combine(_root, ".fleet", "cache"));
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    private string CachePath => Path.Combine(_root, ".fleet", "cache", "quota.json");
+
+    private static FleetConfig Config(string primary, string statusKey = "primary", string probe = "probe") => new()
+    {
+        ReviewModels = new ReviewModels { Primary = primary },
+        QuotaStatusKeys = new QuotaStatusKeys { Primary = statusKey },
+        QuotaProbe = [probe],
+    };
+
+    [Fact]
+    public void SettingsKey_IsStableForEqualSettingsAndChangesWithEachQuotaSetting()
+    {
+        var baseline = QuotaSettings.KeyOf(Config("a"));
+
+        var keys = new[]
+        {
+            QuotaSettings.KeyOf(Config("a")),
+            QuotaSettings.KeyOf(Config("b")),
+            QuotaSettings.KeyOf(Config("a", statusKey: "other")),
+            QuotaSettings.KeyOf(Config("a", probe: "other")),
+        };
+
+        Assert.Equal(baseline, keys[0]);
+        Assert.Equal(3, keys.Skip(1).Distinct().Count());
+        Assert.DoesNotContain(baseline, keys.Skip(1));
+    }
+
+    [Fact]
+    public void Read_ReturnsThePlanForTheMatchingKeyOnly()
+    {
+        _cache.Write(_root, new QuotaPlan { GeneratedAt = "2026-12-08T00:00:00Z", Reason = "kept" }, "k1");
+
+        var hit = _cache.Read(_root, "k1");
+        var miss = _cache.Read(_root, "k2");
+
+        Assert.Equal("kept", hit?.Reason);
+        Assert.Null(miss);
+    }
+
+    [Theory]
+    [InlineData("{\"generated_at\":\"2026-12-08T00:00:00Z\"}")]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("{\"settings_key\":7}")]
+    public void Read_TreatsLegacyAndMalformedEntriesAsMisses(string text)
+    {
+        File.WriteAllText(CachePath, text);
+
+        var plan = _cache.Read(_root, "k1");
+
+        Assert.Null(plan);
+    }
+
+    [Fact]
+    public void EditedReviewModels_MakeTheCachedPlanAStaleMiss()
+    {
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 8, 0, 0, 0, TimeSpan.Zero));
+        var reader = new MutableConfigReader(Config("a"));
+        var probe = new FakeQuotaProbeSource(QuotaProbeTestData.HealthyExecution(), QuotaProbeTestData.HealthyExecution());
+        var command = new FleetQuotaProbeCommand(clock, reader, probe, _cache, _cache, new NullQuotaDiagnosticsLog());
+        var query = new FleetQuotaQuery(clock, reader, _cache);
+        command.Execute(_root, refresh: true);
+        var beforeEdit = query.Execute(_root);
+        reader.Config = Config("b");
+
+        var afterEdit = query.Execute(_root);
+        var reprobed = command.Execute(_root);
+
+        Assert.True(beforeEdit.Cached);
+        Assert.False(afterEdit.Cached);
+        Assert.Equal("quota has not been probed yet", afterEdit.ProbeError);
+        Assert.False(reprobed.Cached);
+        Assert.Equal(2, probe.Commands.Count);
+    }
+
+    private sealed class MutableConfigReader(FleetConfig config) : IQuotaConfigReader
+    {
+        public FleetConfig Config { get; set; } = config;
+
+        public FleetConfig Load(string root) => Config;
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : IClock
+    {
+        public DateTimeOffset UtcNow => now;
+
+        public void Sleep(TimeSpan duration)
+        {
+        }
+    }
+}
