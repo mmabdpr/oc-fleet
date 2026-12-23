@@ -50,11 +50,13 @@ import {
     serializeAppliedModel,
 } from "./loop-session.ts"
 import {
-    confirmIdle,
+    confirmReading,
+    needsConfirmation,
     readOwners,
     reportOwners,
     type OwnedTask,
     type OwnerLivenessMap,
+    type OwnerReport,
     type RecoveredOwner,
 } from "./session-liveness.ts"
 import { FleetRpc } from "./rpc.ts"
@@ -636,7 +638,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         try {
             const status = await enginePort(projectRoot).call<{ in_flight?: OwnedTask[] }>("status", {}, projectRoot)
             const readings = await readOwners(session, status.in_flight ?? [])
-            return Object.keys(readings).length > 0 ? await confirmIdle(session, readings) : undefined
+            return Object.keys(readings).length > 0 ? readings : undefined
         } catch (error) {
             deps.console.warn(`[oc-fleet] could not read owner sessions: ${message(error)}`)
             return undefined
@@ -672,13 +674,44 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         if (!readings) {
             return { owners: [], dead_owner_requeued: [] }
         }
-        const recovered = await enginePort(projectRoot).call<RecoveredOwner[]>(
+        const settled = Object.fromEntries(
+            Object.entries(readings).filter(([, reading]) => !needsConfirmation(reading)),
+        )
+        const recovered = await recoverWith(projectRoot, settled)
+        const idle = await releaseIdleOwners(projectRoot, readings)
+        const all = [...recovered, ...idle.recovered]
+        const requeued = reportReleased(projectRoot, all)
+        return { owners: reportOwners({ ...readings, ...idle.readings }, all), dead_owner_requeued: requeued }
+    }
+
+    const recoverWith = async (projectRoot: string, owner_liveness: OwnerLivenessMap): Promise<RecoveredOwner[]> =>
+        await enginePort(projectRoot).call<RecoveredOwner[]>(
             "recover",
-            { actor: "fleet-plugin", owner_liveness: readings },
+            { actor: "fleet-plugin", owner_liveness },
             projectRoot,
         )
-        const requeued = reportReleased(projectRoot, recovered)
-        return { owners: reportOwners(readings, recovered), dead_owner_requeued: requeued }
+
+    /**
+     * Release idle owners one at a time: each is re-read and its confirmed
+     * reading goes to the engine on its own, so a slow lookup for another owner
+     * can never leave this reading stale before the engine acts.
+     */
+    const releaseIdleOwners = async (
+        projectRoot: string,
+        readings: OwnerLivenessMap,
+    ): Promise<{ readings: OwnerLivenessMap; recovered: RecoveredOwner[] }> => {
+        const results = await Promise.all(
+            Object.entries(readings)
+                .filter(([, reading]) => needsConfirmation(reading))
+                .map(async ([id, reading]) => {
+                    const confirmed = await confirmReading(session, reading)
+                    return { id, confirmed, recovered: await recoverWith(projectRoot, { [id]: confirmed }) }
+                }),
+        )
+        return {
+            readings: Object.fromEntries(results.map((result) => [result.id, result.confirmed])),
+            recovered: results.flatMap((result) => result.recovered),
+        }
     }
 
     /** Reconcile owners, warning instead of failing the caller when it cannot. */
@@ -1027,7 +1060,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         // when it is the only task in flight and nothing else is actionable.
         admissionOwnersByRoot.delete(projectRoot)
         const admissionOwners = await reconcileOwnersSafely(projectRoot)
-        if (((admissionOwners.dead_owner_requeued as string[] | undefined) ?? []).length > 0) {
+        const released = ((admissionOwners.owners as OwnerReport[] | undefined) ?? []).some(
+            (owner) => owner.disposition === "requeued" || owner.disposition === "blocked",
+        )
+        if (released) {
             admissionOwnersByRoot.set(projectRoot, admissionOwners)
         }
 
@@ -1613,8 +1649,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             // Recover and status carry owner liveness so dead workers are
             // released and reported without the loop agent inferring anything.
-            const owner_liveness =
+            const observed =
                 name === "fleet_recover" || name === "fleet_status" ? await ownerLivenessFor(projectRoot) : undefined
+            // Idle owners are confirmed and released one at a time after the
+            // call; status only displays them, so it keeps every reading.
+            const owner_liveness =
+                observed && name === "fleet_recover"
+                    ? Object.fromEntries(Object.entries(observed).filter(([, reading]) => !needsConfirmation(reading)))
+                    : observed
             const result = await enginePort(projectRoot).call<{ content?: string }>(
                 "tool",
                 {
@@ -1624,8 +1666,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 },
                 projectRoot,
             )
-            if (name === "fleet_recover" && owner_liveness) {
-                reportReleased(projectRoot, parseRecovered(result.content))
+            if (name === "fleet_recover" && observed) {
+                const idle = await releaseIdleOwners(projectRoot, observed)
+                reportReleased(projectRoot, [...parseRecovered(result.content), ...idle.recovered])
             }
             return { content: result.content ?? "" }
         } catch (error) {

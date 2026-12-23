@@ -62,6 +62,16 @@ const EXPECTED_READINGS = {
     "T-5": { state: "unknown", owner_session: null, lease_until: LEASE, attempts: 1 },
 }
 
+const SETTLED_READINGS = Object.fromEntries(Object.entries(EXPECTED_READINGS).filter(([id]) => id !== "T-3"))
+
+/** The reading the engine was last sent for a task, whichever recover call carried it. */
+function sentReading(h: Harness, id: string): Reading | undefined {
+    return h.engineCalls
+        .filter((call) => call.method === "recover")
+        .map((call) => (call.params.owner_liveness as Record<string, Reading>)[id])
+        .find((reading) => reading !== undefined)
+}
+
 async function tickBody(h: Harness) {
     const result = await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
     return JSON.parse(result.content) as {
@@ -80,8 +90,14 @@ test("fleet_tick sends claim-bound readings to the engine before recovery", asyn
         await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
 
         // Assert
-        const recover = h.engineCalls.find((call) => call.method === "recover")
-        assert.deepEqual(recover?.params, { actor: "fleet-plugin", owner_liveness: EXPECTED_READINGS })
+        const recovers = h.engineCalls.filter((call) => call.method === "recover")
+        assert.deepEqual(
+            recovers.map((call) => call.params),
+            [
+                { actor: "fleet-plugin", owner_liveness: SETTLED_READINGS },
+                { actor: "fleet-plugin", owner_liveness: { "T-3": EXPECTED_READINGS["T-3"] } },
+            ],
+        )
     } finally {
         h.runCleanup()
         await flush()
@@ -243,7 +259,7 @@ test("fleet_recover carries owner readings to the engine tool call", async () =>
         // Assert
         const call = h.engineCalls.find((entry) => entry.method === "tool")
         const input = (call?.params as { input: Record<string, unknown> }).input
-        assert.deepEqual(input.owner_liveness, EXPECTED_READINGS)
+        assert.deepEqual(input.owner_liveness, SETTLED_READINGS)
     } finally {
         h.runCleanup()
         await flush()
@@ -455,12 +471,11 @@ test("a tick report merges admission releases with fresh readings and does not r
     // Arrange
     const h = await harness()
     try {
-        const board = installOwners(h, [
+        installOwners(h, [
             { id: "T-1", owner_session: "ses_gone", lease_until: LEASE, attempts: 1 },
             { id: "T-2", owner_session: "ses_busy", lease_until: LEASE, attempts: 1 },
         ])
         await h.handlers().tick({ root: ROOT })
-        assert.equal(board.rows.length, 1)
 
         // Act
         const body = await tickBody(h)
@@ -526,9 +541,7 @@ test("an idle owner that resumed after the first lookup is sent as alive", async
         await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
 
         // Assert
-        const recover = h.engineCalls.find((call) => call.method === "recover")
-        const readings = recover?.params.owner_liveness as Record<string, Reading>
-        assert.equal(readings["T-3"]?.state, "alive")
+        assert.equal(sentReading(h, "T-3")?.state, "alive")
     } finally {
         h.runCleanup()
         await flush()
@@ -545,9 +558,7 @@ test("an idle owner that is still idle since the same moment stays idle", async 
         await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
 
         // Assert
-        const recover = h.engineCalls.find((call) => call.method === "recover")
-        const readings = recover?.params.owner_liveness as Record<string, Reading>
-        assert.equal(readings["T-3"]?.state, "idle")
+        assert.equal(sentReading(h, "T-3")?.state, "idle")
     } finally {
         h.runCleanup()
         await flush()
@@ -571,14 +582,72 @@ test("an owner that vanished between the two lookups is sent as missing", async 
         await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
 
         // Assert
-        const recover = h.engineCalls.find((call) => call.method === "recover")
-        const readings = recover?.params.owner_liveness as Record<string, Reading>
-        assert.deepEqual(readings["T-3"], {
+        assert.deepEqual(sentReading(h, "T-3"), {
             state: "missing",
             owner_session: "ses_idle",
             lease_until: LEASE,
             attempts: 1,
         })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("an idle owner's confirmed reading reaches the engine without waiting for a slow peer lookup", async () => {
+    // Arrange
+    const h = await harness()
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+        release = resolve
+    })
+    try {
+        installOwners(h, [
+            { id: "T-3", owner_session: "ses_idle", lease_until: LEASE, attempts: 1 },
+            { id: "T-6", owner_session: "ses_slow", lease_until: LEASE, attempts: 1 },
+        ])
+        let slowLookups = 0
+        const base = h.behavior.get
+        h.behavior.get = async (sessionID: string) => {
+            if (sessionID !== "ses_slow") return await base(sessionID)
+            slowLookups += 1
+            if (slowLookups > 1) await gate
+            return sessionInfo(sessionID, { time: { idle: IDLE_AT } })
+        }
+
+        // Act
+        const pending = h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+        await flush(12)
+
+        // Assert
+        try {
+            assert.equal(sentReading(h, "T-3")?.state, "idle")
+            assert.equal(sentReading(h, "T-6"), undefined)
+        } finally {
+            release()
+            await pending
+        }
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("the next fleet_tick report keeps a task blocked at admission when nothing was requeued", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [{ id: "T-7", owner_session: "ses_gone", lease_until: LEASE, attempts: 2 }])
+        await h.handlers().tick({ root: ROOT })
+
+        // Act
+        const body = await tickBody(h)
+
+        // Assert
+        assert.deepEqual(
+            body.owners.map((owner) => [owner.id, owner.disposition]),
+            [["T-7", "blocked"]],
+        )
     } finally {
         h.runCleanup()
         await flush()

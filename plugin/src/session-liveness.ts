@@ -98,27 +98,21 @@ function rebind(reading: OwnerReading, fresh: OwnerState): OwnerReading {
     return { owner_session, lease_until, attempts, ...fresh }
 }
 
+/** Whether a reading is an idle owner that must be re-read before the engine may act on it. */
+export function needsConfirmation(reading: OwnerReading): boolean {
+    return reading.state === "idle" && Boolean(reading.owner_session)
+}
+
 /**
- * Re-read every idle owner immediately before the engine acts, so a worker
- * that resumed while other lookups ran is not released on a stale idle
- * reading. A reading is kept only while the session is still idle since the
- * same moment; otherwise the fresh reading replaces it.
+ * Re-read one idle owner. The caller sends the result to the engine right
+ * away, on its own, so a worker that resumed while other lookups ran is not
+ * released on a stale idle reading. The reading is kept only while the session
+ * is still idle since the same moment; otherwise the fresh reading replaces it.
  */
-export async function confirmIdle(
-    query: Pick<SessionQuery, "get">,
-    readings: OwnerLivenessMap,
-): Promise<OwnerLivenessMap> {
-    const entries = await Promise.all(
-        Object.entries(readings).map(async ([id, reading]) => {
-            if (reading.state !== "idle" || !reading.owner_session) {
-                return [id, reading] as const
-            }
-            const fresh = await readOwner(query, reading.owner_session)
-            const unchanged = fresh.state === "idle" && fresh.idle_since === reading.idle_since
-            return [id, unchanged ? reading : rebind(reading, fresh)] as const
-        }),
-    )
-    return Object.fromEntries(entries)
+export async function confirmReading(query: Pick<SessionQuery, "get">, reading: OwnerReading): Promise<OwnerReading> {
+    const fresh = await readOwner(query, reading.owner_session!)
+    const unchanged = fresh.state === "idle" && fresh.idle_since === (reading as { idle_since?: string }).idle_since
+    return unchanged ? reading : rebind(reading, fresh)
 }
 
 /** What the tick reports for one task after reconciliation. */
