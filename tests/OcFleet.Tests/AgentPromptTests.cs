@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using OcFleet.Core;
+using OcFleet.Engine;
 
 namespace OcFleet.Tests;
 
@@ -573,18 +574,18 @@ public sealed class AgentPromptTests
         Assert.Contains("Rollout", prompt, StringComparison.Ordinal);
         Assert.Contains("Open questions", prompt, StringComparison.Ordinal);
         Assert.Contains("DECISION: DESIGN | NO_DESIGN_NEEDED | SPLIT | NEEDS_DECISION", prompt, StringComparison.Ordinal);
-        Assert.Contains("APPROACH:", prompt, StringComparison.Ordinal);
-        Assert.Contains("CONSTRAINTS:", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("APPROACH:", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("CONSTRAINTS:", prompt, StringComparison.Ordinal);
         Assert.Contains("BOUNDARIES/PORTS:", prompt, StringComparison.Ordinal);
         Assert.Contains("CQRS:", prompt, StringComparison.Ordinal);
         Assert.Contains("TESTS:", prompt, StringComparison.Ordinal);
         Assert.Contains("RISKS:", prompt, StringComparison.Ordinal);
         Assert.Contains("TOUCHES:", prompt, StringComparison.Ordinal);
-        Assert.Contains("RISK-RATING: trivial | standard | risky", prompt, StringComparison.Ordinal);
-        Assert.Contains("UNCERTAIN:", prompt, StringComparison.Ordinal);
-        Assert.Contains("CHECKED:", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("RISK-RATING", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("UNCERTAIN:", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("CHECKED:", prompt, StringComparison.Ordinal);
         Assert.Contains("STATUS: DONE", prompt, StringComparison.Ordinal);
-        Assert.Contains("at most 30 lines and 2400 characters", prompt, StringComparison.Ordinal);
+        Assert.Contains(ArchitectReplyValidator.LimitText, prompt, StringComparison.Ordinal);
         Assert.Contains("every task gets a decision", prompt, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("explicit no-design-needed decision with a reason", prompt, StringComparison.Ordinal);
         Assert.Contains("Boundaries/ports: not applicable", prompt, StringComparison.Ordinal);
@@ -611,10 +612,6 @@ public sealed class AgentPromptTests
         var fullDecision = """
             DECISION: DESIGN
             WHY: Add one behavior without changing the existing boundary.
-            APPROACH: Extend the owned adapter, add one contract case, then reload the host.
-            CONSTRAINTS:
-            - Test kinds and nullable annotations apply.
-            - Keep the public contract stable.
             BOUNDARIES/PORTS:
             - Third-party clock -> owned clock port -> composition-root adapter.
             CQRS:
@@ -626,9 +623,6 @@ public sealed class AgentPromptTests
             - Adapter: true external-boundary integration test.
             RISKS: Malformed input reaches the parser -> validate before write.
             TOUCHES: src/owned-file.cs, tests/OwnedTests.cs
-            RISK-RATING: standard
-            UNCERTAIN: none
-            CHECKED: agents/fleet-architect.md, src/owned-file.cs
             STATUS: DONE
             """;
 
@@ -637,13 +631,34 @@ public sealed class AgentPromptTests
         var characterCount = fullDecision.Length;
 
         // Assert
-        Assert.All(bounds, bound => Assert.Equal(bounds[0], bound));
+        Assert.All(
+            bounds,
+            bound => Assert.Equal(
+                new ArchitectBound(ArchitectReplyValidator.MaxLines, ArchitectReplyValidator.MaxCharacters),
+                bound));
+        Assert.Empty(ArchitectReplyValidator.Validate("ARCHITECT DECIDED t\n" + fullDecision));
         Assert.True(
             lineCount <= bounds[0].MaxLines,
             $"a full DESIGN decision needs {lineCount} lines but the prompts allow {bounds[0].MaxLines}");
         Assert.True(
             characterCount <= bounds[0].MaxCharacters,
             $"a full DESIGN decision needs {characterCount} characters but the prompts allow {bounds[0].MaxCharacters}");
+    }
+
+    [Fact]
+    public void ArchitectPromptExampleIsAValidDecisionWithinTheLimits()
+    {
+        // Arrange
+        var prompt = File.ReadAllText(Path.Combine(RepositoryRoot(), "agents/fleet-architect.md"));
+        var match = Regex.Match(prompt, "```text\\r?\\n(DECISION: DESIGN.*?STATUS: DONE)\\r?\\n```", RegexOptions.Singleline);
+
+        // Act
+        var errors = ArchitectReplyValidator.Validate("ARCHITECT DECIDED t\n" + match.Groups[1].Value);
+
+        // Assert
+        Assert.True(match.Success);
+        Assert.True(prompt.IndexOf("```text", StringComparison.Ordinal) < prompt.IndexOf("You are the fleet's read-only architect", StringComparison.Ordinal));
+        Assert.Empty(errors);
     }
 
     [Theory]
@@ -690,8 +705,9 @@ public sealed class AgentPromptTests
         Assert.Contains("`CQRS:` section with non-empty `Read:` and `Write:` lines", prompt, StringComparison.Ordinal);
         Assert.Contains("a pipe-separated choice list or an unresolved `<...>` placeholder", prompt, StringComparison.Ordinal);
         Assert.Contains("the last line is `STATUS: DONE`", prompt, StringComparison.Ordinal);
-        Assert.Contains("at most 30 lines and 2400 characters", prompt, StringComparison.Ordinal);
+        Assert.Contains(ArchitectReplyValidator.LimitText, prompt, StringComparison.Ordinal);
         Assert.Contains("Retry once on malformed output", prompt, StringComparison.Ordinal);
+        Assert.Contains("(TRIMMED BY ORCHESTRATOR", prompt, StringComparison.Ordinal);
         Assert.Contains("stale or already-consumed run-token", prompt, StringComparison.Ordinal);
         Assert.Contains("missing config", prompt, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("no available model", prompt, StringComparison.OrdinalIgnoreCase);

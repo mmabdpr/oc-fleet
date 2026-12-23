@@ -4860,6 +4860,56 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public void Dispatch_Checkpoint_RejectsInvalidArchitectDecisionWithoutBoardCalls()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var parameters = Parse(JsonSerializer.Serialize(new
+        {
+            id = "T-0001",
+            note = "ARCHITECT DECIDED tok\nDECISION: MAYBE\nWHY: x\nSTATUS: DONE",
+        }));
+
+        // Act
+        var exception = Record.Exception(() => harness.Dispatch("checkpoint", parameters));
+
+        // Assert
+        var fleetException = Assert.IsType<FleetException>(exception);
+        Assert.Equal(
+            "architect decision rejected: DECISION must be exactly one of DESIGN, NO_DESIGN_NEEDED, SPLIT, NEEDS_DECISION; got 'MAYBE'",
+            fleetException.Message);
+        Assert.Empty(harness.Board.Calls);
+    }
+
+    [Fact]
+    public void Dispatch_Checkpoint_RecordsValidArchitectDecision()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var note = "ARCHITECT DECIDED tok\n" + ArchitectReplyValidatorTests.ValidDesign;
+        var parameters = Parse(JsonSerializer.Serialize(new { id = "T-0001", note }));
+
+        // Act
+        _ = harness.Dispatch("checkpoint", parameters);
+
+        // Assert
+        Assert.Equal(note, harness.Board.LastNote);
+    }
+
+    [Fact]
+    public void Dispatch_Checkpoint_LeavesOrdinaryNotesUnvalidated()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("checkpoint", Parse("{\"id\":\"T-0001\",\"note\":\"ARCHITECT RUNNING tok\"}"));
+
+        // Assert
+        Assert.Equal("ARCHITECT RUNNING tok", harness.Board.LastNote);
+    }
+
+    [Fact]
     public void Dispatch_Handoff_ForwardsNoteAndNext()
     {
         // Arrange

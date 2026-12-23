@@ -579,14 +579,19 @@ bypass:
    section and a `CQRS:` section with non-empty `Read:` and `Write:` lines (use
    a `not applicable — <reason>` line rather than a blank); no field still
    contains a pipe-separated choice list or an unresolved `<...>` placeholder;
-   the last line is `STATUS: DONE`; and the whole reply is at most 30 lines and
-   2400 characters. Retry once on malformed output. On a second failure, a
+   the last line is `STATUS: DONE`; and the whole reply is at most 40 lines and
+   3600 characters. The engine enforces all of this when the decision is
+   recorded in step 6 and returns the exact errors; do not trim a decision by
+   hand to fit. Retry once on malformed output, sending the architect the
+   engine's error text. On a second failure, a
    timeout, missing config, no available model, or a completion for a stale or
    already-consumed run-token, do not dispatch that worker: record the exact
    failure, call `fleet_block` with an actionable next step, and continue other
    work.
 6. Record the validated decision with its run-token:
    `fleet_checkpoint({ "id": "<id>", "note": "ARCHITECT DECIDED <run-token>\n<decision>", "next": "<worker brief>" })`.
+   A decision shortened by hand must say `(TRIMMED BY ORCHESTRATOR` on the
+   `ARCHITECT DECIDED` line; that flag is the only way past the size limit.
    The checkpoint is the durable record and the source for the worker and
    reviewer briefs. Do not launch the worker unless the decision belongs to the
    current run-token and matches the task's current acceptance criteria and

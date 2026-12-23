@@ -1517,13 +1517,33 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             Required(parameters, "id"),
             ParamInt(parameters, "minutes"));
 
-    private FleetTask Checkpoint(JsonElement parameters) =>
-        Board().Checkpoint(
-            Required(parameters, "id"),
-            Required(parameters, "note"),
+    private FleetTask Checkpoint(JsonElement parameters)
+    {
+        var id = Required(parameters, "id");
+        var note = Required(parameters, "note");
+        RejectInvalidArchitectDecision(note);
+        return Board().Checkpoint(
+            id,
+            note,
             Param(parameters, "next") ?? string.Empty,
             Param(parameters, "actor") ?? "worker",
             ParamBool(parameters, "extend_lease") ?? true);
+    }
+
+    private static void RejectInvalidArchitectDecision(string note)
+    {
+        if (!ArchitectReplyValidator.IsDecision(note))
+        {
+            return;
+        }
+
+        var errors = ArchitectReplyValidator.Validate(note);
+        if (errors.Count > 0)
+        {
+            throw new FleetException(
+                "architect decision rejected: " + string.Join("; ", errors));
+        }
+    }
 
     private FleetTask Handoff(JsonElement parameters) =>
         Board().Handoff(
