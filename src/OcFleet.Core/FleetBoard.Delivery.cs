@@ -190,11 +190,18 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         string? stored,
         string? requestBody,
         IReadOnlyList<string?> titles) =>
-        DeliveryBodyPolicy.Validate(stored, _config.DeliveryBody, titles).Ok
+        Publishable(stored, titles)
             ? stored
-            : DeliveryBodyPolicy.Validate(requestBody, _config.DeliveryBody, titles).Ok
+            : Publishable(requestBody, titles)
                 ? requestBody
                 : RequireExplanation(stored, titles);
+
+    private bool Publishable(string? body, IReadOnlyList<string?> titles) =>
+        DeliveryBodyPolicy.Validate(body, _config.DeliveryBody, titles).Ok
+        && (string.IsNullOrWhiteSpace(body)
+            || PublicDelivery.IsCleanPublicText(
+                body,
+                PublicDelivery.SensitiveValues(_config, DeliveryConfigText())));
 
     /// <summary>
     /// Titles a body must not merely repeat: the generated public title and
@@ -556,12 +563,17 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         DeliveryMergePolicy.RequireMergeable(taskId, record);
 
         var number = DeliveryNumber(record);
+        var sensitive = PublicDelivery.SensitiveValues(_config, DeliveryConfigText());
+        if (!string.IsNullOrWhiteSpace(prose) && !PublicDelivery.IsCleanPublicText(prose, sensitive))
+        {
+            throw new FleetException(
+                "commit body contains internal delivery metadata",
+                "delivery_unsafe");
+        }
+
         var checkedBody = string.IsNullOrWhiteSpace(prose)
             ? null
-            : PublicDelivery.RequireSafe(
-                "commit body",
-                prose,
-                PublicDelivery.SensitiveValues(_config, DeliveryConfigText()));
+            : PublicDelivery.RequireSafe("commit body", prose, sensitive);
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText(), prose);
 
         // Reused requests are reconciled before the merge: a missing or dirty
@@ -594,7 +606,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // merge and the post-merge refresh read the same target.
         record = DeliveryStateCommands.Save(
             record with { UpdatedAt = FleetTime.Format(_clock.UtcNow) });
-        var mergePlan = DeliveryMergePolicy.PlanMerge(record.Provider, number, publicText.Title, mergeBody);
+        var mergePlan = DeliveryMergePolicy.PlanMerge(
+            record.Provider,
+            number,
+            FleetValues.CommitSubject(publicText.Title),
+            mergeBody);
         var merge = Provider(mergePlan.Command, Root, mergePlan.Arguments);
         if (merge.ExitCode != 0)
         {

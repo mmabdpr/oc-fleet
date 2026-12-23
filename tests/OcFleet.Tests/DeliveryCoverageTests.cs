@@ -601,7 +601,7 @@ public sealed class DeliveryCoverageTests
     public void MergeDeliveryRejectsALegacyTitleEchoRequestBodyUsingTheEditedRequestTitle()
     {
         // Arrange
-        const string edited = "docs: split the testing guide";
+        const string edited = LongEditedTitle;
         using var harness = new Harness(enforceBody: true);
         var id = harness.NewTask(harness.Worktree, headSha: null, title: EchoTitle);
         _ = harness.Store.Save(Delivery(id, head: "parent-head", review: "fleet_approved"));
@@ -651,6 +651,84 @@ public sealed class DeliveryCoverageTests
             "--subject " + EchoTitle + " --body " + Explanation,
             merge,
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MergeDeliveryNormalizesAPreservedRequestTitleIntoAConventionalSquashSubject()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: EchoTitle);
+        _ = harness.Store.Save(
+            Delivery(id, head: "parent-head", review: "fleet_approved") with { Prose = Explanation });
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                title: "Refine merge subjects",
+                body: Explanation)),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        // Act
+        _ = harness.Board.MergeDelivery(id);
+
+        // Assert
+        var merge = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("pr merge", StringComparison.Ordinal));
+        Assert.Contains("--subject chore: Refine merge subjects --body", merge, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MergeDeliveryRejectsALegacyRequestBodyCarryingAPlaceholderBeforeAnyWrite()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: EchoTitle);
+        _ = harness.Store.Save(Delivery(id, head: "parent-head", review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                body: Explanation + " <redacted>")));
+
+        // Act
+        var exception = Xunit.Record.Exception(() => harness.Board.MergeDelivery(id));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_body_rejected", error.Code);
+        var call = Assert.Single(harness.Process.ProviderCalls);
+        Assert.Contains("pr view", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MergeDeliveryRejectsStoredProseCarryingAPlaceholderBeforeAnyWrite()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: EchoTitle);
+        _ = harness.Store.Save(
+            Delivery(id, head: "parent-head", review: "fleet_approved")
+                with
+            { Prose = Explanation + " <redacted>" });
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")));
+
+        // Act
+        var exception = Xunit.Record.Exception(() => harness.Board.MergeDelivery(id));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_unsafe", error.Code);
+        var call = Assert.Single(harness.Process.ProviderCalls);
+        Assert.Contains("pr view", call, StringComparison.Ordinal);
     }
 
     [Fact]
