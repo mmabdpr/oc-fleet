@@ -539,6 +539,12 @@ public sealed class EngineCqrsCoverageTests
             return StatsValue;
         }
 
+        public IReadOnlyList<QuotaWaitingTask> ReadQuotaWaiting()
+        {
+            Calls.Add(nameof(ReadQuotaWaiting));
+            return [];
+        }
+
         public IReadOnlyList<AssumptionRecord> ReadAssumptions()
         {
             Calls.Add(nameof(ReadAssumptions));
@@ -691,6 +697,18 @@ public sealed class EngineCqrsCoverageTests
         public FleetTask Heartbeat(string id, int? minutes)
         {
             Calls.Add(nameof(Heartbeat));
+            return TaskValue;
+        }
+
+        public FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor)
+        {
+            Calls.Add(nameof(WaitForQuota));
+            return TaskValue;
+        }
+
+        public FleetTask ResumeFromQuota(string id, string actor)
+        {
+            Calls.Add(nameof(ResumeFromQuota));
             return TaskValue;
         }
 
