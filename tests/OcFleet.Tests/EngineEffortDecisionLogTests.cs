@@ -31,6 +31,25 @@ public sealed class EngineEffortDecisionLogTests : IDisposable
     }
 
     [Fact]
+    public void Record_RotatesAnOversizedLogBeforeAppending()
+    {
+        // Arrange
+        var logs = Path.Combine(_root, FleetRoot.FleetDir, "logs");
+        Directory.CreateDirectory(logs);
+        var target = Path.Combine(logs, "loading.jsonl");
+        File.WriteAllText(target, new string('x', 5 * 1024 * 1024 + 1));
+        var log = new EngineEffortDecisionLog(TestFiles.FileSystem, TestClocks.Fixed("2026-12-08T00:00:00Z"));
+        var decision = new EffortDecision { Role = "architect", Level = "low", Reason = "pinned" };
+
+        // Act
+        log.Record(_root, "T-0001", decision);
+
+        // Assert
+        Assert.True(File.Exists(target + ".1"));
+        Assert.Single(File.ReadAllLines(target));
+    }
+
+    [Fact]
     public void Record_SwallowsFilesystemFailures()
     {
         // Arrange

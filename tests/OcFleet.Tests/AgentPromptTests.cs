@@ -670,7 +670,7 @@ public sealed class AgentPromptTests
         Assert.Contains("scope makes the old token stale", prompt, StringComparison.Ordinal);
         Assert.Contains("`fleet-architect`", prompt, StringComparison.Ordinal);
         Assert.Contains("`NO_DESIGN_NEEDED` decision with a reason", prompt, StringComparison.Ordinal);
-        Assert.Contains("fleet_quota({ \"for_review\": 3 })", prompt, StringComparison.Ordinal);
+        Assert.Contains("fleet_quota({ \"for_review\": 3, \"task\": \"<id>\", \"role\": \"architect\" })", prompt, StringComparison.Ordinal);
         Assert.Contains("ordered primary, secondary, and fallback candidate set, not a single entry", prompt, StringComparison.Ordinal);
         Assert.Contains("Never request fewer than three candidates", prompt, StringComparison.Ordinal);
         Assert.Contains("never stop after the primary fails", prompt, StringComparison.Ordinal);

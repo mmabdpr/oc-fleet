@@ -33,7 +33,9 @@ are accepted in the order given.
 
 A score of 0-1 selects the lowest configured level, 2-3 the middle level, and
 4 or more the highest. Each review BLOCK on the task (a rework) escalates one
-level, capped at the highest. A pin overrides both the score and escalation.
+level, capped at the highest. With a two-level list, scores 0-3 select the
+lower level and 4 or more select the upper level; with one level the
+decision is always that level. A pin overrides both the score and escalation.
 
 ## Variant support
 

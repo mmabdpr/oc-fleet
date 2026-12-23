@@ -179,3 +179,27 @@ test("fleet and fleet-loop prompts carry identical stuck-work sections", () => {
     assert.notEqual(foreground, "", "fleet prompt has a Stuck-work check section")
     assert.equal(foreground, loop)
 })
+
+for (const file of promptFiles) {
+    test(`${file} passes the task and role to the architect quota call`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+
+        // Act
+        const found = prompt.includes('fleet_quota({ "for_review": 3, "task": "<id>", "role": "architect" })')
+
+        // Assert
+        assert.equal(found, true)
+    })
+
+    test(`${file} passes the task and diff size to the reviewer quota call`, () => {
+        // Arrange
+        const prompt = readPrompt(file)
+
+        // Act
+        const found = prompt.includes('"task": "<id>", "diff_lines": <changed lines in the diff>')
+
+        // Assert
+        assert.equal(found, true)
+    })
+}

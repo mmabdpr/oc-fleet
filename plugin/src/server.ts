@@ -2412,6 +2412,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 for_review: { type: "integer" },
                 refresh: { type: "boolean" },
                 max_age: { type: "integer" },
+                task: { type: "string" },
+                role: { type: "string" },
+                diff_lines: { type: "integer" },
             }),
             execute: runTool("fleet_quota"),
         })
