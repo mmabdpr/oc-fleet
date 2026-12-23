@@ -59,6 +59,8 @@ internal interface IVmDriver
 
     ProcessResult Execute(ExecCommand command);
 
+    ProcessResult ExecuteAsRoot(ExecCommand command);
+
     void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes);
 
     void CopyOut(string guestDirectory, string hostDirectory, string approvedRoot);

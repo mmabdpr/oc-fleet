@@ -1,0 +1,292 @@
+using System.Text;
+
+namespace OcFleet.VmRunner.Tests;
+
+public sealed class ProvisioningTests
+{
+    private static readonly string[] StepIds = ["privileged-user", "git", "node", "browser"];
+
+    private sealed class Fixture
+    {
+        public FakeVmDriver Driver { get; } = new();
+        public FakeAuditLog Audit { get; } = new();
+        public StringWriter Output { get; } = new();
+        public StringWriter Error { get; } = new();
+        public HashSet<string> Installed { get; } = [];
+        public string User { get; set; } = "tester";
+
+        public Fixture()
+        {
+            Driver.ExecuteHandler = command => Probe(command);
+            Driver.RootHandler = command =>
+            {
+                Installed.Add(StepOf(command));
+                return Ok("");
+            };
+        }
+
+        public GuestProvisioner Build() => new(Driver, Audit, "selected-vm", "run-1", Output, Error);
+
+        public static string StepOf(ExecCommand command)
+        {
+            var text = string.Join(' ', command.Arguments);
+            if (command.AsRoot || text.Contains("sudoers", StringComparison.Ordinal))
+            {
+                return "privileged-user";
+            }
+
+            if (text.Contains("nodejs", StringComparison.Ordinal) || text.Contains("process.versions", StringComparison.Ordinal))
+            {
+                return "node";
+            }
+
+            return text.Contains("chromium", StringComparison.Ordinal) ? "browser" : "git";
+        }
+
+        private ProcessResult Probe(ExecCommand command)
+        {
+            if (command.Arguments is ["id", "-un"])
+            {
+                return Ok(User + "\n");
+            }
+
+            return Installed.Contains(StepOf(command)) ? Ok("detail line\nsecond") : new ProcessResult(1, [], []);
+        }
+    }
+
+    private static ProcessResult Ok(string text) => new(0, Encoding.UTF8.GetBytes(text), []);
+
+    // Test kind: collaboration test with a fake driver.
+    [Fact]
+    public void PlanProbesEveryStepInOrderAndNeverWritesToTheGuest()
+    {
+        // Arrange
+        var fixture = new Fixture();
+
+        // Act
+        var exit = fixture.Build().Run(apply: false);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Empty(fixture.Driver.RootExecutes);
+        Assert.Equal(StepIds, ProvisionCatalog.Steps.Select(step => step.Id));
+        Assert.Equal(StepIds.Select(id => id + ":planned"), fixture.Audit.Records.Select(record => record.Action));
+        Assert.Contains("4 step(s) would run", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("[plan] node: missing", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with a fake driver.
+    [Fact]
+    public void ApplyRunsRootActionsThenReprobesAndAuditsEachStep()
+    {
+        // Arrange
+        var fixture = new Fixture();
+
+        // Act
+        var exit = fixture.Build().Run(apply: true);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(StepIds, fixture.Driver.RootExecutes.Select(Fixture.StepOf));
+        Assert.Equal(StepIds.Select(id => id + ":installed"), fixture.Audit.Records.Select(record => record.Action));
+        Assert.All(fixture.Audit.Records, record => Assert.Equal("provision", record.Phase));
+        Assert.Contains("provision apply: all steps satisfied", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("[done] git: detail line", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with a fake driver.
+    [Fact]
+    public void ApplySkipsSatisfiedStepsWithoutRootExecution()
+    {
+        // Arrange
+        var fixture = new Fixture();
+        foreach (var id in StepIds)
+        {
+            fixture.Installed.Add(id);
+        }
+
+        // Act
+        var exit = fixture.Build().Run(apply: true);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Empty(fixture.Driver.RootExecutes);
+        Assert.Equal(StepIds.Select(id => id + ":satisfied"), fixture.Audit.Records.Select(record => record.Action));
+    }
+
+    // Test kind: collaboration test with a fake driver.
+    [Fact]
+    public void PlanReportsSatisfiedStepsAndFallsBackToTheSummaryWithoutProbeOutput()
+    {
+        // Arrange
+        var fixture = new Fixture();
+        fixture.Driver.ExecuteHandler = command => command.Arguments is ["id", "-un"] ? Ok("tester") : Ok("");
+
+        // Act
+        var exit = fixture.Build().Run(apply: false);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Contains("[ok] git: git is installed", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("0 step(s) would run", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with a fake driver.
+    [Fact]
+    public void ApplyStopsAndAuditsFailureWhenTheRootActionFails()
+    {
+        // Arrange
+        var fixture = new Fixture();
+        fixture.Driver.RootHandler = _ => new ProcessResult(100, [], Encoding.UTF8.GetBytes("password=hunter2 boom"));
+
+        // Act
+        var exit = fixture.Build().Run(apply: true);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Single(fixture.Driver.RootExecutes);
+        var record = Assert.Single(fixture.Audit.Records);
+        Assert.Equal("privileged-user:failed", record.Action);
+        Assert.Equal("action failed with exit 100", record.Failure);
+        Assert.DoesNotContain("hunter2", record.Output, StringComparison.Ordinal);
+        Assert.Contains("provision step 'privileged-user' failed", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test with a fake driver.
+    [Fact]
+    public void ApplyFailsWhenTheReprobeStillFailsAfterTheAction()
+    {
+        // Arrange
+        var fixture = new Fixture();
+        fixture.Driver.RootHandler = _ => Ok("");
+
+        // Act
+        var exit = fixture.Build().Run(apply: true);
+
+        // Assert
+        Assert.Equal(1, exit);
+        var record = Assert.Single(fixture.Audit.Records);
+        Assert.Equal("privileged-user:failed", record.Action);
+        Assert.Equal("re-probe still fails after the action", record.Failure);
+    }
+
+    // Test kind: collaboration test with a fake driver.
+    [Theory]
+    [InlineData("root")]
+    [InlineData("Bad User")]
+    [InlineData("")]
+    public void RunRefusesAGuestUserThatIsRootOrMalformedBeforeAnyStep(string user)
+    {
+        // Arrange
+        var fixture = new Fixture { User = user };
+
+        // Act
+        var error = Assert.Throws<DriverUnavailableException>(() => fixture.Build().Run(apply: true));
+
+        // Assert
+        Assert.Contains("non-root", error.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.RootExecutes);
+        Assert.Empty(fixture.Audit.Records);
+    }
+
+    // Test kind: collaboration test with a fake driver.
+    [Fact]
+    public void RunRefusesWhenTheUserLookupFails()
+    {
+        // Arrange
+        var fixture = new Fixture();
+        fixture.Driver.ExecuteHandler = _ => new ProcessResult(1, Encoding.UTF8.GetBytes("tester"), []);
+
+        // Act
+        var error = Assert.Throws<DriverUnavailableException>(() => fixture.Build().Run(apply: true));
+
+        // Assert
+        Assert.Contains("non-root", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test over the catalog.
+    [Fact]
+    public void CatalogCommandsPassTheUserOnlyAsAPositionalArgumentAndNeverUseSudoOrNetworkPipes()
+    {
+        // Arrange
+        var steps = ProvisionCatalog.Steps;
+
+        // Act
+        var actions = steps.Select(step => step.Action("tester")).ToArray();
+        var text = string.Join('\n', actions.Select(action => string.Join(' ', action.Arguments)));
+
+        // Assert
+        Assert.Equal(["tester"], actions[0].Arguments.Skip(4));
+        Assert.DoesNotContain("tester", string.Join(' ', actions[0].Arguments.Take(4)), StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"\bsudo\b", text);
+        Assert.DoesNotContain("| sh", text, StringComparison.Ordinal);
+        Assert.True(steps[0].Probe.AsRoot);
+        Assert.All(steps, step => Assert.False(step.Action("tester").AsRoot));
+    }
+
+    // Test kind: state-based unit test for service gate order.
+    [Fact]
+    public void ServiceRunsPolicyCheckAndIsolationBeforeAnyGuestCall()
+    {
+        // Arrange
+        var driver = new FakeVmDriver();
+        var audit = new FakeAuditLog();
+        var service = BuildService(driver, audit, PolicyResult.Success(Policy()));
+
+        // Act
+        var exit = service.Provision(new VmProvisionRequest("/root", Apply: false));
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(["check", "verify-isolation", "exec"], driver.Operations.Take(3));
+    }
+
+    // Test kind: state-based unit test for service gate order.
+    [Fact]
+    public void ServiceDeniedPolicyMakesZeroDriverCalls()
+    {
+        // Arrange
+        var driver = new FakeVmDriver();
+        var service = BuildService(driver, new FakeAuditLog(), PolicyResult.Denied("no policy"));
+
+        // Act
+        var error = Assert.Throws<PolicyDeniedException>(() => service.Provision(new VmProvisionRequest("/root", Apply: true)));
+
+        // Assert
+        Assert.Contains("no policy", error.Message, StringComparison.Ordinal);
+        Assert.Empty(driver.Operations);
+    }
+
+    // Test kind: state-based unit test for service gate order.
+    [Fact]
+    public void ServiceFailedIsolationMakesNoGuestCalls()
+    {
+        // Arrange
+        var driver = new FakeVmDriver { VerifyIsolationError = new DriverUnavailableException("not isolated") };
+        var service = BuildService(driver, new FakeAuditLog(), PolicyResult.Success(Policy()));
+
+        // Act
+        var error = Assert.Throws<DriverUnavailableException>(() => service.Provision(new VmProvisionRequest("/root", Apply: true)));
+
+        // Assert
+        Assert.Contains("not isolated", error.Message, StringComparison.Ordinal);
+        Assert.Equal(["check", "verify-isolation"], driver.Operations);
+    }
+
+    private static VmPolicy Policy() =>
+        new("parallels", "selected-vm", "11111111-2222-3333-4444-555555555555", ["selected-vm", "a", "b"]);
+
+    private static VmRunnerService BuildService(FakeVmDriver driver, FakeAuditLog audit, PolicyResult policy)
+    {
+        driver.ExecuteHandler = command =>
+            command.Arguments is ["id", "-un"] ? Ok("tester") : Ok("fine");
+        return new VmRunnerService(
+            new PolicyGuard(new FakePolicyStore(policy)),
+            (_, _, _) => driver,
+            _ => audit,
+            new FakeRunIdSource(),
+            new FakeWaiter(),
+            new StringWriter(),
+            new StringWriter());
+    }
+}

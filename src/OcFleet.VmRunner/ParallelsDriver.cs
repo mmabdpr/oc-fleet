@@ -260,6 +260,17 @@ internal sealed class ParallelsDriver(
         return RunGuest("exec", line, standardInput: null, command.TimeoutMilliseconds);
     }
 
+    public ProcessResult ExecuteAsRoot(ExecCommand command)
+    {
+        var line = GuestCommandFormatter.Format(command with { AsRoot = false });
+        return process.Run(new ProcessRequest(
+            prlctl,
+            ["exec", Target(), "--user", "root", line],
+            workingDirectory,
+            command.TimeoutMilliseconds,
+            AuditAction: "exec-root"));
+    }
+
     public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes)
     {
         var tar = new WorkspaceTar(excludes).Create(hostDirectory);

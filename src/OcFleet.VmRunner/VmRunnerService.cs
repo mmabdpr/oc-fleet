@@ -109,6 +109,17 @@ internal sealed class VmRunnerService(
         return result.ExitCode;
     }
 
+    public int Provision(VmProvisionRequest request)
+    {
+        var policy = policyGuard.Require(request.Root);
+        var runId = runIds.Next();
+        var audit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
+        var driver = driverFactory(policy, runId, audit);
+        driver.Check();
+        driver.VerifyIsolation();
+        return new GuestProvisioner(driver, audit, policy.Selected, runId, output, error).Run(request.Apply);
+    }
+
     public int Run(VmRunRequest request)
     {
         var policy = policyGuard.Require(request.Root);
