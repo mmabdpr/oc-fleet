@@ -1266,6 +1266,81 @@ public sealed class CliTests
     }
 
     [Fact]
+    public void Doctor_WorkerShellAllowed_ReportsOkAndReadsConfigDirectory()
+    {
+        var harness = new Harness();
+        harness.Doctor.GlobalShell = new ShellRulesRead(true, [new ShellRule("*", "ask")], null);
+        harness.Doctor.WorkerShell = new ShellRulesRead(true, [new ShellRule("*", "allow")], null);
+
+        var code = harness.Run("doctor");
+
+        Assert.Equal(0, code);
+        Assert.Contains("ok  worker shell:", harness.Console.Output);
+        Assert.Equal(
+            Path.Combine(harness.Environment.HomeDirectory, ".config", "opencode"),
+            harness.Doctor.LastShellConfigDirectory);
+    }
+
+    [Fact]
+    public void Doctor_MissingGlobalConfigWithAllowingWorker_ReportsOk()
+    {
+        var harness = new Harness();
+        harness.Doctor.WorkerShell = new ShellRulesRead(true, [new ShellRule("*", "allow")], null);
+
+        var code = harness.Run("doctor");
+
+        Assert.Equal(0, code);
+        Assert.Contains("ok  worker shell:", harness.Console.Output);
+    }
+
+    [Fact]
+    public void Doctor_GlobalAskWithoutWorkerAllow_WarnsNamingRuleWithoutFailingExit()
+    {
+        var harness = new Harness();
+        harness.Doctor.GlobalShell = new ShellRulesRead(true, [new ShellRule("*", "ask")], null);
+
+        var code = harness.Run("doctor");
+
+        Assert.Equal(0, code);
+        Assert.Contains("FAIL worker shell: warning: workers would be asked on `git add -A` by rule `*`", harness.Console.Output);
+    }
+
+    [Fact]
+    public void Doctor_WorkerShellNoMatchingRule_WarnsWithNoMatchingRule()
+    {
+        var harness = new Harness();
+
+        var code = harness.Run("doctor");
+
+        Assert.Equal(0, code);
+        Assert.Contains("(no matching rule)", harness.Console.Output);
+    }
+
+    [Fact]
+    public void Doctor_WorkerShellDeniedByWorkerRule_ReportsDenied()
+    {
+        var harness = new Harness();
+        harness.Doctor.WorkerShell = new ShellRulesRead(true, [new ShellRule("git *", "deny")], null);
+
+        var code = harness.Run("doctor");
+
+        Assert.Equal(0, code);
+        Assert.Contains("denied on `git add -A` by rule `git *`", harness.Console.Output);
+    }
+
+    [Fact]
+    public void Doctor_UnreadableShellConfig_WarnsUnknownWithoutFailingExit()
+    {
+        var harness = new Harness();
+        harness.Doctor.GlobalShell = new ShellRulesRead(true, [], "bad json");
+
+        var code = harness.Run("doctor");
+
+        Assert.Equal(0, code);
+        Assert.Contains("effective worker access unknown (bad json)", harness.Console.Output);
+    }
+
+    [Fact]
     public void Doctor_CwdWithFleetDirectory_UsesXdgAndReportsFailures()
     {
         var harness = new Harness();
@@ -1658,6 +1733,8 @@ public sealed class CliTests
             Assert.False(doctor.FileExists(Path.Combine(root, "missing")));
             Assert.NotNull(doctor.LoadConfig(root));
             Assert.NotNull(doctor.PlanCapacity(root, config));
+            Assert.False(doctor.ReadGlobalRules(root).Found);
+            Assert.False(doctor.ReadWorkerRules(root).Found);
         }
         finally
         {
@@ -2099,6 +2176,20 @@ public sealed class CliTests
         public FleetConfig Config { get; set; } = new();
 
         public CapacityPlan Capacity { get; set; } = MakeCapacity();
+
+        public ShellRulesRead GlobalShell { get; set; } = ShellRulesRead.Missing;
+
+        public ShellRulesRead WorkerShell { get; set; } = ShellRulesRead.Missing;
+
+        public string? LastShellConfigDirectory { get; private set; }
+
+        public ShellRulesRead ReadGlobalRules(string configDirectory)
+        {
+            LastShellConfigDirectory = configDirectory;
+            return GlobalShell;
+        }
+
+        public ShellRulesRead ReadWorkerRules(string configDirectory) => WorkerShell;
 
         public string? LastFilePath { get; private set; }
 

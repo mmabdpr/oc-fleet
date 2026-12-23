@@ -298,6 +298,26 @@ cp -p "$config" "$config.bak"
 Change only the plugin entry and preserve unrelated settings. If your config
 uses `opencode.json` instead of `opencode.jsonc`, back up and edit that file.
 
+## Troubleshooting: "Permission denied: shell" for workers
+
+OpenCode combines permission rules in order (defaults, then global config, then
+the agent's own rules) and the last matching rule wins. A shell rule is matched
+against the whole command text, so a deny pattern containing wildcards can
+match a commit message. An earlier worker rule `git * push *` denied
+`git commit -m "fix: push the retry"` even though the command never pushes. The
+worker agent now matches only `git -C * push *` besides `git push*`, so commit
+messages that mention push are allowed.
+
+Because the worker agent's rules come after the global ones, a global
+`shell` `ask` does not block workers as long as the installed
+`agents/fleet-worker.md` allows shell. `fleetctl doctor` reports a
+`worker shell` check that evaluates the global `opencode.jsonc` and the
+installed worker agent against `git add -A`, a commit whose message mentions
+push, and a compound add-and-commit. It prints a warning (never a failing
+exit code) naming the blocking rule, and an unknown result when a config file
+cannot be parsed. A missing global config is fine. The check never edits your
+global configuration; reinstall to refresh an outdated worker agent.
+
 ## Capturing pasted or attached files
 
 OpenCode Desktop and CLI keep pasted images and attached files in the session's
