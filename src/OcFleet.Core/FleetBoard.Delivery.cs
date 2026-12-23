@@ -98,14 +98,15 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             head = RebaseRetargetOrResume(task, previous!, plan, worktree, head);
         }
 
+        // The remote-tip guard runs first so a refused push never costs a
+        // provider lookup.
+        var pushArguments = PushArguments(worktree, branch, retarget, [.. reviewedTips, head]);
         var existing = provider == "github"
             ? FindGithubPullRequest(branch)
             : FindGitlabMergeRequest(branch);
         RequireExplanation(prose, DeliveryTitles(task, storedDelivery?.RequestTitle, existing?.RequestTitle));
 
-        var push = _deliveryProcess.Git(
-            worktree,
-            PushArguments(worktree, branch, retarget, [.. reviewedTips, head]));
+        var push = _deliveryProcess.Git(worktree, pushArguments);
         if (push.ExitCode != 0)
         {
             throw new FleetException($"cannot push {branch}: {push.Detail}", "delivery_push_failed");
