@@ -4,12 +4,17 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import type { SessionRecord } from "../src/ports.ts"
 import {
+    confirmReading,
+    type ArchivedReading,
     isSessionNotFound,
+    type IdleReading,
+    needsConfirmation,
     readOwner,
     readOwners,
     readSession,
     reportOwners,
     type OwnerLivenessMap,
+    type OwnerReading,
 } from "../src/session-liveness.ts"
 
 function record(time: SessionRecord["time"]): SessionRecord {
@@ -17,6 +22,7 @@ function record(time: SessionRecord["time"]): SessionRecord {
 }
 
 const IDLE_AT = Date.UTC(2026, 0, 2, 3, 4, 5)
+const IDLE_SINCE = "2026-01-02T03:04:05.000Z"
 
 test("isSessionNotFound recognizes the typed error for the requested session", () => {
     // Arrange
@@ -54,13 +60,24 @@ for (const [label, error] of NOT_EVIDENCE) {
 
 test("readSession reports an archived session as missing", () => {
     // Arrange
+    const session = record({ archived: 1 })
+
+    // Act
+    const reading = readSession(session)
+
+    // Assert
+    assert.deepEqual(reading, { state: "missing", archived: true })
+})
+
+test("readSession reports an archived busy session as alive", () => {
+    // Arrange
     const session = record({ archived: 1, busy: 5 })
 
     // Act
     const reading = readSession(session)
 
     // Assert
-    assert.deepEqual(reading, { state: "missing" })
+    assert.deepEqual(reading, { state: "alive" })
 })
 
 test("readSession reports a busy session as alive", () => {
@@ -182,6 +199,127 @@ test("readOwners binds each reading to the observed claim and lists tasks withou
         "T-2": { state: "unknown", owner_session: "ses_b", lease_until: null, attempts: -1 },
         "T-3": { state: "unknown", owner_session: null, lease_until: null, attempts: -1 },
         "T-4": { state: "unknown", owner_session: null, lease_until: null, attempts: -1 },
+    })
+})
+
+const CLAIM = { lease_until: null, attempts: 1 } as const
+
+test("needsConfirmation confirms an idle owner", () => {
+    // Arrange
+    const reading: OwnerReading = { state: "idle", idle_since: IDLE_SINCE, owner_session: "ses_owner", ...CLAIM }
+
+    // Act
+    const confirm = needsConfirmation(reading)
+
+    // Assert
+    assert.equal(confirm, true)
+})
+
+test("needsConfirmation confirms an archived owner", () => {
+    // Arrange
+    const reading: OwnerReading = { state: "missing", archived: true, owner_session: "ses_owner", ...CLAIM }
+
+    // Act
+    const confirm = needsConfirmation(reading)
+
+    // Assert
+    assert.equal(confirm, true)
+})
+
+test("needsConfirmation leaves an alive owner settled", () => {
+    // Arrange
+    const reading: OwnerReading = { state: "alive", owner_session: "ses_owner", ...CLAIM }
+
+    // Act
+    const confirm = needsConfirmation(reading)
+
+    // Assert
+    assert.equal(confirm, false)
+})
+
+test("needsConfirmation leaves a missing owner without an archive settled", () => {
+    // Arrange
+    const reading: OwnerReading = { state: "missing", owner_session: "ses_owner", ...CLAIM }
+
+    // Act
+    const confirm = needsConfirmation(reading)
+
+    // Assert
+    assert.equal(confirm, false)
+})
+
+test("needsConfirmation leaves an ownerless reading settled", () => {
+    // Arrange
+    const reading: OwnerReading = { state: "alive", owner_session: null, ...CLAIM }
+
+    // Act
+    const confirm = needsConfirmation(reading)
+
+    // Assert
+    assert.equal(confirm, false)
+})
+
+test("confirmReading keeps an archived reading while the session stays archived", async () => {
+    // Arrange
+    const query = { get: async (): Promise<SessionRecord> => record({ archived: 1 }) }
+    const reading: ArchivedReading = {
+        state: "missing",
+        archived: true,
+        owner_session: "ses_owner",
+        ...CLAIM,
+    }
+
+    // Act
+    const confirmed = await confirmReading(query, reading)
+
+    // Assert
+    assert.deepEqual(confirmed, reading)
+})
+
+test("confirmReading reports an archived owner that resumed as alive", async () => {
+    // Arrange
+    const query = { get: async (): Promise<SessionRecord> => record({ busy: 7 }) }
+    const reading: ArchivedReading = {
+        state: "missing",
+        archived: true,
+        owner_session: "ses_owner",
+        ...CLAIM,
+    }
+
+    // Act
+    const confirmed = await confirmReading(query, reading)
+
+    // Assert
+    assert.deepEqual(confirmed, { state: "alive", owner_session: "ses_owner", ...CLAIM })
+})
+
+test("confirmReading keeps an idle reading while the owner is still idle since the same moment", async () => {
+    // Arrange
+    const query = { get: async (): Promise<SessionRecord> => record({ idle: IDLE_AT }) }
+    const reading: IdleReading = { state: "idle", idle_since: IDLE_SINCE, owner_session: "ses_owner", ...CLAIM }
+
+    // Act
+    const confirmed = await confirmReading(query, reading)
+
+    // Assert
+    assert.deepEqual(confirmed, reading)
+})
+
+test("confirmReading reports an owner idle since a later moment with the fresh idle moment", async () => {
+    // Arrange
+    const later = Date.UTC(2026, 0, 2, 3, 5, 6)
+    const query = { get: async (): Promise<SessionRecord> => record({ idle: later }) }
+    const reading: IdleReading = { state: "idle", idle_since: IDLE_SINCE, owner_session: "ses_owner", ...CLAIM }
+
+    // Act
+    const confirmed = await confirmReading(query, reading)
+
+    // Assert
+    assert.deepEqual(confirmed, {
+        state: "idle",
+        idle_since: "2026-01-02T03:05:06.000Z",
+        owner_session: "ses_owner",
+        ...CLAIM,
     })
 })
 

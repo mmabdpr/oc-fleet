@@ -739,7 +739,48 @@ test("one idle owner's failed release keeps the other owner's release in the rep
 
         // Assert
         assert.deepEqual(body.dead_owner_requeued, ["T-3"])
-        assert.ok(h.logs.warn.some((line) => line.includes("idle owner release failed: engine offline for T-8")))
+        assert.ok(h.logs.warn.some((line) => line.includes("owner release failed: engine offline for T-8")))
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("an archived owner restored and resumed during a slow peer lookup is not released", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [
+            { id: "T-1", owner_session: "ses_archived", lease_until: LEASE, attempts: 1 },
+            { id: "T-6", owner_session: "ses_peer", lease_until: LEASE, attempts: 1 },
+        ])
+        let archivedRestored = false
+        let markArchivedRead: () => void = () => undefined
+        const archivedRead = new Promise<void>((resolve) => {
+            markArchivedRead = resolve
+        })
+        h.behavior.get = async (sessionID: string) => {
+            if (sessionID === "ses_archived") {
+                if (archivedRestored) {
+                    return sessionInfo(sessionID, { time: { busy: IDLE_AT + 2 } })
+                }
+                markArchivedRead()
+                return sessionInfo(sessionID, { time: { archived: 1 } })
+            }
+            if (sessionID === "ses_peer") {
+                await archivedRead
+                archivedRestored = true
+                return sessionInfo(sessionID, { time: { busy: IDLE_AT + 1 } })
+            }
+            return sessionInfo(sessionID)
+        }
+
+        // Act
+        const body = await tickBody(h)
+
+        // Assert
+        assert.equal(sentReading(h, "T-1")?.state, "alive")
+        assert.deepEqual(body.dead_owner_requeued, [])
     } finally {
         h.runCleanup()
         await flush()

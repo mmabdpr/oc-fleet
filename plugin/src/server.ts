@@ -51,8 +51,8 @@ import {
 } from "./loop-session.ts"
 import {
     confirmReading,
+    type ConfirmableReading,
     needsConfirmation,
-    type IdleReading,
     readOwners,
     reportOwners,
     type OwnedTask,
@@ -679,7 +679,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             Object.entries(readings).filter(([, reading]) => !needsConfirmation(reading)),
         )
         const recovered = await recoverWith(projectRoot, settled)
-        const idle = await releaseIdleOwners(projectRoot, readings)
+        const idle = await releaseConfirmableOwners(projectRoot, readings)
         const all = [...recovered, ...idle.recovered]
         const requeued = reportReleased(projectRoot, all)
         return { owners: reportOwners({ ...readings, ...idle.readings }, all), dead_owner_requeued: requeued }
@@ -693,17 +693,17 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         )
 
     /**
-     * Release idle owners one at a time: each is re-read and its confirmed
-     * reading goes to the engine on its own, so a slow lookup for another owner
-     * can never leave this reading stale before the engine acts.
+     * Release idle or archived owners one at a time: each is re-read and its
+     * confirmed reading goes to the engine on its own, so a slow lookup for
+     * another owner can never leave this reading stale before the engine acts.
      */
-    const releaseIdleOwners = async (
+    const releaseConfirmableOwners = async (
         projectRoot: string,
         readings: OwnerLivenessMap,
     ): Promise<{ readings: OwnerLivenessMap; recovered: RecoveredOwner[] }> => {
         const settled = await Promise.allSettled(
             Object.entries(readings)
-                .filter((entry): entry is [string, IdleReading] => needsConfirmation(entry[1]))
+                .filter((entry): entry is [string, ConfirmableReading] => needsConfirmation(entry[1]))
                 .map(async ([id, reading]) => {
                     const confirmed = await confirmReading(session, reading)
                     return { id, confirmed, recovered: await recoverWith(projectRoot, { [id]: confirmed }) }
@@ -713,7 +713,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         const results = settled.flatMap((outcome) => (outcome.status === "fulfilled" ? [outcome.value] : []))
         settled.forEach((outcome) => {
             if (outcome.status === "rejected") {
-                deps.console.warn(`[oc-fleet] idle owner release failed: ${message(outcome.reason)}`)
+                deps.console.warn(`[oc-fleet] owner release failed: ${message(outcome.reason)}`)
             }
         })
         return {
@@ -1676,7 +1676,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 projectRoot,
             )
             if (name === "fleet_recover" && observed) {
-                const idle = await releaseIdleOwners(projectRoot, observed)
+                const idle = await releaseConfirmableOwners(projectRoot, observed)
                 const all = [...parseRecovered(result.content), ...idle.recovered]
                 reportReleased(projectRoot, all)
                 // Idle releases happen after the engine call, so the reply must include them.

@@ -2,7 +2,9 @@ import type { SessionQuery, SessionRecord } from "./ports.ts"
 
 /** What the host says about one owner session. `unknown` is never acted on. */
 export type OwnerState =
-    { readonly state: "alive" | "missing" | "unknown" } | { readonly state: "idle"; readonly idle_since: string }
+    | { readonly state: "alive" | "unknown" }
+    | { readonly state: "missing"; readonly archived?: true }
+    | { readonly state: "idle"; readonly idle_since: string }
 
 /**
  * The claim a reading was taken against. The engine releases a task only while
@@ -42,15 +44,15 @@ export function isSessionNotFound(error: unknown, sessionID: string): boolean {
     return candidate._tag === "SessionNotFoundError" && candidate.sessionID === sessionID
 }
 
-/** Map one host session record to a state. */
+/** Map one host session record to a state. A busy session is alive even when archived. */
 export function readSession(record: SessionRecord): OwnerState {
-    if (record.time.archived) {
-        return { state: "missing" }
-    }
     const busy = record.time.busy ?? null
     const idle = record.time.idle ?? null
     if (busy !== null && (idle === null || busy > idle)) {
         return { state: "alive" }
+    }
+    if (record.time.archived) {
+        return { state: "missing", archived: true }
     }
     if (idle !== null) {
         return { state: "idle", idle_since: new Date(idle).toISOString() }
@@ -98,9 +100,12 @@ function rebind(reading: OwnerReading, fresh: OwnerState): OwnerReading {
     return { owner_session, lease_until, attempts, ...fresh }
 }
 
-/** Whether a reading is an idle owner that must be re-read before the engine may act on it. */
-export function needsConfirmation(reading: OwnerReading): reading is IdleReading {
-    return reading.state === "idle" && Boolean(reading.owner_session)
+/** Whether a reading is an idle or archived owner that must be re-read before the engine may act on it. */
+export function needsConfirmation(reading: OwnerReading): reading is ConfirmableReading {
+    if (!reading.owner_session) {
+        return false
+    }
+    return reading.state === "idle" || (reading.state === "missing" && reading.archived === true)
 }
 
 /** An idle reading of a task that has an owner session to re-read. */
@@ -110,16 +115,37 @@ export type IdleReading = OwnerReading & {
     readonly owner_session: string
 }
 
+/** An archived session reported as missing; it may be restored and resumed before recovery. */
+export type ArchivedReading = OwnerReading & {
+    readonly state: "missing"
+    readonly archived: true
+    readonly owner_session: string
+}
+
+/** A reading that could change without the task claim moving, so it is re-read just before recovery. */
+export type ConfirmableReading = IdleReading | ArchivedReading
+
+/** Whether a fresh reading is still the same observation as the first one. */
+function sameReading(reading: ConfirmableReading, fresh: OwnerState): boolean {
+    if (reading.state === "idle") {
+        return fresh.state === "idle" && fresh.idle_since === reading.idle_since
+    }
+    return fresh.state === "missing"
+}
+
 /**
- * Re-read one idle owner. The caller sends the result to the engine right
- * away, on its own, so a worker that resumed while other lookups ran is not
- * released on a stale idle reading. The reading is kept only while the session
- * is still idle since the same moment; otherwise the fresh reading replaces it.
+ * Re-read one idle or archived owner. The caller sends the result to the
+ * engine right away, on its own, so a worker that resumed while other lookups
+ * ran is not released on a stale reading. The reading is kept only while the
+ * session is still idle since the same moment, or still archived; otherwise
+ * the fresh reading replaces it.
  */
-export async function confirmReading(query: Pick<SessionQuery, "get">, reading: IdleReading): Promise<OwnerReading> {
+export async function confirmReading(
+    query: Pick<SessionQuery, "get">,
+    reading: ConfirmableReading,
+): Promise<OwnerReading> {
     const fresh = await readOwner(query, reading.owner_session)
-    const unchanged = fresh.state === "idle" && fresh.idle_since === reading.idle_since
-    return unchanged ? reading : rebind(reading, fresh)
+    return sameReading(reading, fresh) ? reading : rebind(reading, fresh)
 }
 
 /** What the tick reports for one task after reconciliation. */
