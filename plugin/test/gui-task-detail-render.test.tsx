@@ -1041,4 +1041,101 @@ describe("gui task detail controls (collaboration tests)", () => {
             mounted.dispose()
         }
     })
+
+    it("renders the modal presentation as a fixed backdrop card by default", () => {
+        // Arrange
+        const { view } = detailView()
+
+        // Act
+        const mounted = mount(view)
+        try {
+            // Assert
+            const backdrop = mounted.container.firstElementChild as HTMLElement
+            expect(backdrop.style.position).toBe("fixed")
+            expect((backdrop.firstElementChild as HTMLElement).style.width).toBe("820px")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the inline presentation inside its host without a fixed backdrop", () => {
+        // Arrange
+        const { view } = detailView({ presentation: "inline" })
+
+        // Act
+        const mounted = mount(view)
+        try {
+            // Assert
+            const host = mounted.container.firstElementChild as HTMLElement
+            expect(host.style.position).toBe("absolute")
+            expect(host.style.background).not.toContain("rgba")
+            expect((host.firstElementChild as HTMLElement).style.width).toBe("100%")
+            expect(mounted.container.querySelector("[style*='fixed']")).toBeNull()
+            expect(hasButton(mounted.container, "Close")).toBe(true)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("closes the inline presentation from its Close control", () => {
+        // Arrange
+        const { calls, mounted } = mountTaskDetail({ presentation: "inline" })
+        try {
+            // Act
+            invokeButton(button(mounted.container, "Close"))
+
+            // Assert
+            expect(calls.close).toHaveBeenCalledTimes(1)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("does not close the inline presentation when its host is clicked", () => {
+        // Arrange
+        const { calls, mounted } = mountTaskDetail({ presentation: "inline" })
+        try {
+            // Act
+            ;(mounted.container.firstElementChild as HTMLElement).click()
+
+            // Assert
+            expect(calls.close).not.toHaveBeenCalled()
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("closes the modal presentation when its backdrop is clicked", () => {
+        // Arrange
+        const { calls, mounted } = mountTaskDetail()
+        try {
+            // Act
+            ;(mounted.container.firstElementChild as HTMLElement).click()
+
+            // Assert
+            expect(calls.close).toHaveBeenCalledTimes(1)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("opens no dialog when the inline presentation shows a back control", () => {
+        // Arrange
+        const open = vi.fn()
+        const { calls, mounted } = mountTaskDetail({
+            presentation: "inline",
+            canBack: true,
+            ctx: { ...shell, dialogs: { ...shell.dialogs, open } } as unknown as ShellContext,
+        })
+        try {
+            // Act
+            invokeButton(button(mounted.container, "← Back"))
+
+            // Assert
+            expect(calls.back).toHaveBeenCalledTimes(1)
+            expect(open).not.toHaveBeenCalled()
+        } finally {
+            mounted.dispose()
+        }
+    })
 })

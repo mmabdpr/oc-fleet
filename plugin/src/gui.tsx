@@ -763,6 +763,7 @@ export function Board(props: {
             "max-height": "100vh",
             overflow: "hidden",
             "box-sizing": "border-box",
+            position: "relative",
         },
         header: {
             display: "flex",
@@ -1117,6 +1118,7 @@ export function Board(props: {
             <Show when={detailId()}>
                 <TaskDetailPanel
                     ctx={ctx}
+                    presentation={props.view === "popup" ? "modal" : "inline"}
                     id={detailId()!}
                     task={detail()}
                     loading={detailLoading()}
@@ -1339,6 +1341,9 @@ export function RulesPanel(props: {
 
 export function TaskDetailPanel(props: {
     ctx: ShellContext
+    // "modal" is the centered card over a dimmed backdrop (popup layout);
+    // "inline" fills the hosting panel so the side panel never opens a popup.
+    presentation?: "modal" | "inline"
     id: string
     task: (TaskDetail & AttachmentTask) | null
     loading: boolean
@@ -1367,7 +1372,28 @@ export function TaskDetailPanel(props: {
     }
     const delivery = () => deliveryView(task()?.delivery)
 
+    const inline = () => props.presentation === "inline"
     const d = {
+        inlineBackdrop: {
+            position: "absolute",
+            top: "0",
+            right: "0",
+            bottom: "0",
+            left: "0",
+            "z-index": 5,
+            display: "flex",
+            "min-height": "0",
+            background: "var(--surface, #141414)",
+        },
+        inlinePanel: {
+            display: "flex",
+            "flex-direction": "column",
+            width: "100%",
+            "min-width": "0",
+            "min-height": "0",
+            overflow: "hidden",
+            background: "var(--surface, #141414)",
+        },
         backdrop: {
             position: "fixed",
             top: "0",
@@ -1551,8 +1577,8 @@ export function TaskDetailPanel(props: {
     } as const
 
     return (
-        <div style={d.backdrop} onClick={props.onClose}>
-            <div style={d.panel} onClick={(event: MouseEvent) => event.stopPropagation()}>
+        <div style={inline() ? d.inlineBackdrop : d.backdrop} onClick={inline() ? undefined : props.onClose}>
+            <div style={inline() ? d.inlinePanel : d.panel} onClick={(event: MouseEvent) => event.stopPropagation()}>
                 <div style={d.header}>
                     <div style={d.row}>
                         <span style={d.id}>{props.id}</span>
