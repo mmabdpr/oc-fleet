@@ -90,6 +90,7 @@ internal sealed class CliApplication(
         var keep = false;
         var updateBaselines = false;
         var skipSetup = false;
+        var dryRun = false;
         var reviewNote = string.Empty;
         for (var index = 0; index < args.Length; index++)
         {
@@ -125,6 +126,9 @@ internal sealed class CliApplication(
                 case "--skip-setup":
                     skipSetup = true;
                     break;
+                case "--dry-run":
+                    dryRun = true;
+                    break;
                 default:
                     throw new UsageException($"unknown run option '{flag}'");
             }
@@ -141,6 +145,13 @@ internal sealed class CliApplication(
             {
                 throw new UsageException("--update-baselines requires --review-note with at least 12 characters");
             }
+        }
+
+        if (dryRun)
+        {
+            var policy = new PolicyGuard(policyStore).Require(ResolveRoot(currentDirectory));
+            output.WriteLine($"policy ok: selected VM '{policy.Selected}' bound by UUID; dry run, nothing booted");
+            return 0;
         }
 
         var fullWorkspace = Path.GetFullPath(workspace);

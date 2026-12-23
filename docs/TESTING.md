@@ -841,6 +841,33 @@ such as `--driver`, `--base`, `--vm`, `--target`, `--clone`, `--provision`,
 `--delete`, and host UI flags are refused before any configuration or process
 dispatch.
 
+### Policy template, migration, and dry run
+
+Create `.fleet/vm-targets.json` at the main project root (it is gitignored and
+machine-specific; never commit it) from this placeholder-only template:
+
+```json
+{
+  "driver": "parallels",
+  "selected": "<assigned VM name>",
+  "selectedId": "<assigned VM UUID>",
+  "allowed": ["<assigned VM name>", "<assigned VM name>", "<assigned VM name>"]
+}
+```
+
+Find the UUID of the selected VM with `prlctl list -a --info --json` and copy
+its `ID` value (without braces) into `selectedId`.
+
+Migration: a policy written before `selectedId` existed is denied with
+"VM policy must bind the selected VM UUID in selectedId". Add the
+`selectedId` field to the existing file; no other change is needed.
+
+Validate the policy without starting anything:
+`bash scripts/oc-fleet-vm.sh run --suite e2e --dry-run`. It loads the policy
+through the same allowlist guard, prints `policy ok` with the selected VM name
+(never the UUID), and exits 0 without contacting Parallels or booting the VM.
+A problem is reported with exit code 2.
+
 The runner drives only the already-provisioned selected assigned VM. It never
 creates, clones, hardens, or destroys VMs. Before boot it queries the Parallels
 VM by the assigned UUID from trusted local policy and verifies the exact
