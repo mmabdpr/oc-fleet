@@ -44,7 +44,8 @@ internal sealed class VmPolicyParser
                 || selectedIdElement.ValueKind != JsonValueKind.String
                 || string.IsNullOrWhiteSpace(selectedIdElement.GetString()))
             {
-                return PolicyResult.Denied("VM policy must bind the selected VM UUID in selectedId");
+                return PolicyResult.Denied(
+                    "VM policy must bind the selected VM UUID in selectedId: add \"selectedId\" set to the selected VM's Parallels UUID (see docs/TESTING.md, Selected VM policy and allowlist)");
             }
 
             if (!Guid.TryParse(selectedIdElement.GetString(), out var selectedId))
