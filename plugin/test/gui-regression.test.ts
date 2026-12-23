@@ -159,6 +159,35 @@ test("regression: board view renders side-by-side columns in a horizontal scroll
     }
 })
 
+test("regression: board row scrolls horizontally only and each column list scrolls its own cards", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const model = regressionModel.boardModel({ ...boardState(), width: 623, placement: "side" }, 3)
+
+    // Act
+    const node = viewModule.renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    const columns = findUiNode(node, "fleet-columns")
+    assert.equal(columns?.props.scrollX, true)
+    assert.equal(columns?.props.scrollY, undefined)
+    assert.equal(columns?.props.h, "full")
+    assert.equal(columns?.props.minH, 0)
+    for (const id of ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]) {
+        const column = findUiNode(node, `fleet-column-${id}`)
+        assert.equal(column?.props.h, "full")
+        assert.equal(column?.props.minH, 0)
+        assert.equal(column?.props.scrollY, undefined)
+        const list = findUiNode(node, `fleet-column-cards-${id}`)
+        assert.equal(list?.props.scrollY, true)
+        assert.equal(list?.props.minH, 0)
+        assert.equal(list?.props.w, "full")
+        assert.ok(findUiNode(column, `fleet-column-header-${id}`))
+        assert.equal(findUiNode(list, `fleet-column-header-${id}`), undefined)
+    }
+})
+
 test("regression: board view falls back to fixed columns when layout geometry is absent", () => {
     // Arrange
     const ui = createFakeUi()

@@ -166,8 +166,8 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
         if (!isHorizontalScroller(columnRow)) {
             push("column-layout", COLUMN_ROW_KEY, "column row must scroll horizontally")
         }
-        if (!isVerticalScroller(columnRow)) {
-            push("column-layout", COLUMN_ROW_KEY, "column row must scroll vertically")
+        if (isVerticalScroller(columnRow)) {
+            push("column-layout", COLUMN_ROW_KEY, "column row must not scroll vertically")
         }
         if (columnRow.flexWrap === "wrap") {
             push("column-wrap", COLUMN_ROW_KEY, "column row must not wrap columns")
@@ -175,6 +175,10 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
         const firstY = rowColumns[0].rect.y
         for (let index = 0; index < rowColumns.length; index += 1) {
             const column = rowColumns[index]
+            const cardsKey = `fleet-column-cards-${column.key.slice("fleet-column-".length)}`
+            if (!isVerticalScroller(elements.get(cardsKey))) {
+                push("column-layout", cardsKey, "column card list must scroll vertically")
+            }
             if (Math.abs(column.rect.y - firstY) > tolerance) {
                 push("column-wrap", column.key, "column must stay on the same row as its siblings")
             }
