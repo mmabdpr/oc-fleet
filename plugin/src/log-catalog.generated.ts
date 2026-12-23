@@ -17,6 +17,8 @@ export const LOG_EVENT_CODES = [
     "engine.peak_hours.decision",
     "engine.request.rejected",
     "engine.logging.fallback",
+    "engine.config.reloaded",
+    "engine.config.reload_rejected",
     "plugin.rpc.call",
     "plugin.engine.lifecycle",
     "plugin.started",
@@ -311,6 +313,35 @@ export const LOG_EVENTS: Readonly<Record<LogEventCode, LogEventSchema>> = {
             },
         ],
     },
+    "engine.config.reloaded": {
+        code: "engine.config.reloaded",
+        defaultLevel: "info",
+        subsystem: "storage",
+        allowedErrors: [],
+        outcomes: [],
+        fields: [
+            {
+                name: "revision",
+                kind: "number",
+                minimum: 1,
+                maximum: 1000000,
+            },
+        ],
+    },
+    "engine.config.reload_rejected": {
+        code: "engine.config.reload_rejected",
+        defaultLevel: "warn",
+        subsystem: "storage",
+        allowedErrors: [],
+        outcomes: [],
+        fields: [
+            {
+                name: "reason",
+                kind: "text",
+                allowedValues: ["invalid_config", "unreadable"],
+            },
+        ],
+    },
     "plugin.rpc.call": {
         code: "plugin.rpc.call",
         defaultLevel: "info",
@@ -527,6 +558,8 @@ export const LOG_ATTR_PROPERTIES: Readonly<Record<string, Record<string, unknown
             "engine_error",
             "store_busy",
             "store_unavailable",
+            "invalid_config",
+            "unreadable",
             "no_engine",
             "no_capability",
             "engine_busy",
@@ -560,6 +593,11 @@ export const LOG_ATTR_PROPERTIES: Readonly<Record<string, Record<string, unknown
         type: "string",
         pattern: "^[a-z0-9][a-z0-9_.:-]*$",
         maxLength: 64,
+    },
+    revision: {
+        type: "integer",
+        minimum: 1,
+        maximum: 1000000,
     },
     action: {
         anyOf: [

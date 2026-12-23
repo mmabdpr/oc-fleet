@@ -6574,6 +6574,17 @@ public sealed partial class EngineTests
     {
         public FleetConfig Load(string root) =>
             throw new FleetException("agent_models.worker must be a provider/model reference", "invalid_config");
+
+        public ConfigSnapshot Snapshot(string root) => throw new NotSupportedException();
+
+        public IDisposable Pin(string root) => new NoPin();
+
+        private sealed class NoPin : IDisposable
+        {
+            public void Dispose()
+            {
+            }
+        }
     }
 
     private static OpenCodeOverrideScan Pinned(string role, string model) =>
@@ -8289,6 +8300,17 @@ public sealed partial class EngineTests
             LastRoot = root;
             return Config;
         }
+
+        public ConfigSnapshot Snapshot(string root) => new(1, Load(root), null);
+
+        public IDisposable Pin(string root) => new NullScope();
+
+        private sealed class NullScope : IDisposable
+        {
+            public void Dispose()
+            {
+            }
+        }
     }
 
     private sealed class FakeClock : IClock
@@ -8437,6 +8459,24 @@ public sealed partial class EngineTests
         }
     }
 
+    // Test kind: collaboration test. Reload observations reach the engine log
+    // for the workspace and carry only the revision or the closed reason.
+    [Fact]
+    public void ConfigReloadLogAdapterEmitsWorkspaceScopedEvents()
+    {
+        // Arrange
+        var logging = new RecordingEngineLogging();
+        var adapter = new EngineConfigReloadLog(logging);
+
+        // Act
+        adapter.Reloaded("/workspace", 2);
+        adapter.Rejected("/workspace", "invalid_config");
+
+        // Assert
+        Assert.Equal(["config_reloaded", "config_reload_rejected"], logging.Events.Events.Select(call => call.Event));
+        Assert.Equal(["/workspace", "/workspace"], logging.Events.OperationRequests.Select(request => request.Workspace));
+    }
+
     private sealed class RecordingEngineLogging : IEngineLogging
     {
         public RecordingEngineLog Events { get; } = new();
@@ -8555,5 +8595,11 @@ public sealed partial class EngineTests
 
         public void LoggingFallback(string reason) =>
             Events.Add(new EngineLogCall("fallback", null, null, reason, null));
+
+        public void ConfigReloaded(OperationContext operation, int revision) =>
+            Events.Add(new EngineLogCall("config_reloaded", null, null, revision.ToString(System.Globalization.CultureInfo.InvariantCulture), null));
+
+        public void ConfigReloadRejected(OperationContext operation, string reason) =>
+            Events.Add(new EngineLogCall("config_reload_rejected", null, null, reason, null));
     }
 }

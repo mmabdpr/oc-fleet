@@ -22,7 +22,8 @@ internal static class Composition
         var delivery = new SystemDeliveryProcess(processRunner, git);
         var clock = new SystemClock();
         var capacity = new FleetCapacityProbe(git, fileSystem, clock);
-        var configs = new FleetConfigLoader(fileSystem);
+        var logging = new EngineLoggingRuntime(LogStoreLayout.CreateDefault());
+        var configs = new FleetConfigLoader(fileSystem, new EngineConfigReloadLog(logging));
         return new EngineHost(
             console,
             environment,
@@ -35,7 +36,7 @@ internal static class Composition
                 capacity,
                 configs,
                 clock,
-                new SqliteBoardSource(git, processRunner, delivery, fileSystem, clock),
+                new SqliteBoardSource(git, processRunner, delivery, fileSystem, clock, configs.Load),
                 new SqliteBoardStoreFactory(),
                 new SqliteBoardProbe(fileSystem),
                 git,
@@ -44,6 +45,6 @@ internal static class Composition
                 fileSystem,
                 root => FleetEngineFactory.CreateBackupPort(root, fileSystem),
                 root => FleetEngineFactory.CreateImportPort(root, fileSystem)),
-            new EngineLoggingRuntime(LogStoreLayout.CreateDefault()));
+            logging);
     }
 }

@@ -70,6 +70,15 @@ public sealed class FleetConfig
             throw new FleetException($"cannot read fleet config {path}: {exception.Message}", "invalid_config");
         }
 
+        return Parse(json, path, files);
+    }
+
+    /// <summary>
+    /// Parses and validates raw config text. Shared by the file loader and the
+    /// engine snapshot port so both accept exactly the same documents.
+    /// </summary>
+    public static FleetConfig Parse(string json, string path, IFleetFileSystem files)
+    {
         try
         {
             var config = JsonSerializer.Deserialize<FleetConfig>(json, FleetJson.ConfigOptions)
@@ -101,7 +110,7 @@ public sealed class FleetConfig
 
             return config;
         }
-        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException)
+        catch (JsonException exception)
         {
             throw new FleetException($"cannot read fleet config {path}: {exception.Message}", "invalid_config");
         }

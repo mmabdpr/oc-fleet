@@ -2934,3 +2934,102 @@ test("fleet_loop_restart leaves the old loop when no parent session exists", asy
         h.runCleanup()
     }
 })
+
+// Collaboration test: a live config edit is picked up by the next status read
+// without a restart, and the explicit recovery step is reported without any
+// session or host write.
+test("fleet_status reports loop-model drift after a live agent_models edit", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: STALE_LOOP_MODEL }) : sessionInfo(sessionID)
+        h.setEngine("tool", () => ({ content: JSON.stringify({ ok: true }) }))
+        const setsBefore = h.storage.sets.length
+
+        // Act
+        const result = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const status = JSON.parse(result.content) as { ok: boolean; loop_model: { state: string; next_step: string } }
+        assert.equal(status.ok, true)
+        assert.equal(status.loop_model.state, "mismatch")
+        assert.match(status.loop_model.next_step, /fleet_model_recover/)
+        assert.equal(h.storage.sets.length, setsBefore)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.remove, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_status stays unchanged when the loop model matches or the reply is not an object", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setEngine("tool", () => ({ content: "plain text" }))
+        const text = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+        h.setEngine("tool", () => ({ content: "[1]" }))
+        const array = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+        h.setEngine("tool", () => ({ content: JSON.stringify({ ok: true }) }))
+
+        // Act
+        const unknown = await h.tool("fleet_status").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.equal(text.content, "plain text")
+        assert.equal(array.content, "[1]")
+        assert.equal(unknown.content, JSON.stringify({ ok: true }))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an invalid config edit keeps the last good routing and warns once per bad text", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { model: CONFIGURED_LOOP_MODEL }) : sessionInfo(sessionID)
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+        h.setConfig("{ not json")
+
+        // Act
+        const first = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(
+            (JSON.parse(first.content) as { configured_model: unknown }).configured_model,
+            CONFIGURED_LOOP_MODEL,
+        )
+        assert.equal(h.logs.warn.filter((line) => line.includes("config_reload_rejected")).length, 1)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a valid edit after a rejected one is used and a second bad text warns again", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+        h.setConfig("{ bad one")
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+        h.setConfig("{ bad two")
+
+        // Act
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+        h.setConfig(ROUTED_CONFIG)
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+        h.setConfig("{ bad one")
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.equal(h.logs.warn.filter((line) => line.includes("config_reload_rejected")).length, 3)
+    } finally {
+        h.runCleanup()
+    }
+})

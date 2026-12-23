@@ -403,13 +403,18 @@ export function createHarness(options: HarnessOptions = {}) {
         },
     }
 
+    let liveConfig: string | undefined
+    const setConfig = (text: string): void => {
+        liveConfig = text
+    }
+
     const deps: FleetServerDeps = {
         engine: (projectRoot) => {
             engineRoots.push(projectRoot)
             return engine
         },
         ...(options.realPluginLog ? (options.realLogTimer ? {} : { logTimer }) : { pluginLog }),
-        config: () => options.config ?? AGENT_MODEL_CONFIG,
+        config: () => liveConfig ?? options.config ?? AGENT_MODEL_CONFIG,
         overrides: () => options.overrides ?? { overrides: [], unreadable: [] },
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
         ids: { uuid: () => "ticker-owner" },
@@ -454,6 +459,7 @@ export function createHarness(options: HarnessOptions = {}) {
     }
 
     return {
+        setConfig,
         root,
         host,
         deps,

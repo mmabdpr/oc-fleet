@@ -124,6 +124,26 @@ result reports `reload_required` with the reload step instead of silently
 keeping the old model. A missing or invalid `agent_models` entry fails closed
 before any session change; the fleet never falls back to the host default.
 
+#### Live configuration reload
+
+Edits to `.fleet/config.json` apply without restarting OpenCode. The engine
+hashes the exact file bytes at every request, tick, and tool call, and
+publishes a validated snapshot in memory. Each operation pins one snapshot, so
+board, quota, and routing reads within a single operation never see two
+different configurations.
+
+An invalid or unreadable edit is rejected: the last accepted snapshot stays in
+force, and `engine.config.reload_rejected` (with a reason code only) is logged
+once for that text; the plugin warns once with `config_reload_rejected`. A
+valid edit logs `engine.config.reloaded` once with its revision. Fixing the file
+is picked up on the next request. A cold start with an invalid file still fails
+with the validation error. Raw configuration content and model identifiers are
+never logged.
+
+Reload never changes running sessions. When the live loop model differs from
+the accepted `fleet-loop` entry, `fleet_status` adds a `loop_model` notice with
+the next step; run `fleet_model_recover` to apply it.
+
 After installing, confirm that the active local installation matches the
 checkout you built from:
 

@@ -289,6 +289,25 @@ public sealed class EngineLoggingTests
 
     // Test kind: state-based unit test.
     [Fact]
+    public void ConfigReloadEventsCarryOnlyTheRevisionOrClosedReason()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+        var operation = log.NewOperation();
+
+        // Act
+        log.ConfigReloaded(operation, 3);
+        log.ConfigReloadRejected(operation, "invalid_config");
+
+        // Assert
+        Assert.Equal(["engine.config.reloaded", "engine.config.reload_rejected"], write.Specs.Select(spec => spec.EventCode));
+        Assert.Equal(3, write.Specs[0].Fields.Values["revision"].IntegerValue);
+        Assert.Equal("invalid_config", write.Specs[1].Fields.Values["reason"].Text);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
     public void ReportDropsEmitsOneWarningPerNonZeroReason()
     {
         // Arrange
@@ -928,6 +947,8 @@ public sealed class EngineLoggingTests
     [InlineData("user-action")]
     [InlineData("rejected")]
     [InlineData("peak-hours")]
+    [InlineData("config-reloaded")]
+    [InlineData("config-rejected")]
     [InlineData("fallback")]
     [InlineData("host-stop")]
     [InlineData("pipeline-stop")]
@@ -960,6 +981,12 @@ public sealed class EngineLoggingTests
                 break;
             case "fallback":
                 log.LoggingFallback("store_busy");
+                break;
+            case "config-reloaded":
+                log.ConfigReloaded(operation, 2);
+                break;
+            case "config-rejected":
+                log.ConfigReloadRejected(operation, "invalid_config");
                 break;
             case "host-stop":
                 log.HostStopped(12, TimeSpan.Zero);

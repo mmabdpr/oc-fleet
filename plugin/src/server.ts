@@ -541,7 +541,33 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             .catch(() => undefined)
     }
 
-    const resolveRouting = (projectRoot: string): AgentModelRouting => resolveAgentModels(deps.config(projectRoot))
+    // Config edits apply on the next read. An edit that no longer resolves keeps
+    // the last good routing for that root (and warns once per bad text), so the
+    // plugin never diverges from the engine, which keeps its last good config.
+    // A root that never had a good config still fails loudly.
+    const lastGoodRouting = new Map<string, { text: string | undefined; routing: AgentModelRouting }>()
+    const rejectedRoutingText = new Map<string, string | undefined>()
+    const resolveRouting = (projectRoot: string): AgentModelRouting => {
+        const text = deps.config(projectRoot)
+        try {
+            const routing = resolveAgentModels(text)
+            lastGoodRouting.set(projectRoot, { text, routing })
+            rejectedRoutingText.delete(projectRoot)
+            return routing
+        } catch (error) {
+            const good = lastGoodRouting.get(projectRoot)
+            if (!good) {
+                throw error
+            }
+            if (!rejectedRoutingText.has(projectRoot) || rejectedRoutingText.get(projectRoot) !== text) {
+                rejectedRoutingText.set(projectRoot, text)
+                deps.console.warn(
+                    `[oc-fleet] config_reload_rejected: keeping the last good agent models: ${message(error)}`,
+                )
+            }
+            return good.routing
+        }
+    }
 
     // The persisted marker records the model the loop was last placed on when
     // the host does not report a live session model. It never replaces config.
@@ -1088,6 +1114,28 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                       `Remove the conflicting agent model override from ${report.conflicts[0].source_path}; ` +
                       ".fleet/config.json agent_models is the only model source for fleet agents.",
               }
+    }
+
+    // Query only: a status read reports loop-model drift and the explicit
+    // recovery step, and never retargets or replaces a session itself.
+    const withLoopModelNotice = async (projectRoot: string, content: string): Promise<string> => {
+        let parsed: unknown
+        try {
+            parsed = JSON.parse(content)
+        } catch {
+            return content
+        }
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            return content
+        }
+        const loopModel = await loopModelStatusFor(projectRoot)
+        if (loopModel.matches || loopModel.state === "unknown") {
+            return content
+        }
+        return JSON.stringify({
+            ...parsed,
+            loop_model: { state: loopModel.state, matches: false, next_step: loopModel.next_step },
+        })
     }
 
     const ensureLoopSessionFor = (projectRoot: string, parentSessionID?: string): Promise<string> =>
@@ -1809,7 +1857,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     return { content: JSON.stringify(all) }
                 }
             }
-            return { content: result.content ?? "" }
+            const reply = result.content ?? ""
+            return { content: name === "fleet_status" ? await withLoopModelNotice(projectRoot, reply) : reply }
         } catch (error) {
             return { content: `fleet error: ${message(error)}` }
         }
