@@ -1,0 +1,362 @@
+using System.Text;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace OcFleet.VmRunner.Tests;
+
+public sealed class BoardLaunchCheckTests
+{
+    private sealed class LaunchFixture : IDisposable
+    {
+        public TestWorkspace Repo { get; } = new();
+        public TestWorkspace Artifacts { get; } = new();
+        public FakeProcessPort Process { get; } = new();
+        public FakeWaiter Waiter { get; } = new();
+        public FakeClock Clock { get; } = new();
+        public FakeHostGuard Guard { get; set; } = new();
+        public StringWriter Output { get; } = new();
+        public List<string> Launches { get; } = [];
+        public List<string> SeedRoots { get; } = [];
+        public bool SeedRow { get; set; } = true;
+        public bool SameScreenshot { get; set; }
+        public bool RecreateDatabase { get; set; }
+        public bool MutateReadyDuringSleep { get; set; }
+        public bool WriteValidReady { get; set; } = true;
+        public DateTimeOffset ReadyAt { get; set; } = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        private FakeProcessHandle? _refreshHandle;
+        private string? _refreshReady;
+        private string? _refreshRoot;
+        private int _refreshStage;
+
+        public LaunchFixture()
+        {
+            var app = Path.Combine(Repo.Root, "apps", "board-prototype", "BoardPrototype.Avalonia", "bin", "Release", "net11.0", "BoardPrototype");
+            Directory.CreateDirectory(Path.GetDirectoryName(app)!);
+            File.WriteAllText(app, "native");
+            Process.RunHandler = HandleRun;
+            Process.StartHandler = HandleStart;
+            Waiter.OnSleep = HandleSleep;
+        }
+
+        public BoardAppLauncher Launcher => new(Process, Waiter, Clock, pollAttempts: 4);
+
+        public BoardLaunchCheck Build() => new(
+            Repo.Root,
+            new BoardCommandRunner(Process),
+            Launcher,
+            Guard,
+            Output);
+
+        public string EvidenceDirectory => Path.Combine(Artifacts.Root, "evidence");
+
+        private ProcessResult HandleRun(ProcessRequest request)
+        {
+            var args = request.Arguments.ToList();
+            if (request.FileName == "dotnet" && request.Arguments.Count >= 3 && request.Arguments[0].EndsWith("BoardFixture.dll", StringComparison.Ordinal))
+            {
+                var rootIndex = args.IndexOf("--root");
+                var root = args[rootIndex + 1];
+                SeedRoots.Add(root);
+                var fleet = Path.Combine(root, ".fleet");
+                Directory.CreateDirectory(fleet);
+                using var connection = new SqliteConnection($"Data Source={Path.Combine(fleet, "board.sqlite3")}");
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "CREATE TABLE tasks (id TEXT PRIMARY KEY)";
+                command.ExecuteNonQuery();
+                if (SeedRow)
+                {
+                    command.CommandText = "INSERT INTO tasks (id) VALUES ('example-task-08'), ('example-task-09')";
+                    command.ExecuteNonQuery();
+                }
+            }
+
+            return new ProcessResult(0, [], []);
+        }
+
+        private FakeProcessHandle HandleStart(ProcessRequest request)
+        {
+            var args = request.Arguments.ToList();
+            var readyIndex = args.IndexOf("--ready-file");
+            var ready = args[readyIndex + 1];
+            var screenshotIndex = args.IndexOf("--screenshot");
+            var screenshot = screenshotIndex >= 0 ? args[screenshotIndex + 1] : null;
+            var rootIndex = args.IndexOf("--root");
+            var root = args[rootIndex + 1];
+            Launches.Add(string.Join(' ', args));
+            var detail = args.Contains("--detail");
+            var refresh = args.Contains("--refresh-ms");
+            if (screenshot is not null)
+            {
+                var bytes = detail && !SameScreenshot ? BoardTestData.DetailPng : BoardTestData.DefaultPng;
+                if (SameScreenshot)
+                {
+                    bytes = BoardTestData.DefaultPng;
+                }
+
+                File.WriteAllBytes(screenshot, bytes);
+            }
+
+            if (refresh)
+            {
+                _refreshHandle = new FakeProcessHandle { Id = 77 };
+                _refreshReady = ready;
+                _refreshRoot = root;
+                _refreshStage = 0;
+                File.WriteAllBytes(ready, ReadyJson(10, null, ReadyAt));
+                return _refreshHandle;
+            }
+
+            if (WriteValidReady)
+            {
+                if (detail)
+                {
+                    File.WriteAllBytes(ready, ReadyJson(1, null, ReadyAt, detail: true));
+                }
+                else
+                {
+                    File.WriteAllBytes(ready, ReadyJson(10, null, ReadyAt));
+                }
+            }
+
+            return new FakeProcessHandle { Id = 55 };
+        }
+
+        private void HandleSleep(TimeSpan duration)
+        {
+            Clock.UtcNow = Clock.UtcNow.Add(duration);
+            if (MutateReadyDuringSleep && _refreshReady is not null && _refreshStage == 0)
+            {
+                _refreshStage = 1;
+                File.WriteAllBytes(_refreshReady, ReadyJson(10, null, ReadyAt.AddSeconds(1)));
+                return;
+            }
+
+            if (_refreshReady is null || _refreshRoot is null || duration != TimeSpan.FromMilliseconds(50))
+            {
+                return;
+            }
+
+            var database = Path.Combine(_refreshRoot, ".fleet", "board.sqlite3");
+            if (File.Exists(database))
+            {
+                long count;
+                using (var connection = new SqliteConnection($"Data Source={database}"))
+                {
+                    connection.Open();
+                    using var command = connection.CreateCommand();
+                    command.CommandText = "SELECT COUNT(*) FROM tasks";
+                    count = (long)(command.ExecuteScalar() ?? 0L);
+                }
+
+                File.WriteAllBytes(
+                    _refreshReady,
+                    ReadyJson(count == 1 ? 9 : 10, null, ReadyAt.AddSeconds(1)));
+            }
+            else
+            {
+                if (RecreateDatabase)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(database)!);
+                    File.WriteAllText(database, "recreated");
+                }
+
+                File.WriteAllBytes(
+                    _refreshReady,
+                    ReadyJson(9, "board read failed: no fleet board", ReadyAt.AddSeconds(2), errorExpected: true));
+            }
+        }
+
+        private static byte[] ReadyJson(int cards, string? error, DateTimeOffset readyAt, bool detail = false, bool errorExpected = false)
+        {
+            var payload = new Dictionary<string, object?>
+            {
+                ["board"] = "oc-fleet-demo",
+                ["columns"] = 6,
+                ["cards"] = cards,
+                ["filter"] = detail ? "example-task-05" : null,
+                ["detail"] = detail ? "example-task-05" : null,
+                ["sync"] = true,
+                ["error"] = error,
+                ["pid"] = 88,
+                ["readyAt"] = readyAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                ["screenshot"] = "board.png",
+            };
+            _ = errorExpected;
+            return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
+        }
+
+        public void Dispose()
+        {
+            _refreshHandle?.Dispose();
+            Repo.Dispose();
+            Artifacts.Dispose();
+        }
+    }
+
+    // Test kind: true external-boundary-shaped contract test with a fake native process port.
+    [Fact]
+    public void LaunchCheckVerifiesLaunchRefreshAndEvidence()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture();
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(fixture.EvidenceDirectory);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(3, fixture.Launches.Count);
+        Assert.Equal(2, fixture.SeedRoots.Count);
+        Assert.Equal("board launch check evidence verified", fixture.Output.ToString().Trim());
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "board-prototype-detail.png")));
+        Assert.True(File.Exists(Path.Combine(fixture.EvidenceDirectory, "ready.json")));
+        Assert.Equal("launch-check", fixture.Guard.Surface);
+    }
+
+    // Test kind: state-based unit test for idempotent evidence updates.
+    [Fact]
+    public void LaunchCheckLeavesUnchangedEvidenceBytesAlone()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture();
+        var service = fixture.Build();
+        _ = service.Run(fixture.EvidenceDirectory);
+        var readyPath = Path.Combine(fixture.EvidenceDirectory, "ready.json");
+        var firstWrite = File.GetLastWriteTimeUtc(readyPath);
+
+        // Act
+        var exit = service.Run(fixture.EvidenceDirectory);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(firstWrite, File.GetLastWriteTimeUtc(readyPath));
+    }
+
+    // Test kind: state-based unit test for fail-closed guard refusal.
+    [Fact]
+    public void LaunchCheckRefusesWhenHostGuardDenies()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture();
+        fixture.Guard.Result = new GuardResult(3, null, "refused host");
+        var service = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("refused host", error.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Process.Requests);
+    }
+
+    // Test kind: state-based unit test for guard without error text.
+    [Fact]
+    public void LaunchCheckUsesGenericMessageWhenGuardHasNoError()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture();
+        fixture.Guard.Result = new GuardResult(3, null, null);
+        var service = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("not isolated", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for missing built executable.
+    [Fact]
+    public void LaunchCheckFailsWhenNativeHostIsNotBuilt()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture();
+        var app = Path.Combine(fixture.Repo.Root, "apps", "board-prototype", "BoardPrototype.Avalonia", "bin", "Release", "net11.0", "BoardPrototype");
+        File.Delete(app);
+        var service = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("was not produced", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for identical screenshots refusal.
+    [Fact]
+    public void LaunchCheckRejectsIdenticalScreenshots()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { SameScreenshot = true };
+        var service = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("identical", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for unchanged ready payload drift.
+    [Fact]
+    public void LaunchCheckRejectsReadyChangeOnUnchangedBoard()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { MutateReadyDuringSleep = true };
+        var service = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("changed on an unchanged board", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for missing demo row deletion.
+    [Fact]
+    public void LaunchCheckFailsWhenDemoTaskCannotBeRemoved()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { SeedRow = false };
+        var service = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("expected to remove one demo task", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for recreated database detection.
+    [Fact]
+    public void LaunchCheckFailsWhenMissingBoardDatabaseIsRecreated()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { RecreateDatabase = true };
+        var service = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("recreated the missing database", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for invalid ready payload timeout.
+    [Fact]
+    public void LaunchCheckFailsWhenNativeHostNeverSignalsValidReady()
+    {
+        // Arrange
+        using var fixture = new LaunchFixture { WriteValidReady = false };
+        var service = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<BoardException>(() => service.Run(null));
+
+        // Assert
+        Assert.Contains("did not signal ready", error.Message, StringComparison.Ordinal);
+    }
+}

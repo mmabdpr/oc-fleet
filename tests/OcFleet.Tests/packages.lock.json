@@ -275,6 +275,12 @@
         "dependencies": {
           "OcFleet.Core": "[1.0.0, )"
         }
+      },
+      "ocfleet.vmrunner": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.Data.Sqlite": "[11.0.0, )"
+        }
       }
     }
   }

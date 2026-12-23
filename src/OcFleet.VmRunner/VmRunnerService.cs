@@ -1,0 +1,516 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace OcFleet.VmRunner;
+
+internal sealed class ThreadWaiter : IWaiter
+{
+    public void Sleep(TimeSpan duration) => Thread.Sleep(duration);
+}
+
+internal sealed class MainRootLocator(IProcessPort process)
+{
+    public string Find(string startDirectory)
+    {
+        var result = process.Run(new ProcessRequest(
+            "git",
+            ["worktree", "list", "--porcelain"],
+            startDirectory,
+            ProcessTimeouts.ProbeMilliseconds));
+        if (!result.Succeeded)
+        {
+            throw new PolicyDeniedException("cannot determine the main project root for the VM policy");
+        }
+
+        foreach (var line in result.StdOut.Split('\n'))
+        {
+            if (line.StartsWith("worktree ", StringComparison.Ordinal))
+            {
+                var root = line["worktree ".Length..].Trim();
+                if (root.Length > 0)
+                {
+                    return Path.GetFullPath(root);
+                }
+            }
+        }
+
+        throw new PolicyDeniedException("cannot determine the main project root for the VM policy");
+    }
+}
+
+internal sealed class VmRunnerService(
+    PolicyGuard policyGuard,
+    Func<VmPolicy, string, IAuditLog, IVmDriver> driverFactory,
+    Func<string, IAuditLog> auditFactory,
+    IRunIdSource runIds,
+    IWaiter waiter,
+    TextWriter output,
+    TextWriter error,
+    int readyAttempts = 300,
+    int channelAttempts = 60)
+{
+    private const string ChannelDirectory = "/var/run/oc-fleet-ui-isolation";
+    private const string ChannelSocket = ChannelDirectory + "/attest.sock";
+    private const string ChannelReady = ChannelDirectory + "/ready";
+    private const string AgentRelativePath = "plugin/test/e2e/harness/isolation-agent.ts";
+    private const string BaselinesRelativePath = "plugin/test/e2e/visual/baselines";
+    private const string DefaultGuestRoot = "/tmp/oc-fleet-ui";
+
+    private static readonly string[] CopyExcludes =
+    [
+        ".git",
+        ".fleet",
+        ".DS_Store",
+        "node_modules",
+        "plugin/node_modules",
+        "coverage",
+        "plugin/coverage",
+        "artifacts",
+        "plugin/artifacts",
+        "plugin/test/e2e/visual/artifacts",
+    ];
+
+    private static readonly string[] PluginArtifacts =
+    [
+        "artifacts/e2e",
+        "plugin/coverage",
+        "plugin/test/e2e/visual/artifacts",
+    ];
+
+    private static readonly string[] BoardArtifacts =
+    [
+        "artifacts/board-prototype",
+    ];
+
+    public int Check(string root)
+    {
+        var policy = policyGuard.Require(root);
+        var driver = Prepare(root, policy);
+        driver.Check();
+        driver.VerifyIsolation();
+        output.WriteLine("VM policy is valid; the selected allowlisted VM is available and isolated.");
+        return 0;
+    }
+
+    public int Exec(VmExecRequest request)
+    {
+        var policy = policyGuard.Require(request.Root);
+        var driver = Prepare(request.Root, policy);
+        driver.Check();
+        driver.VerifyIsolation();
+        var result = driver.Execute(new ExecCommand(
+            request.Arguments,
+            request.WorkingDirectory,
+            Environment: null,
+            request.AsRoot));
+        output.Write(result.StdOut);
+        error.Write(result.StdErr);
+        return result.ExitCode;
+    }
+
+    public int Run(VmRunRequest request)
+    {
+        var policy = policyGuard.Require(request.Root);
+        var runId = runIds.Next();
+        var runDirectory = Path.Combine(request.ArtifactsRoot, runId);
+        if (Directory.Exists(runDirectory))
+        {
+            throw new EvidenceException($"evidence directory already exists: {runDirectory}");
+        }
+
+        var primaryAudit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
+        var recoveryAudit = auditFactory(Path.Combine(runDirectory, "recovery-audit.jsonl"));
+        var driver = driverFactory(policy, runId, new RecoveryAuditLog(primaryAudit, recoveryAudit));
+
+        var workspace = Path.GetFullPath(request.Workspace);
+        var guestRoot = request.GuestRoot.Length == 0 ? DefaultGuestRoot : request.GuestRoot;
+        var repo = $"{guestRoot}/{runId}/repo";
+        var guestEnvironment = GuestEnvironment(runId);
+        var commandsDirectory = Path.Combine(runDirectory, "commands");
+        Directory.CreateDirectory(commandsDirectory);
+
+        string? primaryError = null;
+        string? teardownError = null;
+        string? collectError = null;
+        var verified = false;
+        var startDispatched = false;
+        var started = false;
+        var logLines = new List<string>
+        {
+            $"run_id={runId}",
+            $"suite={request.Suite}",
+        };
+
+        try
+        {
+            driver.Check();
+            driver.VerifyIsolation();
+            verified = true;
+            recoveryAudit.Append(new AuditRecord(
+                DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                runId,
+                policy.Selected,
+                "recovery",
+                "reserve",
+                ParallelsDriver.StopCommand(policy.SelectedId),
+                null,
+                null,
+                null,
+                null));
+            logLines.Add("recovery=reserved");
+            try
+            {
+                driver.Start();
+            }
+            catch (AuditFailedException exception) when (exception.Dispatched)
+            {
+                startDispatched = true;
+                logLines.Add("start_dispatched=true");
+                throw;
+            }
+
+            startDispatched = true;
+            logLines.Add("start_dispatched=true");
+            started = true;
+            WaitForReady(driver);
+            driver.CopyIn(workspace, repo, CopyExcludes);
+            StartChannel(driver, repo, runId, guestEnvironment);
+            primaryError = RunSuites(driver, request, repo, guestEnvironment, commandsDirectory, logLines);
+            if (primaryError is null && request.UpdateBaselines)
+            {
+                driver.CopyOut($"{repo}/{BaselinesRelativePath}", Path.Combine(workspace, BaselinesRelativePath), workspace);
+                logLines.Add("baselines=updated");
+            }
+        }
+        catch (VmRunnerException exception)
+        {
+            primaryError = exception.Message;
+            logLines.Add($"failure={exception.Message}");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            primaryError = exception.Message;
+            logLines.Add($"failure={exception.Message}");
+        }
+        finally
+        {
+            try
+            {
+                if (verified && started)
+                {
+                    try
+                    {
+                        CollectArtifacts(driver, repo, runDirectory, request.Suite, logLines);
+                    }
+                    catch (VmRunnerException exception)
+                    {
+                        collectError = exception.Message;
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        collectError = exception.Message;
+                    }
+                }
+            }
+            finally
+            {
+                if (startDispatched && !request.Keep)
+                {
+                    logLines.Add("cleanup=stop");
+                    try
+                    {
+                        driver.Stop();
+                    }
+                    catch (VmRunnerException exception)
+                    {
+                        teardownError = exception.Message;
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        teardownError = exception.Message;
+                    }
+                }
+            }
+        }
+
+        logLines.Add($"primary_error={primaryError ?? "none"}");
+        if (teardownError is not null)
+        {
+            logLines.Add($"teardown_error={teardownError}");
+        }
+
+        if (collectError is not null)
+        {
+            logLines.Add($"collect_error={collectError}");
+        }
+
+        var finalError = primaryError ?? teardownError ?? collectError;
+        try
+        {
+            WriteEvidence(logLines, runDirectory);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            error.WriteLine($"ui-vm: cannot publish run evidence: {exception.Message}");
+            return 1;
+        }
+
+        if (finalError is not null)
+        {
+            error.WriteLine($"ui-vm: {finalError}");
+            return 1;
+        }
+
+        output.WriteLine($"ui-vm: run {runId} completed; evidence is in {runDirectory}");
+        return 0;
+    }
+
+    private IVmDriver Prepare(string root, VmPolicy policy, string? runId = null)
+    {
+        var actualRunId = runId ?? runIds.Next();
+        var auditPath = Path.Combine(root, ".fleet", "vm-audit", actualRunId + ".jsonl");
+        return driverFactory(policy, actualRunId, auditFactory(auditPath));
+    }
+
+    private void WaitForReady(IVmDriver driver)
+    {
+        for (var attempt = 0; attempt < readyAttempts; attempt++)
+        {
+            var result = driver.Execute(new ExecCommand(
+                ["true"],
+                "/",
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
+            if (result.Succeeded)
+            {
+                return;
+            }
+
+            waiter.Sleep(TimeSpan.FromSeconds(1));
+        }
+
+        throw new DriverUnavailableException("the selected VM did not become ready");
+    }
+
+    private void StartChannel(IVmDriver driver, string repo, string runId, IReadOnlyDictionary<string, string> environment)
+    {
+        var rootId = driver.Execute(new ExecCommand(
+            ["id", "-u"],
+            repo,
+            AsRoot: true,
+            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
+        if (rootId.Succeeded && rootId.StdOut.Trim() == "0")
+        {
+            var userId = driver.Execute(new ExecCommand(
+                ["id", "-u"],
+                repo,
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
+            if (!userId.Succeeded || userId.StdOut.Trim().Length == 0 || userId.StdOut.Trim() == "0")
+            {
+                throw new DriverUnavailableException("the guest test user must be non-root");
+            }
+
+            var node = driver.Execute(new ExecCommand(
+                ["sh", "-c", "command -v node"],
+                repo,
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
+            var nodePath = node.StdOut.Trim();
+            if (!node.Succeeded || !nodePath.StartsWith('/', StringComparison.Ordinal))
+            {
+                throw new DriverUnavailableException("the guest does not provide a node executable");
+            }
+
+            var logPath = $"/tmp/oc-fleet-ui-attest-{runId}.log";
+            var launchScript =
+                $"mkdir -p {ShellQuote.Quote(ChannelDirectory)} && chmod 0755 {ShellQuote.Quote(ChannelDirectory)} "
+                + $"&& rm -f {ShellQuote.Quote(ChannelSocket)} {ShellQuote.Quote(ChannelReady)} "
+                + $"&& nohup {ShellQuote.Quote(nodePath)} --experimental-strip-types "
+                + $"{ShellQuote.Quote($"{repo}/{AgentRelativePath}")} --socket {ShellQuote.Quote(ChannelSocket)} "
+                + $"--run {ShellQuote.Quote(runId)} --repo {ShellQuote.Quote(repo)} "
+                + $"--ready {ShellQuote.Quote(ChannelReady)} > {ShellQuote.Quote(logPath)} 2>&1 &";
+            var launch = driver.Execute(new ExecCommand(["sh", "-c", launchScript], repo, AsRoot: true));
+            if (!launch.Succeeded)
+            {
+                throw new DriverUnavailableException($"cannot start the guest isolation channel: exit {launch.ExitCode}");
+            }
+
+            var ready = false;
+            for (var attempt = 0; attempt < channelAttempts; attempt++)
+            {
+                var probe = driver.Execute(new ExecCommand(
+                    ["sh", "-c", $"test -S {ShellQuote.Quote(ChannelSocket)} && test -f {ShellQuote.Quote(ChannelReady)}"],
+                    repo));
+                if (probe.Succeeded)
+                {
+                    ready = true;
+                    break;
+                }
+
+                waiter.Sleep(TimeSpan.FromSeconds(1));
+            }
+
+            if (!ready)
+            {
+                throw new DriverUnavailableException("the guest isolation channel did not become ready");
+            }
+
+            var proof = driver.Execute(new ExecCommand(
+                [
+                    "dotnet",
+                    "run",
+                    "--project",
+                    "src/OcFleet.VmRunner/OcFleet.VmRunner.csproj",
+                    "-c",
+                    "Release",
+                    "--",
+                    "guard",
+                    "--surface",
+                    "vm-run",
+                ],
+                repo,
+                environment));
+            if (!proof.Succeeded)
+            {
+                throw new DriverUnavailableException(
+                    $"the guest isolation channel proof failed: {proof.StdErr.Trim()}");
+            }
+
+            return;
+        }
+
+        throw new DriverUnavailableException("the guest runner requires root access for the isolation channel");
+    }
+
+    private static string? RunSuites(
+        IVmDriver driver,
+        VmRunRequest request,
+        string repo,
+        IReadOnlyDictionary<string, string> environment,
+        string commandsDirectory,
+        List<string> logLines)
+    {
+        var steps = new List<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)>();
+        if (!request.SkipSetup && request.Suite != "board")
+        {
+            steps.Add(("install dependencies", "plugin", ["npm", "ci"], null));
+        }
+
+        if (request.UpdateBaselines)
+        {
+            steps.Add((
+                "reviewed visual baseline update",
+                "plugin",
+                ["npm", "run", "test:visual:update", "--", "--review-note", request.ReviewNote.Trim()],
+                null));
+        }
+        else
+        {
+            foreach (var suite in Suites(request.Suite))
+            {
+                steps.Add(suite);
+            }
+        }
+
+        var index = 0;
+        foreach (var step in steps)
+        {
+            index++;
+            var stepEnvironment = new Dictionary<string, string>(environment, StringComparer.Ordinal);
+            if (step.ExtraEnvironment is not null)
+            {
+                foreach (var pair in step.ExtraEnvironment)
+                {
+                    stepEnvironment[pair.Key] = pair.Value;
+                }
+            }
+
+            var workingDirectory = step.RelativeDirectory == "."
+                ? repo
+                : $"{repo}/{step.RelativeDirectory}";
+            var result = driver.Execute(new ExecCommand(step.Arguments, workingDirectory, stepEnvironment));
+            WriteCommandEvidence(commandsDirectory, index, step.Label, result);
+            logLines.Add($"command={step.Label} exit={result.ExitCode} timed_out={result.TimedOut}");
+            if (result.ExitCode != 0 || result.TimedOut)
+            {
+                return $"command '{step.Label}' failed with exit {result.ExitCode}"
+                    + (result.TimedOut ? " (timed out)" : string.Empty);
+            }
+        }
+
+        return null;
+    }
+
+    private static IReadOnlyList<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)> Suites(
+        string suite)
+    {
+        return suite switch
+        {
+            "e2e" => [("e2e", "plugin", ["npm", "run", "test:e2e"], null)],
+            "visual" => [("visual", "plugin", ["npm", "run", "test:visual"], null)],
+            "coverage" => [("coverage", "plugin", ["npm", "run", "test:coverage"], null)],
+            "all" => [
+                ("e2e", "plugin", ["npm", "run", "test:e2e"], null),
+                ("coverage", "plugin", ["npm", "run", "test:coverage"], null),
+            ],
+            "board" => [
+                ("launch-check", ".", ["bash", "apps/board-prototype/scripts/launch-check.sh", "--evidence-dir", "artifacts/board-prototype/evidence"], null),
+                ("measure", ".", ["bash", "apps/board-prototype/scripts/measure.sh", "artifacts/board-prototype/measurements.json"], new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["BOARD_PROTOTYPE_ARTIFACTS"] = "artifacts/board-prototype/publish",
+                }),
+                ("package-smoke", ".", ["bash", "apps/board-prototype/scripts/package.sh", "--rids", "host", "--smoke", "--output-dir", "artifacts/board-prototype/package"], null),
+            ],
+            _ => throw new PolicyDeniedException($"unsupported VM suite '{suite}'"),
+        };
+    }
+
+    private static Dictionary<string, string> GuestEnvironment(string runId) =>
+        new(StringComparer.Ordinal)
+        {
+            ["OC_FLEET_UI_ISOLATION"] = "vm",
+            ["OC_FLEET_E2E_KEEP_ARTIFACTS"] = "1",
+            ["OC_FLEET_UI_ISOLATION_CHANNEL"] = ChannelSocket,
+            ["OC_FLEET_UI_ISOLATION_RUN"] = runId,
+        };
+
+    private static void CollectArtifacts(
+        IVmDriver driver,
+        string repo,
+        string runDirectory,
+        string suite,
+        List<string> logLines)
+    {
+        var paths = suite == "board"
+            ? PluginArtifacts.Concat(BoardArtifacts)
+            : PluginArtifacts;
+        foreach (var relative in paths)
+        {
+            var guestPath = $"{repo}/{relative}";
+            var existed = driver.PathExists(guestPath);
+            if (!existed)
+            {
+                continue;
+            }
+
+            var hostPath = Path.Combine(runDirectory, relative);
+            driver.CopyOut(guestPath, hostPath, runDirectory);
+            logLines.Add($"artifact={relative}");
+        }
+    }
+
+    private static void WriteCommandEvidence(string commandsDirectory, int index, string label, ProcessResult result)
+    {
+        var slug = Regex.Replace(label.ToLowerInvariant(), "[^a-z0-9]+", "-", RegexOptions.CultureInvariant).Trim('-');
+        var prefix = Path.Combine(commandsDirectory, $"{index.ToString("D2", CultureInfo.InvariantCulture)}-{slug}");
+        File.WriteAllBytes(prefix + ".stdout.txt", result.StandardOutput);
+        File.WriteAllBytes(prefix + ".stderr.txt", result.StandardError);
+    }
+
+    private static void WriteEvidence(List<string> logLines, string runDirectory)
+    {
+        File.WriteAllText(
+            Path.Combine(runDirectory, "run.log"),
+            string.Join('\n', logLines) + "\n",
+            new UTF8Encoding(false));
+    }
+}

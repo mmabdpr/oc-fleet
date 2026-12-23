@@ -88,17 +88,24 @@ jobs:
             --filter "FullyQualifiedName~OcFleet.Tests.ArchitectureTests" \
             --logger "trx;LogFileName=architecture.trx" \
             --results-directory artifacts/architecture
-          count=$(python3 -c 'import glob, xml.etree.ElementTree as ET; ns={"t":"http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}; print(sum(int(ET.parse(p).getroot().find(".//t:Counters", ns).get("total", "0")) for p in glob.glob("artifacts/architecture/**/*.trx", recursive=True)))')
-          echo "Architecture guardrails executed $count test(s)."
-          if [ "$count" -eq 0 ]; then
+          if ! count=$(dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release --no-build -- trx-count artifacts/architecture); then
             echo "::error::The architecture guardrail filter matched zero tests; the guard is not running."
             exit 1
           fi
+          echo "Architecture guardrails executed $count test(s)."
 
       - name: Run tests with coverage
         run: >-
           dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build
           --collect:"XPlat Code Coverage"
+          --settings tests/OcFleet.Tests/coverlet.runsettings
+          --results-directory artifacts/coverage
+
+      - name: Run VM runner tests with coverage
+        run: >-
+          dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --no-build
+          --collect:"XPlat Code Coverage"
+          --settings tests/OcFleet.VmRunner.Tests/coverlet.runsettings
           --results-directory artifacts/coverage
 
       - name: Run logging and storage benchmark gates
@@ -108,12 +115,11 @@ jobs:
             --filter "Category=Benchmark" \
             --logger "trx;LogFileName=benchmark.trx" \
             --results-directory artifacts/benchmark
-          count=$(python3 -c 'import glob, xml.etree.ElementTree as ET; ns={"t":"http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}; print(sum(int(ET.parse(p).getroot().find(".//t:Counters", ns).get("total", "0")) for p in glob.glob("artifacts/benchmark/**/*.trx", recursive=True)))')
-          echo "Logging and storage benchmarks executed $count test(s)."
-          if [ "$count" -eq 0 ]; then
+          if ! count=$(dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release --no-build -- trx-count artifacts/benchmark); then
             echo "::error::The benchmark filter matched zero tests; the gate is not running."
             exit 1
           fi
+          echo "Logging and storage benchmarks executed $count test(s)."
 
       - name: Run board prototype tests with coverage
         run: >-
@@ -123,24 +129,15 @@ jobs:
           --settings apps/board-prototype/coverlet.runsettings
           --results-directory artifacts/coverage
 
-      - name: Verify coverage checker fixtures
-        if: matrix.os == 'ubuntu-latest'
-        run: python3 -m unittest scripts/test_check_dotnet_coverage.py
-
       - name: Enforce 100% .NET coverage
         if: matrix.os == 'ubuntu-latest'
-        run: python3 scripts/check_dotnet_coverage.py artifacts/coverage
-
-      - name: Verify board app packaging script fixtures
-        if: matrix.os == 'ubuntu-latest'
-        run: python3 -m unittest apps/board-prototype/scripts/test_package.py
+        run: >-
+          dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release --no-build --
+          coverage artifacts/coverage
 
       - name: Package and verify standalone board app for Linux
         if: matrix.os == 'ubuntu-latest'
-        run: |
-          python3 apps/board-prototype/scripts/package.py \
-            --rids linux-x64 \
-            --output-dir artifacts/board-app
+        run: bash apps/board-prototype/scripts/package.sh --rids linux-x64 --output-dir artifacts/board-app
 
       - name: Verify the build did not modify tracked files
         run: |
@@ -164,14 +161,6 @@ jobs:
     name: Plugin
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      # A GitHub-hosted runner is a disposable isolated machine, so it is the
-      # CI equivalent of the local Parallels/QEMU guest. The real UI suites'
-      # host-execution guard also requires a live root-owned isolation channel
-      # started below, a matching run id, and the provider facts before it
-      # launches anything.
-      OC_FLEET_UI_ISOLATION: ci
-      OC_FLEET_UI_ISOLATION_RUN: ${{ github.run_id }}
     defaults:
       run:
         working-directory: plugin
@@ -188,10 +177,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Start root-owned isolation channel
-        working-directory: .
-        run: bash scripts/start_ci_isolation_channel.sh
 
       - name: Assert boundary guard file lists
         run: |
@@ -251,23 +236,16 @@ jobs:
           ')
           echo "Plugin tests executed: $total"
 
-      - name: Verify isolated UI VM runner fixtures
-        working-directory: .
-        env:
-          OC_FLEET_UI_VM_VENV: ${{ runner.temp }}/ui-vm-venv
-          COVERAGE_FILE: ${{ runner.temp }}/ui-vm.coverage
-        run: scripts/check_ui_vm_coverage.sh
-
       - name: Verify guard, attestation, and launch-harness coverage
         run: |
           npm run test:guard:coverage
           npm run test:harness:coverage
 
-      - name: Run JSX harness tests
-        run: npm run test:jsx
+      - name: Run headless JSX harness tests
+        run: npm run test:jsx:headless
 
-      - name: Enforce 100% coverage
-        run: npm run test:coverage
+      - name: Enforce 100% headless coverage
+        run: npm run test:coverage:headless
 
       - name: Build GUI bundle
         run: npm run build:gui

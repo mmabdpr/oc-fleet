@@ -24,7 +24,6 @@ import {
 
 const VM_REPO = "/tmp/oc-fleet-ui/run-1/repo"
 const VM_CHANNEL = "/var/run/oc-fleet-ui-isolation/attest.sock"
-const CI_REPO = "/home/runner/work/oc-fleet/oc-fleet"
 
 function echoChannel(
     overrides: { run?: unknown; repo?: unknown; nonce?: unknown } = {},
@@ -55,19 +54,6 @@ function bareMetal(): IsolationRuntimeProbe {
 
 function vmScenario(overrides: Record<string, string | undefined> = {}): Record<string, string | undefined> {
     return {
-        [UI_ISOLATION_CHANNEL_ENV]: VM_CHANNEL,
-        [UI_ISOLATION_RUN_ENV]: "run-1",
-        ...overrides,
-    }
-}
-
-function ciScenario(overrides: Record<string, string | undefined> = {}): Record<string, string | undefined> {
-    return {
-        CI: "true",
-        GITHUB_ACTIONS: "true",
-        RUNNER_ENVIRONMENT: "github-hosted",
-        GITHUB_RUN_ID: "run-1",
-        GITHUB_WORKSPACE: CI_REPO,
         [UI_ISOLATION_CHANNEL_ENV]: VM_CHANNEL,
         [UI_ISOLATION_RUN_ENV]: "run-1",
         ...overrides,
@@ -174,46 +160,6 @@ const refusalScenarios: RefusalScenario[] = [
         channel: echoChannel(),
         expected: /not running inside the attested repository/,
     },
-    {
-        name: "a CI marker outside GitHub Actions",
-        marker: "ci",
-        env: ciScenario({ GITHUB_ACTIONS: undefined }),
-        cwd: `${CI_REPO}/plugin`,
-        channel: echoChannel({}, CI_REPO),
-        expected: /not a GitHub-hosted disposable runner/,
-    },
-    {
-        name: "a CI marker on a self-hosted runner",
-        marker: "ci",
-        env: ciScenario({ RUNNER_ENVIRONMENT: "self-hosted" }),
-        cwd: `${CI_REPO}/plugin`,
-        channel: echoChannel({}, CI_REPO),
-        expected: /not a GitHub-hosted disposable runner/,
-    },
-    {
-        name: "a CI channel for a different run id",
-        marker: "ci",
-        env: ciScenario({ GITHUB_RUN_ID: "run-2" }),
-        cwd: `${CI_REPO}/plugin`,
-        channel: echoChannel({}, CI_REPO),
-        expected: /does not match the GitHub run id/,
-    },
-    {
-        name: "a CI channel without a workspace",
-        marker: "ci",
-        env: ciScenario({ GITHUB_WORKSPACE: undefined }),
-        cwd: `${CI_REPO}/plugin`,
-        channel: echoChannel({}, CI_REPO),
-        expected: /does not match GITHUB_WORKSPACE/,
-    },
-    {
-        name: "a CI channel for a different workspace",
-        marker: "ci",
-        env: ciScenario({ GITHUB_WORKSPACE: "/home/runner/work/other/other" }),
-        cwd: `${CI_REPO}/plugin`,
-        channel: echoChannel({}, CI_REPO),
-        expected: /does not match GITHUB_WORKSPACE/,
-    },
 ]
 
 for (const scenario of refusalScenarios) {
@@ -271,22 +217,6 @@ test("the verifier accepts the attested repository root itself", async () => {
 
     // Act
     const reason = await verifier.verify("vm")
-
-    // Assert
-    assert.equal(reason, null)
-})
-
-test("the verifier accepts an attested GitHub-hosted CI run", async () => {
-    // Arrange
-    const verifier = createRuntimeIsolationVerifier({
-        env: ciScenario(),
-        cwd: `${CI_REPO}/plugin`,
-        channel: echoChannel({}, CI_REPO),
-        probe: virtualized(),
-    })
-
-    // Act
-    const reason = await verifier.verify("ci")
 
     // Assert
     assert.equal(reason, null)
