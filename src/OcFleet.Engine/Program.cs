@@ -1648,8 +1648,10 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         return recovered;
     }
 
-    // A later tick rechecks quota once for every waiting task and clears the
-    // marker when at least one candidate model is available again. The task
+    // A later tick probes quota once, then checks for a candidate model per
+    // waiting role, so a role that is still out of quota keeps its tasks waiting
+    // while another role's tasks resume. The marker clears only for roles with a
+    // candidate; the task
     // keeps its lane, so the normal dispatch resumes the same stage. A failed
     // probe leaves the wait in place and never blocks the task.
     private void ResumeQuotaWaits(string actor)
@@ -1660,22 +1662,27 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             return;
         }
 
+        QuotaPlan plan;
         try
         {
-            var plan = ports.Quota.Probe(_root, false, null);
-            if (ports.Quota.PickReviewers(plan, 1).Count == 0)
-            {
-                return;
-            }
+            plan = ports.Quota.Probe(_root, false, null);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             return;
         }
 
-        foreach (var task in waiting)
+        foreach (var group in waiting.GroupBy(static task => task.Role, StringComparer.Ordinal))
         {
-            Board().ResumeFromQuota(task.Id, actor);
+            if (ports.Quota.PickReviewers(plan, 1).Count == 0)
+            {
+                continue;
+            }
+
+            foreach (var task in group)
+            {
+                Board().ResumeFromQuota(task.Id, actor);
+            }
         }
     }
 

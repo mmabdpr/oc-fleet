@@ -113,6 +113,24 @@ public sealed class QuotaWaitTests
     }
 
     [Fact]
+    public void ClaimNextSkipsATaskWhoseDependencyIsNotDone()
+    {
+        // Arrange
+        using var repo = new WaitRepo();
+        var board = TestBoards.Open(repo.Root);
+        var dependency = AddReady(board, "dependency");
+        var dependent = AddReady(board, "dependent");
+        _ = board.WaitForQuota(dependency.Id, "architect", "ready", "exhausted");
+        _ = board.AddDependency(dependent.Id, dependency.Id);
+
+        // Act
+        var claimed = board.ClaimNext("worker", "session-1");
+
+        // Assert
+        Assert.Null(claimed);
+    }
+
+    [Fact]
     public void ResumeFromQuotaClearsOnceAndIsIdempotent()
     {
         // Arrange
@@ -159,6 +177,66 @@ public sealed class QuotaWaitTests
 
         // Assert
         Assert.Null(board.GetTask(task.Id).QuotaWait);
+        Assert.Empty(board.QuotaWaiting());
+    }
+
+    [Fact]
+    public void QuotaWaitingListsWaitingTasksOldestFirstWithTheirMarker()
+    {
+        // Arrange
+        using var repo = new WaitRepo();
+        var board = TestBoards.Open(repo.Root);
+        var first = AddReady(board, "first");
+        var second = AddReady(board, "second");
+        _ = board.WaitForQuota(first.Id, "architect", "ready", "none left");
+        _ = board.WaitForQuota(second.Id, "reviewer", "ready", "exhausted");
+
+        // Act
+        var waiting = board.QuotaWaiting();
+
+        // Assert
+        Assert.Equal([first.Id, second.Id], waiting.Select(item => item.Id).ToArray());
+        Assert.Equal(("first", "ready", "architect", "none left"), (waiting[0].Title, waiting[0].Stage, waiting[0].Role, waiting[0].Reason));
+    }
+
+    // Test kind: collaboration test. The engine adapters forward the quota wait
+    // commands and the waiting read model to the real board unchanged.
+    [Fact]
+    public void EngineAdaptersForwardQuotaWaitCommandsAndReads()
+    {
+        // Arrange
+        using var repo = new WaitRepo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddReady(board, "adapter");
+        var commands = new OcFleet.Engine.FleetBoardTaskCommandAdapter(board);
+        var reads = new OcFleet.Engine.FleetBoardDetailReadAdapter(board);
+        _ = commands.WaitForQuota(task.Id, "reviewer", "ready", "exhausted", "opencode");
+        var whileWaiting = reads.ReadQuotaWaiting().Select(item => item.Id).ToArray();
+
+        // Act
+        var resumed = commands.ResumeFromQuota(task.Id, "opencode");
+
+        // Assert
+        Assert.Equal([task.Id], whileWaiting);
+        Assert.Null(resumed.QuotaWait);
+    }
+
+    [Fact]
+    public void MarkerDoesNotReappearWhenTheTaskReentersTheSameLane()
+    {
+        // Arrange
+        using var repo = new WaitRepo();
+        var board = TestBoards.Open(repo.Root);
+        var task = AddReady(board, "reentered");
+        _ = board.WaitForQuota(task.Id, "reviewer", "ready", "exhausted");
+        _ = board.BlockTask(task.Id, "needs a fix");
+
+        // Act
+        var reentered = board.Unblock(task.Id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Ready, reentered.Status);
+        Assert.Null(reentered.QuotaWait);
         Assert.Empty(board.QuotaWaiting());
     }
 

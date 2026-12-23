@@ -542,7 +542,7 @@ bypass:
    primary fails. This is the same primary/secondary/fallback hierarchy
    reviewers use; never substitute a different model and never skip the
    architect. If no candidate is available, fail closed; never use the host
-    default and never call `fleet_block` for quota. Release the task to ready
+   default and never call `fleet_block` for quota. Release the task to ready
     and call `fleet_quota_wait` with `role: "architect"` and `stage: "ready"`.
 4. Give the architect a self-contained brief with the task id, title, body,
    acceptance criteria, `touches`, size, risk, the task's `CQRS:` and
