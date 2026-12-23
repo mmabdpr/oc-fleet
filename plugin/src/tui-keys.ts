@@ -74,6 +74,14 @@ export function globalCommands(actions: FleetActions, helpEnabled: () => boolean
             run: actions.resume,
         },
         {
+            id: "oc-fleet.restartLoop",
+            title: "Fleet: Restart loop session",
+            description: "Replace the background loop session and show the new session id",
+            group: "Fleet",
+            palette: true,
+            run: actions.restartLoop,
+        },
+        {
             id: "oc-fleet.rules",
             title: "Fleet: Project rules",
             group: "Fleet",

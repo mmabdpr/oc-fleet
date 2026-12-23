@@ -275,9 +275,13 @@ this state.
 
 ### Restarting from the board
 
-Every board layout (side panel, popup, and the Inbox popup) has a **Restart
-loop** button, and the command palette offers **Fleet: Restart loop session**.
-Both call the same restart contract. The board passes the loop session it last
+The graphical board has a **Restart loop** button. The terminal board has a
+`[ restart loop ]` control in the action row of every layout (side panel,
+popup, task detail, and the Inbox popup), a `/fleet restart-loop` slash command
+(alias `/fleet restart`), and the palette entry **Fleet: Restart loop
+session**. All of them call the same restart contract, and the terminal control
+is not shown when the workspace has no board yet (the slash command and palette
+entry remain available). The board passes the loop session it last
 read as the expected session, so a stale view cannot replace a newer loop. The
 result appears as a notification:
 
@@ -288,7 +292,7 @@ result appears as a notification:
 | `busy`, `no_session` | The reason and the suggested next step. |
 | `failed`, `config-error` | An error with the engine's next step; the old session stays live. |
 
-The button is disabled while a restart runs, and the board refreshes afterwards.
+The control ignores repeated clicks while a restart runs, and the board refreshes afterwards.
 
 ## Test coverage
 
