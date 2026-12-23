@@ -63,6 +63,59 @@ public sealed class DeliveryBodyPolicyTests
         Assert.Contains("why", verdict.Reason, StringComparison.Ordinal);
     }
 
+    private const string Title = "docs(testing): split the testing guide into an index and focused pages";
+
+    private static string EchoBody(string title) =>
+        "## Summary\n\n" + title + "\n\n## Changes\n\n"
+        + string.Join('\n', Enumerable.Range(1, 13).Select(n => $"- docs/testing/page-{n}.md"))
+        + "\n\n## Verification\n\nVerification was not required.\n\n"
+        + "## Risk\n\nStandard risk: reviewed before merge.";
+
+    [Theory]
+    [InlineData(Title)]
+    [InlineData("  DOCS(testing):  split the testing guide into an index and focused PAGES ")]
+    public void TitleEchoWithAChangesListAndBoilerplateIsRejected(string echoed)
+    {
+        // Arrange
+        var body = EchoBody(echoed);
+
+        // Act
+        var verdict = DeliveryBodyPolicy.Validate(body, new DeliveryBodyConfig(), [Title, null]);
+
+        // Assert
+        Assert.False(verdict.Ok);
+        Assert.StartsWith("body is a file list", verdict.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TitleEchoMatchesTheSecondTitleToo()
+    {
+        // Arrange
+        var body = EchoBody("docs: edited request title");
+
+        // Act
+        var verdict = DeliveryBodyPolicy.Validate(
+            body,
+            new DeliveryBodyConfig(),
+            [Title, " ", "docs: edited request title"]);
+
+        // Assert
+        Assert.False(verdict.Ok);
+    }
+
+    [Fact]
+    public void RealProseBesideTheTitleIsAccepted()
+    {
+        // Arrange
+        var body = "## Summary\n\n" + Title + "\n\n" + Valid;
+
+        // Act
+        var verdict = DeliveryBodyPolicy.Validate(body, new DeliveryBodyConfig(), [Title]);
+
+        // Assert
+        Assert.True(verdict.Ok);
+    }
+
     [Fact]
     public void ShortProseIsRejectedAsTooLittleExplanation()
     {

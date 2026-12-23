@@ -37,7 +37,16 @@ The body must explain the change. `fleet_deliver` (with `delivery_body`) and
 is empty, a placeholder such as "See pull request for details.", or only a list
 of file paths and generic headings such as `## Changes`. A body needs enough
 prose (`min_prose_chars`, default 80) explaining why, what, and limits; a short
-path mention inside prose is accepted. The rejection reason says how to fix it;
+path mention inside prose is accepted. A line that only repeats the request
+title or the generated title (ignoring case and spacing) is not explanation and
+does not count toward that minimum. The validated body is published unchanged
+as the squash commit body, with the title as the separate subject; the generated
+Summary/Changes template is used only when the gate is disabled and no body
+exists. `fleet_deliver` also reads the live title of an existing request before
+it pushes; if that lookup fails, delivery fails closed with no push. The squash
+subject is normalized to a Conventional Commit, and a body carrying a
+placeholder or internal metadata is never published. The rejection reason says
+how to fix it;
 rewrite the body from the real diff and retry. An existing request whose body
 fails the gate is rewritten on reuse. `fleet_init` seeds a prevention rule for
 new projects.
