@@ -238,6 +238,41 @@ while the marker exists. It is an operator request, not automatic admission,
 and it does not clear the marker. Automatic ticks stay suppressed until
 resume.
 
+## Restarting the loop session
+
+`fleet_loop_restart` stops the background loop session and starts a fresh one
+with an empty context. Unlike `fleet_model_recover`, it replaces the session
+even when its model already matches the configuration, which is useful when the
+loop context has grown stale or confused.
+
+How it works:
+
+1. The plugin finds the live loop session and asks the engine
+   (`loop_restart_plan`) to arbitrate with a compare-and-swap. The optional
+   `expected_session` input is the session id the caller wants to replace.
+2. The engine answers `needs_session` (the live session is the expected one, or
+   none was named), `already_replaced` (the live session differs from the
+   expected one, so another restart already happened and nothing changes), or
+   `no_session` (nothing is tracked; the next tick starts one).
+3. On `needs_session` the plugin creates the new session first, tracks it, and
+   only then archives the old one. If creation or tracking fails, the old
+   session stays live and tracked.
+
+Guarantees:
+
+- Concurrent calls for one project share a single in-flight restart and the
+  maintenance lease, so exactly one replacement is created. A call that finds
+  another loop operation holding the lease returns `busy`.
+- Board state, checkpoints, leases, and in-flight worker sessions are never
+  modified; workers orphaned by the replacement are reconciled afterwards
+  through the normal owner-liveness path.
+- The pause marker is read only and reported as `paused`; restarting never
+  pauses or resumes the loop.
+
+If the process stops after the old session is archived but before a new one is
+tracked, the next tick creates a session; `fleet_model_recover` also repairs
+this state.
+
 ## Test coverage
 
 Focused tests cover the marker format, legacy and corrupt markers, pause

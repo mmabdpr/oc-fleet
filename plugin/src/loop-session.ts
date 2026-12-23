@@ -1106,6 +1106,203 @@ export async function recoverLoopModel(
     }
 }
 
+export type LoopRestartAction = "restarted" | "already_replaced" | "no_session" | "config-error" | "busy" | "failed"
+
+/** The engine's compare-and-swap verdict for one restart request. */
+export type LoopRestartPlan = {
+    readonly action: "needs_session" | "already_replaced" | "no_session"
+    readonly session?: string | null
+    readonly paused?: boolean
+}
+
+export type LoopRestartResult = {
+    readonly ok: boolean
+    readonly action: LoopRestartAction
+    /** The live loop session after the call (the fresh one when restarted). */
+    readonly session?: string
+    readonly previous_session?: string
+    /** Whether the pause marker is set; restart never changes it. */
+    readonly paused?: boolean
+    readonly retirement_failed?: boolean
+    readonly error?: string
+    readonly next_step: string
+}
+
+/**
+ * Ports a restart needs. The engine arbitrates (`planRestart`); the remaining
+ * ports are the same session create, track, and archive ports recovery uses.
+ */
+export type LoopRestartDeps = LoopSessionLookupDeps &
+    Pick<
+        LoopModelRecoveryDeps,
+        | "resolveRouting"
+        | "resolveParent"
+        | "rememberSession"
+        | "prepareSession"
+        | "retireSession"
+        | "archiveSession"
+        | "rememberAppliedModel"
+        | "createSession"
+        | "logError"
+    > & {
+        planRestart(input: { current?: string; expected?: string }): Promise<LoopRestartPlan>
+    }
+
+/**
+ * Replace the live loop session with a fresh, empty-context session even when
+ * the configured model already matches. The engine's compare-and-swap decides
+ * whether this call may proceed; the old session is retired only after the new
+ * one is created and tracked, so a creation failure leaves the old session
+ * live. Board state, leases, workers, and the pause marker are never touched.
+ */
+export async function restartLoopSession(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    expectedSession: string | undefined,
+    deps: LoopRestartDeps,
+): Promise<LoopRestartResult> {
+    const found = await findLoopSession(projectRoot, deps)
+    let plan: LoopRestartPlan
+    try {
+        plan = await deps.planRestart({
+            ...(found ? { current: found.id } : {}),
+            ...(expectedSession ? { expected: expectedSession } : {}),
+        })
+    } catch (error) {
+        return {
+            ok: false,
+            action: "failed",
+            error: describeError(error),
+            next_step:
+                "The engine could not arbitrate the restart; the loop session was left unchanged. Retry fleet_loop_restart.",
+        }
+    }
+    const paused = plan.paused === true
+    if (plan.action === "no_session" || !found) {
+        return {
+            ok: true,
+            action: "no_session",
+            paused,
+            next_step: "There is no live loop session; run fleet_tick to start one with empty context.",
+        }
+    }
+    if (plan.action === "already_replaced") {
+        return {
+            ok: true,
+            action: "already_replaced",
+            session: found.id,
+            paused,
+            next_step: `The loop already uses session ${found.id}; another restart replaced the one you expected.`,
+        }
+    }
+
+    let configured: SessionModel
+    try {
+        configured = deps.resolveRouting(projectRoot)["fleet-loop"]
+    } catch (error) {
+        return {
+            ok: false,
+            action: "config-error",
+            session: found.id,
+            paused,
+            error: describeError(error),
+            next_step: configNextStep(),
+        }
+    }
+    const unchanged = (error: string, next: string): LoopRestartResult => ({
+        ok: false,
+        action: "failed",
+        session: found.id,
+        paused,
+        error,
+        next_step: `The live loop session ${found.id} was left unchanged; ${next}`,
+    })
+
+    const parent = found.info.parentID ?? (await deps.resolveParent(projectRoot, parentSessionID))
+    if (!parent) {
+        return unchanged(
+            "no parent fleet session is available for the loop replacement",
+            "open a Fleet session in this project and run fleet_loop_restart again.",
+        )
+    }
+    let created: LoopSessionCreated
+    try {
+        created = await deps.createSession({
+            title: LOOP_TITLE,
+            agent: LOOP_AGENT,
+            parentID: parent,
+            model: configured,
+        })
+    } catch (error) {
+        return unchanged(describeError(error), "fix the session creation error and run fleet_loop_restart again.")
+    }
+    if (!created.parentID) {
+        const refusal = await refuseParentlessLoopSession(created.id, {
+            archive: async ({ sessionID }) => {
+                await deps.archiveSession(sessionID)
+            },
+        })
+        deps.logError(`[oc-fleet] ${refusal.message}`)
+        return unchanged(
+            refusal.message,
+            "the replacement was archived; fix the parent session and run fleet_loop_restart again.",
+        )
+    }
+
+    try {
+        await deps.rememberSession(projectRoot, created.id)
+        await deps.rememberAppliedModel(projectRoot, configured)
+    } catch (error) {
+        const trackingError = describeError(error)
+        let archived = true
+        try {
+            await deps.archiveSession(created.id)
+        } catch {
+            archived = false
+        }
+        await deps.rememberSession(projectRoot, found.id).catch(() => undefined)
+        return {
+            ...unchanged(
+                `Tracking the replacement session ${created.id} failed: ${trackingError}.` +
+                    (archived ? "" : ` Archiving it failed too; archive ${created.id} manually.`),
+                "fix the session storage failure and run fleet_loop_restart again.",
+            ),
+            action: "failed",
+        }
+    }
+
+    let retireError: unknown
+    try {
+        await deps.retireSession(projectRoot, found.id)
+    } catch (error) {
+        retireError = error
+    }
+    let prepareError: unknown
+    try {
+        await deps.prepareSession(projectRoot, created, parent)
+    } catch (error) {
+        prepareError = error
+        deps.logError(`[oc-fleet] could not prepare replacement session ${created.id}: ${describeError(error)}`)
+    }
+    const problems = [
+        ...(retireError ? [`Archiving the previous session ${found.id} failed: ${describeError(retireError)}.`] : []),
+        ...(prepareError ? [`Preparing session ${created.id} failed: ${describeError(prepareError)}.`] : []),
+    ]
+    return {
+        ok: problems.length === 0,
+        action: "restarted",
+        session: created.id,
+        previous_session: found.id,
+        paused,
+        ...(retireError ? { retirement_failed: true } : {}),
+        ...(problems.length > 0 ? { error: problems.join(" ") } : {}),
+        next_step:
+            problems.length === 0
+                ? `The loop now runs in fresh session ${created.id}.`
+                : `The loop now uses session ${created.id}; resolve the problem above (archive ${found.id} manually if needed) and run fleet_models to confirm.`,
+    }
+}
+
 export type LoopIdentityOps = {
     switchAgent(input: { sessionID: string; agent: string }): Promise<void>
     update(input: { sessionID: string; title: string }): Promise<void>

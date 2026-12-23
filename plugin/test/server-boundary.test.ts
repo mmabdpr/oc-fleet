@@ -69,6 +69,7 @@ const COMMAND_TOOLS = [
     "fleet_pause",
     "fleet_resume",
     "fleet_model_recover",
+    "fleet_loop_restart",
     "fleet_tick",
     "fleet_add",
     "fleet_quota",
@@ -205,7 +206,14 @@ function engineMethod(tool: string): string {
 // belong to the expected independent set. The loop tools and the host-session
 // model tools call dedicated plugin ports instead and are covered by their own
 // engineCalls assertions.
-const PLUGIN_PATH_TOOLS = new Set(["fleet_tick", "fleet_pause", "fleet_resume", "fleet_models", "fleet_model_recover"])
+const PLUGIN_PATH_TOOLS = new Set([
+    "fleet_tick",
+    "fleet_pause",
+    "fleet_resume",
+    "fleet_models",
+    "fleet_model_recover",
+    "fleet_loop_restart",
+])
 
 function mismatchedEngineMethods(tools: readonly string[], expected: "query" | "command"): string[] {
     const expectedMethods = expected === "query" ? ENGINE_QUERY_METHODS : ENGINE_COMMAND_METHODS
@@ -288,6 +296,10 @@ function installEngine(h: Harness, board: EngineBoard): void {
             protocol: ENGINE_PROTOCOL,
             restarted: false,
         }
+    })
+    h.setEngine("loop_restart_plan", () => {
+        board.reads.push("loop_restart_plan")
+        return { action: "no_session", session: null, paused: false }
     })
     h.setEngine("loop_preflight", () => {
         board.reads.push("loop_preflight")
@@ -583,6 +595,13 @@ for (const name of COMMAND_TOOLS) {
                     owners: [],
                     dead_owner_requeued: [],
                 })
+            } else if (name === "fleet_loop_restart") {
+                const restart = JSON.parse(result.content) as Record<string, unknown>
+                assert.equal(restart.action, "no_session")
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["loop_restart_plan"],
+                )
             } else if (name === "fleet_model_recover") {
                 const recovery = JSON.parse(result.content) as Record<string, unknown>
                 assert.deepEqual(

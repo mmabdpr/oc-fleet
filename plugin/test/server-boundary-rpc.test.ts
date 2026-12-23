@@ -2289,3 +2289,368 @@ test("fleet_models reports routing drift in a secondary workspace", async () => 
         h.runCleanup()
     }
 })
+
+// Collaboration tests for fleet_loop_restart. The engine port is a recording
+// double of the compare-and-swap arbiter (its real behavior is covered by the
+// engine tests); the host session and storage ports are the shared doubles.
+function planByCompareAndSwap(h: LoopModelHarness, paused = false): void {
+    h.setEngine("loop_restart_plan", (params) => {
+        const current = params.current as string | undefined
+        const expected = params.expected as string | undefined
+        if (!current) return { action: "no_session", session: null, paused }
+        if (expected && expected !== current) return { action: "already_replaced", session: current, paused }
+        return { action: "needs_session", session: current, paused }
+    })
+}
+
+async function restart(h: LoopModelHarness, input: Record<string, unknown> = {}) {
+    const result = await h.tool("fleet_loop_restart").execute(input, { sessionID: PARENT })
+    return JSON.parse(result.content) as Record<string, unknown>
+}
+
+function liveLoop(h: LoopModelHarness, model: unknown = CONFIGURED_LOOP_MODEL): void {
+    h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+    h.behavior.get = async (sessionID) =>
+        sessionID === "ses_live" ? loopInfo("ses_live", { model: model as never }) : sessionInfo(sessionID)
+}
+
+test("fleet_loop_restart replaces a loop whose model already matches and keeps the pause marker", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h, true)
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, true)
+        assert.equal(result.action, "restarted")
+        assert.equal(result.session, "ses_created")
+        assert.equal(result.previous_session, "ses_live")
+        assert.equal(result.paused, true)
+        assert.deepEqual(h.sessionCalls.create, [
+            { title: LOOP_TITLE, agent: "fleet-loop", parentID: PARENT, model: CONFIGURED_LOOP_MODEL },
+        ])
+        assert.ok(h.sessionCalls.update.some((call) => call.sessionID === "ses_live" && call.archived === true))
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "loop_resume" || call.method === "tool"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart does nothing when the expected session was already replaced", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+
+        // Act
+        const result = await restart(h, { expected_session: "ses_old" })
+
+        // Assert
+        assert.equal(result.ok, true)
+        assert.equal(result.action, "already_replaced")
+        assert.equal(result.session, "ses_live")
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.update, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart reports no session when none is tracked", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        planByCompareAndSwap(h)
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, true)
+        assert.equal(result.action, "no_session")
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart treats an engine no_session verdict as no session even when one is found", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        h.setEngine("loop_restart_plan", () => ({ action: "no_session" }))
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "no_session")
+        assert.equal(result.paused, false)
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart leaves the old session live when the engine cannot arbitrate", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        h.setEngine("loop_restart_plan", () => {
+            throw new Error("engine down")
+        })
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.action, "failed")
+        assert.match(String(result.error), /engine down/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_live")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart fails closed on missing config without touching sessions", async () => {
+    // Arrange
+    const h = await harness({ config: JSON.stringify({ agent_models: { fleet: "provider-x/fleet-model" } }) })
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID)
+        planByCompareAndSwap(h)
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.action, "config-error")
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.update, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart keeps the old session live when creation fails", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.behavior.create = async () => {
+            throw new Error("create denied")
+        }
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.action, "failed")
+        assert.equal(result.session, "ses_live")
+        assert.match(String(result.error), /create denied/)
+        assert.deepEqual(h.sessionCalls.update, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_live")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart archives a parentless replacement and keeps the live loop", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.behavior.create = async (input) => sessionInfo("ses_new", { agent: input.agent, title: input.title })
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.match(String(result.error), /without a parent/)
+        assert.ok(h.sessionCalls.update.some((call) => call.sessionID === "ses_new" && call.archived === true))
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_live")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart archives the replacement and restores tracking when tracking fails", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        let writes = 0
+        h.behavior.storageSet = async (key, value) => {
+            writes += 1
+            if (writes === 1) throw new Error("storage full")
+            h.storage.values.set(key, value)
+        }
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.action, "failed")
+        assert.match(String(result.error), /storage full/)
+        assert.ok(h.sessionCalls.update.some((call) => call.sessionID === "ses_created" && call.archived === true))
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_live")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart names the replacement when archiving it after a tracking failure also fails", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.behavior.storageSet = async () => {
+            throw new Error("storage full")
+        }
+        h.behavior.update = async () => {
+            throw new Error("archive denied")
+        }
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.match(String(result.error), /archive ses_created manually/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart reports a retirement failure with the replacement tracked", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.behavior.update = async (input) => {
+            if (input.archived) throw new Error("archive denied")
+        }
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.action, "restarted")
+        assert.equal(result.retirement_failed, true)
+        assert.equal(result.session, "ses_created")
+        assert.match(String(result.error), /archive denied/)
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart reports a preparation failure with the replacement tracked", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.behavior.switchAgent = async () => {
+            throw new Error("agent missing")
+        }
+        h.behavior.create = async (input) =>
+            sessionInfo("ses_created", { agent: "fleet", title: input.title, parentID: input.parentID })
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.action, "restarted")
+        assert.equal(result.retirement_failed, undefined)
+        assert.match(String(result.error), /agent missing/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart concurrent calls yield exactly one replacement", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+
+        // Act
+        const [first, second] = await Promise.all([restart(h), restart(h)])
+
+        // Assert
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.deepEqual(first, second)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart reports busy while another loop operation holds the lease", async () => {
+    // Arrange
+    const lease = memoryMaintenanceLease()
+    lease.tryAcquire(ROOT, "other-operation")
+    const h = await loopModelHarness({ lease })
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "busy")
+        assert.equal(result.ok, false)
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart leaves the old loop when no parent session exists", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { parentID: null }) : sessionInfo(sessionID)
+        h.behavior.list = async () => ({ data: [] })
+        planByCompareAndSwap(h)
+
+        // Act
+        const result = await h.tool("fleet_loop_restart").execute({}, { sessionID: "ses_live" })
+
+        // Assert
+        const parsed = JSON.parse(result.content) as Record<string, unknown>
+        assert.equal(parsed.action, "failed")
+        assert.match(String(parsed.error), /no parent/)
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
