@@ -61,6 +61,34 @@ public sealed class RuleTests : IDisposable
     }
 
     [Fact]
+    public void UpdatedDotDirectoryScopePersistsLiterally()
+    {
+        var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
+        var rule = rules.Add("Workflow hygiene", "Keep workflows tidy.", scope: ["docs/**"]);
+
+        _ = rules.Update(rule.Id, new RuleUpdate { Scope = [".github/workflows/ci.yml", "./.fleet/config.json"] });
+
+        Assert.Equal(
+            [".fleet/config.json", ".github/workflows/ci.yml"],
+            new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem).Get(rule.Id).Scope);
+    }
+
+    [Theory]
+    [InlineData(".github/workflows/ci.yml", 1)]
+    [InlineData("./.github/workflows/ci.yml", 1)]
+    [InlineData("github/workflows/ci.yml", 0)]
+    public void PersistedDotDirectoryScopeMatchesOnlyDottedTouches(string touch, int expected)
+    {
+        var seeded = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
+        _ = seeded.Add("Workflow hygiene", "Keep workflows tidy.", scope: [".github/workflows/ci.yml"]);
+        var fresh = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
+
+        var matches = fresh.List(touches: [touch]);
+
+        Assert.Equal(expected, matches.Count);
+    }
+
+    [Fact]
     public void CorruptRuleFileFailsWithoutOverwriting()
     {
         Directory.CreateDirectory(Path.Combine(_root, FleetRoot.FleetDir));

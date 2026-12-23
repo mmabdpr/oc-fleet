@@ -193,7 +193,7 @@ public static class FleetValues
                          [',', ' ', '\t', '\n', '\r'],
                          StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                var clean = part.TrimStart('.', '/').Trim();
+                var clean = StripTouchPrefix(part);
                 if (clean.Length > 0)
                 {
                     result.Add(clean);
@@ -384,13 +384,40 @@ public static class FleetValues
 
     private static string CleanTouch(string value)
     {
-        var clean = value.Trim().TrimStart('.', '/');
+        var clean = StripTouchPrefix(value);
         while (clean.EndsWith('/', StringComparison.Ordinal))
         {
             clean = clean[..^1];
         }
 
         return clean;
+    }
+
+    /// <summary>
+    /// Removes leading slashes and explicit current-directory (<c>./</c>)
+    /// prefixes, and maps a bare <c>.</c> to empty. Dots that belong to a
+    /// name, such as <c>.github</c>, are preserved.
+    /// </summary>
+    private static string StripTouchPrefix(string value)
+    {
+        var clean = value.Trim();
+        while (clean.Length > 0)
+        {
+            if (clean[0] == '/')
+            {
+                clean = clean[1..];
+            }
+            else if (clean.StartsWith("./", StringComparison.Ordinal))
+            {
+                clean = clean[2..];
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return clean == "." ? string.Empty : clean;
     }
 
     private static string BaseTouch(string value) => value.EndsWith("/**", StringComparison.Ordinal)
