@@ -168,6 +168,47 @@ coordinator fails closed and blocks the task instead of using a host default.
 Keep every provider and model identifier in the gitignored local config; the
 repository templates use role placeholders only.
 
+## Stuck-work check
+
+Every coordinator tick (`fleet.md` and `fleet-loop.md`) runs a stuck-work check
+right after lease recovery, so a stalled board is acted on instead of reported
+as "waiting":
+
+- A workflow run of the current PR head that stays pending, queued, or in
+  progress longer than `ci_stall_minutes` (prompt-level default: 20 minutes) is
+  treated as hung. Its age comes from the check start time or, failing that,
+  the run's queued/created timestamp from the forge; with neither, no stall
+  action is taken. The procedure keeps no state: the forge's run attempt number
+  is the retry counter, with one shared budget of 2 reruns per PR head: the
+  sum over the head's runs of (attempt number - 1) must be below 2 before
+  another rerun is requested. Within budget, an active stalled run gets
+  `gh run cancel` (safe to repeat each tick); a run that completed as cancelled
+  gets one `gh run rerun --failed` only if it was active past
+  `ci_stall_minutes` before cancellation (createdAt or startedAt compared with
+  updatedAt), so an intentional earlier cancel is never undone. A run that has
+  not completed is never rerun. Before any rerun, the coordinator looks up the
+  keyed fix task with `fleet_list` (open, closed, or archived) and skips the
+  rerun if one exists, so a rejected rerun is never reissued. A definitively rejected rerun (for example
+  HTTP 403) is not retried: the coordinator creates or reuses the keyed fix task
+  with the forge error and skips further reruns for that run. Once the budget is
+  spent, for a stalled, failed, or threshold-eligible completed-cancelled run,
+  the coordinator stops retrying and creates a fix task with the run link, status, and the
+  failed-job log when the run has completed, or an explicit log-unavailable
+  reason otherwise. It first runs the same all-status lookup (`fleet_list`; open, closed, or
+  archived) and reuses a fix task keyed `PR <number> head <sha> run <run-id>`, so repeated ticks
+  never add duplicates. It does not diagnose the logs itself.
+- A `doing` task whose owner session has an explicit terminal or not-found
+  result from that session's OpenCode host is released with `fleet_handoff` (or
+  `fleet_recover` once the lease has expired) instead of waiting for the lease.
+  `fleet_status` only identifies the owner session; unknown liveness leaves
+  ownership unchanged. A stale `review` task is not handed off: the coordinator
+  redispatches the reviewer and leaves the review state unchanged.
+- A review or blocked task with no progress since the previous tick gets a
+  concrete action: unblock, re-review, a fix task, or escalation.
+
+`ci_stall_minutes` is read by the coordinator prompt only; no engine setting
+exists for it.
+
 ## Global OpenCode configuration
 
 Configure the installed copy in your global `opencode.json(c)` using a path

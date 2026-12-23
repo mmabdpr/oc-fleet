@@ -1,0 +1,109 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+
+// Boundary kind (R-0003): state-based unit tests over the shipped coordinator
+// prompts, which are plain text assets with no collaborators.
+
+const promptFiles = ["fleet-loop.md", "fleet.md"] as const
+
+function readPrompt(name: string): string {
+    return readFileSync(fileURLToPath(new URL(`../../agents/${name}`, import.meta.url)), "utf8")
+}
+
+function stuckWorkSection(prompt: string): string {
+    const start = prompt.indexOf("### Stuck-work check")
+    if (start === -1) return ""
+    const end = prompt.indexOf("\n## ", start)
+    return prompt.slice(start, end === -1 ? undefined : end).replace(/\s+/g, " ")
+}
+
+const requiredPhrases: ReadonlyArray<readonly [string, string]> = [
+    ["the stall threshold key", "ci_stall_minutes"],
+    ["the default threshold", "(default: 20)"],
+    ["run cancellation", "gh run cancel"],
+    ["failed-job rerun", "gh run rerun --failed"],
+    ["the shared per-head rerun budget", "at most 2 reruns per PR head across all its runs"],
+    ["the budget sum over the head's runs", "sum over the head's runs of (attempt number - 1)"],
+    ["rerun only while the sum is below 2", "request another rerun only while that sum is below 2"],
+    ["the forge attempt number", "attempt,createdAt,startedAt,updatedAt"],
+    ["a completed-cancelled branch", "Completed-cancelled branch"],
+    ["cancel-eligibility evidence", "only if it was active past `ci_stall_minutes` before it was cancelled"],
+    ["no rerun of an intentional cancel", "Never rerun a run cancelled before the threshold"],
+    ["fix-task key", "`PR <number> head <sha> run <run-id>`"],
+    ["fix-task reuse", "only add when none exists"],
+    ["idempotent cancel repeated each tick", "repeat it each tick until the run completes"],
+    ["never rerunning an incomplete run", "Never rerun a run that has not completed"],
+    ["the queued/created timestamp fallback", "otherwise from the run's queued/created timestamp"],
+    ["no stall action without a timestamp", "If neither is available, take no stall action"],
+    [
+        "a rejected rerun creating the keyed fix task",
+        "if `gh run rerun --failed` is definitively rejected (for example HTTP 403)",
+    ],
+    ["the keyed-task check before any rerun", "before issuing any `gh run rerun`, look up the keyed fix task"],
+    [
+        "archived tasks included in the rejection check",
+        "whether open, closed, or archived; if one exists, skip the rerun for that key",
+    ],
+    ["no retry of a rejected rerun", "skip further reruns for that key"],
+    ["the forge error on the fix task", "with the forge error"],
+    [
+        "completed-cancelled runs in the budget-spent branch",
+        "Budget spent on a stalled, failed, or threshold-eligible completed-cancelled run",
+    ],
+    ["the all-status lookup on the exhausted-budget path", "Before adding, run the same all-status keyed"],
+    ["a fix task after the cap", "create a fix task with the run link and status"],
+    ["an explicit log-unavailable reason", "state an explicit log-unavailable reason"],
+    ["no coordinator log diagnosis", "does not authorize you to diagnose the logs"],
+    ["dead-owner release via host evidence", "explicit terminal or not-found result from that session's OpenCode host"],
+    ["fleet_status only identifying the session", "`fleet_status` only identifies the session"],
+    ["unchanged ownership when liveness is unknown", "leave ownership unchanged"],
+    ["reviewer redispatch for stale reviews", "redispatch the reviewer and leave the review state unchanged"],
+    ["dead-owner handoff", "`fleet_handoff`"],
+    ["dead-owner recover", "`fleet_recover`"],
+    ["never only waiting", 'never only answer "waiting"'],
+]
+
+for (const file of promptFiles) {
+    for (const [label, phrase] of requiredPhrases) {
+        test(`${file} stuck-work check states ${label}`, () => {
+            // Arrange
+            const prompt = readPrompt(file)
+
+            // Act
+            const section = stuckWorkSection(prompt)
+
+            // Assert
+            assert.notEqual(section, "", "prompt has a Stuck-work check section")
+            assert.ok(section.includes(phrase), `missing: ${phrase}`)
+        })
+    }
+
+    test(`${file} runs the stuck-work check after fleet_recover`, () => {
+        // Arrange
+        const prompt = readPrompt(file)
+
+        // Act
+        const recover = prompt.match(
+            /`fleet_recover` — requeue expired leases, then run the\s+Stuck-work check below\./,
+        )
+
+        // Assert
+        assert.ok(recover, "recover step points at the stuck-work check")
+    })
+}
+
+test("fleet and fleet-loop prompts carry identical stuck-work sections", () => {
+    // Arrange
+    const [loopPrompt, foregroundPrompt] = promptFiles.map(readPrompt)
+
+    // Act
+    const loop = stuckWorkSection(loopPrompt)
+    const foreground = stuckWorkSection(foregroundPrompt)
+
+    // Assert
+    assert.notEqual(loop, "", "fleet-loop prompt has a Stuck-work check section")
+    assert.notEqual(foreground, "", "fleet prompt has a Stuck-work check section")
+    assert.equal(foreground, loop)
+})
