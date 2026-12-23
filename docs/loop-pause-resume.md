@@ -292,7 +292,8 @@ result appears as a notification:
 | `busy`, `no_session` | The reason and the suggested next step. |
 | `failed`, `config-error` | An error with the engine's next step; the old session stays live. |
 
-The control ignores repeated clicks while a restart runs, and the board refreshes afterwards.
+The control ignores repeated clicks while a restart runs, and the board
+refreshes afterwards.
 
 ## Test coverage
 

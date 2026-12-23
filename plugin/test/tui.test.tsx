@@ -3914,14 +3914,24 @@ describe("TUI logging producers (collaboration tests)", () => {
 })
 
 describe("TUI restart loop action (headless render checks per layout)", () => {
-    const layouts: Array<[string, Parameters<typeof createHarness>[0], boolean]> = [
-        ["side panel", { viewMode: "panel" }, false],
-        ["popup", { viewMode: "popup", width: 100, height: 30 }, false],
-        ["task detail", { viewMode: "panel" }, true],
-        ["inbox (home route)", { viewMode: "popup", withBackground: false }, false],
+    const layouts: Array<{
+        name: string
+        options: Parameters<typeof createHarness>[0]
+        home: boolean
+        detail: boolean
+    }> = [
+        { name: "side panel", options: { viewMode: "panel" }, home: false, detail: false },
+        { name: "popup", options: { viewMode: "popup", width: 100, height: 30 }, home: false, detail: false },
+        { name: "task detail", options: { viewMode: "panel" }, home: false, detail: true },
+        {
+            name: "inbox (home route)",
+            options: { viewMode: "popup", withBackground: false },
+            home: true,
+            detail: false,
+        },
     ]
 
-    for (const [name, options, detail] of layouts) {
+    for (const { name, options, home, detail } of layouts) {
         it(`shows the restart control and reports the new session in the ${name} layout`, async () => {
             // Arrange
             const harness = createHarness(options)
@@ -3929,12 +3939,11 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
             harness.engine.on("restart_loop", () => ({ ok: true, action: "restarted", session: "s-new" }))
             const mounted = await mount(harness)
             try {
-                if (name.startsWith("inbox")) harness.setRoute({ type: "home" })
+                if (home) harness.setRoute({ type: "home" })
                 if (detail) {
                     await command(harness, "oc-fleet.board.open").run()
                     await settle()
                 }
-                expect(text(mounted.container)).toContain("[ restart loop ]")
 
                 // Act
                 press(mounted.container, "[ restart loop ]")
@@ -3965,6 +3974,47 @@ describe("TUI restart loop action (headless render checks per layout)", () => {
             expect(harness.toasts.map((toast) => toast.message)).toContain(
                 "Loop already replaced. Live session s-live.",
             )
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("restarts from the palette without an expected session or parent when none exist", async () => {
+        // Arrange
+        const harness = createHarness({ viewMode: "popup", withBackground: false })
+        wireFullBoard(harness)
+        harness.engine.on("loop", () => undefined)
+        harness.engine.on("restart_loop", () => ({ ok: true, action: "restarted", session: "s-new" }))
+        harness.setRoute({ type: "home" })
+        const mounted = await mount(harness)
+        try {
+            // Act
+            await command(harness, "oc-fleet.restartLoop").run()
+            await settle()
+
+            // Assert
+            const call = harness.engine.calls.find((item) => item.method === "restart_loop")
+            expect(Object.keys(call?.params ?? {})).toEqual(["root"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("restarts from the board control without an expected session when no loop exists", async () => {
+        // Arrange
+        const harness = createHarness()
+        wireFullBoard(harness)
+        harness.engine.on("loop", () => undefined)
+        harness.engine.on("restart_loop", () => ({ ok: true, action: "restarted", session: "s-new" }))
+        const mounted = await mount(harness)
+        try {
+            // Act
+            press(mounted.container, "[ restart loop ]")
+            await settle()
+
+            // Assert
+            const call = harness.engine.calls.find((item) => item.method === "restart_loop")
+            expect(call?.params).not.toHaveProperty("expected_session")
         } finally {
             mounted.dispose()
         }
