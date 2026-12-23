@@ -99,8 +99,15 @@ function rebind(reading: OwnerReading, fresh: OwnerState): OwnerReading {
 }
 
 /** Whether a reading is an idle owner that must be re-read before the engine may act on it. */
-export function needsConfirmation(reading: OwnerReading): boolean {
+export function needsConfirmation(reading: OwnerReading): reading is IdleReading {
     return reading.state === "idle" && Boolean(reading.owner_session)
+}
+
+/** An idle reading of a task that has an owner session to re-read. */
+export type IdleReading = OwnerReading & {
+    readonly state: "idle"
+    readonly idle_since: string
+    readonly owner_session: string
 }
 
 /**
@@ -109,9 +116,9 @@ export function needsConfirmation(reading: OwnerReading): boolean {
  * released on a stale idle reading. The reading is kept only while the session
  * is still idle since the same moment; otherwise the fresh reading replaces it.
  */
-export async function confirmReading(query: Pick<SessionQuery, "get">, reading: OwnerReading): Promise<OwnerReading> {
-    const fresh = await readOwner(query, reading.owner_session!)
-    const unchanged = fresh.state === "idle" && fresh.idle_since === (reading as { idle_since?: string }).idle_since
+export async function confirmReading(query: Pick<SessionQuery, "get">, reading: IdleReading): Promise<OwnerReading> {
+    const fresh = await readOwner(query, reading.owner_session)
+    const unchanged = fresh.state === "idle" && fresh.idle_since === reading.idle_since
     return unchanged ? reading : rebind(reading, fresh)
 }
 

@@ -52,6 +52,7 @@ import {
 import {
     confirmReading,
     needsConfirmation,
+    type IdleReading,
     readOwners,
     reportOwners,
     type OwnedTask,
@@ -700,14 +701,21 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         projectRoot: string,
         readings: OwnerLivenessMap,
     ): Promise<{ readings: OwnerLivenessMap; recovered: RecoveredOwner[] }> => {
-        const results = await Promise.all(
+        const settled = await Promise.allSettled(
             Object.entries(readings)
-                .filter(([, reading]) => needsConfirmation(reading))
+                .filter((entry): entry is [string, IdleReading] => needsConfirmation(entry[1]))
                 .map(async ([id, reading]) => {
                     const confirmed = await confirmReading(session, reading)
                     return { id, confirmed, recovered: await recoverWith(projectRoot, { [id]: confirmed }) }
                 }),
         )
+        // One owner's failed lookup or recover must not hide the releases that succeeded.
+        const results = settled.flatMap((outcome) => (outcome.status === "fulfilled" ? [outcome.value] : []))
+        settled.forEach((outcome) => {
+            if (outcome.status === "rejected") {
+                deps.console.warn(`[oc-fleet] idle owner release failed: ${message(outcome.reason)}`)
+            }
+        })
         return {
             readings: Object.fromEntries(results.map((result) => [result.id, result.confirmed])),
             recovered: results.flatMap((result) => result.recovered),
@@ -1058,13 +1066,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
         // Reconcile owners before admission so a dead owner is released even
         // when it is the only task in flight and nothing else is actionable.
-        admissionOwnersByRoot.delete(projectRoot)
+        // A result is kept until a tick report consumes it, even when this tick
+        // never starts the loop, so a release is never lost between polls.
         const admissionOwners = await reconcileOwnersSafely(projectRoot)
         const released = ((admissionOwners.owners as OwnerReport[] | undefined) ?? []).some(
             (owner) => owner.disposition === "requeued" || owner.disposition === "blocked",
         )
         if (released) {
-            admissionOwnersByRoot.set(projectRoot, admissionOwners)
+            admissionOwnersByRoot.set(projectRoot, mergeAdmissionOwners(projectRoot, admissionOwners))
         }
 
         let sessionID: string
@@ -1668,7 +1677,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             )
             if (name === "fleet_recover" && observed) {
                 const idle = await releaseIdleOwners(projectRoot, observed)
-                reportReleased(projectRoot, [...parseRecovered(result.content), ...idle.recovered])
+                const all = [...parseRecovered(result.content), ...idle.recovered]
+                reportReleased(projectRoot, all)
+                // Idle releases happen after the engine call, so the reply must include them.
+                if (idle.recovered.length > 0) {
+                    return { content: JSON.stringify(all) }
+                }
             }
             return { content: result.content ?? "" }
         } catch (error) {

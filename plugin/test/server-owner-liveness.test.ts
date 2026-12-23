@@ -693,3 +693,77 @@ test("tick admission proceeds and keeps no report when reconciliation fails", as
         await flush()
     }
 })
+
+test("a release made at admission survives a poll that does not start the loop", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [{ id: "T-7", owner_session: "ses_gone", lease_until: LEASE, attempts: 2 }])
+        h.setEngine("loop_decision", () => ({ action: "wait", reason: "no actionable board work" }))
+        await h.handlers().tick({ root: ROOT })
+        await h.handlers().tick({ root: ROOT })
+
+        // Act
+        const body = await tickBody(h)
+
+        // Assert
+        assert.deepEqual(
+            body.owners.map((owner) => [owner.id, owner.disposition]),
+            [["T-7", "blocked"]],
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("one idle owner's failed release keeps the other owner's release in the report and warns", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [
+            { id: "T-3", owner_session: "ses_idle", lease_until: LEASE, attempts: 1 },
+            { id: "T-8", owner_session: "ses_idle_two", lease_until: LEASE, attempts: 1 },
+        ])
+        const base = h.behavior.get
+        h.behavior.get = async (sessionID: string) =>
+            sessionID === "ses_idle_two" ? sessionInfo(sessionID, { time: { idle: IDLE_AT } }) : await base(sessionID)
+        h.setEngine("recover", (params) => {
+            const readings = params.owner_liveness as Record<string, Reading>
+            if (readings["T-8"]) throw new Error("engine offline for T-8")
+            return readings["T-3"] ? [{ id: "T-3", status: "ready", cause: "dead_owner_requeued" }] : []
+        })
+
+        // Act
+        const body = await tickBody(h)
+
+        // Assert
+        assert.deepEqual(body.dead_owner_requeued, ["T-3"])
+        assert.ok(h.logs.warn.some((line) => line.includes("idle owner release failed: engine offline for T-8")))
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_recover returns the tasks released by idle-owner calls along with the engine reply", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [{ id: "T-3", owner_session: "ses_idle", lease_until: LEASE, attempts: 1 }])
+        h.setEngine("tool", () => ({ content: JSON.stringify([{ id: "T-1", status: "ready" }]) }))
+        h.setEngine("recover", () => [{ id: "T-3", status: "ready", cause: "dead_owner_requeued" }])
+
+        // Act
+        const result = await h.tool("fleet_recover").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), [
+            { id: "T-1", status: "ready" },
+            { id: "T-3", status: "ready", cause: "dead_owner_requeued" },
+        ])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})

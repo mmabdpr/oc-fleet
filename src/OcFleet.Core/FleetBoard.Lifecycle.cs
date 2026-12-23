@@ -860,18 +860,22 @@ public sealed partial class FleetBoard
                 .ToList();
         }
 
-        var recovered = new List<RecoveredTask>();
-        foreach (var (id, attempts) in expired)
-        {
-            var newStatus = attempts >= _config.MaxAttempts ? TaskStatus.Blocked : TaskStatus.Ready;
-            var reason = newStatus == TaskStatus.Blocked
-                ? $"lease expired after {attempts} attempts"
-                : null;
-            _ = RequeueExpired(id, attempts, newStatus, reason, actor);
-            recovered.Add(new RecoveredTask { Id = id, Status = newStatus, Reason = reason });
-        }
-
-        return recovered;
+        // Only tasks the write actually released are reported; a lease renewed
+        // after the scan is left alone.
+        return expired
+            .Select(task =>
+            {
+                var newStatus = task.Attempts >= _config.MaxAttempts ? TaskStatus.Blocked : TaskStatus.Ready;
+                var reason = newStatus == TaskStatus.Blocked
+                    ? $"lease expired after {task.Attempts} attempts"
+                    : null;
+                return (
+                    Released: RequeueExpired(task.Id, task.Attempts, newStatus, reason, actor),
+                    Task: new RecoveredTask { Id = task.Id, Status = newStatus, Reason = reason });
+            })
+            .Where(result => result.Released)
+            .Select(result => result.Task)
+            .ToList();
     }
 
     /// <summary>
@@ -971,7 +975,11 @@ public sealed partial class FleetBoard
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, id);
-            if (entity.Status != TaskStatus.Doing)
+            // The scan ran outside this transaction: skip a task whose lease
+            // was renewed or whose claim moved since.
+            if (entity.Status != TaskStatus.Doing
+                || entity.Attempts != attempts
+                || (FleetTime.Parse(entity.LeaseUntil) is { } current && current >= _clock.UtcNow))
             {
                 return false;
             }
