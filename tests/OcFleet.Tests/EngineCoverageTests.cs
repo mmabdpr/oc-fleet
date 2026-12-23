@@ -660,6 +660,8 @@ public sealed partial class EngineCoverageTests
 
         public RecordingImportPort Import { get; } = new();
 
+        public PeakHourObservation? ObservePeakHours() => _engine.ObservePeakHours();
+
         public object Dispatch(string method, string? parameters = null)
         {
             if (parameters is null)

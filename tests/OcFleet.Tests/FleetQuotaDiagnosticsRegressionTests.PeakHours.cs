@@ -178,6 +178,9 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     [InlineData("start_midnight_end", "window start must be before 24:00")]
     [InlineData("reversed", "must end after it starts; windows cannot cross midnight")]
     [InlineData("empty_window", "window 05:00-05:00 must end after it starts")]
+    [InlineData("hour_letters", "window start 'ab:00' must be a UTC HH:mm time")]
+    [InlineData("minute_letters", "window start '01:xx' must be a UTC HH:mm time")]
+    [InlineData("wrong_separator", "window start '01-00' must be a UTC HH:mm time")]
     public void InvalidScheduleFailsWithAClearDiagnostic(string scenario, string expected)
     {
         // Arrange
@@ -214,6 +217,9 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             "end_after_midnight" => Windows("01:00", "24:30"),
             "start_midnight_end" => Windows("24:00", "24:00"),
             "reversed" => Windows("10:00", "06:00"),
+            "hour_letters" => Windows("ab:00", "04:00"),
+            "minute_letters" => Windows("01:xx", "04:00"),
+            "wrong_separator" => Windows("01-00", "04:00"),
             _ => Windows("05:00", "05:00"),
         };
     }
@@ -451,6 +457,238 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.Contains("peak hours", status.PausedReason, StringComparison.Ordinal);
     }
 
+    private static PeakHourSchedule Custom(string[]? days, params (string Start, string End)[] windows) =>
+        PeakHourSchedule.FromConfig(
+            new PeakHourPauseConfig
+            {
+                Enabled = true,
+                Days = days is null ? null : [.. days],
+                Windows = [.. windows.Select(window => new PeakWindowConfig { Start = window.Start, End = window.End })],
+            },
+            "config");
+
+    // Test kind: state-based unit test; overlapping windows are joined so the
+    // reported resume instant is never inside another window.
+    [Theory]
+    [InlineData("01:00", "04:00", "03:00", "06:00", "2026-12-23T02:00:00Z", "01:00-06:00", "2026-12-23T06:00:00Z")]
+    [InlineData("03:00", "06:00", "01:00", "04:00", "2026-12-23T05:00:00Z", "01:00-06:00", "2026-12-23T06:00:00Z")]
+    [InlineData("01:00", "04:00", "04:00", "05:00", "2026-12-23T03:00:00Z", "01:00-05:00", "2026-12-23T05:00:00Z")]
+    [InlineData("01:00", "08:00", "02:00", "03:00", "2026-12-23T02:30:00Z", "01:00-08:00", "2026-12-23T08:00:00Z")]
+    [InlineData("01:00", "02:00", "03:00", "04:00", "2026-12-23T03:30:00Z", "03:00-04:00", "2026-12-23T04:00:00Z")]
+    public void OverlappingOrAdjacentWindowsAreMergedBeforeEvaluation(
+        string firstStart,
+        string firstEnd,
+        string secondStart,
+        string secondEnd,
+        string instant,
+        string window,
+        string resumes)
+    {
+        // Arrange
+        var schedule = Custom(null, (firstStart, firstEnd), (secondStart, secondEnd));
+
+        // Act
+        var decision = schedule.Evaluate(Utc(instant));
+
+        // Assert
+        Assert.Equal((window, Utc(resumes)), (decision.Window, decision.ResumesAt));
+    }
+
+    // Test kind: state-based unit test; a window ending at midnight continues
+    // into the next day only when that day is a peak day starting at 00:00.
+    [Theory]
+    [InlineData("2026-12-23T23:00:00Z", "2026-12-24T06:00:00Z")]
+    [InlineData("2026-12-25T23:00:00Z", "2026-12-26T00:00:00Z")]
+    public void WindowsContinueAcrossMidnightOnlyWhileTheNextDayIsPaused(string instant, string resumes)
+    {
+        // Arrange
+        var schedule = Custom(["wed", "thu", "fri"], ("00:00", "06:00"), ("22:00", "24:00"));
+
+        // Act
+        var decision = schedule.Evaluate(Utc(instant));
+
+        // Assert
+        Assert.Equal(Utc(resumes), decision.ResumesAt);
+    }
+
+    // Test kind: state-based unit test; a following day without a midnight window.
+    [Fact]
+    public void WindowEndingAtMidnightResumesWhenTheNextDayHasNoMidnightWindow()
+    {
+        // Arrange
+        var schedule = Custom(null, ("22:00", "24:00"));
+
+        // Act
+        var decision = schedule.Evaluate(Utc("2026-12-23T23:00:00Z"));
+
+        // Assert
+        Assert.Equal(Utc("2026-12-24T00:00:00Z"), decision.ResumesAt);
+    }
+
+    // Test kind: state-based unit test; a schedule that covers every instant
+    // never promises a resume time.
+    [Fact]
+    public void ScheduleCoveringEveryDayNeverPromisesAResume()
+    {
+        // Arrange
+        var schedule = PeakHourSchedule.FromConfig(
+            JsonSerializer.Deserialize<FleetConfig>(AlwaysOnConfig, FleetJson.ConfigOptions)!.PeakHourAutoPause,
+            "config");
+
+        // Act
+        var decision = schedule.Evaluate(Utc("2026-12-23T12:00:00Z"));
+
+        // Assert
+        Assert.Null(decision.ResumesAt);
+        Assert.Equal(
+            "peak hours (00:00-24:00 UTC); the schedule never resumes while it covers every day",
+            decision.Reason());
+    }
+
+    // Test kind: state-based unit test of named IANA zones across DST changes.
+    // The zone database only produces the local offset of the same UTC instant;
+    // the schedule must answer identically whatever the zone or season.
+    [Theory]
+    [InlineData("America/New_York", "2026-03-06T03:59:59Z", true)]
+    [InlineData("America/New_York", "2026-03-09T01:00:00Z", true)]
+    [InlineData("America/New_York", "2026-03-09T00:59:59Z", false)]
+    [InlineData("America/New_York", "2026-11-02T04:00:00Z", false)]
+    [InlineData("America/New_York", "2026-11-02T03:59:59Z", true)]
+    [InlineData("America/New_York", "2026-11-06T06:00:00Z", true)]
+    [InlineData("Europe/London", "2026-10-26T03:59:59Z", true)]
+    [InlineData("Europe/London", "2026-10-26T04:00:00Z", false)]
+    [InlineData("Europe/London", "2026-03-30T05:59:59Z", false)]
+    [InlineData("Australia/Sydney", "2026-10-05T06:00:00Z", true)]
+    [InlineData("Australia/Sydney", "2026-10-02T10:00:00Z", false)]
+    [InlineData("Asia/Kolkata", "2026-12-23T09:59:59Z", true)]
+    [InlineData("Pacific/Auckland", "2026-12-28T01:00:00Z", true)]
+    [InlineData("Pacific/Auckland", "2026-12-26T02:00:00Z", false)]
+    public void NamedTimeZonesAndDaylightSavingChangesDoNotMoveTheWindows(
+        string zoneId,
+        string utcInstant,
+        bool active)
+    {
+        // Arrange
+        var schedule = DefaultSchedule();
+        var local = TimeZoneInfo.ConvertTime(Utc(utcInstant), TimeZoneInfo.FindSystemTimeZoneById(zoneId));
+
+        // Act
+        var decision = schedule.Evaluate(local);
+
+        // Assert
+        Assert.Equal(active, decision.Active);
+    }
+
+    // Test kind: collaboration test; one injected clock advances across the
+    // window end and automatic admission flips from paused to running.
+    [Fact]
+    public void AutomaticAdmissionResumesWhenTheInjectedClockCrossesTheWindowEnd()
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
+        var clock = TestClocks.Fixed("2026-12-23T03:59:59Z");
+        var loop = repo.Loop(clock, TestFiles.FileSystem);
+
+        // Act
+        var samples = new List<bool>();
+        for (var step = 0; step < 3; step++)
+        {
+            samples.Add(loop.Paused());
+            clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        // Assert
+        Assert.Equal([true, false, false], samples);
+    }
+
+    // Test kind: collaboration test; one decision samples the pause once, even
+    // when the clock crosses the window end between reads.
+    [Fact]
+    public void DecisionUsesOnePauseSnapshotWhenTheClockCrossesTheBoundary()
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
+        var loop = repo.Loop(new BoundaryCrossingClock(Utc("2026-12-23T03:59:59Z")), TestFiles.FileSystem);
+
+        // Act
+        var decision = loop.Decide(new LoopObservation());
+
+        // Assert
+        Assert.True(decision.Paused);
+        Assert.Equal("wait", decision.Action);
+        Assert.Contains("paused", decision.Reasons);
+    }
+
+    // Test kind: collaboration test; an unreadable config is a diagnostic at the
+    // config boundary and the pause query fails open to manual-only behavior.
+    [Fact]
+    public void AccessDeniedConfigIsADiagnosticAndPauseFallsBackToManualOnly()
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
+        var files = new RecordingFileSystem
+        {
+            BeforeReadAllText = path =>
+            {
+                if (path.EndsWith(FleetRoot.ConfigName, StringComparison.Ordinal))
+                {
+                    throw new UnauthorizedAccessException("denied");
+                }
+            },
+        };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(repo.Root, files));
+
+        // Assert
+        Assert.Equal("invalid_config", error.Code);
+        Assert.Contains("cannot read fleet config", error.Message, StringComparison.Ordinal);
+        Assert.Contains("denied", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test; the pause query stays available when the
+    // config cannot be read.
+    [Fact]
+    public void PauseQueryFailsOpenWhenTheConfigIsAccessDenied()
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
+        var files = new RecordingFileSystem
+        {
+            BeforeReadAllText = path =>
+            {
+                if (path.EndsWith(FleetRoot.ConfigName, StringComparison.Ordinal))
+                {
+                    throw new UnauthorizedAccessException("denied");
+                }
+            },
+        };
+        var loop = repo.Loop(TestClocks.Fixed("2026-12-23T02:00:00Z"), files);
+
+        // Act
+        var paused = loop.Paused();
+
+        // Assert
+        Assert.False(paused);
+    }
+
+    // Deterministic clock whose first read is inside a window and every later
+    // read is exactly at the window end, to expose double sampling.
+    private sealed class BoundaryCrossingClock(DateTimeOffset first) : IClock
+    {
+        private int _reads;
+
+        public DateTimeOffset UtcNow => first.AddSeconds(_reads++);
+
+        public void Sleep(TimeSpan duration)
+        {
+        }
+    }
+
     private sealed class PeakHourRepo : IDisposable
     {
         public PeakHourRepo()
@@ -472,11 +710,13 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         public void WriteConfig(string json) =>
             File.WriteAllText(Path.Combine(Root, FleetRoot.FleetDir, FleetRoot.ConfigName), json);
 
-        public FleetLoop Loop(string now) => new(
+        public FleetLoop Loop(string now) => Loop(TestClocks.Fixed(now), TestFiles.FileSystem);
+
+        public FleetLoop Loop(IClock clock, IFleetFileSystem files) => new(
             Root,
-            TestClocks.Fixed(now),
+            clock,
             TestBoards.Source(new SystemGitProbe()),
-            TestFiles.FileSystem);
+            files);
 
         public void Dispose()
         {

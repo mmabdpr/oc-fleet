@@ -62,17 +62,18 @@ public sealed partial class EngineCoverageTests
         Assert.False(result.GetBoolean());
     }
 
-    // Test kind: collaboration test; the observation reports the derived pause.
+    // Test kind: collaboration test; the observation is the snapshot read by
+    // the dispatch that served admission.
     [Fact]
-    public void ObservePeakHoursReportsTheActiveWindow()
+    public void ObservePeakHoursReportsTheSnapshotOfTheLastPauseRead()
     {
         // Arrange
         using var harness = new Harness();
         EnableAlwaysPeak(harness);
-        var engine = harness.CreateEngine();
+        _ = harness.Dispatch("loop_ticker", """{"action":"claim","owner":"plugin","pid":7}""");
 
         // Act
-        var observation = engine.ObservePeakHours();
+        var observation = harness.ObservePeakHours();
 
         // Assert
         Assert.Equal(new PeakHourObservation(true, "00:00-24:00"), observation);
@@ -85,12 +86,64 @@ public sealed partial class EngineCoverageTests
         // Arrange
         using var harness = new Harness();
         _ = harness.Loop.Pause("maintenance");
-        var engine = harness.CreateEngine();
+        _ = harness.Dispatch("loop_preflight");
 
         // Act
-        var observation = engine.ObservePeakHours();
+        var observation = harness.ObservePeakHours();
 
         // Assert
         Assert.Equal(new PeakHourObservation(false, null), observation);
+    }
+
+    // Test kind: collaboration test; the observation is consumed once.
+    [Fact]
+    public void ObservePeakHoursIsClearedAfterItIsRead()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("loop_preflight");
+        _ = harness.ObservePeakHours();
+
+        // Act
+        var observation = harness.ObservePeakHours();
+
+        // Assert
+        Assert.Null(observation);
+    }
+
+    // Test kind: collaboration test; loop_status feeds the same observation
+    // so the automatic polling path sees the schedule.
+    [Fact]
+    public void LoopStatusObservesThePeakPause()
+    {
+        // Arrange
+        using var harness = new Harness();
+        EnableAlwaysPeak(harness);
+        _ = harness.Dispatch("loop_status", "{}");
+
+        // Act
+        var observation = harness.ObservePeakHours();
+
+        // Assert
+        Assert.Equal(new PeakHourObservation(true, "00:00-24:00"), observation);
+    }
+
+    // Test kind: collaboration test; resume reports the effective pause when
+    // only the manual marker was cleared.
+    [Fact]
+    public void LoopResumeKeepsReportingThePeakPause()
+    {
+        // Arrange
+        using var harness = new Harness();
+        EnableAlwaysPeak(harness);
+        _ = harness.Loop.Pause("maintenance");
+
+        // Act
+        var result = Json(harness.Dispatch("loop_resume"));
+
+        // Assert
+        Assert.True(result.GetProperty("paused").GetBoolean());
+        Assert.Equal("peak_hours", result.GetProperty("paused_source").GetString());
+        Assert.Contains("peak hours", result.GetProperty("paused_reason").GetString(), StringComparison.Ordinal);
     }
 }

@@ -132,10 +132,9 @@ internal sealed class EngineHost(
                                 EngineMethods.SessionIdentifier(method, parameters, loggingParameters));
                             var engine = EngineFor(enginesByRoot, engines, requestRoot);
                             var result = engine.Dispatch(method, parameters);
-                            if (method == "loop_preflight" && engine.ObservePeakHours() is { } peak
-                                && (!peakStates.TryGetValue(requestRoot, out var last) || last != peak))
+                            if (engine.ObservePeakHours() is { } peak
+                                && PeakTransitions.Record(peakStates, requestRoot, peak))
                             {
-                                peakStates[requestRoot] = peak;
                                 logging.Log.PeakHourDecision(operation, peak.Active, peak.Window);
                             }
 
@@ -418,6 +417,25 @@ internal sealed class EngineHost(
 /// <summary>The derived peak-hour pause state at one instant.</summary>
 internal sealed record PeakHourObservation(bool Active, string? Window);
 
+/// <summary>Tracks the last observed peak-hour state per root so only changes are logged.</summary>
+internal static class PeakTransitions
+{
+    /// <summary>
+    /// Records the observation and reports whether it is worth logging: a change
+    /// from the previous observation, or a first observation that is already
+    /// paused. A schedule that never pauses logs nothing.
+    /// </summary>
+    public static bool Record(
+        Dictionary<string, PeakHourObservation> states,
+        string root,
+        PeakHourObservation observed)
+    {
+        var known = states.TryGetValue(root, out var last);
+        states[root] = observed;
+        return known ? last != observed : observed.Active;
+    }
+}
+
 internal interface IEngineFactory
 {
     IEngine Create(string root);
@@ -427,7 +445,11 @@ internal interface IEngine
 {
     object Dispatch(string method, JsonElement parameters);
 
-    /// <summary>Reads the current peak-hour pause state; null when the schedule is not reported.</summary>
+    /// <summary>
+    /// The peak-hour pause state captured by the pause read that served the last
+    /// dispatch (the same snapshot that drove admission); null when that dispatch
+    /// read no pause state.
+    /// </summary>
     PeakHourObservation? ObservePeakHours();
 }
 
@@ -648,13 +670,13 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     };
     private readonly string _root = root;
     private IEngineBoard? _board;
+    private PeakHourObservation? _peak;
 
     public PeakHourObservation? ObservePeakHours()
     {
-        var pause = ReadPauseState();
-        return new PeakHourObservation(
-            string.Equals(pause.Source, FleetLoop.PeakHourSource, StringComparison.Ordinal),
-            pause.Window);
+        var observed = _peak;
+        _peak = null;
+        return observed;
     }
 
     public object Dispatch(string method, JsonElement parameters) => method switch
@@ -813,6 +835,9 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private LoopPauseState ReadPauseState()
     {
         var pause = ports.Loop.PauseState();
+        _peak = new PeakHourObservation(
+            string.Equals(pause.Source, FleetLoop.PeakHourSource, StringComparison.Ordinal),
+            pause.Window);
         if (pause.Paused || !ports.Paths.FileExists(ports.Paths.PausePath(_root)))
         {
             return pause;
@@ -1055,8 +1080,11 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             error);
     }
 
-    private OcFleet.Core.LoopStatusInfo LoopStatus(JsonElement parameters) =>
-        ports.Loop.StatusInfo(ParseObservation(parameters));
+    private OcFleet.Core.LoopStatusInfo LoopStatus(JsonElement parameters)
+    {
+        _ = ReadPauseState();
+        return ports.Loop.StatusInfo(ParseObservation(parameters));
+    }
 
     private OcFleet.Core.LoopStatusInfo LoopReset() => ports.Loop.Reset();
 
@@ -1091,7 +1119,13 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private object LoopResume()
     {
         _ = ports.Loop.Resume();
-        return new { paused = false };
+        var pause = ReadPauseState();
+        return new
+        {
+            paused = pause.Paused,
+            paused_reason = PauseReasonValue(pause),
+            paused_source = pause.Paused ? pause.Source : null,
+        };
     }
 
     private bool LoopTicker(JsonElement parameters)

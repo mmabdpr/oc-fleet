@@ -92,7 +92,7 @@ public sealed class FleetConfig
 
             return config;
         }
-        catch (Exception exception) when (exception is IOException or JsonException)
+        catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException)
         {
             throw new FleetException($"cannot read fleet config {path}: {exception.Message}", "invalid_config");
         }

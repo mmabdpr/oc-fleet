@@ -81,11 +81,13 @@ public sealed record PeakHourDecision(bool Active, string? Window, DateTimeOffse
 {
     public static PeakHourDecision Inactive { get; } = new(false, null, null);
 
-    public string Reason() => Active
-        ? string.Create(
-            CultureInfo.InvariantCulture,
-            $"peak hours ({Window} UTC); auto-ticks resume at {ResumesAt:HH:mm} UTC")
-        : "outside peak hours";
+    public string Reason() => !Active
+        ? "outside peak hours"
+        : ResumesAt is { } resumes
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"peak hours ({Window} UTC); auto-ticks resume at {resumes:HH:mm} UTC")
+            : $"peak hours ({Window} UTC); the schedule never resumes while it covers every day";
 }
 
 /// <summary>
@@ -146,17 +148,48 @@ public sealed class PeakHourSchedule
         }
 
         var minute = (utc.Hour * 60) + utc.Minute;
-        foreach (var (start, end) in _windows)
+        if (!TryFindWindow(minute, out var window))
         {
-            if (minute >= start && minute < end)
+            return PeakHourDecision.Inactive;
+        }
+
+        var dayStart = new DateTimeOffset(utc.Year, utc.Month, utc.Day, 0, 0, 0, TimeSpan.Zero);
+        return new PeakHourDecision(
+            true,
+            $"{Format(window.Start)}-{Format(window.End)}",
+            ResumeInstant(dayStart, window.End));
+    }
+
+    private bool TryFindWindow(int minute, out (int Start, int End) found)
+    {
+        foreach (var window in _windows)
+        {
+            if (minute >= window.Start && minute < window.End)
             {
-                var resumes = new DateTimeOffset(utc.Year, utc.Month, utc.Day, 0, 0, 0, TimeSpan.Zero)
-                    .AddMinutes(end);
-                return new PeakHourDecision(true, $"{Format(start)}-{Format(end)}", resumes);
+                found = window;
+                return true;
             }
         }
 
-        return PeakHourDecision.Inactive;
+        found = default;
+        return false;
+    }
+
+    /// <summary>
+    /// The first instant at or after the window end that is not paused. A window
+    /// that ends at 24:00 continues when the next UTC day is also a peak day
+    /// whose first window starts at 00:00; null when every day is continuously
+    /// paused, so no resume is ever promised that would still be paused.
+    /// </summary>
+    private DateTimeOffset? ResumeInstant(DateTimeOffset dayStart, int end)
+    {
+        for (var day = 0; day < 7 && end == MinutesPerDay; day++)
+        {
+            dayStart = dayStart.AddDays(1);
+            end = _days.Contains(dayStart.DayOfWeek) && TryFindWindow(0, out var next) ? next.End : 0;
+        }
+
+        return end == MinutesPerDay ? null : dayStart.AddMinutes(end);
     }
 
     private static HashSet<DayOfWeek> ParseDays(List<string>? days, string path)
@@ -229,7 +262,31 @@ public sealed class PeakHourSchedule
             result.Add((start, end));
         }
 
-        return result;
+        return Merge(result);
+    }
+
+    /// <summary>
+    /// Sort the windows and join overlapping or touching ones so a window end is
+    /// always an instant the schedule is actually not paused.
+    /// </summary>
+    private static List<(int Start, int End)> Merge(List<(int Start, int End)> windows)
+    {
+        windows.Sort();
+        var merged = new List<(int Start, int End)> { windows[0] };
+        foreach (var (start, end) in windows.Skip(1))
+        {
+            var last = merged[^1];
+            if (start <= last.End)
+            {
+                merged[^1] = (last.Start, Math.Max(last.End, end));
+            }
+            else
+            {
+                merged.Add((start, end));
+            }
+        }
+
+        return merged;
     }
 
     private static int ParseMinute(string? value, string field, string path)

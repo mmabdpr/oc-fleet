@@ -214,9 +214,10 @@ public sealed class FleetLoop
         return true;
     }
 
-    public BoardStatus Status(bool force = false)
+    public BoardStatus Status(bool force = false) => Status(force, PauseState());
+
+    private BoardStatus Status(bool force, LoopPauseState pause)
     {
-        var pause = PauseState();
         var paused = pause.Paused;
         var status = _boards.Open(_root).StatusSummary();
         if (paused)
@@ -256,7 +257,7 @@ public sealed class FleetLoop
     {
         var pause = PauseState();
         var paused = pause.Paused;
-        var status = Status(observation.Force);
+        var status = Status(observation.Force, pause);
         var phase = Phase(observation);
         var now = Now();
         var state = Load();
