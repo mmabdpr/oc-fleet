@@ -92,6 +92,8 @@ export type HarnessOptions = {
     /** Raw `.fleet/config.json`; defaults to a complete synthetic routing. */
     config?: string
     overrides?: OverrideScan
+    /** Models already pinned on the host agents before the fleet transform runs. */
+    pinnedAgentModels?: Record<string, SessionModel>
     /** Omit the fake plugin log so setup wires the real PluginLog through the injected timer. */
     realPluginLog?: boolean
     /** Use the production node timer adapter with the real PluginLog instead of the fake log timer. */
@@ -297,7 +299,7 @@ export function createHarness(options: HarnessOptions = {}) {
             transform: async (callback) => {
                 callback({
                     update: (id, update) => {
-                        const agent: { model?: SessionModel | null } = {}
+                        const agent: { model?: SessionModel | null } = { model: options.pinnedAgentModels?.[id] }
                         update(agent)
                         agentModels.set(id, agent.model)
                     },

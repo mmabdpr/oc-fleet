@@ -27,7 +27,11 @@ const PIN = { role: "worker" as const, model: "other/pinned", sourcePath: "/user
 
 test("a global worker pin does not change the applied worker model and is warned about", async () => {
     // Arrange / Act
-    const h = await harness({ config: CONFIG, overrides: { overrides: [PIN], unreadable: [] } })
+    const h = await harness({
+        config: CONFIG,
+        overrides: { overrides: [PIN], unreadable: [] },
+        pinnedAgentModels: { "fleet-worker": { providerID: "other", id: "pinned" } },
+    })
     try {
         // Assert
         assert.deepEqual(h.agentModels.get("fleet-worker"), { providerID: "provider-x", id: "worker-model" })

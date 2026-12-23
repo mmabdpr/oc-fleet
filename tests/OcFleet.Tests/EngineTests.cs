@@ -6472,6 +6472,19 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public void Dispatch_Quota_CleanOverridesLeavePlanUntouched()
+    {
+        // Arrange
+        var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
+
+        // Act
+        var result = Json(harness.Dispatch("quota"));
+
+        // Assert
+        Assert.Equal(0, result.GetProperty("config_errors").GetArrayLength());
+    }
+
+    [Fact]
     public void Dispatch_Quota_InvalidAgentModelsLeavesPlanUntouched()
     {
         // Arrange

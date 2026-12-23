@@ -76,6 +76,21 @@ public sealed class OpenCodeOverrideTests : IDisposable
     }
 
     [Fact]
+    public void Read_ReportsFileAsUnreadableWhenAccessIsDenied()
+    {
+        // Arrange
+        var reader = new OpenCodeOverrideReader(
+            new ThrowingFiles(new UnauthorizedAccessException("no access")),
+            _ => null);
+
+        // Act
+        var scan = reader.Read(Path.Combine(_dir, "project"));
+
+        // Assert
+        Assert.Equal("no access", scan.Unreadable[0].Error);
+    }
+
+    [Fact]
     public void Detect_IgnoresMatchingPinsAndUnconfiguredRoles()
     {
         // Arrange
@@ -94,13 +109,17 @@ public sealed class OpenCodeOverrideTests : IDisposable
         Assert.Equal("fleet-worker", report.Roles.Single(role => role.Role == "worker").Agent);
     }
 
-    private sealed class ThrowingFiles : IFleetFileSystem
+    private sealed class ThrowingFiles(Exception failure) : IFleetFileSystem
     {
+        public ThrowingFiles() : this(new IOException("denied"))
+        {
+        }
+
         private readonly SystemFleetFileSystem _inner = new();
 
         public bool FileExists(string path) => path.EndsWith("opencode.json", StringComparison.Ordinal);
 
-        public string ReadAllText(string path) => throw new IOException("denied");
+        public string ReadAllText(string path) => throw failure;
 
         public string HomeDirectory => _inner.HomeDirectory;
 

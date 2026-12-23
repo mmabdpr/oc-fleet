@@ -129,6 +129,10 @@ public sealed class OpenCodeOverrideReader(IFleetFileSystem files, Func<string, 
         {
             unreadable.Add(new UnreadableOverrideFile(path, exception.Message));
         }
+        catch (UnauthorizedAccessException exception)
+        {
+            unreadable.Add(new UnreadableOverrideFile(path, exception.Message));
+        }
     }
 }
 

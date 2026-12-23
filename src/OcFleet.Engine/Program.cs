@@ -1940,7 +1940,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         var errors = report.Conflicts.Select(DescribeConflict).ToList();
         return plan with
         {
-            ConfigErrors = [.. plan.ConfigErrors, .. errors],
+            ConfigErrors = plan.ConfigErrors.Concat(errors).ToList(),
             Degraded = true,
         };
     }

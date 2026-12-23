@@ -88,7 +88,16 @@ together with the file it came from, by `fleet_models` and `fleet_doctor`, and
 `fleet_quota` lists it among its configuration errors. An unparseable OpenCode
 configuration file is reported the same way instead of being ignored, so the
 effective model is never guessed. Remove the pin, or set it to the same model
-as `agent_models`, to clear the report.
+as `agent_models`, to clear the report. Models are compared as exact
+`provider/model[#variant]` strings, so a pin of the same base model without the
+configured `#variant` is still reported as a conflict.
+
+The scanned sources are, in order: `opencode.jsonc` and `opencode.json` in the
+user-level directory described above, the same two files in
+`OPENCODE_CONFIG_DIR` when set, and the same two files in the project root. Only
+`agent.<name>.model` for the fleet agents is read. `fleet_doctor` reports the
+result as the `agent_model_overrides` check; an unreadable file (parse error,
+I/O error, or denied access) fails that check with the file path.
 
 #### Model changes and recovery
 
