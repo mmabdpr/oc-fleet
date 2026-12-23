@@ -150,10 +150,18 @@ public sealed class FleetBackupContractTests
                        || source.Contains("ZipArchive", StringComparison.Ordinal);
             })
             .Select(RelativePath)
+            .Order(StringComparer.Ordinal)
             .ToArray();
 
         // Assert
-        Assert.Equal(["src/OcFleet.Core/FleetBackupArchive.cs"], owners);
+        Assert.Equal(
+            [
+                "src/OcFleet.Core/FleetBackupArchive.cs",
+                "src/OcFleet.VmRunner/Archive.cs",
+                "src/OcFleet.VmRunner/BoardPackage.cs",
+                "src/OcFleet.VmRunner/BoardShared.cs",
+            ],
+            owners);
     }
 
     // Test kind: state-based unit test source guard.

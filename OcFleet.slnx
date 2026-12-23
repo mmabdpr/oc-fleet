@@ -5,8 +5,10 @@
     <Project Path="src/OcFleet.Daemon/OcFleet.Daemon.csproj" />
     <Project Path="src/OcFleet.Diagnostics/OcFleet.Diagnostics.csproj" />
     <Project Path="src/OcFleet.Engine/OcFleet.Engine.csproj" />
+    <Project Path="src/OcFleet.VmRunner/OcFleet.VmRunner.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/OcFleet.Tests/OcFleet.Tests.csproj" />
+    <Project Path="tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj" />
   </Folder>
 </Solution>

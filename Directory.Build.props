@@ -25,7 +25,8 @@
 
   <!--
     CI enforces coverage with the runtime XPlat collector plus the 100% checker
-    in scripts/check_dotnet_coverage.py; docs/COVERAGE.md lists the pasteable
+    in the OcFleet.VmRunner tool (`coverage` command); tests/OcFleet.VmRunner.Tests
+    pins the checker behavior. docs/COVERAGE.md lists the pasteable
     command. The sample command below uses the optional local thresholded msbuild
     path, which is not the CI gate:
 

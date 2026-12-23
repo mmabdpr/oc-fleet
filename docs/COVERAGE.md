@@ -23,27 +23,37 @@ dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
 rm -rf artifacts/coverage
 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" \
+  --settings tests/OcFleet.Tests/coverlet.runsettings \
   --results-directory artifacts/coverage
 dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" \
   --settings apps/board-prototype/coverlet.runsettings \
   --results-directory artifacts/coverage
-python3 scripts/check_dotnet_coverage.py artifacts/coverage
+dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings tests/OcFleet.VmRunner.Tests/coverlet.runsettings \
+  --results-directory artifacts/coverage
+bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
 ```
 
 The separate Release solution builds validate warnings and compilation; each
 test run uses `--no-build`, so tests cannot silently rebuild different
 assemblies. `coverlet.collector` writes one Cobertura XML file per test run
-under `artifacts/coverage/<run-id>/coverage.cobertura.xml`. The core test suite
-uses the default collector settings; the board app suite uses
+under `artifacts/coverage/<run-id>/coverage.cobertura.xml`. The three .NET test
+suites pass runsettings files: the core suite uses
+`tests/OcFleet.Tests/coverlet.runsettings` to measure the core engine
+assemblies while excluding the VM runner and core test assemblies, the VM
+runner suite uses `tests/OcFleet.VmRunner.Tests/coverlet.runsettings` to
+measure only `OcFleet.VmRunner`, and the board app suite uses
 `apps/board-prototype/coverlet.runsettings` to measure the app assemblies and
 exclude only the app test assembly.
 
-On ubuntu CI, `scripts/check_dotnet_coverage.py` is the authoritative gate. It
-recursively reads every `*.cobertura.xml` under the results directory and fails
-when no report exists, when the reports parse to no packages or classes, when
-any expected assembly (`OcFleet.Core`, `OcFleet.Diagnostics`, `fleetctl`, `fleetd`,
-`oc-fleet-engine`, `BoardPrototype.Core`, `BoardPrototype`, or `BoardFixture`) is absent from the
+On ubuntu CI, the C# `OcFleet.VmRunner` tool's `coverage` command is the
+authoritative gate. It recursively reads every `*.cobertura.xml` under the
+results directory and fails when no report exists, when the reports parse to no
+packages or classes, when any expected assembly (`OcFleet.VmRunner`,
+`OcFleet.Core`, `OcFleet.Diagnostics`, `fleetctl`, `fleetd`, `oc-fleet-engine`,
+`BoardPrototype.Core`, `BoardPrototype`, or `BoardFixture`) is absent from the
 reports, or when any included package, class, or method is below 100% line or
 branch coverage. The expected assembly set is defined explicitly in the
 checker, so a collector that omits an assembly fails the gate instead of
@@ -55,10 +65,11 @@ branches.
 ### Results
 
 Verified with the collector and checker commands above. Every hand-written
-file in the eight assemblies is at 100% line, branch, and method coverage.
+file in the nine assemblies is at 100% line, branch, and method coverage.
 
 | Assembly | Line | Branch | Method |
 | --- | --- | --- | --- |
+| `OcFleet.VmRunner` | 100% | 100% | 100% |
 | `OcFleet.Core` | 100% | 100% | 100% |
 | `OcFleet.Diagnostics` | 100% | 100% | 100% |
 | `fleetctl` | 100% | 100% | 100% |
@@ -96,16 +107,16 @@ code: every remaining line and branch is measured and must reach 100%.
 The checker's Arrange-Act-Assert fixtures prove the gate fails closed:
 
 ```sh
-python3 -m unittest scripts/test_check_dotnet_coverage.py
+dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --filter "FullyQualifiedName~CoverageTests"
 ```
 
 They cover a below-100 line rate, a below-100 branch rate, a method with an
 unhit line, an empty report with no packages, an ignored generated
 `CompiledModels` class, a hand-written path containing `CompiledModels` in its
-directory name, a report missing one of the eight expected assemblies, a report
-missing an app assembly, and a missing report. CI runs the same command on the
-.NET ubuntu job next to the coverage gate, so a checker regression cannot
-silently weaken the gate.
+directory name, a report missing one of the nine expected assemblies, a report
+missing an app assembly, and a missing report. CI runs the VmRunner test project
+next to the coverage gate, so a checker regression cannot silently weaken the
+gate.
 
 ### Local debugging
 
@@ -123,23 +134,26 @@ coverage reports as shown in the command above. The checker can read such a
 combined directory directly:
 
 ```sh
-python3 scripts/check_dotnet_coverage.py artifacts/coverage
+bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
 ```
 
 ## Plugin coverage
 
-The plugin coverage gate includes the real UI suites, so run it through the
-disposable VM runner from the repository root:
+The complete plugin coverage gate includes the real UI suites, so run it
+through the selected assigned-VM gate from the repository root:
 
 ```sh
-python3 scripts/run_ui_tests_vm.py --suite coverage
+bash scripts/oc-fleet-vm.sh run --suite coverage
 ```
 
 The runner installs dependencies in the guest, starts the root-owned isolation
 channel, executes `npm run test:coverage`, copies the coverage report to the
 run's evidence directory under `artifacts/ui-vm/<run-id>/`, and removes the
-guest. Running `npm run test:coverage` directly on the host is refused by the UI
-execution guard.
+guest. Generic hosted CI jobs run the headless subset through
+`npm run test:coverage:headless`, which uses the same product coverage roots
+and 100% merge check without launching real UI suites. Running
+`npm run test:coverage` directly on the host is refused by the UI execution
+guard.
 
 The plugin gate runs the Vitest V8 report for the JSX/TUI surfaces and the c8
 report for the `node:test` suite, then merges them in

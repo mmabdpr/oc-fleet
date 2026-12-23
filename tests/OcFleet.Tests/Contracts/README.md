@@ -73,7 +73,7 @@ The .NET CI job runs `dotnet restore OcFleet.slnx --locked-mode`,
 `FullyQualifiedName~OcFleet.Tests.ArchitectureTests`, the full coverage run
 `dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build
 --collect:"XPlat Code Coverage" --results-directory artifacts/coverage`, and
-`python3 scripts/check_dotnet_coverage.py artifacts/coverage`.
+`bash scripts/oc-fleet-vm.sh coverage artifacts/coverage`.
 
 The test project includes `tests/OcFleet.Tests/**/*.cs` by default, so these
 suites run with the full coverage run above. The architecture filter does not

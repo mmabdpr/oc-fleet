@@ -13,7 +13,6 @@ request back into `dev`.
 
 - .NET SDK 11 (C# 15)
 - Node.js 25+ and npm 11+
-- Python 3 (for the .NET coverage checker)
 - git
 
 The repository pins the .NET SDK in `global.json` and NuGet dependencies in
@@ -26,11 +25,24 @@ Run the same checks CI runs before opening a pull request.
 
 ```sh
 dotnet restore OcFleet.slnx --locked-mode
-dotnet format OcFleet.slnx --verify-no-changes
+dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
+dotnet format OcFleet.slnx --verify-no-changes --no-restore
+dotnet format apps/board-prototype/BoardPrototype.slnx --verify-no-changes --no-restore
 dotnet build OcFleet.slnx -c Release --no-restore
+dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
+rm -rf artifacts/coverage
 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
-  --collect:"XPlat Code Coverage" --results-directory artifacts/coverage
-python3 scripts/check_dotnet_coverage.py artifacts/coverage
+  --collect:"XPlat Code Coverage" --settings tests/OcFleet.Tests/coverlet.runsettings \
+  --results-directory artifacts/coverage
+dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings tests/OcFleet.VmRunner.Tests/coverlet.runsettings \
+  --results-directory artifacts/coverage
+dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings apps/board-prototype/coverlet.runsettings \
+  --results-directory artifacts/coverage
+bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
 
 cd plugin
 npm ci
@@ -45,7 +57,7 @@ Real UI, end-to-end, visual, and coverage suites launch a browser or terminal
 UI, so they must run inside the disposable VM instead of on the host:
 
 ```sh
-python3 scripts/run_ui_tests_vm.py --suite coverage
+bash scripts/oc-fleet-vm.sh run --suite coverage
 ```
 
 See [`docs/TESTING.md`](docs/TESTING.md) for the driver setup and evidence
@@ -117,7 +129,7 @@ request. The doctrine is in [`docs/TESTING.md`](docs/TESTING.md).
 
 Coverage is enforced at 100% line and branch for every hand-written .NET
 assembly and at 100% statements, branches, functions, and lines for the plugin. CI runs the runtime `XPlat Code Coverage`
-collector, then `scripts/check_dotnet_coverage.py` on Ubuntu; the plugin merge
+collector, then the C# `OcFleet.VmRunner` coverage command on Ubuntu; the plugin merge
 step fails closed when any included file or total is below the floor. Only the
 documented generated-code families are excluded; hand-written code has no
 exclusions, ignores, or suppressions. See [`docs/COVERAGE.md`](docs/COVERAGE.md)

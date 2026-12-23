@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Package, verify, or smoke-launch standalone board app releases.
-# See docs/BOARD_APP.md for the full packaging and installation workflow.
+# Package, verify, and smoke-launch board artifacts through the C# VM tool.
 set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec python3 "$SCRIPT_DIR/package.py" "$@"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+cd "$REPO_ROOT"
+exec dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release -- board package "$@"

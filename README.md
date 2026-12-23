@@ -55,7 +55,7 @@ the tag must match the version in `plugin/package.json`.
 - OpenCode V2
 
 The board is SQLite through EF Core; the SDK brings the database engine, so
-there is no separate Python runtime or SQL package to install.
+there is no separate runtime or SQL package to install.
 
 ## Install
 
@@ -843,12 +843,17 @@ dotnet format apps/board-prototype/BoardPrototype.slnx --verify-no-changes --no-
 dotnet build OcFleet.slnx -c Release --no-restore
 dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
-  --collect:"XPlat Code Coverage" --results-directory artifacts/coverage
+  --collect:"XPlat Code Coverage" --settings tests/OcFleet.Tests/coverlet.runsettings \
+  --results-directory artifacts/coverage
 dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" \
   --settings apps/board-prototype/coverlet.runsettings \
   --results-directory artifacts/coverage
-python3 scripts/check_dotnet_coverage.py artifacts/coverage
+dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings tests/OcFleet.VmRunner.Tests/coverlet.runsettings \
+  --results-directory artifacts/coverage
+bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
 ```
 
 Plugin:
@@ -867,7 +872,7 @@ Real UI, end-to-end, visual, and coverage suites launch host UI processes, so
 they must run inside the disposable VM instead:
 
 ```sh
-python3 scripts/run_ui_tests_vm.py --suite coverage
+bash scripts/oc-fleet-vm.sh run --suite coverage
 ```
 
 See [`docs/TESTING.md`](docs/TESTING.md) for the VM setup and evidence

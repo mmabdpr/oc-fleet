@@ -1,0 +1,395 @@
+using System.Text;
+
+namespace OcFleet.VmRunner.Tests;
+
+internal sealed class TestWorkspace : IDisposable
+{
+    public TestWorkspace()
+    {
+        Root = Path.Combine(Path.GetTempPath(), "oc-fleet-vm-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Root);
+    }
+
+    public string Root { get; }
+
+    public string PathFor(string relative) => Path.Combine(Root, relative);
+
+    public void Dispose()
+    {
+        if (Directory.Exists(Root))
+        {
+            Directory.Delete(Root, recursive: true);
+        }
+    }
+}
+
+internal sealed class FakeProcessPort : IProcessPort
+{
+    public List<ProcessRequest> Requests { get; } = [];
+
+    public Func<ProcessRequest, ProcessResult> RunHandler { get; set; } =
+        _ => new ProcessResult(0, [], []);
+
+    public Func<ProcessRequest, IProcessHandle> StartHandler { get; set; } =
+        _ => new FakeProcessHandle();
+
+    public ProcessResult Run(ProcessRequest request)
+    {
+        Requests.Add(request);
+        return RunHandler(request);
+    }
+
+    public IProcessHandle Start(ProcessRequest request)
+    {
+        Requests.Add(request);
+        return StartHandler(request);
+    }
+}
+
+internal sealed class FakeProcessHandle : IProcessHandle
+{
+    public int Id { get; set; } = 4242;
+
+    public bool HasExited { get; set; }
+
+    public int ExitCode { get; set; }
+
+    public string Stderr { get; set; } = string.Empty;
+
+    public bool WaitResult { get; set; } = true;
+
+    public int WaitExitCode { get; set; }
+
+    public int KillCount { get; private set; }
+
+    public bool Disposed { get; private set; }
+
+    public bool WaitForExit(int timeoutMilliseconds)
+    {
+        if (WaitResult)
+        {
+            ExitCode = WaitExitCode;
+            HasExited = true;
+        }
+
+        return WaitResult;
+    }
+
+    public string ReadStandardError() => Stderr;
+
+    public void Kill() => KillCount++;
+
+    public void Dispose() => Disposed = true;
+}
+
+internal sealed class FakeClock : IClock
+{
+    public DateTimeOffset UtcNow { get; set; } = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+}
+
+internal sealed class FakeWaiter : IWaiter
+{
+    public List<TimeSpan> Sleeps { get; } = [];
+
+    public Action<TimeSpan>? OnSleep { get; set; }
+
+    public void Sleep(TimeSpan duration)
+    {
+        Sleeps.Add(duration);
+        OnSleep?.Invoke(duration);
+    }
+}
+
+internal sealed class FakeRunIdSource : IRunIdSource
+{
+    public string Value { get; set; } = "run-001";
+
+    public int Calls { get; private set; }
+
+    public string Next()
+    {
+        Calls++;
+        return Value;
+    }
+}
+
+internal sealed class FakeNonceSource : INonceSource
+{
+    public string Value { get; set; } = "0123456789abcdef0123456789abcdef";
+
+    public string NextHex() => Value;
+}
+
+internal sealed class FakePolicyStore(PolicyResult result) : IVmPolicyStore
+{
+    public PolicyResult Load(string root) => result;
+}
+
+internal sealed class FakeVmDriver : IVmDriver
+{
+    public List<string> Operations { get; } = [];
+
+    public List<ExecCommand> Executes { get; } = [];
+
+    public List<string> CopyIns { get; } = [];
+
+    public List<string> CopyOuts { get; } = [];
+
+    public List<string> CopyOutRoots { get; } = [];
+
+    public Action? StartCallback { get; set; }
+
+    public Func<ExecCommand, ProcessResult> ExecuteHandler { get; set; } =
+        _ => new ProcessResult(0, [], []);
+
+    public Func<bool> PathExistsHandler { get; set; } = () => false;
+
+    public Exception? CheckError { get; set; }
+
+    public Exception? StartError { get; set; }
+
+    public Exception? StopError { get; set; }
+
+    public Exception? VerifyIsolationError { get; set; }
+
+    public Exception? CopyInError { get; set; }
+
+    public Exception? CopyOutError { get; set; }
+
+    public Exception? PathExistsError { get; set; }
+
+    public void Check()
+    {
+        Operations.Add("check");
+        if (CheckError is not null)
+        {
+            throw CheckError;
+        }
+    }
+
+    public void VerifyIsolation()
+    {
+        Operations.Add("verify-isolation");
+        if (VerifyIsolationError is not null)
+        {
+            throw VerifyIsolationError;
+        }
+    }
+
+    public void Start()
+    {
+        Operations.Add("start");
+        StartCallback?.Invoke();
+        if (StartError is not null)
+        {
+            throw StartError;
+        }
+    }
+
+    public void Stop()
+    {
+        Operations.Add("stop");
+        if (StopError is not null)
+        {
+            throw StopError;
+        }
+    }
+
+    public ProcessResult Execute(ExecCommand command)
+    {
+        Operations.Add("exec");
+        Executes.Add(command);
+        return ExecuteHandler(command);
+    }
+
+    public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes)
+    {
+        Operations.Add("copy-in");
+        CopyIns.Add(hostDirectory + "->" + guestDirectory);
+        if (CopyInError is not null)
+        {
+            throw CopyInError;
+        }
+    }
+
+    public void CopyOut(string guestDirectory, string hostDirectory, string approvedRoot)
+    {
+        Operations.Add("copy-out");
+        CopyOuts.Add(guestDirectory + "->" + hostDirectory);
+        CopyOutRoots.Add(approvedRoot);
+        if (CopyOutError is not null)
+        {
+            throw CopyOutError;
+        }
+    }
+
+    public bool PathExists(string guestPath)
+    {
+        Operations.Add("path-exists");
+        if (PathExistsError is not null)
+        {
+            throw PathExistsError;
+        }
+
+        return PathExistsHandler();
+    }
+}
+
+internal sealed class TestAuditedVmDriver(
+    IVmDriver inner,
+    IAuditLog audit,
+    string runId,
+    string vmName) : IVmDriver
+{
+    public void Check() => Record("check", "prlctl --version", inner.Check);
+
+    public void VerifyIsolation() =>
+        Record("isolation", $"prlctl list --info --json {vmName}", inner.VerifyIsolation);
+
+    public void Start() => Record("start", $"prlctl start {vmName}", inner.Start, dispatchedOperation: true);
+
+    public void Stop() => Record("stop", $"prlctl stop {vmName}", inner.Stop);
+
+    public ProcessResult Execute(ExecCommand command)
+    {
+        audit.Append(Record("intent", "exec", string.Join(' ', command.Arguments), null, null));
+        var result = inner.Execute(command);
+        audit.Append(Record("result", "exec", string.Join(' ', command.Arguments), result.ExitCode, result.StdOut));
+        return result;
+    }
+
+    public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes) =>
+        Record("copy-in", $"{hostDirectory} -> {guestDirectory}", () => inner.CopyIn(hostDirectory, guestDirectory, excludes));
+
+    public void CopyOut(string guestDirectory, string hostDirectory, string approvedRoot) =>
+        Record("copy-out", $"{guestDirectory} -> {hostDirectory}", () => inner.CopyOut(guestDirectory, hostDirectory, approvedRoot));
+
+    public bool PathExists(string guestPath)
+    {
+        audit.Append(Record("intent", "path-exists", guestPath, null, null));
+        var exists = inner.PathExists(guestPath);
+        audit.Append(Record("result", "path-exists", guestPath, exists ? 0 : 1, null));
+        return exists;
+    }
+
+    private void Record(string action, string command, Action operation, bool dispatchedOperation = false)
+    {
+        audit.Append(Record("intent", action, command, null, null));
+        operation();
+        try
+        {
+            audit.Append(Record("result", action, command, 0, null));
+        }
+        catch (AuditFailedException error) when (dispatchedOperation)
+        {
+            throw new AuditFailedException(error.Message, dispatched: true);
+        }
+    }
+
+    private AuditRecord Record(
+        string phase,
+        string action,
+        string command,
+        int? exitCode,
+        string? output) =>
+        new(
+            "2026-01-01T12:00:00.0000000Z",
+            runId,
+            vmName,
+            phase,
+            action,
+            command,
+            exitCode,
+            null,
+            output,
+            null);
+}
+
+internal sealed class FakeAuditLog : IAuditLog
+{
+    public List<AuditRecord> Records { get; } = [];
+
+    public Exception? AppendError { get; set; }
+
+    public int FailAfter { get; set; } = -1;
+
+    public bool FailOnce { get; set; }
+
+    public void Append(AuditRecord record)
+    {
+        if (AppendError is not null && (FailAfter < 0 || Records.Count >= FailAfter))
+        {
+            var error = AppendError;
+            if (FailOnce)
+            {
+                AppendError = null;
+            }
+
+            throw error;
+        }
+
+        Records.Add(record);
+    }
+}
+
+internal sealed class FakeChannelFacts : IChannelFacts
+{
+    public SocketInfo Info { get; set; } = new(true, true, 0);
+
+    public int? Uid { get; set; } = 501;
+
+    public bool Writable { get; set; }
+
+    public SocketInfo Lstat(string path) => Info;
+
+    public int? CurrentUid() => Uid;
+
+    public bool CanWrite(string path) => Writable;
+}
+
+internal sealed class FakeChannelClient : IChannelClient
+{
+    public Func<string, string, string?> Handler { get; set; } = (_, _) => "{}";
+
+    public string? ReadChannel(string path, string nonce) => Handler(path, nonce);
+}
+
+internal sealed class FakeGuestHostProbe : IGuestHostProbe
+{
+    public string SystemName { get; set; } = "Linux";
+
+    public string? MacVirtualization { get; set; } = "hypervisor";
+
+    public Func<string, string?> FileReader { get; set; } = _ => null;
+
+    public string? ReadMacVirtualization() => MacVirtualization;
+
+    public string? ReadTextFile(string path) => FileReader(path);
+}
+
+internal sealed class FakePathResolver : IPathResolver
+{
+    public Dictionary<string, string> Map { get; } = new(StringComparer.Ordinal);
+
+    public string Canonical(string path) => Map.TryGetValue(path, out var value) ? value : path;
+}
+
+internal sealed class FakeHostGuard : IHostGuard
+{
+    public GuardResult Result { get; set; } = new(0, null, null);
+
+    public string? Surface { get; private set; }
+
+    public GuardResult Verify(string surface)
+    {
+        Surface = surface;
+        return Result;
+    }
+}
+
+internal static class TestOutput
+{
+    public static (StringWriter Output, StringWriter Error) Writers() => (new StringWriter(), new StringWriter());
+
+    public static string ReadAll(byte[] bytes) => Encoding.UTF8.GetString(bytes);
+}

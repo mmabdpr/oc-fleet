@@ -25,8 +25,8 @@ The solution is split into a framework-neutral owned core and thin host adapters
 - `BoardPrototype.Fixture` seeds a deterministic 10-card demo board with synthetic `example-task-*` IDs into a SQLite database using the real board schema and entities. The app never invokes the fixture; it only reads an existing board root.
 - `BoardPrototype.Tests` contains state-based unit tests for projections, sort/filter/model state, view mapping, options, ready payload, and fingerprints; collaboration tests for `BoardClient`, `BoardHostController`, host entry, and the Avalonia host surface/scheduler adapters through owned ports; contract tests over real temporary SQLite boards for both read adapters, the composition root, missing-board guards, fixture seeding, and read-only file invariance; architecture tests for the read-only ports, controller/guard/adapter dependencies, and absence of UI framework references from Core; and deterministic headless render/interaction tests for the Avalonia view adapter and host loop using `Avalonia.Headless`, including sequential typing in the filter box that proves focus and caret survive each render.
 - `scripts/launch-check.sh` is the true external-boundary integration check. It builds the solution, seeds temporary boards, launches the real native window in default and filtered/detail states, validates ready-signal payloads and clean exits, decodes both PNG screenshots, and asserts dimensions, antialiased color count, background/panel/card/text palettes, column accent pixels, warning palette pixels, and that the two rendered states differ. It also launches a short-refresh native window, verifies that an unchanged board leaves the ready payload untouched (fingerprint skip), mutates the real board and observes the refreshed 9-card ready state, then removes the board file and observes the missing-board error state with the last good board preserved and no recreated database file. It only runs inside the disposable VM runner: a host invocation is refused by the shared isolation guard before any build or window process starts. When an evidence directory is passed, it updates each file only when its bytes differ from the generated artifact, so repeated runs on the same guest leave committed evidence unchanged.
-- `scripts/measure.sh` and `scripts/measure.py` publish Release artifacts, launch the native window, sample startup, settled idle and 1 Hz refresh resource use, and write footprint and runtime measurements. They also run only inside the disposable VM runner; the same isolation guard refuses a host invocation before publishing or sampling. The host-RID publish restores store their generated NuGet lock file in each project's ignored `obj/` directory, so the tracked portable lock files stay unchanged and the publish step leaves the worktree clean.
-- `scripts/package.py`, also invoked through the thin `scripts/package.sh` wrapper, builds versioned self-contained release archives for macOS, Linux, and Windows runtime identifiers from the locked solution, normalizes archive metadata, writes a manifest and SHA-256 checksum file, verifies archives against them, and can smoke-launch the packaged host artifact. A smoke launch is a real UI launch, so it is refused on the host and only runs inside the disposable VM runner. `scripts/test_package.py` contains state-based unit tests for version validation, runtime identifier mapping, deterministic tar/zip normalization, safe extraction, manifest generation, and checksum verification, plus contract tests for the smoke launch's fail-closed isolation check.
+- `scripts/measure.sh` publish Release artifacts, launch the native window, sample startup, settled idle and 1 Hz refresh resource use, and write footprint and runtime measurements. They also run only inside the disposable VM runner; the same isolation guard refuses a host invocation before publishing or sampling. The host-RID publish restores store their generated NuGet lock file in each project's ignored `obj/` directory, so the tracked portable lock files stay unchanged and the publish step leaves the worktree clean.
+- `scripts/package.sh` builds versioned self-contained release archives for macOS, Linux, and Windows runtime identifiers from the locked solution, normalizes archive metadata, writes a manifest and SHA-256 checksum file, verifies archives against them, and can smoke-launch the packaged host artifact. A smoke launch is a real UI launch, so it is refused on the host and only runs inside the disposable VM runner. `tests/OcFleet.VmRunner.Tests` contains fake-port and contract tests for version validation, runtime identifier mapping, deterministic tar/zip normalization, safe extraction, manifest generation, checksum verification, and the smoke launch isolation guard.
 
 ## Read-only storage behavior and schema dependency
 
@@ -45,7 +45,7 @@ The app test suite uses `coverlet.collector` with the `XPlat Code Coverage` coll
 
 `[ExcludeFromCodeCoverage]` is limited to unavoidable native platform entry points: the `AvaloniaBoardHost.Run` method (the Avalonia `AppBuilder` configuration and `StartWithClassicDesktopLifetime` loop), `AvaloniaHostLauncher` (the native launch handoff), and `BoardApplication` (the Avalonia `Application` theme/lifetime entry). The measured `AvaloniaBoardHost.CreateWindow`, surface adapter, scheduler adapter, and timer adapter are covered headless; the real launch check exercises the excluded native lifetime and launch path at the external boundary. The test assembly is excluded by the runsettings filter. No hand-written Core, Fixture, view-adapter, controller, or host-adapter logic is excluded.
 
-The repository coverage checker `scripts/check_dotnet_coverage.py` requires the expected package set to include both core assemblies and the app assemblies (`BoardPrototype.Core`, `BoardPrototype`, `BoardFixture`) and enforces 100% line/branch/method coverage for every included class and method. Its unit tests include checks for full reports, missing package failures (including an app assembly), below-100 line/branch/method failures, and generated-code handling. The checker skips only generated EF compiled models (`CompiledModels` directory segment) and source-generator `obj/` output; hand-written code has no exclusions.
+The repository coverage checker is the C# VM tool's `coverage` command. It requires the expected package set to include every core, board, and VM runner assembly (`OcFleet.VmRunner`, `OcFleet.Core`, `OcFleet.Diagnostics`, `fleetctl`, `fleetd`, `oc-fleet-engine`, `BoardPrototype.Core`, `BoardPrototype`, `BoardFixture`) and enforces 100% line/branch/method coverage for every included class and method. Its tests in `tests/OcFleet.VmRunner.Tests` cover full reports, missing package failures, below-100 line/branch/method failures, and generated-code handling. The checker skips only generated EF compiled models (`CompiledModels` directory segment) and source-generator `obj/` output; hand-written code has no exclusions.
 
 ## Build, test, format, launch, and measure
 
@@ -56,13 +56,13 @@ dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
 dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
 dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build
 dotnet format apps/board-prototype/BoardPrototype.slnx --verify-no-changes --no-restore
-python3 scripts/run_ui_tests_vm.py --check --driver parallels --base oc-fleet-ui-template
-python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-template --suite board
+bash scripts/oc-fleet-vm.sh check
+bash scripts/oc-fleet-vm.sh run --suite board
 ```
 
-The first four commands are host-safe build, test, and format checks. The real window checks run only inside the disposable VM runner: `--suite board` executes `launch-check.sh`, `measure.sh`, and the packaged smoke launch in the guest, then copies their evidence back under `artifacts/ui-vm/<run-id>/artifacts/board-prototype`. Without a prepared base VM image, the runner's `--check` form exits nonzero with missing-base guidance instead of booting a guest. Running any of the three launch paths directly on the host exits nonzero with a clear isolation error before a build, fixture seed, measurement sample, or native window process starts.
+The first four commands are host-safe build, test, and format checks. The real window checks run only inside the disposable selected VM: `check` validates the local allowlist policy without starting a VM, and `run --suite board` executes the guarded launch check, measurement, and packaged smoke launch in the guest, then copies their evidence back under `artifacts/ui-vm/<run-id>/artifacts/board-prototype`. Running any of the three launch paths directly on the host exits nonzero with a clear isolation error before a build, fixture seed, measurement sample, or native window process starts.
 
-The launch check accepts an optional `--evidence-dir <dir>` to write the two screenshots and normalized deterministic ready evidence, updating each file only when its bytes differ. The measurement command writes the raw measurement JSON to the requested path and isolates host-RID restore lock files under ignored `obj/` directories. Control-tree rebuilds preserve filter focus/caret/selection and board/detail scroll offsets; the active native window uses the measured host controller.
+The launch check accepts an optional `--evidence-dir <dir>` to write the two screenshots and normalized deterministic ready evidence, updating each file only when its bytes differ. The measurement command writes the raw measurement JSON to the requested path, clears stale outputs, publishes framework-dependent and self-contained outputs under the configured `BOARD_PROTOTYPE_ARTIFACTS` root (default `apps/board-prototype/artifacts`), leaves those publish trees in place for evidence collection, and isolates host-RID restore lock files under ignored `obj/` directories. Control-tree rebuilds preserve filter focus/caret/selection and board/detail scroll offsets; the active native window uses the measured host controller.
 
 The real window is not launched from the host for development. Seed and inspect the board through the headless tests, or use `--suite board` in the disposable VM runner for a real rendered window. The app also accepts a board root directly when `--root` is omitted by using the current directory; that option applies to a packaged release or to the guest-launched executable.
 
@@ -94,21 +94,24 @@ dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
 rm -rf artifacts/coverage
 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" \
+  --settings tests/OcFleet.Tests/coverlet.runsettings \
+  --results-directory artifacts/coverage
+dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --no-build \
+  --collect:"XPlat Code Coverage" \
+  --settings tests/OcFleet.VmRunner.Tests/coverlet.runsettings \
   --results-directory artifacts/coverage
 dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" \
   --settings apps/board-prototype/coverlet.runsettings \
   --results-directory artifacts/coverage
-python3 scripts/check_dotnet_coverage.py artifacts/coverage
+bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
 ```
 
-The checker requires every expected core and app package to be present, so both test reports must be in `artifacts/coverage`. Its own unit tests run with:
+The checker requires every expected core, app, and VM runner package to be present, so all test reports must be in `artifacts/coverage`. The checker's own tests run with:
 
 ```sh
-python3 -m unittest scripts/test_check_dotnet_coverage.py
+dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --filter "FullyQualifiedName~CoverageTests"
 ```
-
-Python bytecode caches (`__pycache__/` and `*.pyc`) are ignored so running the checker and its tests leaves the worktree clean.
 
 ## Packaging, installation, and usage
 
@@ -117,7 +120,6 @@ Python bytecode caches (`__pycache__/` and `*.pyc`) are ignored so running the c
 Packaging runs on a checkout with the locked solution and requires:
 
 - .NET SDK 11 (the version pinned in `global.json`)
-- Python 3
 - git, for the default archive timestamp and manifest commit metadata
 
 The packaged app is self-contained: the published bundle includes the .NET runtime and native Avalonia, Skia, HarfBuzz, and SQLite libraries, so a machine that only installs a release archive does not need the .NET SDK or a shared .NET runtime.
@@ -125,7 +127,7 @@ The packaged app is self-contained: the published bundle includes the .NET runti
 Build versioned artifacts for every supported target from the repository root:
 
 ```sh
-python3 apps/board-prototype/scripts/package.py --output-dir artifacts/board-app
+bash apps/board-prototype/scripts/package.sh --output-dir artifacts/board-app
 ```
 
 `./apps/board-prototype/scripts/package.sh` is an equivalent thin wrapper. By default the version is read from `plugin/package.json`; pass `--version <version>` to override it and `--rids <comma-separated-ids>` to build a subset. The default targets are:
@@ -148,25 +150,25 @@ The script writes two metadata files beside the archives:
 Verify artifacts against the manifest and checksum file (or run the same check after a build):
 
 ```sh
-python3 apps/board-prototype/scripts/package.py --verify --output-dir artifacts/board-app
+bash apps/board-prototype/scripts/package.sh --verify --output-dir artifacts/board-app
 ```
 
-The release workflow runs the packaging unit tests, packages all five targets when a `v<version>` tag is pushed (the tag must match `plugin/package.json`), verifies the manifest and checksums, and attaches the archives, manifest, and checksum file to the GitHub release alongside the plugin and engine artifacts. CI runs the packaging unit tests and builds and verifies the Linux host artifact on Ubuntu. Code signing is not configured.
+The release workflow runs the C# packaging tests, packages all five targets when a `v<version>` tag is pushed (the tag must match `plugin/package.json`), verifies the manifest and checksums, and attaches the archives, manifest, and checksum file to the GitHub release alongside the plugin and engine artifacts. CI runs the packaging unit tests and builds and verifies the Linux host artifact on Ubuntu. Code signing is not configured.
 
 A packaged smoke launch starts the native window, so it runs only inside the disposable VM runner. The board suite performs it with the guest's own runtime identifier:
 
 ```sh
-python3 scripts/run_ui_tests_vm.py --driver parallels --base oc-fleet-ui-template --suite board
+bash scripts/oc-fleet-vm.sh run --suite board
 ```
 
 Behind that suite, the guest runs:
 
 ```sh
-python3 apps/board-prototype/scripts/package.py \
+bash apps/board-prototype/scripts/package.sh \
   --rids host --smoke --output-dir artifacts/board-prototype/package
 ```
 
-`--rids host` resolves to the runtime identifier of the machine running the command, so the suite smoke-launches the guest's own artifact without hardcoding the guest platform. A host invocation of `package.py --smoke` exits nonzero with the isolation error before any package output is written.
+`--rids host` resolves to the runtime identifier of the machine running the command, so the suite smoke-launches the guest's own artifact without hardcoding the guest platform. A host invocation of `bash apps/board-prototype/scripts/package.sh --smoke` exits nonzero with the isolation error before any package output is written.
 
 The smoke launch restores and builds the fixture from locked dependencies, runs it to seed a demo board, extracts the host archive into a temporary directory, checks the extracted contents and permissions, launches the packaged executable with `--ready-file`, `--screenshot`, and `--exit-after-ms 900`, and asserts the ready payload (6 columns, 10 cards, no error), a valid PNG screenshot, and a clean exit. Every build and `--verify` run checks each target archive's presence, byte size, and SHA-256 digest against the manifest and checksum file. Archive contents and permissions are extracted and checked only for the current host artifact during `--smoke`; Windows and Linux archive contents and native launches require their respective guest platforms, and this repository's runner supports macOS and Linux guests only, so Windows runtime behavior is not claimed from a macOS guest.
 

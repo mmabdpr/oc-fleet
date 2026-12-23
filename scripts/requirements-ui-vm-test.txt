@@ -1,5 +1,0 @@
-# Pinned tooling for the isolated UI VM runner's branch-coverage gate.
-# Install into an isolated environment, never into the system interpreter:
-#   python3 -m venv artifacts/ui-vm-venv
-#   artifacts/ui-vm-venv/bin/python -m pip install -r scripts/requirements-ui-vm-test.txt
-coverage==7.18.0
