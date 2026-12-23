@@ -269,11 +269,21 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void PinWithInvalidColdStartConfigDoesNotThrowButReadsDo()
+    public void PinWithInvalidColdStartConfigDoesNotThrow()
     {
         File.WriteAllText(ConfigPath, "{ not json");
         var loader = Loader();
 
+        var error = Record.Exception(() => loader.Pin(_root));
+
+        Assert.Null(error);
+    }
+
+    [Fact]
+    public void ReadsUnderAColdStartRejectionPinFail()
+    {
+        File.WriteAllText(ConfigPath, "{ not json");
+        var loader = Loader();
         using var pin = loader.Pin(_root);
 
         var error = Record.Exception(() => loader.Load(_root));
@@ -688,6 +698,25 @@ public sealed class ConfigHotReloadWorkspaceTests : IDisposable
 
         Assert.Equal("team/two", FirstSelectedModel(next));
         Assert.Equal(["reloaded:2"], _events);
+    }
+
+    [Fact]
+    public void EditedAgentModelsAreReportedForTheLoopRoleByTheNextDoctorCall()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        WriteProbe();
+        File.WriteAllText(ConfigPath, Config("team/one", "team/loop-one"));
+        var engine = CreateEngine();
+        engine.Dispatch("quota", Request(refresh: true));
+        File.WriteAllText(ConfigPath, Config("team/two", "team/loop-two"));
+
+        var next = (DoctorResult)engine.Dispatch("doctor", Request(refresh: false));
+
+        Assert.Equal("team/loop-two", next.Roles.Single(role => role.Role == "fleet-loop").Effective);
     }
 
     [Fact]

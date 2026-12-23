@@ -90,6 +90,8 @@ export type PluginFilesystem = {
      */
     stat(path: string): { size: number; mtimeMs: number }
     read(path: string | URL): string
+    /** Read the raw bytes of a file; a missing path throws ENOENT. */
+    readBytes(path: string): Uint8Array
     append(path: string, data: string): void
     /** Create a new file, failing with EEXIST instead of overwriting. */
     writeNew(path: string, data: string): void
@@ -266,6 +268,7 @@ export const nodeFilesystem: PluginFilesystem = {
         return { size: metadata.size, mtimeMs: metadata.mtimeMs }
     },
     read: (path) => readFileSync(path, "utf8"),
+    readBytes: (path) => readFileSync(path),
     append: (path, data) => appendFileSync(path, data, { encoding: "utf8", flag: "a" }),
     writeNew: (path, data) => writeFileSync(path, data, { flag: "wx" }),
     mkdir: (path) => mkdirSync(path, { recursive: true }),

@@ -49,7 +49,9 @@ import {
     pickLoopParent,
     recoverLoopModel,
     restartLoopSession,
+    rejectedConfigError,
     resolveAgentModels,
+    routingFromBinding,
     routingFingerprint,
     selectLoopParent,
     serializeAppliedModel,
@@ -65,7 +67,7 @@ import {
     type OwnerReport,
     type RecoveredOwner,
 } from "./session-liveness.ts"
-import { engineAcceptsConfig, relaxConfigText } from "./config-acceptance.ts"
+import { decodeConfigBytes, evaluateConfig } from "./config-acceptance.ts"
 import { detectOverrides, readOpenCodeOverrides } from "./opencode-overrides.ts"
 import type { OverrideScan } from "./opencode-overrides.ts"
 import { FleetRpc } from "./rpc.ts"
@@ -330,34 +332,22 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
     let disposed = false
 
-    // Config edits apply on the next read. An edit that cannot be read or no
-    // longer resolves keeps the last good routing for that root and warns once
-    // per distinct bad observation with a closed reason code only (never the
-    // parser text), so the plugin keeps the last good models the engine keeps.
-    // A root that never had a good config still fails loudly. Startup seeds the
-    // last good routing through the same path.
+    // Config edits apply on the next read. The plugin and the engine observe
+    // the file independently; this reader applies the same accept/reject rule.
+    // A rejected edit (unreadable, or one the engine would refuse) keeps the
+    // last good routing for that root and warns once per distinct bad
+    // observation with a closed reason code only (never the parser text). A
+    // config the engine accepts but that carries no usable routing (file
+    // removed, agent_models absent or incomplete) fails closed like the engine,
+    // which publishes defaults for it. A root that never had a good config
+    // fails loudly. Startup seeds the last good routing through the same path.
     const lastGoodRouting = new Map<string, AgentModelRouting>()
     const rejectedObservation = new Map<string, string>()
     const resolveRouting = (projectRoot: string): AgentModelRouting => {
-        let observation = "unreadable"
-        let reason = "unreadable"
-        try {
-            const text = deps.config(projectRoot)
-            observation = text ?? "absent"
-            reason = "invalid_config"
-            // The engine decides which revisions are accepted; adopt routing
-            // only from text it would also accept, read the way it reads it.
-            if (text !== undefined && !engineAcceptsConfig(text)) {
-                throw new Error(`Fleet config ${FLEET_CONFIG_PATH} is not accepted by the engine`)
-            }
-            const routing = resolveAgentModels(text === undefined ? text : relaxConfigText(text))
-            lastGoodRouting.set(projectRoot, routing)
-            rejectedObservation.delete(projectRoot)
-            return routing
-        } catch (error) {
+        const keepLastGood = (reason: string, observation: string, failure: Error): AgentModelRouting => {
             const good = lastGoodRouting.get(projectRoot)
             if (!good) {
-                throw error
+                throw failure
             }
             if (rejectedObservation.get(projectRoot) !== observation) {
                 rejectedObservation.set(projectRoot, observation)
@@ -366,6 +356,27 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 )
             }
             return good
+        }
+        let text: string | undefined
+        try {
+            text = deps.config(projectRoot)
+        } catch (error) {
+            return keepLastGood("unreadable", "unreadable", error as Error)
+        }
+        const decision = text === undefined ? undefined : evaluateConfig(text)
+        if (decision !== undefined && !decision.accepted) {
+            return keepLastGood("invalid_config", text as string, rejectedConfigError())
+        }
+        try {
+            const routing =
+                decision === undefined ? resolveAgentModels(undefined) : routingFromBinding(decision.agentModels)
+            lastGoodRouting.set(projectRoot, routing)
+            rejectedObservation.delete(projectRoot)
+            return routing
+        } catch (error) {
+            lastGoodRouting.delete(projectRoot)
+            rejectedObservation.delete(projectRoot)
+            throw error
         }
     }
 
@@ -2708,7 +2719,17 @@ export const serverDeps: FleetServerDeps = {
 /** Read the optional project fleet config through the narrow filesystem port. */
 export function readProjectConfig(filesystem: PluginFilesystem, projectRoot: string): string | undefined {
     const path = filesystem.join(projectRoot, ".fleet", "config.json")
-    return filesystem.exists(path) ? filesystem.read(path) : undefined
+    let bytes: Uint8Array
+    try {
+        bytes = filesystem.readBytes(path)
+    } catch (error) {
+        const code = (error as { code?: string }).code
+        if (code === "ENOENT" || code === "ENOTDIR") {
+            return undefined
+        }
+        throw error
+    }
+    return decodeConfigBytes(bytes)
 }
 
 export default Plugin.define({

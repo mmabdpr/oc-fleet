@@ -3136,20 +3136,65 @@ test("an unreadable config keeps the last good routing and reports the unreadabl
     }
 })
 
-test("an absent config after startup keeps the last good routing", async () => {
+test("an absent config after startup fails closed like the engine's defaults", async () => {
     // Arrange
     const h = await loopModelHarness()
     try {
         h.setConfig(undefined)
 
         // Act
-        const result = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
 
         // Assert
-        assert.deepEqual(
-            (JSON.parse(result.content) as { configured_model: unknown }).configured_model,
-            CONFIGURED_LOOP_MODEL,
-        )
+        assert.match(String(result.reason), /is missing/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an accepted config without agent_models fails closed instead of keeping the previous routing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(JSON.stringify({ lease_minutes: 5 }))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.match(String(result.reason), /missing the agent_models section/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a rejected edit after an accepted config without routing does not revive the old routing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(JSON.stringify({ lease_minutes: 5 }))
+        await h.handlers().tick({ root: ROOT })
+        h.setConfig("{oops")
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.match(String(result.reason), /not accepted by the engine/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the models status tool is registered", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        // Act
+        const registered = h.registrations.tools.has("fleet_models")
+
+        // Assert
+        assert.equal(registered, true)
     } finally {
         h.runCleanup()
     }

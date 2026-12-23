@@ -1,3 +1,4 @@
+import { evaluateConfig, type AgentModelBinding } from "./config-acceptance.ts"
 import type { SessionModel } from "./ports.ts"
 
 /** The prompt text that represents an automatic fleet tick. */
@@ -184,23 +185,26 @@ export function resolveAgentModels(configText: string | undefined): AgentModelRo
                 "fleet, fleet-loop, worker, verifier, and scout.",
         )
     }
-    let parsed: unknown
-    try {
-        parsed = JSON.parse(configText)
-    } catch (error) {
-        throw configError(`is not valid JSON: ${describeError(error)}`)
+    const decision = evaluateConfig(configText)
+    if (!decision.accepted) {
+        throw rejectedConfigError()
     }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        throw configError("must contain a JSON object with an agent_models section.")
-    }
-    const section = (parsed as { agent_models?: unknown }).agent_models
-    if (typeof section !== "object" || section === null || Array.isArray(section)) {
+    return routingFromBinding(decision.agentModels)
+}
+
+/** The failure for config text the engine would reject. */
+export function rejectedConfigError(): Error {
+    return configError("is not valid JSON or is not accepted by the engine; fix it to apply the change.")
+}
+
+/** Resolve routing from the engine-equivalent binding of the agent_models section. */
+export function routingFromBinding(binding: AgentModelBinding | undefined): AgentModelRouting {
+    if (binding === undefined) {
         throw configError("is missing the agent_models section; set fleet, fleet-loop, worker, verifier, and scout.")
     }
-    const values = section as Record<string, unknown>
     const routing = {} as Record<AgentModelRole, SessionModel>
     for (const role of AGENT_MODEL_ROLES) {
-        routing[role] = parseAgentModel(role, values[role])
+        routing[role] = parseAgentModel(role, binding[role])
     }
     return routing
 }

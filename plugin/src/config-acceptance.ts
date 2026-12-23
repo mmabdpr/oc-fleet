@@ -1,17 +1,41 @@
-// Mirror of the engine's acceptance decision for `.fleet/config.json`.
+// Mirror of the engine's acceptance decision for the fleet config file.
 //
-// The engine owns config validation (FleetConfig.Parse). The plugin must adopt
-// a config revision for model routing only when the engine would also accept
-// it, otherwise the two halves of one process run on different configs. The
-// RPC contract carries no acceptance verdict, so this module mirrors the
-// engine rule and both sides are pinned to the same vectors in
-// spec/config/acceptance.v1.json (see config-acceptance.test.ts and
-// ConfigAcceptanceParityTests.cs).
+// The engine owns config validation. The plugin must adopt a config revision
+// for model routing only when the engine would also accept it, otherwise the
+// two halves of one process run on different configs. The RPC contract carries
+// no acceptance verdict, so this module mirrors the engine rule: a strict JSON
+// reader that allows comments and trailing commas (the engine reader options),
+// typed binding that validates every occurrence of a repeated or
+// case-different member and lets the last occurrence win, and the engine's
+// semantic checks. Both sides are pinned to the same shared config acceptance
+// vectors (see the plugin and engine parity tests).
 
 type Shape = "int" | "bool" | "string" | "strings" | { [key: string]: Shape }
 
+type JsonNode =
+    | { type: "null" }
+    | { type: "bool" }
+    | { type: "number"; raw: string }
+    | { type: "string"; value: string }
+    | { type: "array"; items: JsonNode[] }
+    | { type: "object"; members: { name: string; value: JsonNode }[] }
+
+/** Roles of the agent model section, in engine order. */
+export const AGENT_ROLE_KEYS = ["fleet", "fleet-loop", "worker", "reviewer", "verifier", "scout"] as const
+
+/** Effective agent model strings after binding; null when the role is unset. */
+export type AgentModelBinding = { [role in (typeof AGENT_ROLE_KEYS)[number]]: string | null }
+
+export type ConfigDecision = { accepted: false } | { accepted: true; agentModels: AgentModelBinding | undefined }
+
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
 const EFFORT_PIN_ROLES = ["review_primary", "review_secondary", "review_fallback", "architect"]
+const MAX_DEPTH = 64
+const INT_MIN = -2147483648n
+const INT_MAX = 2147483647n
+const INTEGER_TOKEN = /^-?(0|[1-9][0-9]*)$/
+const NUMBER_TOKEN = /-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/y
+const NET_WHITESPACE = /[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/
 
 const SHAPE: { [key: string]: Shape } = {
     schema: "int",
@@ -60,82 +84,232 @@ const SHAPE: { [key: string]: Shape } = {
     },
 }
 
-/** Drop comments and trailing commas outside strings, as the engine's reader does. */
-export function relaxConfigText(text: string): string {
-    let out = ""
-    let i = 0
-    while (i < text.length) {
-        const ch = text[i]
+class SyntaxFailure extends Error {}
+
+/**
+ * Strict JSON reader with the engine's reader options: JSON whitespace only,
+ * `//` comments that end at a line feed or carriage return, block comments that must terminate,
+ * and a trailing comma only after at least one element.
+ */
+class Reader {
+    private index = 0
+    private readonly text: string
+
+    constructor(text: string) {
+        this.text = text
+    }
+
+    document(): JsonNode {
+        this.skip()
+        const node = this.value(0)
+        this.skip()
+        if (this.index < this.text.length) {
+            throw new SyntaxFailure("trailing content")
+        }
+        return node
+    }
+
+    private skip(): void {
+        for (;;) {
+            const ch = this.text[this.index]
+            if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+                this.index++
+            } else if (ch === "/" && this.text[this.index + 1] === "/") {
+                let end = this.index + 2
+                while (end < this.text.length && this.text[end] !== "\n" && this.text[end] !== "\r") {
+                    end++
+                }
+                this.index = end
+            } else if (ch === "/" && this.text[this.index + 1] === "*") {
+                const end = this.text.indexOf("*/", this.index + 2)
+                if (end < 0) {
+                    throw new SyntaxFailure("unterminated comment")
+                }
+                this.index = end + 2
+            } else if (ch === "/") {
+                throw new SyntaxFailure("stray slash")
+            } else {
+                return
+            }
+        }
+    }
+
+    private value(depth: number): JsonNode {
+        const ch = this.text[this.index]
+        if (ch === "{") {
+            return this.object(depth + 1)
+        }
+        if (ch === "[") {
+            return this.array(depth + 1)
+        }
         if (ch === '"') {
-            let j = i + 1
-            while (j < text.length && text[j] !== '"') {
-                j += text[j] === "\\" ? 2 : 1
+            return { type: "string", value: this.string() }
+        }
+        for (const [literal, node] of [
+            ["null", { type: "null" }],
+            ["true", { type: "bool" }],
+            ["false", { type: "bool" }],
+        ] as const) {
+            if (this.text.startsWith(literal, this.index)) {
+                this.index += literal.length
+                return node
             }
-            out += text.slice(i, j + 1)
-            i = j + 1
-        } else if (ch === "/" && text[i + 1] === "/") {
-            while (i < text.length && text[i] !== "\n") {
-                i++
+        }
+        NUMBER_TOKEN.lastIndex = this.index
+        const match = NUMBER_TOKEN.exec(this.text)
+        if (match === null) {
+            throw new SyntaxFailure("unexpected token")
+        }
+        this.index += match[0].length
+        return { type: "number", raw: match[0] }
+    }
+
+    private object(depth: number): JsonNode {
+        this.enter(depth)
+        const members: { name: string; value: JsonNode }[] = []
+        this.index++
+        this.skip()
+        while (this.text[this.index] !== "}") {
+            if (this.text[this.index] !== '"') {
+                throw new SyntaxFailure("expected a member name")
             }
-        } else if (ch === "/" && text[i + 1] === "*") {
-            const end = text.indexOf("*/", i + 2)
-            i = end === -1 ? text.length : end + 2
-            out += " "
-        } else {
-            // A comma directly before a closing bracket is a trailing comma.
-            out = ch === "]" || ch === "}" ? out.replace(/,(\s*)$/, "$1") + ch : out + ch
-            i++
+            const name = this.string()
+            this.skip()
+            this.expect(":")
+            this.skip()
+            members.push({ name, value: this.value(depth) })
+            this.skip()
+            if (this.text[this.index] === ",") {
+                this.index++
+                this.skip()
+            } else if (this.text[this.index] !== "}") {
+                throw new SyntaxFailure("expected , or }")
+            }
+        }
+        this.index++
+        return { type: "object", members }
+    }
+
+    private array(depth: number): JsonNode {
+        this.enter(depth)
+        const items: JsonNode[] = []
+        this.index++
+        this.skip()
+        while (this.text[this.index] !== "]") {
+            items.push(this.value(depth))
+            this.skip()
+            if (this.text[this.index] === ",") {
+                this.index++
+                this.skip()
+            } else if (this.text[this.index] !== "]") {
+                throw new SyntaxFailure("expected , or ]")
+            }
+        }
+        this.index++
+        return { type: "array", items }
+    }
+
+    private enter(depth: number): void {
+        if (depth > MAX_DEPTH) {
+            throw new SyntaxFailure("too deep")
         }
     }
-    return out
-}
 
-/** The last property whose name matches ignoring case, as the engine's binder does. */
-function pick(object: { [key: string]: unknown }, name: string): { found: boolean; value?: unknown } {
-    let result: { found: boolean; value?: unknown } = { found: false }
-    for (const key of Object.keys(object)) {
-        if (key.toLowerCase() === name) {
-            result = { found: true, value: object[key] }
+    private expect(ch: string): void {
+        if (this.text[this.index] !== ch) {
+            throw new SyntaxFailure(`expected ${ch}`)
+        }
+        this.index++
+    }
+
+    private string(): string {
+        let out = ""
+        this.index++
+        for (;;) {
+            const ch = this.text[this.index]
+            if (ch === undefined || ch < " ") {
+                throw new SyntaxFailure("bad string")
+            }
+            this.index++
+            if (ch === '"') {
+                return out
+            }
+            if (ch !== "\\") {
+                out += ch
+                continue
+            }
+            const escape = this.text[this.index++]
+            const simple = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" }[escape]
+            if (simple !== undefined) {
+                out += simple
+            } else if (escape === "u" && /^[0-9a-fA-F]{4}$/.test(this.text.slice(this.index, this.index + 4))) {
+                out += String.fromCharCode(Number.parseInt(this.text.slice(this.index, this.index + 4), 16))
+                this.index += 4
+            } else {
+                throw new SyntaxFailure("bad escape")
+            }
         }
     }
-    return result
 }
 
-const isObject = (value: unknown): value is { [key: string]: unknown } =>
-    typeof value === "object" && value !== null && !Array.isArray(value)
+/** Ordinal case folding per UTF-16 unit, as the engine's property matching does. */
+function fold(name: string): string {
+    return name
+        .split("")
+        .map((unit) => {
+            const upper = unit.toUpperCase()
+            return upper.length === 1 ? upper : unit
+        })
+        .join("")
+}
 
-function fits(value: unknown, shape: Shape): boolean {
+type Member = { name: string; value: JsonNode }
+
+function occurrences(members: Member[], name: string): JsonNode[] {
+    const key = fold(name)
+    return members.filter((member) => fold(member.name) === key).map((member) => member.value)
+}
+
+/** The occurrence the engine's binder keeps: the last one. */
+function effective(members: Member[], name: string): JsonNode | undefined {
+    return occurrences(members, name).at(-1)
+}
+
+function fits(node: JsonNode, shape: Shape): boolean {
     if (typeof shape === "object") {
-        // A null section is replaced by its defaults.
-        return value === null || (isObject(value) && sectionFits(value, shape))
+        return node.type === "null" || (node.type === "object" && sectionFits(node.members, shape))
     }
     switch (shape) {
         case "int":
-            return Number.isInteger(value) && Math.abs(value as number) <= 2147483647
+            return (
+                node.type === "number" &&
+                INTEGER_TOKEN.test(node.raw) &&
+                BigInt(node.raw) >= INT_MIN &&
+                BigInt(node.raw) <= INT_MAX
+            )
         case "bool":
-            return typeof value === "boolean"
+            return node.type === "bool"
         case "string":
-            return value === null || typeof value === "string"
+            return node.type === "null" || node.type === "string"
         default:
             return (
-                value === null ||
-                (Array.isArray(value) && value.every((entry) => entry === null || typeof entry === "string"))
+                node.type === "null" ||
+                (node.type === "array" && node.items.every((item) => item.type === "null" || item.type === "string"))
             )
     }
 }
 
-function sectionFits(section: { [key: string]: unknown }, shapes: { [key: string]: Shape }): boolean {
-    return Object.keys(shapes).every((name) => {
-        const entry = pick(section, name)
-        return !entry.found || fits(entry.value, shapes[name])
-    })
+function sectionFits(members: Member[], shapes: { [key: string]: Shape }): boolean {
+    return Object.keys(shapes).every((name) => occurrences(members, name).every((node) => fits(node, shapes[name])))
 }
 
-function modelReferenceFits(value: unknown): boolean {
-    if (typeof value !== "string") {
+const text = (node: JsonNode | undefined): string | null => (node?.type === "string" ? node.value : null)
+
+function modelReferenceFits(value: string | null): boolean {
+    if (value === null) {
         return true
     }
-    if (value.length === 0 || /\s/.test(value)) {
+    if (value.length === 0 || NET_WHITESPACE.test(value)) {
         return false
     }
     const hash = value.indexOf("#")
@@ -147,18 +321,22 @@ function modelReferenceFits(value: unknown): boolean {
     return slash > 0 && slash !== spec.length - 1
 }
 
-function effortFits(root: { [key: string]: unknown }): boolean {
-    const levelsEntry = pick(root, "effort_levels")
-    const levels = Array.isArray(levelsEntry.value)
-        ? (levelsEntry.value as (string | null)[])
-        : ["low", "medium", "high"]
+function effortFits(root: Member[]): boolean {
+    const levelsNode = effective(root, "effort_levels")
+    const levels = levelsNode?.type === "array" ? levelsNode.items.map(text) : ["low", "medium", "high"]
     if (levels.length === 0) {
         return false
     }
     const seen = new Set<string>()
     let lastKnown = -1
     for (const level of levels) {
-        if (level === null || level.trim().length === 0 || /\s/.test(level) || level.includes("#") || seen.has(level)) {
+        if (
+            level === null ||
+            level.length === 0 ||
+            NET_WHITESPACE.test(level) ||
+            level.includes("#") ||
+            seen.has(level)
+        ) {
             return false
         }
         seen.add(level)
@@ -170,40 +348,79 @@ function effortFits(root: { [key: string]: unknown }): boolean {
             lastKnown = known
         }
     }
-    const pins = pick(root, "effort_pins").value
-    if (!isObject(pins)) {
+    const pins = effective(root, "effort_pins")
+    if (pins?.type !== "object") {
         return true
     }
     return EFFORT_PIN_ROLES.every((role) => {
-        const pin = pick(pins, role).value
-        return typeof pin !== "string" || seen.has(pin)
+        const pin = text(effective(pins.members, role))
+        return pin === null || seen.has(pin)
     })
 }
 
-/** True when the engine would accept this config text as a new revision. */
-export function engineAcceptsConfig(text: string): boolean {
-    let parsed: unknown
+/** Decide whether the engine would accept this config text and bind its routing section. */
+export function evaluateConfig(configText: string): ConfigDecision {
+    let root: JsonNode
     try {
-        parsed = JSON.parse(relaxConfigText(text))
+        root = new Reader(configText).document()
     } catch {
-        return false
+        return { accepted: false }
     }
-    if (parsed === null) {
-        return true
+    if (root.type === "null") {
+        return { accepted: true, agentModels: undefined }
     }
-    if (!isObject(parsed) || !sectionFits(parsed, SHAPE)) {
-        return false
+    if (root.type !== "object" || !sectionFits(root.members, SHAPE)) {
+        return { accepted: false }
     }
-    const models = pick(parsed, "agent_models").value
-    if (isObject(models)) {
-        const roles = ["fleet", "fleet-loop", "worker", "reviewer", "verifier", "scout"]
-        if (!roles.every((role) => modelReferenceFits(pick(models, role).value))) {
-            return false
+    const grace = effective(root.members, "owner_idle_grace_minutes")
+    if (grace?.type === "number" && Number(grace.raw) < 1) {
+        return { accepted: false }
+    }
+    const section = effective(root.members, "agent_models")
+    let agentModels: AgentModelBinding | undefined
+    if (section?.type === "object") {
+        agentModels = Object.fromEntries(
+            AGENT_ROLE_KEYS.map((role) => [role, text(effective(section.members, role))]),
+        ) as AgentModelBinding
+        if (!AGENT_ROLE_KEYS.every((role) => modelReferenceFits(agentModels![role]))) {
+            return { accepted: false }
         }
     }
-    const grace = pick(parsed, "owner_idle_grace_minutes")
-    if (grace.found && (grace.value as number) < 1) {
-        return false
+    return effortFits(root.members) ? { accepted: true, agentModels } : { accepted: false }
+}
+
+/** Decode config bytes like the engine's file read: strip a BOM and honor UTF-16/UTF-32 marks. */
+export function decodeConfigBytes(bytes: Uint8Array): string {
+    const at = (index: number): number => bytes[index] ?? -1
+    if (at(0) === 0xff && at(1) === 0xfe && at(2) === 0 && at(3) === 0) {
+        return decodeUtf32(bytes, 4, true)
     }
-    return effortFits(parsed)
+    if (at(0) === 0 && at(1) === 0 && at(2) === 0xfe && at(3) === 0xff) {
+        return decodeUtf32(bytes, 4, false)
+    }
+    if (at(0) === 0xff && at(1) === 0xfe) {
+        return new TextDecoder("utf-16le").decode(bytes.subarray(2))
+    }
+    if (at(0) === 0xfe && at(1) === 0xff) {
+        const body = Uint8Array.from(bytes.subarray(2))
+        for (let i = 0; i + 1 < body.length; i += 2) {
+            const first = body[i]
+            body[i] = body[i + 1]
+            body[i + 1] = first
+        }
+        return new TextDecoder("utf-16le").decode(body)
+    }
+    const start = at(0) === 0xef && at(1) === 0xbb && at(2) === 0xbf ? 3 : 0
+    return new TextDecoder("utf-8").decode(bytes.subarray(start))
+}
+
+function decodeUtf32(bytes: Uint8Array, start: number, littleEndian: boolean): string {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    let out = ""
+    let i = start
+    for (; i + 4 <= bytes.length; i += 4) {
+        const point = view.getUint32(i, littleEndian)
+        out += point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? "\ufffd" : String.fromCodePoint(point)
+    }
+    return i < bytes.length ? out + "\ufffd" : out
 }

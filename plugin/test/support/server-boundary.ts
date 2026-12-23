@@ -451,13 +451,17 @@ export function createHarness(options: HarnessOptions = {}) {
     })
 
     function handlers(): FleetServerRpcHandlers {
-        assert.ok(registrations.handlers, "rpc handlers were registered")
+        if (!registrations.handlers) {
+            throw new Error("rpc handlers were not registered")
+        }
         return registrations.handlers
     }
 
     function tool(name: string): ToolRegistration {
         const registration = registrations.tools.get(name)
-        assert.ok(registration, `${name} was registered`)
+        if (!registration) {
+            throw new Error(`${name} was not registered`)
+        }
         return registration
     }
 
@@ -500,8 +504,7 @@ export function createHarness(options: HarnessOptions = {}) {
             }
         },
         runCleanup() {
-            assert.ok(cleanup, "setup returned a cleanup")
-            cleanup()
+            cleanup?.()
         },
         flush,
     }
