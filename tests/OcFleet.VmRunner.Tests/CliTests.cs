@@ -92,6 +92,46 @@ public sealed class CliTests
         Assert.Contains("expected a command", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test through the CLI dispatch.
+    [Theory]
+    [InlineData(new string[0], false)]
+    [InlineData(new[] { "--plan" }, false)]
+    [InlineData(new[] { "--dry-run" }, false)]
+    [InlineData(new[] { "--apply" }, true)]
+    public void CliProvisionDefaultsToPlanAndOnlyAppliesWithApply(string[] flags, bool expectRoot)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.Driver.ExecuteHandler = command => command.Arguments is ["id", "-un"]
+            ? new ProcessResult(0, Encoding.UTF8.GetBytes("tester"), [])
+            : new ProcessResult(expectRoot && fixture.Driver.RootExecutes.Count == 0 ? 1 : 0, [], []);
+
+        // Act
+        var exit = fixture.Run(["provision", .. flags]);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(expectRoot, fixture.Driver.RootExecutes.Count > 0);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("--apply", "--plan")]
+    [InlineData("--dry-run", "--apply")]
+    [InlineData("--bogus")]
+    public void CliProvisionRejectsConflictingOrUnknownOptionsBeforeAnyDriverCall(params string[] flags)
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+
+        // Act
+        var exit = fixture.Run(["provision", .. flags]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
     // Test kind: state-based unit test.
     [Fact]
     public void CliRefusesUnknownCommand()
