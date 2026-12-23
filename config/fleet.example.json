@@ -39,5 +39,11 @@
   "effort_levels": ["low", "medium", "high"],
   "effort_pins": {},
   "opencode_bin": "opencode",
-  "agent_name": "fleet"
+  "agent_name": "fleet",
+  "delivery_body": {
+    "enabled": true,
+    "placeholder_patterns": [],
+    "path_patterns": [],
+    "min_prose_chars": 80
+  }
 }
