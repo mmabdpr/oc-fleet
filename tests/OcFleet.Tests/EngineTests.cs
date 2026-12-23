@@ -2657,7 +2657,7 @@ public sealed partial class EngineTests
         var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
-        var plan = sync.Plan(null);
+        var plan = sync.Plan(null, TestBoards.Source(new SystemGitProbe()));
 
         // Assert
         Assert.False(plan.Enabled);
@@ -2714,7 +2714,7 @@ public sealed partial class EngineTests
         var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
-        var exception = Record.Exception(() => sync.Now(dryRun: true));
+        var exception = Record.Exception(() => sync.Now(dryRun: true, TestBoards.Source(new SystemGitProbe())));
 
         // Assert
         var fleetException = Assert.IsType<FleetException>(exception);
@@ -3797,6 +3797,26 @@ public sealed partial class EngineTests
         Assert.True(harness.Sync.PlanCalled);
         Assert.Null(harness.Sync.LastPlanConfig);
         Assert.Equal("github", result.GetProperty("provider").GetString());
+    }
+
+    [Theory]
+    [InlineData("sync_plan")]
+    [InlineData("sync_now")]
+    public void Dispatch_SyncRoutes_ReceiveABoardSourceThatResolvesToTheBoundBoardLazily(string method)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        _ = harness.Dispatch(method, Parse("{}"));
+        var deferred = harness.Sync.LastBoards!;
+        var beforeResolve = harness.Board.Recorder.Opens;
+
+        // Act
+        var error = Record.Exception(() => deferred.Open("root"));
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(error);
+        Assert.Equal(0, beforeResolve);
+        Assert.Equal(1, harness.Board.Recorder.Opens);
     }
 
     [Fact]
@@ -7391,11 +7411,26 @@ public sealed partial class EngineTests
         }
     }
 
+    private sealed class RecordingBoardSource : IBoardSource
+    {
+        public int Opens { get; private set; }
+
+        public FleetBoard Open(string root)
+        {
+            Opens++;
+            throw new InvalidOperationException("recorded");
+        }
+    }
+
     private sealed class FakeBoard : IEngineBoard
     {
         public List<string> Calls { get; } = [];
 
         public List<FleetConfig> BoundConfigs { get; } = [];
+
+        public RecordingBoardSource Recorder { get; } = new();
+
+        public IBoardSource Source => Recorder;
 
         public void BindConfig(FleetConfig config) => BoundConfigs.Add(config);
 
@@ -8287,8 +8322,11 @@ public sealed partial class EngineTests
 
         public bool? LastDryRun { get; private set; }
 
-        public SyncPlan Plan(FleetSyncConfig? config)
+        public IBoardSource? LastBoards { get; private set; }
+
+        public SyncPlan Plan(FleetSyncConfig? config, IBoardSource boards)
         {
+            LastBoards = boards;
             PlanCalled = true;
             LastPlanConfig = config;
             return PlanResult;
@@ -8303,8 +8341,9 @@ public sealed partial class EngineTests
 
         public SyncStatus Status() => StatusResult;
 
-        public SyncRunResult Now(bool dryRun)
+        public SyncRunResult Now(bool dryRun, IBoardSource boards)
         {
+            LastBoards = boards;
             LastDryRun = dryRun;
             return RunResult;
         }

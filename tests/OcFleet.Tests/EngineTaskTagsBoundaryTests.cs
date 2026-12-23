@@ -224,6 +224,144 @@ public sealed partial class EngineCoverageTests
         Assert.Equal(0, task.GetProperty("tags").GetArrayLength());
     }
 
+    private const string DiscoveredExportPlan =
+        "{\"provider\":\"github\",\"mode\":\"export\",\"export_new\":true,\"board\":{\"owner\":\"o\",\"repo\":\"r\"}}";
+
+    [Fact]
+    public void DiscoveredSyncPlanReadingLocalTasksOpensTheWritableBoardOnlyThroughTheBind()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
+        var path = DropTagsColumn(harness);
+        var opens = new CountingBoardSource();
+        var engine = harness.CreateEngine(wrapBoards: opens.Wrap, processes: new GhScriptRunner());
+        using var document = JsonDocument.Parse(DiscoveredExportPlan);
+
+        // Act
+        var plan = Json(engine.Dispatch("sync_plan", document.RootElement));
+
+        // Assert
+        Assert.Equal("export_new", plan.GetProperty("actions")[0].GetProperty("action").GetString());
+        Assert.Equal(1, opens.Count);
+        Assert.Equal(1, TagsColumnCount(path));
+    }
+
+    [Fact]
+    public void SuccessfulNonWaitingTickOpensTheWritableBoardOnlyThroughTheBind()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
+        var path = DropTagsColumn(harness);
+        var opens = new CountingBoardSource();
+        var engine = harness.CreateEngine(wrapBoards: opens.Wrap);
+        using var document = JsonDocument.Parse("{\"success\":true}");
+
+        // Act
+        _ = engine.Dispatch("loop_tick", document.RootElement);
+
+        // Assert
+        Assert.Equal(1, opens.Count);
+        Assert.Equal(1, TagsColumnCount(path));
+    }
+
+    [Theory]
+    [InlineData("sync_plan", DiscoveredExportPlan)]
+    [InlineData("loop_tick", "{\"success\":true}")]
+    public void RoutesOnAnAlreadyBoundBoardExecuteNoSchemaStatements(string method, string parameters)
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
+        var engine = harness.CreateEngine(processes: new GhScriptRunner());
+        using var warm = JsonDocument.Parse("{}");
+        _ = engine.Dispatch("list", warm.RootElement);
+        DropAttachmentsTable(harness);
+        using var document = JsonDocument.Parse(parameters);
+
+        // Act
+        _ = engine.Dispatch(method, document.RootElement);
+
+        // Assert
+        Assert.Equal(0, AttachmentsTableCount(FleetRoot.BoardPath(harness.Root)));
+    }
+
+    [Theory]
+    [InlineData("{\"success\":false,\"error\":\"boom\"}")]
+    [InlineData("{\"success\":true,\"waiting_for_user\":true}")]
+    public void BoardFreeTickReportsSucceedOnAnUninitializedRoot(string parameters)
+    {
+        // Arrange
+        using var harness = new Harness();
+        SqliteConnection.ClearAllPools();
+        harness.ClearBoardPool();
+        File.Delete(FleetRoot.BoardPath(harness.Root));
+        var opens = new CountingBoardSource();
+        var engine = harness.CreateEngine(wrapBoards: opens.Wrap);
+        using var document = JsonDocument.Parse(parameters);
+
+        // Act
+        var status = Json(engine.Dispatch("loop_tick", document.RootElement));
+
+        // Assert
+        Assert.Equal(0, opens.Count);
+        Assert.Equal(JsonValueKind.Object, status.ValueKind);
+    }
+
+    private sealed class CountingBoardSource : IBoardSource
+    {
+        private IBoardSource? _inner;
+
+        public int Count { get; private set; }
+
+        public CountingBoardSource Wrap(IBoardSource inner)
+        {
+            _inner = inner;
+            return this;
+        }
+
+        public FleetBoard Open(string root)
+        {
+            Count++;
+            return _inner!.Open(root);
+        }
+    }
+
+    /// <summary>Answers the GitHub CLI calls a discovered issues-fallback plan makes; other commands run for real.</summary>
+    private sealed class GhScriptRunner : IProcessRunner
+    {
+        private readonly IProcessRunner _inner = TestProcesses.Runner();
+
+        public ProcessResult Run(
+            string fileName,
+            IEnumerable<string> arguments,
+            string workingDirectory,
+            int timeoutMilliseconds = 120_000,
+            IReadOnlyDictionary<string, string?>? environment = null,
+            int maxOutputChars = 2_000_000)
+        {
+            var args = arguments.ToArray();
+            if (fileName != "gh")
+            {
+                return _inner.Run(fileName, args, workingDirectory, timeoutMilliseconds, environment, maxOutputChars);
+            }
+
+            return args[0] == "project"
+                ? new ProcessResult(0, "{\"projects\":[]}", string.Empty)
+                : new ProcessResult(0, "[]", string.Empty);
+        }
+
+        public ProcessResult RunShell(
+            string command,
+            string workingDirectory,
+            int timeoutMilliseconds = 120_000,
+            IReadOnlyDictionary<string, string?>? environment = null) =>
+            _inner.RunShell(command, workingDirectory, timeoutMilliseconds, environment);
+
+        public string? Which(string command) => command == "gh" ? command : _inner.Which(command);
+    }
+
     private static string DropTagsColumn(Harness harness)
     {
         SqliteConnection.ClearAllPools();

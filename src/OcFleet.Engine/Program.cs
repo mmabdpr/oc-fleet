@@ -1136,9 +1136,10 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             LoopBoardReads());
     }
 
-    // The loop reads the board the lifecycle already bound; it has no board
-    // source of its own, so it can never open the writable store.
-    private EngineLoopBoardReads LoopBoardReads() => new(Board());
+    // The loop reads the board the lifecycle already bound, resolved only when an
+    // evaluation needs it, so board-free tick reports work on an uninitialized root.
+    // It has no board source of its own, so it can never open the writable store.
+    private EngineLoopBoardReads LoopBoardReads() => new(Board);
 
     private OcFleet.Core.LoopStatusInfo LoopStatus(JsonElement parameters)
     {
@@ -1209,7 +1210,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private SyncPlan SyncPlan(JsonElement parameters)
     {
         var (config, explicitConfig) = ParseSyncConfig(parameters);
-        return ports.Sync.Plan(explicitConfig ? config : null);
+        return ports.Sync.Plan(explicitConfig ? config : null, BoundBoards());
     }
 
     private SyncStatus SyncEnable(JsonElement parameters)
@@ -1226,7 +1227,12 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     }
 
     private SyncRunResult SyncNow(JsonElement parameters) =>
-        ports.Sync.Now(ParamBool(parameters, "dry_run") ?? false);
+        ports.Sync.Now(ParamBool(parameters, "dry_run") ?? false, BoundBoards());
+
+    // Sync reads and writes local tasks through the board the lifecycle already
+    // bound; it resolves it only when a run touches a task, so a disabled sync
+    // needs no board and nothing here can open the writable store.
+    private DeferredBoardSource BoundBoards() => new(() => Board().Source);
 
     private SyncStatus SyncDisable(JsonElement parameters)
     {
@@ -2659,6 +2665,9 @@ internal sealed class FleetBoardSource : IEngineBoardSource
 
 internal interface IEngineBoard
 {
+    /// <summary>The already-open board as a source, so collaborators never open the store themselves.</summary>
+    IBoardSource Source { get; }
+
     /// <summary>Rebinds board policy to a newly accepted config without reopening the store.</summary>
     void BindConfig(FleetConfig config);
 
@@ -3069,6 +3078,8 @@ internal sealed class FleetBoardAdapter(
     BoardTaskCommandHandler taskCommands,
     BoardDetailQueryHandler details) : IEngineBoard
 {
+    public IBoardSource Source { get; } = new BoundBoardSource(board);
+
     public void BindConfig(FleetConfig config) => board.BindConfig(config);
 
     public FleetTask AddTask(AddTaskRequest request) => commands.Add(request);
@@ -3460,11 +3471,11 @@ internal sealed class FleetLoopPort(string root, IClock clock, IFleetFileSystem 
 }
 
 /// <summary>Adapts the bound engine board to the reads a loop evaluation needs.</summary>
-internal sealed class EngineLoopBoardReads(IEngineBoard board) : ILoopBoardReads
+internal sealed class EngineLoopBoardReads(Func<IEngineBoard> board) : ILoopBoardReads
 {
-    public BoardStatus StatusSummary() => board.StatusSummary();
+    public BoardStatus StatusSummary() => board().StatusSummary();
 
-    public bool HasTasks() => board.ListTasks(null, false, 1, false, null).Count > 0;
+    public bool HasTasks() => board().ListTasks(null, false, 1, false, null).Count > 0;
 }
 
 internal interface IEngineTickerPort
@@ -3486,13 +3497,13 @@ internal sealed class FleetTickerPort(
 
 internal interface IEngineSyncPort
 {
-    SyncPlan Plan(FleetSyncConfig? config);
+    SyncPlan Plan(FleetSyncConfig? config, IBoardSource boards);
 
     SyncStatus Enable(FleetSyncConfig config, bool confirmed);
 
     SyncStatus Status();
 
-    SyncRunResult Now(bool dryRun);
+    SyncRunResult Now(bool dryRun, IBoardSource boards);
 
     SyncStatus Disable();
 }
@@ -3522,8 +3533,8 @@ internal sealed class FleetSyncPort : IEngineSyncPort
         _files = files;
     }
 
-    public SyncPlan Plan(FleetSyncConfig? config) =>
-        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Plan(config);
+    public SyncPlan Plan(FleetSyncConfig? config, IBoardSource boards) =>
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, boards).Plan(config);
 
     public SyncStatus Enable(FleetSyncConfig config, bool confirmed) =>
         new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards)
@@ -3532,8 +3543,8 @@ internal sealed class FleetSyncPort : IEngineSyncPort
     public SyncStatus Status() =>
         new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Status();
 
-    public SyncRunResult Now(bool dryRun) =>
-        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Now(dryRun);
+    public SyncRunResult Now(bool dryRun, IBoardSource boards) =>
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, boards).Now(dryRun);
 
     public SyncStatus Disable() =>
         new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Disable();
@@ -3684,4 +3695,16 @@ internal sealed class FleetImportPort(
             new RestoreFleetQuery { Root = root, Replace = true },
             replace);
     }
+}
+
+/// <summary>A board source that always yields the board the engine already opened.</summary>
+internal sealed class BoundBoardSource(FleetBoard board) : IBoardSource
+{
+    public FleetBoard Open(string root) => board;
+}
+
+/// <summary>Resolves the bound board source on first use instead of at construction.</summary>
+internal sealed class DeferredBoardSource(Func<IBoardSource> resolve) : IBoardSource
+{
+    public FleetBoard Open(string root) => resolve().Open(root);
 }
