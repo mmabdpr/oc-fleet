@@ -78,6 +78,7 @@ if (mode === "silent" || mode === "stderr-silent") {
             if (expression.includes("document.documentElement.scrollWidth")) {
                 return { result: { value: { width: 1280, height: 900 } } }
             }
+            if (expression === "__fakeMouseLog") return { result: { value: mouseLog } }
             const key = selectorKey(expression)
             if (expression.includes("querySelectorAll")) {
                 const order = key.includes("ready")
@@ -105,7 +106,9 @@ if (mode === "silent" || mode === "stderr-silent") {
             }
             return { result: { value: undefined } }
         }
+        const mouseLog = []
         const dispatchMouse = (params) => {
+            mouseLog.push({ type: params.type, x: params.x, y: params.y, deltaX: params.deltaX, deltaY: params.deltaY })
             if (params.x !== 60 || params.y !== 40) return { error: { message: "unexpected mouse coordinates" } }
             if (params.type === "mouseMoved") {
                 if (params.button !== "none" || params.buttons !== 0) {
