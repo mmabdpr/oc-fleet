@@ -8,6 +8,7 @@ import type {
     FleetServerRpcHandlers,
     MaintenanceLease,
 } from "../../src/server.ts"
+import type { OverrideScan } from "../../src/opencode-overrides.ts"
 import { validatePluginLogRecord } from "../../src/plugin-log.ts"
 import type { PluginLogOrigin, PluginLogRecord, PluginLogTimer } from "../../src/plugin-log.ts"
 import type { SessionModel } from "../../src/ports.ts"
@@ -90,6 +91,7 @@ export type HarnessOptions = {
     lease?: MaintenanceLease
     /** Raw `.fleet/config.json`; defaults to a complete synthetic routing. */
     config?: string
+    overrides?: OverrideScan
     /** Omit the fake plugin log so setup wires the real PluginLog through the injected timer. */
     realPluginLog?: boolean
     /** Use the production node timer adapter with the real PluginLog instead of the fake log timer. */
@@ -406,6 +408,7 @@ export function createHarness(options: HarnessOptions = {}) {
         },
         ...(options.realPluginLog ? (options.realLogTimer ? {} : { logTimer }) : { pluginLog }),
         config: () => options.config ?? AGENT_MODEL_CONFIG,
+        overrides: () => options.overrides ?? { overrides: [], unreadable: [] },
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
         ids: { uuid: () => "ticker-owner" },
         clock: { now: () => 1234 },
