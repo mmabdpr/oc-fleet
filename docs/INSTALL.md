@@ -136,7 +136,11 @@ An invalid or unreadable edit is rejected: the last accepted snapshot stays in
 force, and `engine.config.reload_rejected` (with a reason code only) is logged
 once for that text; the plugin warns once with `config_reload_rejected`. A
 valid edit logs `engine.config.reloaded` once with its revision. Fixing the file
-is picked up on the next request. A cold start with an invalid file still fails
+is picked up on the next request; restoring the exact bytes of the last
+accepted file clears the rejection without a new revision. A file that stays
+unreadable (for example a permission error) is reported once, not on every
+request. The plugin warning carries only the reason code (`invalid_config` or
+`unreadable`), never parser text. A cold start with an invalid file still fails
 with the validation error. Raw configuration content and model identifiers are
 never logged.
 

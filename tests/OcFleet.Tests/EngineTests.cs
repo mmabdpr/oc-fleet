@@ -2902,10 +2902,25 @@ public sealed partial class EngineTests
 
         // Act
         engine.Dispatch("board_tasks", default);
-        engine.Dispatch("board_tasks", default);
 
         // Assert
         Assert.Same(edited, Assert.Single(harness.Board.BoundConfigs));
+        Assert.Equal(["/root"], harness.Boards.Opened);
+    }
+
+    [Fact]
+    public void BoardKeepsItsPolicyWhenTheConfigRevisionIsUnchanged()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var engine = harness.CreateEngine();
+        engine.Dispatch("board_tasks", default);
+
+        // Act
+        engine.Dispatch("board_tasks", default);
+
+        // Assert
+        Assert.Empty(harness.Board.BoundConfigs);
         Assert.Equal(["/root"], harness.Boards.Opened);
     }
 

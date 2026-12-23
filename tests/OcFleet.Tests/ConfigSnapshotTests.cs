@@ -1,3 +1,4 @@
+using System.Text.Json;
 using OcFleet.Core;
 using OcFleet.Engine;
 
@@ -27,7 +28,7 @@ public sealed class ConfigSnapshotTests : IDisposable
         new(files ?? TestFiles.FileSystem, _log);
 
     [Fact]
-    public void FirstRead_PublishesRevisionOneWithoutLogging()
+    public void FirstReadPublishesRevisionOneWithoutLogging()
     {
         File.WriteAllText(ConfigPath, Json("team/one"));
         var loader = Loader();
@@ -41,7 +42,7 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void UnchangedBytes_KeepRevisionAndStayQuiet()
+    public void UnchangedBytesKeepRevisionAndStayQuiet()
     {
         File.WriteAllText(ConfigPath, Json("team/one"));
         var loader = Loader();
@@ -54,7 +55,7 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void ChangedReviewAndAgentModels_AreUsedByTheNextRead()
+    public void ChangedReviewAndAgentModelsAreUsedByTheNextRead()
     {
         File.WriteAllText(ConfigPath, Json("team/one", "team/loop-one"));
         var loader = Loader();
@@ -70,24 +71,24 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void InvalidEdit_KeepsLastGoodAndLogsRejectionOnce()
+    public void InvalidEditKeepsLastGoodAndLogsRejectionOnce()
     {
         File.WriteAllText(ConfigPath, Json("team/one"));
         var loader = Loader();
         loader.Load(_root);
         File.WriteAllText(ConfigPath, "{ not json");
+        loader.Snapshot(_root);
 
-        var first = loader.Snapshot(_root);
         var second = loader.Snapshot(_root);
 
-        Assert.Equal("team/one", first.Config.ReviewModels.Primary);
+        Assert.Equal("team/one", second.Config.ReviewModels.Primary);
         Assert.Equal(1, second.Revision);
         Assert.Equal("invalid_config", second.RejectedReason);
         Assert.Equal(["rejected:invalid_config"], _log.Events);
     }
 
     [Fact]
-    public void RepairAfterRejection_PublishesNextRevision()
+    public void RepairAfterRejectionPublishesNextRevision()
     {
         File.WriteAllText(ConfigPath, Json("team/one"));
         var loader = Loader();
@@ -104,21 +105,22 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void ColdStartWithInvalidConfig_FailsLoudlyAndLogsOnce()
+    public void ColdStartWithInvalidConfigFailsLoudlyAndLogsOnce()
     {
         File.WriteAllText(ConfigPath, "{ not json");
         var loader = Loader();
 
-        var first = Assert.Throws<FleetException>(() => loader.Load(_root));
+        var first = Record.Exception(() => loader.Load(_root));
+
         var second = Assert.Throws<FleetException>(() => loader.Load(_root));
 
-        Assert.Equal("invalid_config", first.Code);
-        Assert.Equal(first.Message, second.Message);
+        Assert.Equal("invalid_config", second.Code);
+        Assert.Equal(first?.Message, second.Message);
         Assert.Equal(["rejected:invalid_config"], _log.Events);
     }
 
     [Fact]
-    public void RepairOfColdStartRejection_PublishesRevisionOne()
+    public void RepairOfColdStartRejectionPublishesRevisionOne()
     {
         File.WriteAllText(ConfigPath, "{ not json");
         var loader = Loader();
@@ -132,7 +134,7 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void MissingConfig_UsesDefaultsAndLaterFileIsPicked()
+    public void MissingConfigUsesDefaultsAndLaterFileIsPicked()
     {
         var loader = Loader();
         var cold = loader.Snapshot(_root);
@@ -146,7 +148,7 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void DeletedConfigDirectory_IsTreatedAsAbsent()
+    public void DeletedConfigDirectoryIsTreatedAsAbsent()
     {
         var loader = Loader(new RecordingFileSystem
         {
@@ -159,7 +161,7 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void UnreadableEdit_KeepsLastGoodAndLogsRejection()
+    public void UnreadableEditKeepsLastGoodAndLogsRejection()
     {
         File.WriteAllText(ConfigPath, Json("team/one"));
         var fail = false;
@@ -184,7 +186,7 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void ColdStartUnreadable_Throws()
+    public void ColdStartUnreadableThrows()
     {
         File.WriteAllText(ConfigPath, Json("team/one"));
         var loader = Loader(new RecordingFileSystem { BeforeReadAllText = _ => throw new IOException("locked") });
@@ -195,7 +197,7 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void Roots_AreIsolated()
+    public void RootsAreIsolated()
     {
         var other = Path.Combine(Path.GetTempPath(), $"fleet-snap-{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(other, ".fleet"));
@@ -221,7 +223,7 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void Pin_HoldsOneRevisionUntilTheOutermostScopeEnds()
+    public void PinHoldsOneRevisionUntilTheOutermostScopeEnds()
     {
         File.WriteAllText(ConfigPath, Json("team/one"));
         var loader = Loader();
@@ -229,18 +231,31 @@ public sealed class ConfigSnapshotTests : IDisposable
         var inner = loader.Pin(_root);
         File.WriteAllText(ConfigPath, Json("team/two"));
 
-        var pinned = loader.Load(_root).ReviewModels.Primary;
         inner.Dispose();
         inner.Dispose();
-        var stillPinned = loader.Load(_root).ReviewModels.Primary;
-        outer.Dispose();
-        var released = loader.Load(_root).ReviewModels.Primary;
 
-        Assert.Equal("team/one|team/one|team/two", string.Join("|", pinned, stillPinned, released));
+        var stillPinned = loader.Load(_root).ReviewModels.Primary;
+
+        outer.Dispose();
+        Assert.Equal("team/one", stillPinned);
     }
 
     [Fact]
-    public void Pin_WithInvalidColdStartConfig_DoesNotThrowButReadsDo()
+    public void PinIsReleasedWhenTheOutermostScopeEnds()
+    {
+        File.WriteAllText(ConfigPath, Json("team/one"));
+        var loader = Loader();
+        var outer = loader.Pin(_root);
+        File.WriteAllText(ConfigPath, Json("team/two"));
+        outer.Dispose();
+
+        var released = loader.Load(_root).ReviewModels.Primary;
+
+        Assert.Equal("team/two", released);
+    }
+
+    [Fact]
+    public void PinWithInvalidColdStartConfigDoesNotThrowButReadsDo()
     {
         File.WriteAllText(ConfigPath, "{ not json");
         var loader = Loader();
@@ -251,7 +266,7 @@ public sealed class ConfigSnapshotTests : IDisposable
     }
 
     [Fact]
-    public void NoLogConstructor_IgnoresObservations()
+    public void NoLogConstructorIgnoresObservations()
     {
         File.WriteAllText(ConfigPath, Json("team/one"));
         var loader = new FleetConfigLoader(TestFiles.FileSystem);
@@ -261,15 +276,123 @@ public sealed class ConfigSnapshotTests : IDisposable
         File.WriteAllText(ConfigPath, "{ not json");
 
         var kept = loader.Load(_root);
-        new NullConfigReloadLog().Reloaded(_root, 1);
-        new NullConfigReloadLog().Rejected(_root, "x");
 
         Assert.Equal("team/two", reloaded.ReviewModels.Primary);
         Assert.Equal("team/two", kept.ReviewModels.Primary);
     }
 
     [Fact]
-    public void QuotaConfigReader_ReadsThroughThePort()
+    public void NullReloadLogAcceptsObservations()
+    {
+        var sink = new NullConfigReloadLog();
+
+        var error = Record.Exception(() =>
+        {
+            sink.Reloaded(_root, 1);
+            sink.Rejected(_root, "x");
+        });
+
+        Assert.Null(error);
+    }
+
+    [Fact]
+    public void PermissionDeniedEditKeepsLastGoodAndLogsRejectionOnce()
+    {
+        File.WriteAllText(ConfigPath, Json("team/one"));
+        var denied = false;
+        var loader = Loader(new RecordingFileSystem
+        {
+            BeforeReadAllText = _ =>
+            {
+                if (denied)
+                {
+                    throw new UnauthorizedAccessException("denied");
+                }
+            },
+        });
+        loader.Load(_root);
+        denied = true;
+        loader.Load(_root);
+
+        var snapshot = loader.Snapshot(_root);
+
+        Assert.Equal("team/one", snapshot.Config.ReviewModels.Primary);
+        Assert.Equal("unreadable", snapshot.RejectedReason);
+        Assert.Equal(["rejected:unreadable"], _log.Events);
+    }
+
+    [Fact]
+    public void ColdStartPermissionDeniedKeepsFailingLoudly()
+    {
+        File.WriteAllText(ConfigPath, Json("team/one"));
+        var loader = Loader(new RecordingFileSystem
+        {
+            BeforeReadAllText = _ => throw new UnauthorizedAccessException("denied"),
+        });
+        Record.Exception(() => loader.Load(_root));
+
+        var error = Assert.Throws<FleetException>(() => loader.Load(_root));
+
+        Assert.Contains("cannot read fleet config", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RestoredBytesAfterRejectionKeepTheRevisionAndClearTheRejection()
+    {
+        File.WriteAllText(ConfigPath, Json("team/one"));
+        var loader = Loader();
+        loader.Load(_root);
+        File.WriteAllText(ConfigPath, "{ not json");
+        loader.Load(_root);
+        File.WriteAllText(ConfigPath, Json("team/one"));
+
+        var snapshot = loader.Snapshot(_root);
+
+        Assert.Equal(1, snapshot.Revision);
+        Assert.Null(snapshot.RejectedReason);
+        Assert.Equal(["rejected:invalid_config"], _log.Events);
+    }
+
+    [Fact]
+    public void UnreadableThenReadableRepairPublishesTheNewRevision()
+    {
+        File.WriteAllText(ConfigPath, Json("team/one"));
+        var fail = false;
+        var loader = Loader(new RecordingFileSystem
+        {
+            BeforeReadAllText = _ =>
+            {
+                if (fail)
+                {
+                    throw new IOException("locked");
+                }
+            },
+        });
+        loader.Load(_root);
+        fail = true;
+        loader.Load(_root);
+        fail = false;
+        File.WriteAllText(ConfigPath, Json("team/two"));
+
+        var snapshot = loader.Snapshot(_root);
+
+        Assert.Equal(2, snapshot.Revision);
+        Assert.Equal("team/two", snapshot.Config.ReviewModels.Primary);
+    }
+
+    [Fact]
+    public void MissingConfigReadsTheFileOnceAndNeverProbesExistence()
+    {
+        var files = new RecordingFileSystem();
+        var loader = Loader(files);
+
+        loader.Load(_root);
+
+        Assert.Equal([$"read:{ConfigPath}"], files.Calls.Where(call => call.Contains("config.json", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void QuotaConfigReaderReadsThroughThePort()
     {
         File.WriteAllText(ConfigPath, Json("team/one"));
         var loader = Loader();
@@ -318,7 +441,7 @@ public sealed class QuotaSettingsCacheTests : IDisposable
     };
 
     [Fact]
-    public void SettingsKey_IsStableForEqualSettingsAndChangesWithEachQuotaSetting()
+    public void SettingsKeyIsStableForEqualSettingsAndChangesWithEachQuotaSetting()
     {
         var baseline = QuotaSettings.KeyOf(Config("a"));
 
@@ -336,7 +459,7 @@ public sealed class QuotaSettingsCacheTests : IDisposable
     }
 
     [Fact]
-    public void Read_ReturnsThePlanForTheMatchingKeyOnly()
+    public void ReadReturnsThePlanForTheMatchingKeyOnly()
     {
         _cache.Write(_root, new QuotaPlan { GeneratedAt = "2026-12-08T00:00:00Z", Reason = "kept" }, "k1");
 
@@ -352,7 +475,7 @@ public sealed class QuotaSettingsCacheTests : IDisposable
     [InlineData("null")]
     [InlineData("[]")]
     [InlineData("{\"settings_key\":7}")]
-    public void Read_TreatsLegacyAndMalformedEntriesAsMisses(string text)
+    public void ReadTreatsLegacyAndMalformedEntriesAsMisses(string text)
     {
         File.WriteAllText(CachePath, text);
 
@@ -362,7 +485,7 @@ public sealed class QuotaSettingsCacheTests : IDisposable
     }
 
     [Fact]
-    public void EditedReviewModels_MakeTheCachedPlanAStaleMiss()
+    public void EditedReviewModelsMakeTheCachedPlanAStaleMiss()
     {
         var clock = new FixedClock(new DateTimeOffset(2026, 12, 8, 0, 0, 0, TimeSpan.Zero));
         var reader = new MutableConfigReader(Config("a"));
@@ -374,11 +497,25 @@ public sealed class QuotaSettingsCacheTests : IDisposable
         reader.Config = Config("b");
 
         var afterEdit = query.Execute(_root);
-        var reprobed = command.Execute(_root);
 
         Assert.True(beforeEdit.Cached);
         Assert.False(afterEdit.Cached);
         Assert.Equal("quota has not been probed yet", afterEdit.ProbeError);
+        Assert.Single(probe.Commands);
+    }
+
+    [Fact]
+    public void EditedReviewModelsMakeTheNextProbeRunAgainInsteadOfReusingTheCache()
+    {
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 8, 0, 0, 0, TimeSpan.Zero));
+        var reader = new MutableConfigReader(Config("a"));
+        var probe = new FakeQuotaProbeSource(QuotaProbeTestData.HealthyExecution(), QuotaProbeTestData.HealthyExecution());
+        var command = new FleetQuotaProbeCommand(clock, reader, probe, _cache, _cache, new NullQuotaDiagnosticsLog());
+        command.Execute(_root, refresh: true);
+        reader.Config = Config("b");
+
+        var reprobed = command.Execute(_root);
+
         Assert.False(reprobed.Cached);
         Assert.Equal(2, probe.Commands.Count);
     }
@@ -397,5 +534,178 @@ public sealed class QuotaSettingsCacheTests : IDisposable
         public void Sleep(TimeSpan duration)
         {
         }
+    }
+}
+
+/// <summary>
+/// Collaboration tests through one engine instance over a generic temporary
+/// workspace with no project-specific configuration: a config edit made while
+/// the engine is running is used by the next quota request, a rejected edit
+/// keeps the previous choice, and an edit made during a request does not split
+/// that request across two configs.
+/// </summary>
+public sealed class ConfigHotReloadWorkspaceTests : IDisposable
+{
+    private const string Report =
+        "{\"models\":{\"primary\":{\"status\":\"ok\"},\"secondary\":{\"status\":\"ok\"}}}";
+
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"fleet-hot-{Guid.NewGuid():N}");
+    private readonly List<string> _events = [];
+
+    public ConfigHotReloadWorkspaceTests() => Directory.CreateDirectory(Path.Combine(_root, ".fleet"));
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    private string ConfigPath => Path.Combine(_root, ".fleet", "config.json");
+
+    private string ProbeScript => Path.Combine(_root, "probe.sh");
+
+    private string Config(string primary, string loop, string? probeExtra = null) =>
+        "{\"quota_probe\":[\"/bin/sh\",\"" + ProbeScript + "\"],"
+        + "\"review_models\":{\"primary\":\"" + primary + "\",\"secondary\":\"team/secondary\"},"
+        + "\"agent_models\":{\"fleet-loop\":\"" + loop + "\"}" + probeExtra + "}";
+
+    private void WriteProbe(string extra = "") =>
+        File.WriteAllText(ProbeScript, $"printf '%s' '{Report}'\n{extra}\n");
+
+    private IEngine CreateEngine()
+    {
+        var git = new SystemGitProbe();
+        var runner = TestProcesses.Runner();
+        var clock = new SystemClock();
+        var recorder = new Recorder(_events);
+        var factory = new FleetEngineFactory(
+            new FleetRootPaths(TestFiles.FileSystem),
+            new FleetGitRunner(git),
+            new SystemEngineProcesses(runner),
+            new SystemEngineEnvironment(),
+            new FleetCapacityProbe(git, TestFiles.FileSystem, clock),
+            new FleetConfigLoader(TestFiles.FileSystem, recorder),
+            clock,
+            new SqliteBoardSource(git, runner, new SystemDeliveryProcess(runner, git), TestFiles.FileSystem, clock),
+            new SqliteBoardStoreFactory(),
+            new SqliteBoardProbe(TestFiles.FileSystem),
+            git,
+            git,
+            runner,
+            TestFiles.FileSystem);
+        return factory.Create(_root);
+    }
+
+    private static string FirstSelectedModel(object reply) =>
+        ((QuotaPlan)reply).Selected![0].Model;
+
+    private static JsonElement Request(bool refresh)
+    {
+        using var document = JsonDocument.Parse(
+            "{\"for_review\":1,\"refresh\":" + (refresh ? "true" : "false") + "}");
+        return document.RootElement.Clone();
+    }
+
+    [Fact]
+    public void EditedReviewAndAgentModelsChangeTheNextQuotaChoiceWithoutARestart()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        WriteProbe();
+        File.WriteAllText(ConfigPath, Config("team/one", "team/loop-one"));
+        var engine = CreateEngine();
+        engine.Dispatch("quota", Request(refresh: true));
+        File.WriteAllText(ConfigPath, Config("team/two", "team/loop-two"));
+
+        var next = engine.Dispatch("quota", Request(refresh: false));
+
+        Assert.Equal("team/two", FirstSelectedModel(next));
+        Assert.Equal(["reloaded:2"], _events);
+    }
+
+    [Fact]
+    public void RejectedEditKeepsThePreviousChoiceAndLogsOnce()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        WriteProbe();
+        File.WriteAllText(ConfigPath, Config("team/one", "team/loop-one"));
+        var engine = CreateEngine();
+        engine.Dispatch("quota", Request(refresh: true));
+        File.WriteAllText(ConfigPath, "{ not json");
+        engine.Dispatch("quota", Request(refresh: false));
+
+        var next = engine.Dispatch("quota", Request(refresh: false));
+
+        Assert.Equal("team/one", FirstSelectedModel(next));
+        Assert.Equal(["rejected:invalid_config"], _events);
+    }
+
+    [Fact]
+    public void RepairedConfigIsUsedByTheNextQuotaChoice()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        WriteProbe();
+        File.WriteAllText(ConfigPath, Config("team/one", "team/loop-one"));
+        var engine = CreateEngine();
+        engine.Dispatch("quota", Request(refresh: true));
+        File.WriteAllText(ConfigPath, "{ not json");
+        engine.Dispatch("quota", Request(refresh: false));
+        File.WriteAllText(ConfigPath, Config("team/three", "team/loop-three"));
+
+        var next = engine.Dispatch("quota", Request(refresh: false));
+
+        Assert.Equal("team/three", FirstSelectedModel(next));
+        Assert.Equal(["rejected:invalid_config", "reloaded:2"], _events);
+    }
+
+    [Fact]
+    public void EditDuringADispatchIsAppliedOnlyByTheNextDispatch()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        File.WriteAllText(ConfigPath, Config("team/one", "team/loop-one"));
+        var edited = Config("team/two", "team/loop-two").Replace("\"", "\\\"", StringComparison.Ordinal);
+        WriteProbe($"printf '%s' \"{edited}\" > \"{ConfigPath}\"");
+        var engine = CreateEngine();
+
+        var during = engine.Dispatch("quota", Request(refresh: true));
+
+        Assert.Equal("team/one", FirstSelectedModel(during));
+    }
+
+    [Fact]
+    public void EditMadeDuringADispatchReachesTheFollowingDispatch()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        File.WriteAllText(ConfigPath, Config("team/one", "team/loop-one"));
+        var edited = Config("team/two", "team/loop-two").Replace("\"", "\\\"", StringComparison.Ordinal);
+        WriteProbe($"printf '%s' \"{edited}\" > \"{ConfigPath}\"");
+        var engine = CreateEngine();
+        engine.Dispatch("quota", Request(refresh: true));
+
+        var following = engine.Dispatch("quota", Request(refresh: false));
+
+        Assert.Equal("team/two", FirstSelectedModel(following));
+    }
+
+    private sealed class Recorder(List<string> events) : IConfigReloadLog
+    {
+        public void Reloaded(string root, int revision) => events.Add($"reloaded:{revision}");
+
+        public void Rejected(string root, string reason) => events.Add($"rejected:{reason}");
     }
 }

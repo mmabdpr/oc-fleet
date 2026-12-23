@@ -58,6 +58,9 @@ internal sealed class EngineConfigReloadLog(IEngineLogging logging) : IConfigRel
 /// </summary>
 internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog log) : IEngineConfigPort
 {
+    private const string AbsentKey = "absent";
+    private const string UnreadableKey = "unreadable";
+
     private readonly object _gate = new();
     private readonly Dictionary<string, RootState> _roots = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PinState> _pins = new(StringComparer.Ordinal);
@@ -124,16 +127,19 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
         try
         {
             text = ReadText(path);
-            key = text is null ? "absent" : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+            key = text is null ? AbsentKey : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
         }
-        catch (IOException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return Reject(
-                root,
-                state,
-                "unreadable",
-                ConfigRejection.Unreadable,
-                $"cannot read fleet config {path}: {exception.Message}");
+            // Repeated failures of the same kind are one observation, not one per request.
+            return state?.ObservedKey == UnreadableKey
+                ? Current(state)
+                : Reject(
+                    root,
+                    state,
+                    UnreadableKey,
+                    ConfigRejection.Unreadable,
+                    $"cannot read fleet config {path}: {exception.Message}");
         }
 
         if (state is not null && state.ObservedKey == key)
@@ -141,10 +147,17 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
             return Current(state);
         }
 
+        if (state?.Good is not null && state.GoodKey == key)
+        {
+            // The file is back to the bytes already published: no new revision.
+            _roots[root] = state with { ObservedKey = key, RejectedReason = null, RejectedDetail = null };
+            return state.Good;
+        }
+
         FleetConfig config;
         try
         {
-            config = text is null ? FleetConfig.Load(root, files) : FleetConfig.Parse(text, path, files);
+            config = text is null ? FleetConfig.Defaults(files) : FleetConfig.Parse(text, path, files);
         }
         catch (FleetException exception)
         {
@@ -152,7 +165,7 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
         }
 
         var revision = (state?.Good?.Revision ?? 0) + 1;
-        var published = new RootState(key, new ConfigSnapshot(revision, config, null), null, null);
+        var published = new RootState(key, new ConfigSnapshot(revision, config, null), null, null, key);
         _roots[root] = published;
         if (state is not null)
         {
@@ -164,7 +177,7 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
 
     private ConfigSnapshot Reject(string root, RootState? state, string key, string reason, string detail)
     {
-        _roots[root] = new RootState(key, state?.Good, reason, detail);
+        _roots[root] = new RootState(key, state?.Good, reason, detail, state?.GoodKey);
         log.Rejected(root, reason);
         return Current(_roots[root]);
     }
@@ -194,7 +207,8 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
         string ObservedKey,
         ConfigSnapshot? Good,
         string? RejectedReason,
-        string? RejectedDetail);
+        string? RejectedDetail,
+        string? GoodKey);
 
     private sealed class PinState(ConfigSnapshot snapshot)
     {

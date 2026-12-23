@@ -403,9 +403,16 @@ export function createHarness(options: HarnessOptions = {}) {
         },
     }
 
-    let liveConfig: string | undefined
-    const setConfig = (text: string): void => {
-        liveConfig = text
+    let liveConfig: { value: string | Error | undefined } | undefined
+    const setConfig = (value: string | Error | undefined): void => {
+        liveConfig = { value }
+    }
+    const readConfig = (): string | undefined => {
+        const value = liveConfig ? liveConfig.value : (options.config ?? AGENT_MODEL_CONFIG)
+        if (value instanceof Error) {
+            throw value
+        }
+        return value
     }
 
     const deps: FleetServerDeps = {
@@ -414,7 +421,7 @@ export function createHarness(options: HarnessOptions = {}) {
             return engine
         },
         ...(options.realPluginLog ? (options.realLogTimer ? {} : { logTimer }) : { pluginLog }),
-        config: () => liveConfig ?? options.config ?? AGENT_MODEL_CONFIG,
+        config: readConfig,
         overrides: () => options.overrides ?? { overrides: [], unreadable: [] },
         maintenanceLease: options.lease ?? memoryMaintenanceLease(),
         ids: { uuid: () => "ticker-owner" },

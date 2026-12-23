@@ -329,11 +329,45 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
     let disposed = false
 
+    // Config edits apply on the next read. An edit that cannot be read or no
+    // longer resolves keeps the last good routing for that root and warns once
+    // per distinct bad observation with a closed reason code only (never the
+    // parser text), so the plugin keeps the last good models the engine keeps.
+    // A root that never had a good config still fails loudly. Startup seeds the
+    // last good routing through the same path.
+    const lastGoodRouting = new Map<string, AgentModelRouting>()
+    const rejectedObservation = new Map<string, string>()
+    const resolveRouting = (projectRoot: string): AgentModelRouting => {
+        let observation = "unreadable"
+        let reason = "unreadable"
+        try {
+            const text = deps.config(projectRoot)
+            observation = text ?? "absent"
+            reason = "invalid_config"
+            const routing = resolveAgentModels(text)
+            lastGoodRouting.set(projectRoot, routing)
+            rejectedObservation.delete(projectRoot)
+            return routing
+        } catch (error) {
+            const good = lastGoodRouting.get(projectRoot)
+            if (!good) {
+                throw error
+            }
+            if (rejectedObservation.get(projectRoot) !== observation) {
+                rejectedObservation.set(projectRoot, observation)
+                deps.console.warn(
+                    `[oc-fleet] config_reload_rejected: keeping the last good agent models (reason=${reason})`,
+                )
+            }
+            return good
+        }
+    }
+
     // Model routing comes from the project's local configuration, never from
     // public agent frontmatter. A missing or invalid section is reported here
     // and fails each loop session creation with the same clear config error.
     try {
-        const routing = resolveAgentModels(deps.config(root))
+        const routing = resolveRouting(root)
         await ctx.agent.transform((editor) => {
             applyAgentModels(editor, routing)
         })
@@ -539,34 +573,6 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             .engine(projectRoot)
             .call("loop_reset", {}, projectRoot)
             .catch(() => undefined)
-    }
-
-    // Config edits apply on the next read. An edit that no longer resolves keeps
-    // the last good routing for that root (and warns once per bad text), so the
-    // plugin never diverges from the engine, which keeps its last good config.
-    // A root that never had a good config still fails loudly.
-    const lastGoodRouting = new Map<string, { text: string | undefined; routing: AgentModelRouting }>()
-    const rejectedRoutingText = new Map<string, string | undefined>()
-    const resolveRouting = (projectRoot: string): AgentModelRouting => {
-        const text = deps.config(projectRoot)
-        try {
-            const routing = resolveAgentModels(text)
-            lastGoodRouting.set(projectRoot, { text, routing })
-            rejectedRoutingText.delete(projectRoot)
-            return routing
-        } catch (error) {
-            const good = lastGoodRouting.get(projectRoot)
-            if (!good) {
-                throw error
-            }
-            if (!rejectedRoutingText.has(projectRoot) || rejectedRoutingText.get(projectRoot) !== text) {
-                rejectedRoutingText.set(projectRoot, text)
-                deps.console.warn(
-                    `[oc-fleet] config_reload_rejected: keeping the last good agent models: ${message(error)}`,
-                )
-            }
-            return good.routing
-        }
     }
 
     // The persisted marker records the model the loop was last placed on when
