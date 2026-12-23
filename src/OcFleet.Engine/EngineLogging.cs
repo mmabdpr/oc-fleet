@@ -553,6 +553,42 @@ internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuota
         value is null ? null : redactor.SanitizeText(value);
 }
 
+/// <summary>
+/// Structured effort-decision log adapter. Records only role, level, reason
+/// code, and task id; never model identifiers or paths.
+/// </summary>
+internal sealed class EngineEffortDecisionLog(IFleetFileSystem files, IClock clock) : IEffortDecisionLog
+{
+    private static readonly JsonSerializerOptions LineJson = new(FleetJson.Options)
+    {
+        WriteIndented = false,
+    };
+
+    public void Record(string root, string? taskId, EffortDecision decision)
+    {
+        try
+        {
+            var target = Path.Combine(root, FleetRoot.FleetDir, "logs", "loading.jsonl");
+            files.CreateDirectory(Path.GetDirectoryName(target)!);
+            var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["ts"] = FleetTime.Format(clock.UtcNow),
+                ["event"] = "effort_decision",
+                ["task"] = taskId,
+                ["role"] = decision.Role,
+                ["level"] = decision.Level,
+                ["reason"] = decision.Reason,
+            };
+            files.AppendAllText(target, JsonSerializer.Serialize(entry, LineJson) + files.NewLine, Encoding.UTF8);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Diagnostics must never fail the board operation.
+            _ = exception;
+        }
+    }
+}
+
 /// <summary>No-op engine log used by hosts that run without instrumentation.</summary>
 internal sealed class NullEngineLog : IEngineLog
 {

@@ -6260,6 +6260,92 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public void Dispatch_Quota_WithTaskAppliesEffortVariantAndLogsDecision()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var log = new RecordingEffortLog();
+        harness.EffortLog = log;
+        harness.EffortSupport = new AnyEffortVariantSupport();
+        harness.Quota.Picked =
+        [
+            new ReviewerChoice { Family = "secondary", Model = "p/m#low", Status = "ok" },
+        ];
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "quota",
+            Parse("{\"for_review\":1,\"task\":\"T-0001\",\"diff_lines\":900}")));
+
+        // Assert
+        var selected = result.GetProperty("selected")[0];
+        Assert.Equal("p/m#medium", selected.GetProperty("model").GetString());
+        Assert.Equal("review_secondary", selected.GetProperty("effort").GetProperty("role").GetString());
+        Assert.Equal(("T-0001", "medium"), (log.Entries[0].Task, log.Entries[0].Decision.Level));
+    }
+
+    [Fact]
+    public void Dispatch_Quota_ArchitectRoleUsesArchitectPinWithDefaultSupportAndNoLog()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Configs.Config = new FleetConfig { EffortPins = new EffortPins { Architect = "high" } };
+        harness.Quota.Picked =
+        [
+            new ReviewerChoice { Family = "primary", Model = "p/m", Status = "ok" },
+        ];
+
+        // Act
+        var result = Json(harness.Dispatch(
+            "quota",
+            Parse("{\"for_review\":1,\"task\":\"T-0001\",\"role\":\"architect\"}")));
+
+        // Assert
+        var selected = result.GetProperty("selected")[0];
+        Assert.Equal("p/m#high", selected.GetProperty("model").GetString());
+        Assert.Equal("pinned", selected.GetProperty("effort").GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Show_AttachesArchitectEffort()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = Json(harness.Dispatch("show", Parse("{\"id\":\"T-0001\"}")));
+
+        // Assert
+        var effort = result.GetProperty("effort");
+        Assert.Equal("architect", effort.GetProperty("role").GetString());
+        Assert.Equal("low", effort.GetProperty("level").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Status_ExposesEffortRangeAndPins()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Configs.Config = new FleetConfig { EffortPins = new EffortPins { ReviewPrimary = "low" } };
+
+        // Act
+        var result = Json(harness.Dispatch("status"));
+
+        // Assert
+        var effort = result.GetProperty("effort");
+        Assert.Equal(3, effort.GetProperty("levels").GetArrayLength());
+        Assert.Equal("low", effort.GetProperty("pins").GetProperty("review_primary").GetString());
+    }
+
+    private sealed class RecordingEffortLog : IEffortDecisionLog
+    {
+        public List<(string? Task, EffortDecision Decision)> Entries { get; } = [];
+
+        public void Record(string root, string? taskId, EffortDecision decision) =>
+            Entries.Add((taskId, decision));
+    }
+
+    [Fact]
     public void Dispatch_Quota_RejectsInvalidForReview()
     {
         // Arrange
@@ -7862,6 +7948,10 @@ public sealed class EngineTests
 
         public FakeQuota Quota { get; } = new();
 
+        public IEffortVariantSupport? EffortSupport { get; set; }
+
+        public IEffortDecisionLog? EffortLog { get; set; }
+
         public FakeBoard Board => (FakeBoard)Boards.Board!;
 
         public FleetEngine CreateEngine() => new(
@@ -7883,7 +7973,9 @@ public sealed class EngineTests
                 RuleReviews,
                 BoardReviews,
                 Initializer,
-                Quota));
+                Quota,
+                EffortSupport: EffortSupport,
+                EffortLog: EffortLog));
 
         public object Dispatch(string method, JsonElement? parameters = null) =>
             CreateEngine().Dispatch(method, parameters ?? default);
