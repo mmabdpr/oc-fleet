@@ -7381,9 +7381,12 @@ public sealed partial class EngineTests
 
         public List<string> Opened { get; } = [];
 
+        public List<int> CallsAtOpen { get; } = [];
+
         public IEngineBoard? Open(string root)
         {
             Opened.Add(root);
+            CallsAtOpen.Add((Board as FakeBoard)?.Calls.Count ?? 0);
             return Board;
         }
     }

@@ -105,20 +105,22 @@ for (const [name, input] of [
     })
 }
 
-test("tool schemas declare the tag inputs", async () => {
-    // Arrange
-    const h = await harness()
-    try {
-        // Act
-        const add = JSON.stringify(h.tool("fleet_add").input)
-        const refine = JSON.stringify(h.tool("fleet_refine").input)
-        const list = JSON.stringify(h.tool("fleet_list").input)
+for (const [name, field, pattern] of [
+    ["fleet_add", "tags", /"tags":\{"type":"array","items":\{"type":"string"\}\}/],
+    ["fleet_refine", "tags", /"tags":\{"type":"array","items":\{"type":"string"\}\}/],
+    ["fleet_list", "tag", /"tag":\{"type":"string"\}/],
+] as const) {
+    test(`${name} schema declares the ${field} input`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            // Act
+            const schema = JSON.stringify(h.tool(name).input)
 
-        // Assert
-        assert.match(add, /"tags":\{"type":"array","items":\{"type":"string"\}\}/)
-        assert.match(refine, /"tags":\{"type":"array","items":\{"type":"string"\}\}/)
-        assert.match(list, /"tag":\{"type":"string"\}/)
-    } finally {
-        h.runCleanup()
-    }
-})
+            // Assert
+            assert.match(schema, pattern)
+        } finally {
+            h.runCleanup()
+        }
+    })
+}

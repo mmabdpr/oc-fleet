@@ -656,6 +656,27 @@ internal sealed record EnginePorts(
     IEffortDecisionLog? EffortLog = null,
     IOpenCodeOverrideReader? Overrides = null);
 
+/// <summary>
+/// How a dispatch route relates to the board. Zero is deliberately
+/// <see cref="Unclassified"/> so a forgotten route is detectable.
+/// </summary>
+internal enum BoardLifecycle
+{
+    Unclassified = 0,
+
+    /// <summary>The lifecycle binds the board (single schema upgrade) before the handler runs.</summary>
+    Bound,
+
+    /// <summary>Binds the board only when the request names a task.</summary>
+    BoundForTask,
+
+    /// <summary>The handler creates or replaces the board file and binds the result itself.</summary>
+    Owner,
+
+    /// <summary>Never touches the board; must work without an openable board.</summary>
+    Exempt,
+}
+
 internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 {
     internal const string EngineVersion = "0.8.1";
@@ -686,100 +707,117 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         // One request sees one config revision, so a mid-request edit cannot
         // split board, quota, and status reads across two configs.
         using var pin = ports.Configs.Pin(_root);
-        PrepareRequest(method, parameters);
-        return DispatchCore(method, parameters);
+        var route = Routes.TryGetValue(method, out var found)
+            ? found
+            : throw new FleetException($"unknown method {method}", "unknown_method");
+        PrepareRequest(route.Lifecycle, method, parameters);
+        return route.Handle(parameters);
     }
 
-    private object DispatchCore(string method, JsonElement parameters) => method switch
+    private Dictionary<string, Route>? _routes;
+
+    /// <summary>
+    /// The single dispatch table view: every method is registered together
+    /// with its board lifecycle, so a route cannot exist unclassified.
+    /// </summary>
+    internal IReadOnlyDictionary<string, BoardLifecycle> RouteLifecycles =>
+        Routes.ToDictionary(static pair => pair.Key, static pair => pair.Value.Lifecycle, StringComparer.Ordinal);
+
+    private Dictionary<string, Route> Routes => _routes ??= BuildRoutes();
+
+    private readonly record struct Route(BoardLifecycle Lifecycle, Func<JsonElement, object> Handle);
+
+    private Dictionary<string, Route> BuildRoutes() => new(StringComparer.Ordinal)
     {
-        "ping" => new
-        {
-            ok = true,
-            root = _root,
-            initialized = ports.Paths.HasBoard(_root),
-            version = EngineVersion,
-            protocol = EngineProtocol,
-            capabilities = new[] { "log_ingest", "task_tags" },
-        },
-        "init" => Init(parameters),
-        "status" => Status(parameters),
-        "board_tasks" => BoardTasks(),
-        "context" => Context(),
-        "needs_tick" => NeedsTick(parameters),
-        "loop_preflight" => LoopPreflight(),
-        "loop_restart_plan" => LoopRestartPlan(parameters),
-        "loop_decision" => LoopDecide(parameters),
-        "loop_tick" => LoopTick(parameters),
-        "loop_status" => LoopStatus(parameters),
-        "loop_reset" => LoopReset(),
-        "loop_pause" => LoopPause(parameters),
-        "loop_resume" => LoopResume(),
-        "loop_ticker" => LoopTicker(parameters),
-        "sync_plan" => SyncPlan(parameters),
-        "sync_enable" => SyncEnable(parameters),
-        "sync_status" => SyncStatus(parameters),
-        "sync_now" => SyncNow(parameters),
-        "sync_disable" => SyncDisable(parameters),
-        "tool" => Tool(parameters),
-        "board" => Board(parameters),
-        "list" => List(parameters),
-        "show" => Show(parameters),
-        "add" => Add(parameters),
-        "refine" => Refine(parameters),
-        "dep" => Dependency(parameters),
-        "claim_next" => ClaimNext(parameters),
-        "claim" => Claim(parameters),
-        "attach" => Attach(parameters),
-        "attach_file" => AttachFile(parameters),
-        "attachments" => Attachments(parameters),
-        "open_attachment" => OpenAttachment(parameters),
-        "remove_attachment" => RemoveAttachment(parameters),
-        "heartbeat" => Heartbeat(parameters),
-        "quota_wait" => QuotaWait(parameters),
-        "checkpoint" => Checkpoint(parameters),
-        "handoff" => Handoff(parameters),
-        "submit" => Submit(parameters),
-        "review" => Review(parameters),
-        "verify" => Verify(parameters),
-        "finish" => Finish(parameters),
-        "deliver" => Deliver(parameters),
-        "delivery" => Delivery(parameters),
-        "delivery_status" => DeliveryStatus(parameters),
-        "delivery_list" => DeliveryList(),
-        "delivery_review" => DeliveryReview(parameters),
-        "merge_pr" => MergeDelivery(parameters),
-        "integrate" => Integrate(parameters),
-        "gc" => GarbageCollect(parameters),
-        "block" => Block(parameters),
-        "cancel" => Cancel(parameters),
-        "unblock" => Unblock(parameters),
-        "retry" => Retry(parameters),
-        "recover" => Recover(parameters),
-        "assume" => Assume(parameters),
-        "rules" => Rules(parameters),
-        "rule_show" => RuleShow(parameters),
-        "rule_add" => RuleAdd(parameters),
-        "rule_update" => RuleUpdate(parameters),
-        "rule_archive" => RuleArchive(parameters),
-        "postmortems" => Postmortems(parameters),
-        "postmortem_show" => PostmortemShow(parameters),
-        "postmortem_add" => PostmortemAdd(parameters),
-        "postmortem_update" => PostmortemEdit(parameters),
-        "postmortem_close" => PostmortemClose(parameters),
-        "rules_review" => RuleReview(parameters),
-        "rules_review_status" => RuleReviewStatus(parameters),
-        "rules_review_complete" => RuleReviewComplete(parameters),
-        "board_review" => BoardReview(parameters),
-        "board_review_status" => BoardReviewStatus(parameters),
-        "board_review_complete" => BoardReviewComplete(parameters),
-        "archive" => Archive(parameters),
-        "restore" => Restore(parameters),
-        "export" => Export(parameters),
-        "import" => Import(parameters),
-        "stats" => Board().Stats(),
-        "quota" => Quota(parameters),
-        "doctor" => Doctor(),
-        _ => throw new FleetException($"unknown method {method}", "unknown_method"),
+        ["ping"] = new(BoardLifecycle.Exempt, _ => Ping()),
+        ["init"] = new(BoardLifecycle.Owner, p => Init(p)),
+        ["status"] = new(BoardLifecycle.Bound, p => Status(p)),
+        ["board_tasks"] = new(BoardLifecycle.Bound, p => BoardTasks()),
+        ["context"] = new(BoardLifecycle.Bound, p => Context()),
+        ["needs_tick"] = new(BoardLifecycle.Exempt, p => NeedsTick(p)),
+        ["loop_preflight"] = new(BoardLifecycle.Exempt, p => LoopPreflight()),
+        ["loop_restart_plan"] = new(BoardLifecycle.Exempt, p => LoopRestartPlan(p)),
+        ["loop_decision"] = new(BoardLifecycle.Exempt, p => LoopDecide(p)),
+        ["loop_tick"] = new(BoardLifecycle.Exempt, p => LoopTick(p)),
+        ["loop_status"] = new(BoardLifecycle.Exempt, p => LoopStatus(p)),
+        ["loop_reset"] = new(BoardLifecycle.Exempt, p => LoopReset()),
+        ["loop_pause"] = new(BoardLifecycle.Exempt, p => LoopPause(p)),
+        ["loop_resume"] = new(BoardLifecycle.Exempt, p => LoopResume()),
+        ["loop_ticker"] = new(BoardLifecycle.Exempt, p => LoopTicker(p)),
+        ["sync_plan"] = new(BoardLifecycle.Exempt, p => SyncPlan(p)),
+        ["sync_enable"] = new(BoardLifecycle.Exempt, p => SyncEnable(p)),
+        ["sync_status"] = new(BoardLifecycle.Exempt, p => SyncStatus(p)),
+        ["sync_now"] = new(BoardLifecycle.Exempt, p => SyncNow(p)),
+        ["sync_disable"] = new(BoardLifecycle.Exempt, p => SyncDisable(p)),
+        ["tool"] = new(BoardLifecycle.Exempt, p => Tool(p)),
+        ["board"] = new(BoardLifecycle.Bound, p => Board(p)),
+        ["list"] = new(BoardLifecycle.Bound, p => List(p)),
+        ["show"] = new(BoardLifecycle.Bound, p => Show(p)),
+        ["add"] = new(BoardLifecycle.Bound, p => Add(p)),
+        ["refine"] = new(BoardLifecycle.Bound, p => Refine(p)),
+        ["dep"] = new(BoardLifecycle.Bound, p => Dependency(p)),
+        ["claim_next"] = new(BoardLifecycle.Bound, p => ClaimNext(p)),
+        ["claim"] = new(BoardLifecycle.Bound, p => Claim(p)),
+        ["attach"] = new(BoardLifecycle.Bound, p => Attach(p)),
+        ["attach_file"] = new(BoardLifecycle.Bound, p => AttachFile(p)),
+        ["attachments"] = new(BoardLifecycle.Bound, p => Attachments(p)),
+        ["open_attachment"] = new(BoardLifecycle.Bound, p => OpenAttachment(p)),
+        ["remove_attachment"] = new(BoardLifecycle.Bound, p => RemoveAttachment(p)),
+        ["heartbeat"] = new(BoardLifecycle.Bound, p => Heartbeat(p)),
+        ["quota_wait"] = new(BoardLifecycle.Bound, p => QuotaWait(p)),
+        ["checkpoint"] = new(BoardLifecycle.Bound, p => Checkpoint(p)),
+        ["handoff"] = new(BoardLifecycle.Bound, p => Handoff(p)),
+        ["submit"] = new(BoardLifecycle.Bound, p => Submit(p)),
+        ["review"] = new(BoardLifecycle.Bound, p => Review(p)),
+        ["verify"] = new(BoardLifecycle.Bound, p => Verify(p)),
+        ["finish"] = new(BoardLifecycle.Bound, p => Finish(p)),
+        ["deliver"] = new(BoardLifecycle.Bound, p => Deliver(p)),
+        ["delivery"] = new(BoardLifecycle.Bound, p => Delivery(p)),
+        ["delivery_status"] = new(BoardLifecycle.Bound, p => DeliveryStatus(p)),
+        ["delivery_list"] = new(BoardLifecycle.Bound, p => DeliveryList()),
+        ["delivery_review"] = new(BoardLifecycle.Bound, p => DeliveryReview(p)),
+        ["merge_pr"] = new(BoardLifecycle.Bound, p => MergeDelivery(p)),
+        ["integrate"] = new(BoardLifecycle.Bound, p => Integrate(p)),
+        ["gc"] = new(BoardLifecycle.Bound, p => GarbageCollect(p)),
+        ["block"] = new(BoardLifecycle.Bound, p => Block(p)),
+        ["cancel"] = new(BoardLifecycle.Bound, p => Cancel(p)),
+        ["unblock"] = new(BoardLifecycle.Bound, p => Unblock(p)),
+        ["retry"] = new(BoardLifecycle.Bound, p => Retry(p)),
+        ["recover"] = new(BoardLifecycle.Bound, p => Recover(p)),
+        ["assume"] = new(BoardLifecycle.Bound, p => Assume(p)),
+        ["rules"] = new(BoardLifecycle.Exempt, p => Rules(p)),
+        ["rule_show"] = new(BoardLifecycle.Exempt, p => RuleShow(p)),
+        ["rule_add"] = new(BoardLifecycle.Exempt, p => RuleAdd(p)),
+        ["rule_update"] = new(BoardLifecycle.Exempt, p => RuleUpdate(p)),
+        ["rule_archive"] = new(BoardLifecycle.Exempt, p => RuleArchive(p)),
+        ["postmortems"] = new(BoardLifecycle.Exempt, p => Postmortems(p)),
+        ["postmortem_show"] = new(BoardLifecycle.Exempt, p => PostmortemShow(p)),
+        ["postmortem_add"] = new(BoardLifecycle.Exempt, p => PostmortemAdd(p)),
+        ["postmortem_update"] = new(BoardLifecycle.Exempt, p => PostmortemEdit(p)),
+        ["postmortem_close"] = new(BoardLifecycle.Exempt, p => PostmortemClose(p)),
+        ["rules_review"] = new(BoardLifecycle.Bound, p => RuleReview(p)),
+        ["rules_review_status"] = new(BoardLifecycle.Exempt, p => RuleReviewStatus(p)),
+        ["rules_review_complete"] = new(BoardLifecycle.Exempt, p => RuleReviewComplete(p)),
+        ["board_review"] = new(BoardLifecycle.Bound, p => BoardReview(p)),
+        ["board_review_status"] = new(BoardLifecycle.Bound, p => BoardReviewStatus(p)),
+        ["board_review_complete"] = new(BoardLifecycle.Exempt, p => BoardReviewComplete(p)),
+        ["archive"] = new(BoardLifecycle.Bound, p => Archive(p)),
+        ["restore"] = new(BoardLifecycle.Bound, p => Restore(p)),
+        ["export"] = new(BoardLifecycle.Exempt, p => Export(p)),
+        ["import"] = new(BoardLifecycle.Owner, p => Import(p)),
+        ["stats"] = new(BoardLifecycle.Bound, p => Board().Stats()),
+        ["quota"] = new(BoardLifecycle.BoundForTask, p => Quota(p)),
+        ["doctor"] = new(BoardLifecycle.Exempt, p => Doctor()),
+    };
+
+    private object Ping() => new
+    {
+        ok = true,
+        root = _root,
+        initialized = ports.Paths.HasBoard(_root),
+        version = EngineVersion,
+        protocol = EngineProtocol,
+        capabilities = new[] { "log_ingest", "task_tags" },
     };
 
     private InitResult Init(JsonElement parameters)
@@ -2249,7 +2287,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     /// import own the board file, so read-only archive verification and
     /// diagnostics never open the target.
     /// </summary>
-    private void PrepareRequest(string method, JsonElement parameters)
+    private void PrepareRequest(BoardLifecycle lifecycle, string method, JsonElement parameters)
     {
         switch (method)
         {
@@ -2269,7 +2307,8 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
                 break;
         }
 
-        if (method is "list" or "show" or "board" or "board_tasks" or "stats" or "attachments" or "board_review_status")
+        if (lifecycle is BoardLifecycle.Bound
+            || (lifecycle is BoardLifecycle.BoundForTask && Param(parameters, "task") is not null))
         {
             OpenBoard();
         }
@@ -2288,16 +2327,13 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         }
     }
 
+    // Handlers only read the board the lifecycle already bound; none can reach
+    // a writable open, so a query never runs schema changes itself.
     private IEngineBoard Board()
     {
         if (_board is null)
         {
-            _board = ports.Boards.Open(_root)
-                     ?? throw new FleetException(
-                         $"fleet is not initialized at {_root}",
-                         "not_initialized");
-            _boardRevision = ports.Configs.Snapshot(_root).Revision;
-            return _board;
+            throw new FleetException($"fleet is not initialized at {_root}", "not_initialized");
         }
 
         // A valid config edit rebinds policy in place; the store is not reopened.

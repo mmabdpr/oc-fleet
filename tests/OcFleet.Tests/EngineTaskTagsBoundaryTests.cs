@@ -118,6 +118,29 @@ public sealed partial class EngineCoverageTests
         Assert.Equal(1, TagsColumnCount(path));
     }
 
+    [Theory]
+    [InlineData("status")]
+    [InlineData("delivery_list")]
+    [InlineData("context")]
+    [InlineData("board_tasks")]
+    [InlineData("stats")]
+    [InlineData("board_review_status")]
+    public void EveryBoardBackedQueryOnAColdLegacyBoardUpgradesOnlyThroughTheLifecycleBind(string method)
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
+        var path = DropTagsColumn(harness);
+        var engine = harness.CreateEngine();
+        using var document = JsonDocument.Parse("{}");
+
+        // Act
+        _ = engine.Dispatch(method, document.RootElement);
+
+        // Assert
+        Assert.Equal(1, TagsColumnCount(path));
+    }
+
     [Fact]
     public void ReviewStatusReportsTheBoundBoardTaskPresence()
     {
