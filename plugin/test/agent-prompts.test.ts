@@ -39,6 +39,8 @@ const requiredPhrases: ReadonlyArray<readonly [string, string]> = [
     ["the queued/created timestamp fallback", "otherwise from the run's queued/created timestamp"],
     ["no stall action without a timestamp", "If neither is available, take no stall action"],
     ["a rejected rerun creating the keyed fix task", "if `gh run rerun --failed` is definitively rejected (for example HTTP 403)"],
+    ["the keyed-task check before any rerun", "before issuing any `gh run rerun`, look up the keyed fix task"],
+    ["archived tasks included in the rejection check", "whether open, closed, or archived; if one exists, skip the rerun for that key"],
     ["no retry of a rejected rerun", "skip further reruns for that key"],
     ["the forge error on the fix task", "with the forge error"],
     ["completed-cancelled runs in the budget-spent branch", "Budget spent on a stalled, failed, or threshold-eligible completed-cancelled run"],

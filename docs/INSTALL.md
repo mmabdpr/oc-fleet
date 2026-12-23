@@ -186,7 +186,9 @@ as "waiting":
   gets one `gh run rerun --failed` only if it was active past
   `ci_stall_minutes` before cancellation (createdAt or startedAt compared with
   updatedAt), so an intentional earlier cancel is never undone. A run that has
-  not completed is never rerun. A definitively rejected rerun (for example
+  not completed is never rerun. Before any rerun, the coordinator looks up the
+  keyed fix task with `fleet_list` (open, closed, or archived) and skips the
+  rerun if one exists, so a rejected rerun is never reissued. A definitively rejected rerun (for example
   HTTP 403) is not retried: the coordinator creates or reuses the keyed fix task
   with the forge error and skips further reruns for that run. Once the budget is
   spent, for a stalled, failed, or threshold-eligible completed-cancelled run,

@@ -402,7 +402,11 @@ the durable retry counter, so every step is safe to repeat on the next tick.
      budget, only if it was active past `ci_stall_minutes` before it was
      cancelled (compare createdAt or startedAt with updatedAt). Never rerun a run
      cancelled before the threshold; that is an intentional cancel.
-   - Rerun rejected: if `gh run rerun --failed` is definitively rejected (for
+   - Rejection check before any rerun: before issuing any `gh run rerun`, look up
+      the keyed fix task (`PR <number> head <sha> run <run-id>`) with `fleet_list`
+      including archived tasks, whether open, closed, or archived; if one exists,
+      skip the rerun for that key.
+    - Rerun rejected: if `gh run rerun --failed` is definitively rejected (for
      example HTTP 403), the run stays cancelled at the same attempt, so do not
      retry it: create or reuse the keyed fix task (below) with the forge error and
      skip further reruns for that key.
