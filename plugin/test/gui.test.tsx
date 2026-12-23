@@ -1131,6 +1131,45 @@ describe("gui shell", () => {
             return { harness, mounted }
         }
 
+        it("keeps the task detail inside the side panel without opening a dialog", async () => {
+            // Arrange
+            const harness = detailHarness()
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} view="side" />)
+            await flush()
+
+            // Act
+            clickableCard(mounted.container, "Alpha").click()
+            await flush()
+
+            // Assert
+            try {
+                expect(mounted.container.textContent).toContain("Acceptance criteria")
+                expect(mounted.container.querySelector("[style*='position: fixed']")).toBeNull()
+                expect(harness.handles).toHaveLength(0)
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("shows the task detail as a modal card in the popup layout", async () => {
+            // Arrange
+            const harness = detailHarness()
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} view="popup" />)
+            await flush()
+
+            // Act
+            clickableCard(mounted.container, "Alpha").click()
+            await flush()
+
+            // Assert
+            try {
+                expect(mounted.container.querySelector("[style*='position: fixed']")).not.toBeNull()
+                expect(harness.handles).toHaveLength(0)
+            } finally {
+                mounted.dispose()
+            }
+        })
+
         it("opens a dependency task from the task detail dependency link", async () => {
             // Arrange
             const { mounted } = await mountOpenDetail()
