@@ -818,6 +818,8 @@ Commands:
   the selected assigned VM with durable evidence under
   `artifacts/ui-vm/<run-id>/`.
 - `exec -- <command...>` runs one command in the selected VM.
+- `provision [--plan|--dry-run|--apply]` plans (default) or installs the guest
+  prerequisites in the selected VM; see "Provisioning the selected VM".
 - `guard --surface <name>` enforces host fail-closed isolation for board
   launch, measurement, and packaged smoke paths.
 - `coverage <directory>` enforces 100% line, branch, and method Cobertura
@@ -959,6 +961,33 @@ the C# tool:
 All three commands require the guest isolation guard before any build, fixture
 seed, measurement, or window launch. A host invocation fails closed with a
 clear isolation message.
+
+### Provisioning the selected VM
+
+The real UI and coverage suites need Node.js 22.6 or newer with npm and npx,
+git, a Chromium or Chrome executable, and a non-root guest user that can run
+commands as root without a password (the runner's documented privileged
+execution). `provision` installs them in the selected assigned VM only, after
+the same gate order as every other verb: policy allowlist, tool check, then
+isolation verification. A failed gate means no guest call is made.
+
+```sh
+bash scripts/oc-fleet-vm.sh provision            # plan: probes only, no guest changes
+bash scripts/oc-fleet-vm.sh provision --apply    # run the missing steps as root
+```
+
+The VM must already be running and `selectedId` must be present in
+`.fleet/vm-targets.json`; the operator adds it, the tool never discovers it.
+Each versioned, ordered step (privileged user, git, Node.js with npm, browser)
+probes as the guest test user, runs its action as root through the driver's
+root port (an exec against the pinned UUID as the root account, never `sudo`),
+then probes again; satisfied steps are skipped, so the command is safe to
+re-run after a partial failure. Packages come from the guest distribution's
+package manager, and a version that is too old fails the re-probe. Every step
+is written to the run audit log under `.fleet/vm-audit/` with its outcome,
+exit code, duration, and redacted output. No credential is read or printed.
+Verify afterwards with `exec -- node --version`, `exec -- git --version`, and
+`run --suite coverage --dry-run`.
 
 ### Coverage gate and local tests
 

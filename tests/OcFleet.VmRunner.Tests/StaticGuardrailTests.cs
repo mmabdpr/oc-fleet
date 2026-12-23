@@ -192,6 +192,29 @@ public sealed class StaticGuardrailTests
         Assert.All(wrappers, wrapper => Assert.DoesNotContain("python", contents[wrapper], StringComparison.OrdinalIgnoreCase));
     }
 
+    // Test kind: state-based unit test over provisioning source.
+    [Fact]
+    public void ProvisioningSourceHasNoSudoPrlctlPythonOrNameTargeting()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var provisioning = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "Provisioning.cs"));
+        var driver = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "ParallelsDriver.cs"));
+        var start = driver.IndexOf("public ProcessResult ExecuteAsRoot", StringComparison.Ordinal);
+        var rootMethod = driver[start..driver.IndexOf("public void CopyIn", start, StringComparison.Ordinal)];
+
+        // Act
+        var sudoWord = System.Text.RegularExpressions.Regex.IsMatch(provisioning, @"\\bsudo\\b");
+
+        // Assert
+        Assert.False(sudoWord);
+        Assert.DoesNotContain("prlctl", provisioning, StringComparison.Ordinal);
+        Assert.DoesNotContain("python", provisioning, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Target()", rootMethod, StringComparison.Ordinal);
+        Assert.DoesNotContain("policy.Selected,", rootMethod, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"sudo\"", rootMethod, StringComparison.Ordinal);
+    }
+
     private static bool ContainsForbiddenRuntime(string line)
     {
         var lowered = line.ToLowerInvariant();

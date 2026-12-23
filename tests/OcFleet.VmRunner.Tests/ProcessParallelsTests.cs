@@ -636,6 +636,41 @@ public sealed class ProcessParallelsTests
         Assert.Equal(600_000, request.TimeoutMilliseconds);
     }
 
+    // Test kind: contract test for the root execution argv.
+    [Fact]
+    public void ParallelsDriverExecuteAsRootTargetsPinnedUuidAsRootWithoutSudo()
+    {
+        // Arrange
+        var (driver, process) = CreateVerifiedDriver(vmUser: "guest-user");
+
+        // Act
+        driver.ExecuteAsRoot(new ExecCommand(["id", "-u"], "/repo", AsRoot: true, TimeoutMilliseconds: 1234));
+
+        // Assert
+        var request = process.Requests.Single();
+        Assert.Equal(["exec", SelectedId, "--user", "root", "sh -c 'cd /repo && exec \"$@\"' oc-fleet-ui id -u"], request.Arguments);
+        Assert.Equal("exec-root", request.AuditAction);
+        Assert.Equal(1234, request.TimeoutMilliseconds);
+        Assert.DoesNotContain("sudo", string.Join(' ', request.Arguments), StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test for the unverified-identity refusal on root execution.
+    [Fact]
+    public void ParallelsDriverExecuteAsRootRefusesBeforeIsolationIsVerified()
+    {
+        // Arrange
+        var process = new FakeProcessPort();
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
+        var driver = new ParallelsDriver(policy, process);
+
+        // Act
+        var error = Assert.Throws<DriverUnavailableException>(() => driver.ExecuteAsRoot(new ExecCommand(["true"], string.Empty)));
+
+        // Assert
+        Assert.Contains("identity has not been verified", error.Message, StringComparison.Ordinal);
+        Assert.Empty(process.Requests);
+    }
+
     // Test kind: collaboration test for current-user execution.
     [Fact]
     public void ParallelsDriverExecutesAsCurrentUserByDefault()
