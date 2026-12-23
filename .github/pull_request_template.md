@@ -46,3 +46,12 @@ Architecture impact: <!-- Does this change cross a layer, add a dependency, or t
 ## Risk
 
 <!-- Failure modes, rollout or rollback notes, and anything reviewers should scrutinize. -->
+
+<!--
+Risk-based declarations. Fill in only the ones that apply; omit both for docs-only or otherwise local changes
+(or write "not applicable").
+-->
+
+CQRS: <!-- Applies when handlers, read/write ports, or persistence change. Name the read path and the write path and how they stay separate (queries never mutate; commands write only through their write port). See https://github.com/mmabdpr/oc-fleet/blob/dev/docs/CQRS.md -->
+
+Boundary: <!-- Applies when an external boundary or layer dependency changes. Name the owner, the dependency direction, and how it is verified (owned port, adapter, contract or guardrail test). See https://github.com/mmabdpr/oc-fleet/blob/dev/docs/BOUNDARY-PLAYBOOK.md -->
