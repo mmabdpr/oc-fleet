@@ -33,8 +33,25 @@ function beginAction(state) {
     return { ...state, busy: true, notice: "", error: "", version: state.version + 1 }
 }
 
-function completeAction(state, notice) {
-    return { ...state, busy: false, notice, error: "", version: state.version + 1 }
+function completeAction(state, notice, variant) {
+    const next = { ...state, busy: false, notice, error: "", version: state.version + 1 }
+    delete next.noticeVariant
+    return variant ? { ...next, noticeVariant: variant } : next
+}
+
+// Resuming only clears the manual marker; the engine reports whether a
+// scheduled pause still holds ticks, and the notice must not claim otherwise.
+function resumeOutcome(result) {
+    if (!result || result.paused !== true) {
+        return { notice: "fleet resumed" }
+    }
+    const reason = typeof result.paused_reason === "string" ? result.paused_reason.trim() : ""
+    return {
+        notice: reason
+            ? `Manual pause cleared. Auto ticks remain paused: ${reason}`
+            : "Manual pause cleared. Auto ticks remain paused.",
+        variant: "warning",
+    }
 }
 
 function failAction(state, message) {
@@ -86,8 +103,9 @@ function createShellController(ports) {
         }
         const active = publish(beginAction)
         try {
-            const notice = await run(active.directory)
-            return publish((current) => completeAction(current, notice))
+            const outcome = await run(active.directory)
+            const done = typeof outcome === "string" ? { notice: outcome } : outcome
+            return publish((current) => completeAction(current, done.notice, done.variant))
         } catch (error) {
             return publish((current) => failAction(current, failureMessage(error)))
         }
@@ -137,8 +155,7 @@ function createShellController(ports) {
         },
         resumeFleet() {
             return perform(async (directory) => {
-                await bridge.command.resume(directory)
-                return "fleet resumed"
+                return resumeOutcome(await bridge.command.resume(directory))
             })
         },
     }

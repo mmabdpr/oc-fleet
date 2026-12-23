@@ -277,7 +277,7 @@ function createBoardController(ports) {
         return snapshot()
     }
 
-    async function lifecycle(run, successText) {
+    async function lifecycle(run, successNotice) {
         const root = shell.state().directory
         if (!root) {
             ports.notify("no workspace folder is available", "error")
@@ -289,7 +289,9 @@ function createBoardController(ports) {
             ports.notify(next.error, "error")
             return snapshot()
         }
-        ports.notify(successText, "success")
+        const shown =
+            typeof successNotice === "function" ? successNotice(next) : { text: successNotice, variant: "success" }
+        ports.notify(shown.text, shown.variant)
         await loadBoard(next.directory)
         return snapshot()
     }
@@ -299,7 +301,13 @@ function createBoardController(ports) {
     }
 
     function resumeFleet() {
-        return lifecycle((controller) => controller.resumeFleet(), "Auto ticks resumed.")
+        return lifecycle(
+            (controller) => controller.resumeFleet(),
+            (next) =>
+                next.noticeVariant === "warning"
+                    ? { text: next.notice, variant: "warning" }
+                    : { text: "Auto ticks resumed.", variant: "success" },
+        )
     }
 
     function togglePause() {

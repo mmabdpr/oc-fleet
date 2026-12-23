@@ -54,14 +54,24 @@ public sealed class FleetConfig
     public static FleetConfig Load(string root, IFleetFileSystem files)
     {
         var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
-        if (!files.FileExists(path))
+        string json;
+        try
         {
+            json = files.ReadAllText(path);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Only a genuinely absent file means "no config"; access and other I/O
+            // failures must surface rather than silently disabling settings.
             return new FleetConfig { QuotaProbe = DefaultQuotaProbe(files) };
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new FleetException($"cannot read fleet config {path}: {exception.Message}", "invalid_config");
         }
 
         try
         {
-            var json = files.ReadAllText(path);
             var config = JsonSerializer.Deserialize<FleetConfig>(json, FleetJson.ConfigOptions)
                          ?? new FleetConfig();
             config.Wip ??= new WipConfig();

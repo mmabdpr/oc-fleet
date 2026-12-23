@@ -676,6 +676,129 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.False(paused);
     }
 
+    // Test kind: collaboration test; a config that cannot be validated never
+    // blocks admission and the failure travels with the pause snapshot.
+    [Fact]
+    public void InvalidConfigFailsOpenWithADiagnosticOnTheSnapshot()
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        repo.WriteConfig("""{"peak_hour_auto_pause":{"enabled":true,"days":["xyz"]}}""");
+        var loop = repo.Loop("2026-12-23T02:00:00Z");
+
+        // Act
+        var pause = loop.PauseState();
+
+        // Assert
+        Assert.False(pause.Paused);
+        Assert.Contains("peak_hour_auto_pause", pause.ConfigDiagnostic, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test; loop status exposes the diagnostic.
+    [Fact]
+    public void LoopStatusExposesTheConfigDiagnostic()
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        repo.WriteConfig("""{"peak_hour_auto_pause":{"enabled":true,"days":["xyz"]}}""");
+        var loop = repo.Loop("2026-12-23T02:00:00Z");
+
+        // Act
+        var info = loop.StatusInfo(new LoopObservation());
+
+        // Assert
+        Assert.False(info.Paused);
+        Assert.NotNull(info.ConfigDiagnostic);
+    }
+
+    // Test kind: collaboration test; a decision exposes the diagnostic.
+    [Fact]
+    public void LoopDecisionExposesTheConfigDiagnostic()
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        var snapshot = new LoopPauseState { ConfigDiagnostic = "unreadable config" };
+
+        // Act
+        var decision = loop.Decide(new LoopObservation(), snapshot);
+
+        // Assert
+        Assert.Equal("unreadable config", decision.ConfigDiagnostic);
+    }
+
+    // Test kind: collaboration test; a valid config yields no diagnostic.
+    [Fact]
+    public void ValidConfigHasNoDiagnostic()
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
+        var loop = repo.Loop("2026-12-23T12:00:00Z");
+
+        // Act
+        var pause = loop.PauseState();
+
+        // Assert
+        Assert.Null(pause.ConfigDiagnostic);
+    }
+
+    // Test kind: collaboration test; status and decision use the supplied
+    // snapshot rather than sampling the clock again.
+    [Fact]
+    public void StatusInfoAndDecisionHonorTheSuppliedSnapshot()
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
+        var loop = repo.Loop("2026-12-23T12:00:00Z");
+        var snapshot = new LoopPauseState { Paused = true, Reason = "peak hours 01:00-04:00 UTC", Source = FleetLoop.PeakHourSource };
+
+        // Act
+        var info = loop.StatusInfo(new LoopObservation(), snapshot);
+        var decision = loop.Decide(new LoopObservation(), snapshot);
+
+        // Assert
+        Assert.Equal((true, true, "wait"), (info.Paused, decision.Paused, decision.Action));
+    }
+
+    // Test kind: collaboration test; a config that exists but cannot be read for
+    // a non-absence reason is not treated as missing.
+    [Fact]
+    public void ConfigLoadSurfacesNonAbsenceIoFailures()
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        var files = new RecordingFileSystem
+        {
+            BeforeReadAllText = _ => throw new IOException("locked"),
+        };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(repo.Root, files));
+
+        // Assert
+        Assert.Equal("invalid_config", error.Code);
+    }
+
+    // Test kind: collaboration test; a vanished config directory is absence.
+    [Fact]
+    public void ConfigLoadTreatsAMissingDirectoryAsAbsent()
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        var files = new RecordingFileSystem
+        {
+            BeforeReadAllText = _ => throw new DirectoryNotFoundException("gone"),
+        };
+
+        // Act
+        var config = FleetConfig.Load(repo.Root, files);
+
+        // Assert
+        Assert.False(config.PeakHourAutoPause.Enabled);
+    }
+
     // Deterministic clock whose first read is inside a window and every later
     // read is exactly at the window end, to expose double sampling.
     private sealed class BoundaryCrossingClock(DateTimeOffset first) : IClock

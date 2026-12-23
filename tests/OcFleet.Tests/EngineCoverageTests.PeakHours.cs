@@ -146,4 +146,38 @@ public sealed partial class EngineCoverageTests
         Assert.Equal("peak_hours", result.GetProperty("paused_source").GetString());
         Assert.Contains("peak hours", result.GetProperty("paused_reason").GetString(), StringComparison.Ordinal);
     }
+
+    // Test kind: collaboration test; preflight reports a skipped schedule.
+    [Fact]
+    public void LoopPreflightReportsTheConfigDiagnosticWithoutPausing()
+    {
+        // Arrange
+        using var harness = new Harness();
+        File.WriteAllText(
+            Path.Combine(harness.Root, FleetRoot.FleetDir, FleetRoot.ConfigName),
+            """{"peak_hour_auto_pause":{"enabled":true,"days":["xyz"]}}""");
+
+        // Act
+        var result = Json(harness.Dispatch("loop_preflight"));
+
+        // Assert
+        Assert.False(result.GetProperty("paused").GetBoolean());
+        Assert.Contains("peak_hour_auto_pause", result.GetProperty("config_diagnostic").GetString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test; loop_decision feeds the observation.
+    [Fact]
+    public void LoopDecisionObservesThePeakPause()
+    {
+        // Arrange
+        using var harness = new Harness();
+        EnableAlwaysPeak(harness);
+        _ = harness.Dispatch("loop_decision", "{}");
+
+        // Act
+        var observation = harness.ObservePeakHours();
+
+        // Assert
+        Assert.Equal(new PeakHourObservation(true, "00:00-24:00"), observation);
+    }
 }

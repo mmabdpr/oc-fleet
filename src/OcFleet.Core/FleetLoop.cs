@@ -28,6 +28,9 @@ public sealed record LoopDecision
     public required int ContextLimit { get; init; }
     public string? NextTickAt { get; init; }
     public required string Phase { get; init; }
+
+    /// <summary>Peak-hour schedule config failure that was skipped (admission fails open), or null.</summary>
+    public string? ConfigDiagnostic { get; init; }
 }
 
 public sealed record LoopState
@@ -54,6 +57,9 @@ public sealed record LoopStatusInfo
     public string? WaitingFor { get; init; }
     public bool Paused { get; init; }
     public string? PausedReason { get; init; }
+
+    /// <summary>Why the peak-hour schedule could not be evaluated (admission fails open), or null.</summary>
+    public string? ConfigDiagnostic { get; init; }
 }
 
 /// <summary>
@@ -75,6 +81,12 @@ public sealed record LoopPauseState
 
     /// <summary>The active UTC window (<c>HH:mm-HH:mm</c>) for a peak-hour pause.</summary>
     public string? Window { get; init; }
+
+    /// <summary>
+    /// Set when the config could not be read or validated, so the peak-hour
+    /// schedule was skipped (fail open). Admission is never blocked by it.
+    /// </summary>
+    public string? ConfigDiagnostic { get; init; }
 }
 
 public sealed class FleetLoop
@@ -130,7 +142,13 @@ public sealed class FleetLoop
     public LoopPauseState PauseState()
     {
         var manual = ManualPauseState();
-        return manual.Paused ? manual : PeakHourPause() ?? manual;
+        if (manual.Paused)
+        {
+            return manual;
+        }
+
+        var (peak, diagnostic) = PeakHourPause();
+        return (peak ?? manual) with { ConfigDiagnostic = diagnostic };
     }
 
     /// <summary>The durable manual pause marker only, ignoring any schedule.</summary>
@@ -166,7 +184,7 @@ public sealed class FleetLoop
         }
     }
 
-    private LoopPauseState? PeakHourPause()
+    private (LoopPauseState? Pause, string? Diagnostic) PeakHourPause()
     {
         PeakHourSchedule schedule;
         try
@@ -174,24 +192,26 @@ public sealed class FleetLoop
             var path = Path.Combine(_root, FleetRoot.FleetDir, FleetRoot.ConfigName);
             schedule = FleetConfig.Load(_root, _files).PeakHours(path);
         }
-        catch (FleetException)
+        catch (FleetException exception)
         {
             // An unreadable or invalid config is reported by every config
             // consumer; the pause query must stay available, so it fails open
             // to the manual-only behavior.
-            return null;
+            return (null, exception.Message);
         }
 
         var decision = schedule.Evaluate(_clock.UtcNow);
-        return decision.Active
-            ? new LoopPauseState
-            {
-                Paused = true,
-                Reason = decision.Reason(),
-                Source = PeakHourSource,
-                Window = decision.Window,
-            }
-            : null;
+        return (
+            decision.Active
+                ? new LoopPauseState
+                {
+                    Paused = true,
+                    Reason = decision.Reason(),
+                    Source = PeakHourSource,
+                    Window = decision.Window,
+                }
+                : null,
+            null);
     }
 
     public bool Pause(string? reason = null)
@@ -253,9 +273,14 @@ public sealed class FleetLoop
         return status;
     }
 
-    public LoopDecision Decide(LoopObservation observation)
+    public LoopDecision Decide(LoopObservation observation) => Decide(observation, PauseState());
+
+    /// <summary>Decides using the pause snapshot the caller already observed.</summary>
+    public LoopDecision Decide(LoopObservation observation, LoopPauseState pause) =>
+        DecideCore(observation, pause) with { ConfigDiagnostic = pause.ConfigDiagnostic };
+
+    private LoopDecision DecideCore(LoopObservation observation, LoopPauseState pause)
     {
-        var pause = PauseState();
         var paused = pause.Paused;
         var status = Status(observation.Force, pause);
         var phase = Phase(observation);
@@ -438,29 +463,34 @@ public sealed class FleetLoop
         }
 
         Save(next);
-        return StatusInfo(next);
+        return StatusInfo(next, PauseState());
     }
 
     public LoopStatusInfo StatusInfo()
     {
-        return StatusInfo(Load());
+        return StatusInfo(Load(), PauseState());
     }
 
     public LoopStatusInfo StatusInfo(LoopObservation observation)
     {
-        return StatusInfo(Load(), observation);
+        return StatusInfo(Load(), PauseState(), observation);
+    }
+
+    /// <summary>Reports status using the pause snapshot the caller already observed.</summary>
+    public LoopStatusInfo StatusInfo(LoopObservation observation, LoopPauseState pause)
+    {
+        return StatusInfo(Load(), pause, observation);
     }
 
     public LoopStatusInfo Reset()
     {
         var next = new LoopState();
         Save(next);
-        return StatusInfo(next);
+        return StatusInfo(next, PauseState());
     }
 
-    private LoopStatusInfo StatusInfo(LoopState state, LoopObservation? observation = null)
+    private static LoopStatusInfo StatusInfo(LoopState state, LoopPauseState pause, LoopObservation? observation = null)
     {
-        var pause = PauseState();
         return new LoopStatusInfo
         {
             Ticks = state.Ticks,
@@ -474,6 +504,7 @@ public sealed class FleetLoop
             WaitingFor = observation?.PendingForms > 0 ? observation.FormTitle : null,
             Paused = pause.Paused,
             PausedReason = pause.Reason,
+            ConfigDiagnostic = pause.ConfigDiagnostic,
         };
     }
 

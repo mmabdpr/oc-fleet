@@ -4,12 +4,13 @@ Audience: oc-fleet users and contributors who operate or modify the automatic
 loop. This guide explains the pause marker, how ticks and context maintenance
 behave while paused, and how to pause, resume, or force a tick.
 
-Pause is engine state, not a conversation state. The only supported way to stop
-automatic fleet ticks is the engine pause marker. The loop never keeps a private
-stop flag and never refuses ticks one by one: an automatic (non-forced) tick
-that begins while the marker is set resolves once through the tick protocol,
-acknowledges the pause, and ends without board work; a forced tick proceeds
-with board work.
+Pause is engine state, not a conversation state. Automatic fleet ticks stop when
+the *effective pause* is active. Two sources feed it: the manual pause marker
+(the only thing an operator can set or clear) and the optional peak-hour
+schedule described below. The loop never keeps a private stop flag and never
+refuses ticks one by one: an automatic (non-forced) tick that begins during an
+effective pause resolves once through the tick protocol, acknowledges the
+pause, and ends without board work; a forced tick proceeds with board work.
 
 ## The marker
 
@@ -244,8 +245,10 @@ Behaviour during a peak window:
 - forced ticks, context maintenance, and work already in flight are unchanged;
 - the schedule is derived on each check and never written to the marker, so the
   loop resumes by itself when the window ends, with no cleanup;
-- if the configuration cannot be read (including access denied), scheduled
-  pausing is skipped with a diagnostic rather than stopping the fleet;
+- if the configuration cannot be read (including access denied) or fails
+  validation, scheduled pausing is skipped rather than stopping the fleet, and
+  the failure is reported as `config_diagnostic` in the preflight, loop status,
+  and loop decision results;
 - the engine logs one `engine.peak_hours.decision` event each time the state
   changes, whether observed through preflight, status, or an automatic tick
   admission; an always-disabled schedule logs nothing. The event carries only `state` (`paused` or `running`) and the window.

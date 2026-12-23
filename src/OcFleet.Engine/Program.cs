@@ -1066,7 +1066,8 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
     private OcFleet.Core.LoopDecision LoopDecide(JsonElement parameters)
     {
-        return ports.Loop.Decide(ParseObservation(parameters));
+        var pause = ReadPauseState();
+        return ports.Loop.Decide(ParseObservation(parameters), pause);
     }
 
     private OcFleet.Core.LoopStatusInfo LoopTick(JsonElement parameters)
@@ -1082,8 +1083,8 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
     private OcFleet.Core.LoopStatusInfo LoopStatus(JsonElement parameters)
     {
-        _ = ReadPauseState();
-        return ports.Loop.StatusInfo(ParseObservation(parameters));
+        var pause = ReadPauseState();
+        return ports.Loop.StatusInfo(ParseObservation(parameters), pause);
     }
 
     private OcFleet.Core.LoopStatusInfo LoopReset() => ports.Loop.Reset();
@@ -1096,6 +1097,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             initialized = ports.Paths.HasBoard(_root),
             paused = pause.Paused,
             paused_reason = pause.Paused ? pause.Reason : null,
+            config_diagnostic = pause.ConfigDiagnostic,
         };
     }
 
@@ -3215,9 +3217,13 @@ internal interface IEngineLoopPort
 
     LoopDecision Decide(LoopObservation observation);
 
+    LoopDecision Decide(LoopObservation observation, LoopPauseState pause) => Decide(observation);
+
     LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error);
 
     LoopStatusInfo StatusInfo(LoopObservation observation);
+
+    LoopStatusInfo StatusInfo(LoopObservation observation, LoopPauseState pause) => StatusInfo(observation);
 
     LoopStatusInfo Reset();
 
@@ -3266,12 +3272,18 @@ internal sealed class FleetLoopPort : IEngineLoopPort
     public LoopDecision Decide(LoopObservation observation) =>
         new FleetLoop(_root, _clock, _boards, _probe, _files).Decide(observation);
 
+    public LoopDecision Decide(LoopObservation observation, LoopPauseState pause) =>
+        new FleetLoop(_root, _clock, _boards, _probe, _files).Decide(observation, pause);
+
     public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error) =>
         new FleetLoop(_root, _clock, _boards, _probe, _files)
             .RecordTick(success, waitingForUser, contextError, error);
 
     public LoopStatusInfo StatusInfo(LoopObservation observation) =>
         new FleetLoop(_root, _clock, _boards, _probe, _files).StatusInfo(observation);
+
+    public LoopStatusInfo StatusInfo(LoopObservation observation, LoopPauseState pause) =>
+        new FleetLoop(_root, _clock, _boards, _probe, _files).StatusInfo(observation, pause);
 
     public LoopStatusInfo Reset() => new FleetLoop(_root, _clock, _boards, _probe, _files).Reset();
 
