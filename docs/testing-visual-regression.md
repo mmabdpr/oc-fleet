@@ -1,0 +1,257 @@
+# Automated visual and layout regression checks
+
+Part of the [testing guide](TESTING.md). The gate catches what interaction tests
+do not: horizontal overflow, clipped columns or headers, card text spilling
+outside borders, overlapping controls or text, and broken geometry at
+representative panel and terminal sizes. It captures real frames and screenshots
+for the Desktop Fleet GUI and the Fleet TUI, runs deterministic geometry
+assertions, and compares reviewed baselines. It uses isolated browser profiles
+and fixture host adapters only and never asks the user to change OpenCode's
+Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
+([VM runner](testing-vm-runner.md)).
+
+## Harness and fixtures
+
+- `plugin/test/e2e/harness/visual-layout.ts`: deterministic analyzers and review
+  rendering. `GUI_GEOMETRY_EXPRESSION` runs in the real page and records element
+  rectangles, scroll/client sizes, computed `overflowX` and `flexWrap`, text
+  color, and ancestor keys. `analyzeGuiLayout` checks document and container
+  horizontal overflow (board panel, board dialog, select dialog, task dialog
+  overlay and frame), viewport overflow, the column contract (`column-layout`,
+  `column-wrap`), clipped columns and headers, card bounds and text spill,
+  column/card overlap, overlapping leaf controls/text, and rejects a `fleet-detail`
+  element not descended from both `host-dialog-task` and `host-dialog-task-frame`
+  (`task-detail-overlay`). `analyzeTuiLayout` parses the captured terminal frame
+  and checks row bounds, lane and card borders and padding, lane header
+  integrity, popup border/footer overlap, and content outside the popup.
+  `normalizeTuiFrame` makes frames diffable; `renderTerminalFrameSvg` renders a
+  frame as a standalone monochrome SVG (frames carry no ANSI color, so color and
+  contrast review uses the GUI PNGs).
+- `harness/visual-baseline.ts`: platform-tolerant GUI layout fingerprint
+  (scenario, viewport width, container width from the panel, board dialog, or task
+  dialog frame, column widths and card order, sorted rendered element keys) and
+  GUI/TUI baseline comparison.
+- `harness/design-tokens.ts`: reviewed card design-token probes.
+  `DESIGN_TOKEN_PROBES` address the size badge (`XS`/`S`/`M`/`L`), risk badge
+  (trivial/standard/risky/unclassified), and priority badge and value through
+  stable `[data-key]` selectors; `GUI_DESIGN_TOKEN_EXPRESSION` records exact
+  computed `text`, `color`, `fontSize`, border width/style/color, `borderRadius`,
+  and `padding`. `diffDesignTokens` reports unexpected or missing probes and each
+  mismatch as `probe.field: expected ..., got ...`, with no tolerance.
+- `harness/visual-review.ts`: baseline review manifest. `collectBaselineEntries`
+  SHA-256 hashes every file under `plugin/test/e2e/visual/baselines/` except the
+  manifest (forward-slash sorted); `normalizeBaselineReviewNote` requires at least
+  12 trimmed characters; `createReviewManifest` writes version 1 with
+  `reviewed: true`, the note, and entries; `diffReviewManifest` reports malformed
+  manifests, short or missing notes, missing or extra files, and hash mismatches.
+- `visual-regression.test.tsx`: true external-boundary checks. GUI scenarios drive
+  the packaged `plugin/gui` modules in a real Chromium-family browser through
+  `DesktopGuiHost`, capture PNGs over CDP, and compare layout fingerprints, exact
+  token snapshots, and the manifest. TUI scenarios launch the real OpenTUI
+  fixture on a real PTY. `visual-harness.test.tsx` holds the state-based unit and
+  contract tests for analyzers, diffing, manifest hashing, SVG rendering, and
+  fixture states.
+- `fixtures/plugin-host.js` maps the `@opencode/ui` layout props the GUI uses
+  (`"full"`, numeric and percentage sizes, `minW`, `shrink`, `grow`, `gap`, `pad`,
+  `border`, `radius`, `clip`, `scrollX`, `scrollY`, `wrap`, `align`, text
+  properties including `textAlign`, button variant/pressed/loading) to CSS and
+  supports deterministic states through query parameters:
+  `mode=side|popup|inbox|no-session|error`, `width=<px>` (default 623),
+  `placement=mobile`, `state=loading|error`, and the seeded regressions
+  `layout=broken|stacked`, `detail=inline`, `design=legacy`. It emulates CSS box
+  layout but does not measure host fonts, so font metrics and text height are
+  excluded from baseline geometry. It exposes `dismissDialog()` for host
+  dismissal tests and never calls the task dialog callback from `Dialog.Close()`.
+  `fixtures/tui-host.tsx` reads `TUI_HOST_STATE`
+  (`populated|empty|loading|error|blocked`).
+- `harness/board-data.ts` owns the fixture data: populated, empty, blocked (with a
+  reason), and a token-variant board covering `XS`/`S`/`M`/`L` sizes and
+  trivial/standard/risky/unclassified risks. Fixtures never touch the user's
+  board, layout, or `drafts.sqlite`.
+
+## Covered scenarios
+
+- GUI: side panel (~623px) populated, empty, loading, error, blocked, and open
+  sort dialog; narrow 360px side panel, 500px mobile placement, wide popup dialog
+  (~623px), and narrow Inbox popup (~360px, no session tab), each populated.
+  Mobile asserts `mobile` placement at 500px and columns in one fixed-width row:
+  230px each, same vertical position, left to right, `overflowX: auto` with
+  `scrollWidth > clientWidth`, no wrap.
+- Task detail: `gui-side-task-detail` (overlay `host-dialog-task` with the board
+  mounted: `fleet-columns` and `host-dialog-task-frame` present) and
+  `gui-inbox-task-detail` (board dialog and `fleet-columns` absent,
+  `host-dialog-task` present), both with full-size screenshots and baselines.
+- `gui-tokens`: side panel against the token-variant board, comparing the layout
+  baseline and the exact design-token baseline.
+- TUI: 150x45 populated panel, empty, loading, error, blocked, and open sort
+  dialog; narrow 80x50 panel and 150x45 popup populated only.
+- Seeded regressions run through the real plugin and are asserted directly
+  (see [seeded fixtures](#seeded-regression-fixtures)).
+
+## Structural design contracts
+
+Real-host tests assert these contracts directly, alongside screenshot
+review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
+`visual-harness.test.tsx` the analyzer and baseline tests:
+
+- **Board columns stay in one horizontally scrollable row.** The analyzer rejects
+  a column row that is not a horizontal `auto`/`scroll` scroller (`column-layout`),
+  a wrapped row or columns at different vertical positions (`column-wrap`), and
+  columns out of left-to-right order (`column-layout`). Browser tests assert 230px
+  fixed-width columns, one row, increasing positions, `overflowX: auto`, no wrap,
+  `flexWrap: nowrap`, and `scrollWidth > clientWidth`, probing all seven columns.
+- **Each column scrolls its own cards vertically.** The row is bounded to the
+  viewport and scrolls horizontally only (`overflow-y` not `auto`/`scroll`); every
+  column has a fixed header (`fleet-column-header-<id>`) and a card list
+  (`fleet-column-cards-<id>`) that owns the vertical scroll. The analyzer rejects
+  a vertically scrolling row and a card list that is missing or not an
+  `auto`/`scroll` vertical scroller (`column-layout`). The presentation suite uses
+  a short viewport in side, popup, and Inbox layouts, scrolls Done into view, sends
+  a real CDP `mouseWheel` over its card list, and asserts only that list's
+  `scrollTop` changes, the row stays at `scrollTop` 0, and headers keep position.
+- **Task detail is a host-owned modal overlay,** never inline at the page bottom:
+  `host-dialog-task` and `host-dialog-task-frame` exist (board mounted in the side
+  layout; board dialog and columns absent in the Inbox scenario). Host dismissal
+  tests verify `onDismiss` clears the detail state, removes the overlay, and
+  restores the board popup in the narrow layout.
+- **Risk and size badges use reviewed semantic tokens.** Standard risk resolves to
+  the link color (`rgb(77, 163, 255)`), risky to danger (`rgb(224, 108, 117)`),
+  trivial to `rgb(152, 195, 121)`, unclassified to `rgb(136, 136, 136)`; risk
+  badges render a visible border; metadata is 10px, with bordered, rounded, padded
+  badge rows, size text in the weak text token, and priority text in the base text
+  token. State-based view tests assert the CSS token fallbacks and color mapping.
+
+The earlier gates missed wrapped columns, inline detail, and restyled badges
+because baselines recorded no row positions, no overlay ancestry, and no computed
+styles, and `--update` accepted any change silently; the analyzers, token probes,
+and review manifest above close each gap. The remaining coverage gap: the plugin
+suite cannot launch the real OpenCode Desktop host. It loads the actual packaged
+GUI modules in real Chromium through the isolated fixture host, and screenshots
+are browser-fixture renders, not Desktop application captures; direct Desktop
+host verification remains manual until a launchable host harness exists.
+
+Geometry thresholds are deterministic and platform tolerant:
+
+- GUI layout uses `LAYOUT_TOLERANCE_PX = 1` CSS pixel for viewport, panel, and
+  column widths; scenario name, column ids and order, card order within each
+  column, and sorted rendered element keys must match exactly. Font-dependent
+  heights and text widths are not compared. The fixture maps layout props to CSS
+  flex/overflow rules, so widths follow those rules rather than font metrics.
+- Card design-token assertions are exact with no tolerance; any changed color
+  token, font size, border, radius, or padding fails with a field-level diff.
+- TUI assertions operate on terminal cells: complete lane and card boxes keep
+  their borders and padding, lane and card widths derive from the captured boxes
+  (complete lanes match the first lane's width and header geometry; cards match
+  the lane's inner width and stay inside it), and populated/blocked captures must
+  contain at least one complete lane and card so an empty analysis cannot pass.
+  Lanes clipped at the viewport edge are expected horizontal scrolling. The open
+  sort dialog is an intentional modal overlay, so its check verifies row bounds
+  without treating occlusion as a defect.
+
+## Reviewed baselines and screenshots
+
+Under `plugin/test/e2e/visual/baselines/`:
+
+- `gui/<scenario>.json`: reviewed GUI layout fingerprint (widths within 1px; ids,
+  order, and element keys exact).
+- `gui/design-tokens.json`: exact computed token snapshot for the token-variant
+  board (all four sizes and four risk tones).
+- `tui/<scenario>.txt`: normalized terminal frame compared line by line.
+- `review.json`: manifest with version, `reviewed: true`, the review note, and a
+  sorted path plus SHA-256 entry for every other baseline file. Normal runs
+  recompute digests and fail on a missing, changed, or unexpected file or a
+  malformed manifest; update runs rewrite it with the supplied note.
+- `screenshots/gui/<scenario>.png`: full-resolution PNG from the packaged GUI in
+  real Chromium via the isolated fixture host (browser-fixture renders, not
+  Desktop captures).
+- `screenshots/tui/<scenario>.svg`: monochrome SVG of the captured frame.
+
+Reviewers (human or agent) inspect the GUI PNGs for hierarchy, spacing,
+alignment, contrast, wrapping, clipping, overflow, overlap, and affordance
+clarity, and the TUI SVGs for the same except contrast, since frames carry no ANSI
+color. Every baseline-checked scenario writes fresh screenshots, geometry
+reports, and normalized frames to the gitignored
+`plugin/test/e2e/visual/artifacts/` before assertions run, so a failing capture
+can be inspected without touching tracked files. Mobile-placement attribute and
+rectangle assertions run before that scenario writes artifacts; seeded regression
+captures are asserted directly and not persisted.
+
+## Seeded regression fixtures
+
+The gate is proven against seeded failure modes through the real rendered plugin:
+
+- `?layout=broken`: non-scrollable column row (`overflow: visible`), 400px columns
+  exceeding the panel, overflowing card titles; asserts `horizontal-overflow` and
+  `card-spill`. If real layout constraints are removed, the normal populated
+  scenarios fail `column-layout`, `column-wrap`, or `card-spill`.
+- `?layout=stacked`: wrapped columns (`overflow: visible`, `flex-wrap: wrap`, 48%
+  width); asserts `column-layout` on `fleet-columns` and `column-wrap`.
+- `?detail=inline`: detail appended into the board panel instead of the host
+  dialog; asserts `task-detail-overlay` on `fleet-detail` (message: task detail
+  must render inside the host task dialog overlay).
+- `?design=legacy`: removes badge borders, radius, and padding, uses 11px metadata
+  and the legacy plain risk palette; the token diff must report the size badge
+  border width and style, the size text font size, and the risky, standard,
+  trivial, and unclassified risk colors.
+- `plugin/test/e2e/visual/fixtures/broken-tui-panel.txt` and
+  `broken-tui-popup.txt`: seeded broken frames; `analyzeTuiLayout` must report
+  `clipped-column`, `card-spill`, `border-overlap`, and `popup-overflow`.
+
+## Running the gate and updating baselines
+
+Run from the repository root through the VM runner:
+
+```sh
+bash scripts/oc-fleet-vm.sh run --suite visual
+```
+
+The runner executes the gate in the guest with `OC_FLEET_UI_ISOLATION=vm` and the
+root-owned run channel; the same tests also run under `--suite e2e`,
+`--suite coverage`, `--suite all`, and the local plugin `npm run test:coverage`
+inside that guest. Hosted CI runs only the headless suites. GUI scenarios need a
+Chrome or Chromium executable (or `OPENCODE_GUI_BROWSER`/`CHROME_PATH`) in the
+guest; TUI scenarios need macOS or Linux via `supportsRealTerminalHost` and skip
+elsewhere while analyzer unit/contract tests still run.
+
+For an intentional layout, design, or visual change, update the baselines with an
+explicit review note:
+
+```sh
+bash scripts/oc-fleet-vm.sh run \
+  --update-baselines \
+  --review-note "Reviewed refreshed GUI/TUI screenshots and card badge tokens"
+```
+
+The runner executes `plugin/test/e2e/run-visual-regression.mjs --update` with the
+`--review-note` inside the guest and copies the baselines back only when the whole
+run succeeds. The script accepts only `--update` and `--review-note <text>`,
+requires a note of at least 12 trimmed characters when updating, rejects unknown
+arguments with a nonzero exit, and sets `VISUAL_UPDATE=1` plus the trimmed
+`VISUAL_REVIEW_NOTE`. Update mode rewrites GUI fingerprints, token snapshots, TUI
+snapshots, and PNG/SVG artifacts; the final manifest test writes
+`plugin/test/e2e/visual/baselines/review.json`. If any layout assertion or test
+fails the command exits nonzero: fix the regression first and never commit
+baselines from a failing run.
+
+Inside a kept guest, direct invocation in a POSIX shell must provide both
+variables:
+
+```sh
+VISUAL_UPDATE=1 VISUAL_REVIEW_NOTE="Reviewed refreshed screenshots and tokens" npx vitest run test/e2e/visual-regression.test.tsx
+```
+
+The test module requires a valid `VISUAL_REVIEW_NOTE` whenever `VISUAL_UPDATE=1`
+and fails rather than overwrite baselines without one. A normal run deletes both
+variables so stale shell values cannot overwrite baselines, and its manifest test
+fails if any baseline file changed, was removed, or was added without a matching
+reviewed `review.json`.
+
+Update mode is only for reviewed intentional changes. Before committing, inspect
+the refreshed PNG and SVG screenshots and
+`git diff -- plugin/test/e2e/visual/baselines` for hierarchy, spacing, alignment,
+contrast, wrapping, clipping, overflow, overlap, affordance clarity, layout
+fingerprints, token values, and the `review.json` note and hash changes. Commit
+the layout change, reviewed baselines, and manifest together. Never update
+baselines to hide a layout violation: fix the layout first. After committing, run
+`bash scripts/oc-fleet-vm.sh run --suite visual` without the update trigger and
+confirm it passes without modifying tracked files.

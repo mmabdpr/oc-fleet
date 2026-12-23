@@ -53,6 +53,11 @@ public sealed class StaticGuardrailTests
         var activeFiles = new[]
         {
             "docs/TESTING.md",
+            "docs/testing-e2e-workflow.md",
+            "docs/testing-sources.md",
+            "docs/testing-tui-harness.md",
+            "docs/testing-visual-regression.md",
+            "docs/testing-vm-runner.md",
             "docs/BOARD_APP.md",
             "docs/COVERAGE.md",
             "docs/LOGGING.md",
