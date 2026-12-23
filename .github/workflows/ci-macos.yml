@@ -1,0 +1,112 @@
+name: CI macOS
+
+# Non-gating macOS coverage for the .NET build and tests. It deliberately has
+# no pull-request trigger so a macOS runner outage or hang cannot block merges;
+# it runs on pushes to the integration branches, nightly, and on demand.
+on:
+  push:
+    branches: [dev, main]
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-macos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  dotnet:
+    name: .NET (macos-26-intel)
+    # GitHub-hosted macOS arm64 runners (macos-latest/macos-15/macos-26) can
+    # fail job acquisition after 15 minutes of capacity queueing ("The job was
+    # not acquired by Runner of type hosted even after multiple attempts").
+    # Use the explicit Intel x64 standard runner so macOS coverage runs on the
+    # same macOS 26 image without depending on the constrained arm64 pool.
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 11.0.x
+          cache: true
+          cache-dependency-path: "**/packages.lock.json"
+
+      - name: Restore locked dependencies
+        run: |
+          dotnet restore OcFleet.slnx --locked-mode
+          dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
+
+      - name: Verify formatting
+        run: |
+          dotnet format OcFleet.slnx --verify-no-changes --no-restore
+          dotnet format apps/board-prototype/BoardPrototype.slnx --verify-no-changes --no-restore
+
+      - name: Build Release
+        run: |
+          dotnet build OcFleet.slnx -c Release --no-restore
+          dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
+
+      - name: Run architecture guardrails
+        shell: bash
+        run: |
+          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
+            --filter "FullyQualifiedName~OcFleet.Tests.ArchitectureTests" \
+            --logger "trx;LogFileName=architecture.trx" \
+            --results-directory artifacts/architecture
+          if ! count=$(dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release --no-build -- trx-count artifacts/architecture); then
+            echo "::error::The architecture guardrail filter matched zero tests; the guard is not running."
+            exit 1
+          fi
+          echo "Architecture guardrails executed $count test(s)."
+
+      - name: Run tests with coverage
+        run: >-
+          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build
+          --collect:"XPlat Code Coverage"
+          --results-directory artifacts/coverage
+
+      - name: Run logging and storage benchmark gates
+        shell: bash
+        run: |
+          dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
+            --filter "Category=Benchmark" \
+            --logger "trx;LogFileName=benchmark.trx" \
+            --results-directory artifacts/benchmark
+          if ! count=$(dotnet run --project src/OcFleet.VmRunner/OcFleet.VmRunner.csproj -c Release --no-build -- trx-count artifacts/benchmark); then
+            echo "::error::The benchmark filter matched zero tests; the gate is not running."
+            exit 1
+          fi
+          echo "Logging and storage benchmarks executed $count test(s)."
+
+      - name: Run board prototype tests with coverage
+        run: >-
+          dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj
+          -c Release --no-build
+          --collect:"XPlat Code Coverage"
+          --settings apps/board-prototype/coverlet.runsettings
+          --results-directory artifacts/coverage
+
+      - name: Verify the build did not modify tracked files
+        run: |
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "::error::Tracked files changed during restore, format, build, or test"
+            git status --porcelain --untracked-files=no
+            git diff --stat
+            exit 1
+          fi
+
+      - name: Upload .NET coverage
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dotnet-coverage-macos-26-intel
+          path: artifacts/coverage/**/coverage.cobertura.xml
+          if-no-files-found: warn
+          retention-days: 14
