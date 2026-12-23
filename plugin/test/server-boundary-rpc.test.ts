@@ -2344,6 +2344,50 @@ test("fleet_loop_restart replaces a loop whose model already matches and keeps t
     }
 })
 
+test("the restart_loop RPC replaces the loop with the GUI parent and expected session", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+
+        // Act
+        const result = (await h.handlers().restart_loop({
+            root: ROOT,
+            expected_session: "ses_live",
+            parent: PARENT,
+        })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.action, "restarted")
+        assert.equal(result.session, "ses_created")
+        assert.equal(result.previous_session, "ses_live")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the restart_loop RPC reports an already replaced loop without creating a session", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+
+        // Act
+        const result = (await h.handlers().restart_loop({
+            root: ROOT,
+            expected_session: "ses_stale",
+        })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.action, "already_replaced")
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("fleet_loop_restart does nothing when the expected session was already replaced", async () => {
     // Arrange
     const h = await loopModelHarness()

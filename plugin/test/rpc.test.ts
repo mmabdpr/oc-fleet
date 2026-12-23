@@ -31,7 +31,7 @@ function output(method: keyof typeof FleetRpc.methods): JsonSchema {
 
 test("the fleet RPC surface exposes every client method and change event", () => {
     // Arrange
-    const expected = ["call", "ensure", "gui_log", "loop", "pause", "ping", "resume", "tick", "tui_log"]
+    const expected = ["call", "ensure", "gui_log", "loop", "pause", "ping", "restart_loop", "resume", "tick", "tui_log"]
 
     // Act
     const observed = {

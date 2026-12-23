@@ -203,6 +203,32 @@ export const FleetRpc = Rpc.define({
                 additionalProperties: false,
             },
         },
+        restart_loop: {
+            input: {
+                type: "object",
+                properties: {
+                    root: { type: "string" },
+                    expected_session: { type: "string" },
+                    parent: { type: "string" },
+                },
+                additionalProperties: false,
+            },
+            output: {
+                type: "object",
+                properties: {
+                    ok: { type: "boolean" },
+                    action: { type: "string" },
+                    session: { type: "string" },
+                    previous_session: { type: "string" },
+                    paused: { type: "boolean" },
+                    retirement_failed: { type: "boolean" },
+                    error: { type: "string" },
+                    next_step: { type: "string" },
+                },
+                required: ["ok", "action", "next_step"],
+                additionalProperties: true,
+            },
+        },
     },
     events: {
         changed: {
