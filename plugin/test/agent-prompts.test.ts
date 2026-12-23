@@ -31,19 +31,28 @@ const requiredPhrases: ReadonlyArray<readonly [string, string]> = [
     ["a completed-cancelled branch", "Completed-cancelled branch"],
     ["cancel-eligibility evidence", "only if it was active past `ci_stall_minutes` before it was cancelled"],
     ["no rerun of an intentional cancel", "Never rerun a run cancelled before the threshold"],
-    ["fix-task lookup before add", "Before adding, look up open tasks with `fleet_list`"],
     ["fix-task key", "`PR <number> head <sha> run <run-id>`"],
     ["fix-task reuse", "only add when none exists"],
     ["idempotent cancel repeated each tick", "repeat it each tick until the run completes"],
     ["never rerunning an incomplete run", "Never rerun a run that has not completed"],
     ["the queued/created timestamp fallback", "otherwise from the run's queued/created timestamp"],
     ["no stall action without a timestamp", "If neither is available, take no stall action"],
-    ["a rejected rerun creating the keyed fix task", "if `gh run rerun --failed` is definitively rejected (for example HTTP 403)"],
+    [
+        "a rejected rerun creating the keyed fix task",
+        "if `gh run rerun --failed` is definitively rejected (for example HTTP 403)",
+    ],
     ["the keyed-task check before any rerun", "before issuing any `gh run rerun`, look up the keyed fix task"],
-    ["archived tasks included in the rejection check", "whether open, closed, or archived; if one exists, skip the rerun for that key"],
+    [
+        "archived tasks included in the rejection check",
+        "whether open, closed, or archived; if one exists, skip the rerun for that key",
+    ],
     ["no retry of a rejected rerun", "skip further reruns for that key"],
     ["the forge error on the fix task", "with the forge error"],
-    ["completed-cancelled runs in the budget-spent branch", "Budget spent on a stalled, failed, or threshold-eligible completed-cancelled run"],
+    [
+        "completed-cancelled runs in the budget-spent branch",
+        "Budget spent on a stalled, failed, or threshold-eligible completed-cancelled run",
+    ],
+    ["the all-status lookup on the exhausted-budget path", "Before adding, run the same all-status keyed"],
     ["a fix task after the cap", "create a fix task with the run link and status"],
     ["an explicit log-unavailable reason", "state an explicit log-unavailable reason"],
     ["no coordinator log diagnosis", "does not authorize you to diagnose the logs"],
@@ -76,7 +85,9 @@ for (const file of promptFiles) {
         const prompt = readPrompt(file)
 
         // Act
-        const recover = prompt.match(/`fleet_recover` — requeue expired leases, then run the\s+Stuck-work check below\./)
+        const recover = prompt.match(
+            /`fleet_recover` — requeue expired leases, then run the\s+Stuck-work check below\./,
+        )
 
         // Assert
         assert.ok(recover, "recover step points at the stuck-work check")

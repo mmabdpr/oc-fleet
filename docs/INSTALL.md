@@ -194,8 +194,8 @@ as "waiting":
   spent, for a stalled, failed, or threshold-eligible completed-cancelled run,
   the coordinator stops retrying and creates a fix task with the run link, status, and the
   failed-job log when the run has completed, or an explicit log-unavailable
-  reason otherwise. It first looks up open tasks with `fleet_list` and reuses
-  a fix task keyed `PR <number> head <sha> run <run-id>`, so repeated ticks
+  reason otherwise. It first runs the same all-status lookup (`fleet_list`; open, closed, or
+  archived) and reuses a fix task keyed `PR <number> head <sha> run <run-id>`, so repeated ticks
   never add duplicates. It does not diagnose the logs itself.
 - A `doing` task whose owner session has an explicit terminal or not-found
   result from that session's OpenCode host is released with `fleet_handoff` (or

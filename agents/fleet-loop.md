@@ -412,9 +412,10 @@ the durable retry counter, so every step is safe to repeat on the next tick.
      skip further reruns for that key.
    - Budget spent on a stalled, failed, or threshold-eligible completed-cancelled
      run: stop retrying and create a fix task
-     with the run link and status. Before adding, look up open tasks with
-     `fleet_list` and reuse any fix task keyed `PR <number> head <sha> run
-     <run-id>` in its title; only add when none exists. Include the failed-job
+     with the run link and status. Before adding, run the same all-status keyed
+     lookup (`fleet_list` including archived tasks; open, closed, or archived)
+     for `PR <number> head <sha> run <run-id>` in the title and reuse any match;
+     only add when none exists. Include the failed-job
      log (`gh run view <run-id> --log-failed`) only when the run has completed;
      otherwise state an explicit log-unavailable reason. Collecting this evidence
      does not authorize you to diagnose the logs.
