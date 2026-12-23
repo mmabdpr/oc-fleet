@@ -840,9 +840,9 @@ test("ensure defers a version restart while a long request is in flight", async 
     await waitFor(() => child.writes.length === 1, "long request write")
     const ensured = client.ensure()
     await waitFor(() => child.writes.length === 2, "ensure ping write")
-    respond(child, { id: "req-2", result: pingInfo({ version: "0.7.0" }) })
 
     // Act
+    respond(child, { id: "req-2", result: pingInfo({ version: "0.7.0" }) })
     const failure = await ensured.catch((error: unknown) => error)
     const killSignalsAtFailure = [...child.killSignals]
     respond(child, { id: "req-1", result: { integrated: true } })
