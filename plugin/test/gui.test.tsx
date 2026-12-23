@@ -1770,7 +1770,7 @@ describe("gui board rendering (state-based render tests)", () => {
     it("renders no empty chip for a card with blank size and risk", async () => {
         // Arrange
         const harness = boardHarness({
-            tasks: [boardTask({ id: "T-0001", status: "ready", risk: "  ", size: "" } as never)],
+            tasks: [boardTask({ id: "T-0001", status: "ready", risk: "  ", size: "" })],
         })
 
         // Act
