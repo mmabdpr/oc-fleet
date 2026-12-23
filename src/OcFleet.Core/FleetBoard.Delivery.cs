@@ -60,7 +60,10 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
         // The explanation is validated before any git or provider write so a
         // file-list-only body can never reach a request or squash commit.
-        var prose = RequireExplanation(body ?? DeliveryQueries.Status(task.Id).Delivery?.Prose);
+        var storedDelivery = DeliveryQueries.Status(task.Id).Delivery;
+        var prose = RequireExplanation(
+            body ?? storedDelivery?.Prose,
+            DeliveryTitles(task, storedDelivery?.RequestTitle));
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText(), prose);
         var (provider, _) = RemoteProvider();
         var branch = string.IsNullOrWhiteSpace(task.Branch) ? BranchName(task.Id) : task.Branch;
@@ -166,9 +169,9 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// fail closed with the actionable reason. A disabled gate accepts a
     /// missing explanation and keeps the generated metadata body.
     /// </summary>
-    private string? RequireExplanation(string? prose)
+    private string? RequireExplanation(string? prose, IReadOnlyList<string?> titles)
     {
-        var verdict = DeliveryBodyPolicy.Validate(prose, _config.DeliveryBody);
+        var verdict = DeliveryBodyPolicy.Validate(prose, _config.DeliveryBody, titles);
         return verdict.Ok
             ? prose
             : throw new FleetException(
@@ -181,12 +184,26 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// body policy, otherwise the already-published request body when that
     /// passes, otherwise fail closed with the actionable reason.
     /// </summary>
-    private string? RequireMergeExplanation(string? stored, string? requestBody) =>
-        DeliveryBodyPolicy.Validate(stored, _config.DeliveryBody).Ok
+    private string? RequireMergeExplanation(
+        string? stored,
+        string? requestBody,
+        IReadOnlyList<string?> titles) =>
+        DeliveryBodyPolicy.Validate(stored, _config.DeliveryBody, titles).Ok
             ? stored
-            : DeliveryBodyPolicy.Validate(requestBody, _config.DeliveryBody).Ok
+            : DeliveryBodyPolicy.Validate(requestBody, _config.DeliveryBody, titles).Ok
                 ? requestBody
-                : RequireExplanation(stored);
+                : RequireExplanation(stored, titles);
+
+    /// <summary>
+    /// Titles a body must not merely repeat: the generated public title and
+    /// the title already published on the request, which a maintainer may have
+    /// edited.
+    /// </summary>
+    private IReadOnlyList<string?> DeliveryTitles(FleetTask task, string? requestTitle) =>
+    [
+        PublicDelivery.Compose(task, _config, DeliveryConfigText()).Title,
+        requestTitle,
+    ];
 
     /// <summary>
     /// A retargeted stacked child always rewrites its branch, so it force
@@ -396,7 +413,10 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
         // A child delivered without a valid explanation keeps its published
         // body: composing again would publish the generated file list.
-        var keepBody = !DeliveryBodyPolicy.Validate(previous.Prose, _config.DeliveryBody).Ok;
+        var keepBody = !DeliveryBodyPolicy.Validate(
+            previous.Prose,
+            _config.DeliveryBody,
+            [publicText.Title, previous.RequestTitle]).Ok;
         var retargeted = ReconcileExistingDelivery(
             previous.Provider,
             previous,
@@ -511,7 +531,10 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // write, so the orchestrator can rewrite it from the diff. A legacy
         // delivery without stored prose falls back to its existing request
         // body when that body is itself a real explanation.
-        var prose = RequireMergeExplanation(record.Prose, record.RequestBody);
+        var prose = RequireMergeExplanation(
+            record.Prose,
+            record.RequestBody,
+            DeliveryTitles(task, record.RequestTitle));
 
         // A delivered stacked child must not merge after its parent became
         // unusable: the merge would land the child commits on a closed or
@@ -527,6 +550,12 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         DeliveryMergePolicy.RequireMergeable(taskId, record);
 
         var number = DeliveryNumber(record);
+        var checkedBody = string.IsNullOrWhiteSpace(prose)
+            ? null
+            : PublicDelivery.RequireSafe(
+                "commit body",
+                prose,
+                PublicDelivery.SensitiveValues(_config, DeliveryConfigText()));
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText(), prose);
 
         // Reused requests are reconciled before the merge: a missing or dirty
@@ -546,15 +575,15 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var reconciled = ReconcileExistingDelivery(record.Provider, requestState, publicText, targetBase);
         record = reconciled.Record with { Prose = prose, PendingBaseEditFromBranch = null };
         publicText = reconciled.Text;
-        // The squash commit message must describe the change itself, so the
-        // body is composed from structured task metadata rather than reused
-        // from the request body, and the resolved title becomes its Summary.
-        var mergeBody = PublicDelivery.ComposeBody(
+        // The squash commit body is the validated explanation itself, sent
+        // unchanged with the resolved title as the separate subject. Only when
+        // the gate is off and no explanation exists is the generated template
+        // used. The exact text is safety-checked before any provider write.
+        var mergeBody = checkedBody ?? PublicDelivery.ComposeBody(
             task,
             publicText.Title,
             _config,
-            DeliveryConfigText(),
-            prose);
+            DeliveryConfigText());
         // The provider now serves the reconciled base, so persist it before the
         // merge and the post-merge refresh read the same target.
         record = DeliveryStateCommands.Save(
@@ -1098,7 +1127,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
 
         var rewriteBody = !bodyClean
-            || (enforceBodyPolicy && !DeliveryBodyPolicy.Validate(existing.RequestBody, _config.DeliveryBody).Ok);
+            || (enforceBodyPolicy
+                && !DeliveryBodyPolicy.Validate(
+                    existing.RequestBody,
+                    _config.DeliveryBody,
+                    [publicText.Title, existing.RequestTitle]).Ok);
         var published = new PublicDeliveryText(
             rewriteTitle ? publicText.Title : existing.RequestTitle!,
             rewriteBody ? publicText.Body : existing.RequestBody!);

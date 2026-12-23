@@ -73,8 +73,15 @@ public static class DeliveryBodyPolicy
         @"^(verification|risk)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    /// <summary>Validate <paramref name="body"/> against the configured policy.</summary>
-    public static DeliveryBodyVerdict Validate(string? body, DeliveryBodyConfig? options = null)
+    /// <summary>
+    /// Validate <paramref name="body"/> against the configured policy. Lines
+    /// that merely repeat one of <paramref name="titles"/> (ignoring case and
+    /// whitespace) are not explanation: the subject already says that.
+    /// </summary>
+    public static DeliveryBodyVerdict Validate(
+        string? body,
+        DeliveryBodyConfig? options = null,
+        IEnumerable<string?>? titles = null)
     {
         options ??= new DeliveryBodyConfig();
         if (!options.Enabled)
@@ -94,7 +101,11 @@ public static class DeliveryBodyPolicy
         }
 
         var paths = Compile(options.PathPatterns, DefaultPaths, RegexOptions.None);
-        var (prose, pathEntries) = Measure(body, paths);
+        var echoes = (titles ?? [])
+            .Select(Normalize)
+            .Where(title => title.Length > 0)
+            .ToHashSet(StringComparer.Ordinal);
+        var (prose, pathEntries) = Measure(body, paths, echoes);
         if (prose >= options.MinProseChars)
         {
             return new DeliveryBodyVerdict(true, string.Empty);
@@ -135,7 +146,18 @@ public static class DeliveryBodyPolicy
         }
     }
 
-    private static (int Prose, int PathEntries) Measure(string body, Regex[] paths)
+    private static string Normalize(string? text) =>
+        string.Join(
+            ' ',
+            (text ?? string.Empty)
+                .Replace("`", string.Empty, StringComparison.Ordinal)
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .ToLowerInvariant();
+
+    private static (int Prose, int PathEntries) Measure(
+        string body,
+        Regex[] paths,
+        HashSet<string> echoes)
     {
         var prose = 0;
         var pathEntries = 0;
@@ -151,7 +173,7 @@ public static class DeliveryBodyPolicy
             }
 
             line = Bullet.Replace(line, string.Empty).Replace("`", string.Empty, StringComparison.Ordinal);
-            if (skipping || line.Length == 0)
+            if (skipping || line.Length == 0 || echoes.Contains(Normalize(line)))
             {
                 continue;
             }

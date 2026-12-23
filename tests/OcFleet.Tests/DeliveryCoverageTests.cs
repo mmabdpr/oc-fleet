@@ -487,6 +487,146 @@ public sealed class DeliveryCoverageTests
         Assert.Contains("pr view", call, StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration through the owned delivery process port. The
+    // observed body repeats the subject, lists paths, and adds boilerplate.
+    private const string EchoTitle = "docs(testing): split the testing guide into an index and focused pages";
+
+    private static string EchoBody(string title) =>
+        "## Summary\n\n" + title + "\n\n## Changes\n\n"
+        + string.Join('\n', Enumerable.Range(1, 13).Select(n => $"- docs/testing/page-{n}.md"))
+        + "\n\n## Verification\n\nVerification was not required.\n\n"
+        + "## Risk\n\nStandard risk: reviewed before merge.";
+
+    [Theory]
+    [InlineData(EchoTitle)]
+    [InlineData("  DOCS(testing):   split the testing guide into an INDEX and focused pages ")]
+    public void DeliverRejectsATitleEchoBodyWithAChangesListBeforeAnyWrite(string echoedTitle)
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, branch: null, reviewCount: 1, title: EchoTitle);
+        harness.Approve(id);
+
+        // Act
+        var exception = Xunit.Record.Exception(
+            () => harness.Board.Deliver(id, "fleet", EchoBody(echoedTitle)));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_body_rejected", error.Code);
+        Assert.Empty(harness.Process.ProviderCalls);
+        Assert.DoesNotContain(harness.Process.GitCalls, call => call.Contains("push", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MergeDeliveryRejectsAStoredTitleEchoBodyBeforeAnyProviderWrite()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: EchoTitle);
+        _ = harness.Store.Save(
+            Delivery(id, head: "parent-head", review: "fleet_approved") with { Prose = EchoBody(EchoTitle) });
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")));
+
+        // Act
+        var exception = Xunit.Record.Exception(() => harness.Board.MergeDelivery(id));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_body_rejected", error.Code);
+        var call = Assert.Single(harness.Process.ProviderCalls);
+        Assert.Contains("pr view", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MergeDeliveryRejectsALegacyTitleEchoRequestBodyUsingTheEditedRequestTitle()
+    {
+        // Arrange
+        const string edited = "docs: split the testing guide";
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: EchoTitle);
+        _ = harness.Store.Save(Delivery(id, head: "parent-head", review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                title: edited,
+                body: EchoBody(edited))));
+
+        // Act
+        var exception = Xunit.Record.Exception(() => harness.Board.MergeDelivery(id));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_body_rejected", error.Code);
+        var call = Assert.Single(harness.Process.ProviderCalls);
+        Assert.Contains("pr view", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MergeDeliverySendsTheCheckedProseUnchangedAsTheGithubSquashBody()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: EchoTitle);
+        _ = harness.Store.Save(
+            Delivery(id, head: "parent-head", review: "fleet_approved") with { Prose = Explanation });
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        // Act
+        _ = harness.Board.MergeDelivery(id);
+
+        // Assert
+        var merge = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("pr merge", StringComparison.Ordinal));
+        Assert.EndsWith(
+            "--subject " + EchoTitle + " --body " + Explanation,
+            merge,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MergeDeliverySendsTheCheckedProseUnchangedAsTheGitlabSquashMessage()
+    {
+        // Arrange
+        using var harness = new Harness(remoteUrl: GitlabRemote, enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: EchoTitle);
+        _ = harness.Store.Save(Delivery(id, provider: "gitlab") with { Prose = Explanation });
+        Script(
+            harness.Process,
+            Ok(GitlabView(
+                headPipeline: Pipeline("success"),
+                approvedBy: new object[] { new Dictionary<string, object?> { ["username"] = "alice" } })),
+            Ok(),
+            Ok(),
+            Ok(GitlabView(state: "merged")));
+
+        // Act
+        _ = harness.Board.MergeDelivery(id);
+
+        // Assert
+        var merge = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("mr merge", StringComparison.Ordinal));
+        Assert.Contains(
+            "--squash-message " + EchoTitle + "\n\n" + Explanation + " --remove-source-branch",
+            merge,
+            StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration through the owned delivery process port.
     // A retarget without a valid stored explanation keeps the published body.
     [Fact]
