@@ -41,6 +41,16 @@ public sealed class FleetConfig
     /// <summary>Public delivery-body gate settings (enabled by default).</summary>
     public DeliveryBodyConfig DeliveryBody { get; set; } = new();
 
+    /// <summary>
+    /// Opt-in automatic pause during UTC weekday peak hours. Disabled by
+    /// default; <c>true</c> enables the default schedule.
+    /// </summary>
+    [JsonConverter(typeof(PeakHourPauseConfigConverter))]
+    public PeakHourPauseConfig PeakHourAutoPause { get; set; } = new();
+
+    /// <summary>The validated peak-hour schedule for this config.</summary>
+    public PeakHourSchedule PeakHours(string path) => PeakHourSchedule.FromConfig(PeakHourAutoPause, path);
+
     public static FleetConfig Load(string root, IFleetFileSystem files)
     {
         var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
@@ -61,6 +71,8 @@ public sealed class FleetConfig
             config.DeliveryBody ??= new DeliveryBodyConfig();
             config.DeliveryBody.PlaceholderPatterns ??= [];
             config.DeliveryBody.PathPatterns ??= [];
+            config.PeakHourAutoPause ??= new PeakHourPauseConfig();
+            _ = config.PeakHours(path);
             config.AgentModels.Validate(path);
             if (config.OwnerIdleGraceMinutes < 1)
             {

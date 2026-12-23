@@ -66,12 +66,22 @@ public sealed record LoopPauseState
     public bool Paused { get; init; }
     public string? Reason { get; init; }
     public string? PausedAt { get; init; }
+
+    /// <summary>
+    /// What produced the pause: null for the manual marker, or
+    /// <c>peak_hours</c> for the derived scheduled pause.
+    /// </summary>
+    public string? Source { get; init; }
+
+    /// <summary>The active UTC window (<c>HH:mm-HH:mm</c>) for a peak-hour pause.</summary>
+    public string? Window { get; init; }
 }
 
 public sealed class FleetLoop
 {
     public const int ContextLimit = 350_000;
     public const int NoProgressBackoffSeconds = 60;
+    public const string PeakHourSource = "peak_hours";
 
     private static readonly long BackoffMs = NoProgressBackoffSeconds * 1_000L;
     private readonly string _root;
@@ -112,7 +122,19 @@ public sealed class FleetLoop
         return PauseState().Paused;
     }
 
+    /// <summary>
+    /// The effective pause: the manual marker when present (always authoritative),
+    /// otherwise a derived peak-hour pause. This is a pure read; it never writes
+    /// or clears the marker.
+    /// </summary>
     public LoopPauseState PauseState()
+    {
+        var manual = ManualPauseState();
+        return manual.Paused ? manual : PeakHourPause() ?? manual;
+    }
+
+    /// <summary>The durable manual pause marker only, ignoring any schedule.</summary>
+    public LoopPauseState ManualPauseState()
     {
         var path = FleetRoot.PausePath(_root);
 
@@ -142,6 +164,34 @@ public sealed class FleetLoop
             // still means paused; only the reason is unavailable.
             return new LoopPauseState { Paused = true };
         }
+    }
+
+    private LoopPauseState? PeakHourPause()
+    {
+        PeakHourSchedule schedule;
+        try
+        {
+            var path = Path.Combine(_root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+            schedule = FleetConfig.Load(_root, _files).PeakHours(path);
+        }
+        catch (FleetException)
+        {
+            // An unreadable or invalid config is reported by every config
+            // consumer; the pause query must stay available, so it fails open
+            // to the manual-only behavior.
+            return null;
+        }
+
+        var decision = schedule.Evaluate(_clock.UtcNow);
+        return decision.Active
+            ? new LoopPauseState
+            {
+                Paused = true,
+                Reason = decision.Reason(),
+                Source = PeakHourSource,
+                Window = decision.Window,
+            }
+            : null;
     }
 
     public bool Pause(string? reason = null)

@@ -70,6 +70,7 @@ internal sealed class EngineHost(
         try
         {
             var defaultRoot = paths.Resolve(root ?? environment.CurrentDirectory);
+            var peakStates = new Dictionary<string, PeakHourObservation>(StringComparer.Ordinal);
             var enginesByRoot = new Dictionary<string, IEngine>(
                 environment.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             var output = console.OpenOutput();
@@ -131,6 +132,13 @@ internal sealed class EngineHost(
                                 EngineMethods.SessionIdentifier(method, parameters, loggingParameters));
                             var engine = EngineFor(enginesByRoot, engines, requestRoot);
                             var result = engine.Dispatch(method, parameters);
+                            if (method == "loop_preflight" && engine.ObservePeakHours() is { } peak
+                                && (!peakStates.TryGetValue(requestRoot, out var last) || last != peak))
+                            {
+                                peakStates[requestRoot] = peak;
+                                logging.Log.PeakHourDecision(operation, peak.Active, peak.Window);
+                            }
+
                             RecordDispatch(
                                 logging,
                                 operation,
@@ -407,6 +415,9 @@ internal sealed class EngineHost(
     }
 }
 
+/// <summary>The derived peak-hour pause state at one instant.</summary>
+internal sealed record PeakHourObservation(bool Active, string? Window);
+
 internal interface IEngineFactory
 {
     IEngine Create(string root);
@@ -415,6 +426,9 @@ internal interface IEngineFactory
 internal interface IEngine
 {
     object Dispatch(string method, JsonElement parameters);
+
+    /// <summary>Reads the current peak-hour pause state; null when the schedule is not reported.</summary>
+    PeakHourObservation? ObservePeakHours();
 }
 
 /// <summary>
@@ -634,6 +648,14 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     };
     private readonly string _root = root;
     private IEngineBoard? _board;
+
+    public PeakHourObservation? ObservePeakHours()
+    {
+        var pause = ReadPauseState();
+        return new PeakHourObservation(
+            string.Equals(pause.Source, FleetLoop.PeakHourSource, StringComparison.Ordinal),
+            pause.Window);
+    }
 
     public object Dispatch(string method, JsonElement parameters) => method switch
     {

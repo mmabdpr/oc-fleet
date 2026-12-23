@@ -474,6 +474,14 @@ public sealed class LogCatalog
                     LogOutcome.Degraded,
                 ]),
             new LogEventDefinition(
+                "engine.peak_hours.decision",
+                LogLevel.Info,
+                LogSubsystem.Method,
+                [
+                    LogFieldDefinition.Text("state", "paused", "running"),
+                    LogFieldDefinition.Token("window"),
+                ]),
+            new LogEventDefinition(
                 "engine.request.rejected",
                 LogLevel.Warn,
                 LogSubsystem.Method,
