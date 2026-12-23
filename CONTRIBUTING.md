@@ -139,9 +139,12 @@ Bug fixes should include a regression test when the failure is reproducible.
 
 ## CI and security automation
 
-- `CI` runs the .NET build and tests on Ubuntu and macOS, plus plugin lint,
-  format, typecheck, tests, coverage, and GUI build on Ubuntu. It also rejects
-  pull request titles that do not match the Conventional Commit rule above.
+- `CI` runs the .NET build and tests, plus plugin lint, format, typecheck,
+  tests, coverage, and GUI build, on Ubuntu. It also rejects pull request
+  titles that do not match the Conventional Commit rule above.
+- `CI macOS` runs the .NET build and tests on macOS with a 15-minute timeout
+  on pushes to `dev` and `main` and nightly. It does not gate pull requests;
+  see [`docs/CI.md`](docs/CI.md).
 - `CodeQL` analyzes C# and JavaScript/TypeScript on pull requests, pushes to
   `dev`, and a weekly schedule.
 - `Dependency review` blocks new high-severity vulnerable dependencies in pull

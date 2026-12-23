@@ -385,6 +385,16 @@ pipeline contract suite; the new tests add no unowned doubles and no new fake
 sink behavior. See `docs/LOGGING.md` for the budgets, failure accounting,
 retention controls, and exact CI and strict gate commands.
 
+## Continuous integration checks
+
+Pull requests are gated by `.NET (ubuntu-latest)`, `Plugin`, `Pull request
+title`, CodeQL, and dependency review. macOS .NET coverage runs in the separate
+`CI macOS` workflow on pushes to `dev` and `main` and nightly, with a
+15-minute timeout, and does not gate pull requests. A repository administrator
+must remove the macOS check from the required status checks on the forge,
+because a stale required check blocks pull requests. See
+[`docs/CI.md`](CI.md) for the full list.
+
 ## Real TUI interaction harness
 
 The TUI interaction harness drives the actual plugin TUI through a real

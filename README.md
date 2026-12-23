@@ -878,7 +878,9 @@ bash scripts/oc-fleet-vm.sh run --suite coverage
 See [`docs/TESTING.md`](docs/TESTING.md) for the VM setup and evidence
 locations.
 
-CI runs the .NET job on Ubuntu and macOS and the plugin job on Ubuntu. It uses
+Pull request CI runs the .NET and plugin jobs on Ubuntu; macOS .NET coverage
+runs separately on pushes to `dev` and `main` and nightly, and does not gate
+pull requests (see [`docs/CI.md`](docs/CI.md)). CI uses
 locked NuGet restores, rejects tracked-file changes produced by the build,
 uploads coverage artifacts, and runs CodeQL, dependency review, and OpenSSF
 Scorecard. .NET and plugin coverage are enforced at 100% across every metric;
