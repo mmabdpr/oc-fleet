@@ -1,0 +1,170 @@
+# Isolated VM runner and board guard
+
+Part of the [testing guide](TESTING.md). All real UI, end-to-end, and
+screenshot-capture tests run only inside the single selected, assigned test VM;
+generic hosted CI runs headless suites only. The repository ships one C# .NET
+tool in `src/OcFleet.VmRunner`, consistent with the core engine.
+`scripts/oc-fleet-vm.sh` is a thin wrapper; CI, docs, and board scripts invoke
+only this tool. There is no secondary script runtime and no alternate VM backend.
+
+## Commands
+
+- `check` reads and validates the local VM policy without booting a VM.
+- `run --suite <e2e|visual|coverage|all|board>` runs the suite inside the
+  selected assigned VM with durable evidence under `artifacts/ui-vm/<run-id>/`.
+- `exec -- <command...>` runs one command in the selected VM.
+- `guard --surface <name>` enforces host fail-closed isolation for board launch,
+  measurement, and packaged smoke paths.
+- `coverage <directory>` enforces 100% line, branch, and method Cobertura
+  coverage for all expected assemblies.
+- `trx-count <directory>` counts executed TRX tests for CI zero-test guards.
+- `board launch-check`, `board measure`, and `board package` implement the native
+  board app window checks, measurements, and deterministic packaging.
+
+## Selected VM policy and allowlist
+
+The VM policy is local, gitignored configuration at the main project root:
+`.fleet/vm-targets.json`, shaped
+`{"driver":"parallels","selected":"<assigned VM>","selectedId":"<assigned VM UUID>","allowed":["<assigned VM>","<assigned VM>","<assigned VM>"]}`.
+The tool loads the file without an existence probe; a missing, unreadable, or
+invalid policy is a denial. The selected entry must match exactly one of the
+three allowlisted assigned VM names, the driver must be `parallels`, and
+`selectedId` must be the UUID assigned to that VM. No other VM name, target
+override, clone, provisioning, deletion, discovery listing, alternate backend, or
+host UI process can reach the Parallels adapter. Target-selection options such as
+`--driver`, `--base`, `--vm`, `--target`, `--clone`, `--provision`, `--delete`,
+and host UI flags are refused before any configuration or process dispatch.
+Keep user-specific VM names and logs in gitignored local state; tracked files use
+placeholders only.
+
+## Policy template, migration, and dry run
+
+Create `.fleet/vm-targets.json` (gitignored, machine-specific; never commit it)
+from this placeholder-only template:
+
+```json
+{
+  "driver": "parallels",
+  "selected": "<assigned VM name>",
+  "selectedId": "<assigned VM UUID>",
+  "allowed": ["<assigned VM name>", "<assigned VM name>", "<assigned VM name>"]
+}
+```
+
+Find the UUID with `prlctl list -a --info --json` and copy its `ID` value
+(without braces) into `selectedId`.
+
+Migration: a policy written before `selectedId` existed is denied with "VM policy
+must bind the selected VM UUID in selectedId". Add the `selectedId` field; no
+other change is needed.
+
+Validate without starting anything:
+`bash scripts/oc-fleet-vm.sh run --suite e2e --dry-run`. It loads the policy
+through the same allowlist guard, prints `policy ok` with the selected VM name
+(never the UUID), and exits 0 without contacting Parallels; a problem exits 2.
+
+The runner drives only the already-provisioned selected VM; it never creates,
+clones, hardens, or destroys VMs. Before boot it queries Parallels by the
+assigned UUID from trusted local policy and verifies the exact ordinal name, the
+UUID, and the headless/no-sharing settings from structured
+`prlctl list --info --json` output; a missing or mismatched UUID, duplicate
+same-name result, enabled sharing channel, host location, or non-headless startup
+view is refused before boot.
+
+## Owned ports, audit trail, and guest attestation
+
+Parallels and OS process execution sit behind narrow owned ports in
+`src/OcFleet.VmRunner`. Only `SystemProcessPort` spawns host processes; the
+Parallels adapter accepts typed operations for the selected target and never
+passes raw CLI input through. Fake-process and fake-`prlctl` tests cover argument
+contracts, environment and standard-input forwarding, socket transport, and
+refusal paths. An opt-in headless integration test runs only when
+`OC_FLEET_VM_INTEGRATION=1` and verifies the selected VM from local policy.
+
+Every VM run writes per-run JSONL audit records under the gitignored
+`.fleet/vm-audit/<run-id>.jsonl`. Intent is appended and flushed before dispatch;
+the result follows with UTC timestamp, run id, VM, action, sanitized command,
+exit code, duration, output, and failure. Whole credential and
+`Authorization`/`Proxy-Authorization` header values, tokens, and URL user info
+are redacted. If an audit append fails, the VM operation is not dispatched.
+Before boot, a recovery record reserving the stop is flushed to
+`recovery-audit.jsonl` in the run evidence directory; while the primary sink is
+unavailable, teardown intent and result fall back to that file so the VM is still
+stopped. The audit path and evidence contain no product state writes.
+
+The guest-side isolation guard requires the `OC_FLEET_UI_ISOLATION=vm` marker (no
+other value), kernel-reported virtualization, an absolute root-owned Unix
+isolation channel socket in a directory the non-root user cannot write, and a
+live nonce handshake whose attestation matches the fresh challenge, run id, and
+physical repository path. The runner starts the root-owned channel in the guest
+and proves it with the same guard before any suite runs. Real UI suites and the
+full plugin coverage gate run only through this gate; hosted CI jobs never
+authorize a hosted UI route.
+
+## Suites, evidence, and baseline updates
+
+`run` supports:
+
+- `--suite e2e` (default): `npm run test:e2e` in `plugin`.
+- `--suite visual`: `npm run test:visual`.
+- `--suite coverage`: `npm run test:coverage` (includes real UI suites).
+- `--suite all`: e2e then coverage.
+- `--suite board`: native board app launch check, measurement, and packaged smoke
+  launch; setup dependency installation is skipped.
+- `--skip-setup` omits `npm ci`; `--keep` leaves the selected VM running.
+
+Evidence goes to a fresh `artifacts/ui-vm/<run-id>/` with `run.log`,
+per-command `.stdout.txt`/`.stderr.txt` under `commands/`, and available copies
+of `artifacts/e2e`, `plugin/coverage`, `plugin/test/e2e/visual/artifacts`, and
+`artifacts/board-prototype`. Reusing an evidence directory is refused. Teardown
+still stops the VM after suite, collection, or log failures.
+
+Reviewed visual baseline updates run only through
+`bash scripts/oc-fleet-vm.sh run --update-baselines --review-note "..."` with a
+trimmed note of at least 12 characters; the note cannot be combined with
+`--suite board`. Baselines are copied back only after the whole run succeeds. The
+review manifest records only file hashes and is not visual evidence. When a
+layout change adds keys, the VM visual gate rejects stale baselines until the
+layout snapshots, screenshots, and manifest are regenerated together through this
+runner; never hand-edit baseline JSON or manifest hashes. See
+[visual regression](testing-visual-regression.md#running-the-gate-and-updating-baselines).
+
+## Board app native window checks
+
+The scripts in `apps/board-prototype/scripts` wrap the C# tool:
+
+- `scripts/launch-check.sh` builds the app and fixture, seeds temporary boards,
+  launches the real native window in default and filtered/detail states,
+  validates ready payloads and clean exits, checks decoded screenshot palettes
+  and dimensions, confirms the two renders differ, and runs the refresh smoke
+  (unchanged ready payload, mutated 9-card board, missing-board error state)
+  without recreating the database. It writes normalized `ready.json` and
+  screenshots only when their bytes differ.
+- `scripts/measure.sh` publishes framework-dependent and self-contained Release
+  artifacts under `BOARD_PROTOTYPE_ARTIFACTS` (default
+  `apps/board-prototype/artifacts`), removes stale outputs, measures startup,
+  settled idle, and 1 Hz active refresh, writes footprint and runtime
+  measurements, and leaves the outputs for evidence collection.
+- `scripts/package.sh` builds versioned self-contained archives for macOS, Linux,
+  and Windows runtime identifiers from the locked solution, writes a
+  deterministic manifest and `SHA-256` checksum file, verifies archives, and
+  optionally smoke-launches the packaged host executable.
+
+All three require the guest isolation guard before any build, seed, measurement,
+or launch; a host invocation fails closed with an isolation message.
+
+## Coverage gate and local tests
+
+```sh
+bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
+dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release
+```
+
+The checker requires every expected assembly, including the VM runner, to be
+present and every included package, class, and method to reach 100% line, branch,
+and method coverage. It skips only the documented generated EF compiled models
+and source-generator `obj/` output. The VM runner suite covers policy/redaction
+units, audit and orchestration collaboration, Parallels and process adapter
+contracts, guest guard policy and socket transport, board launch/measure/package
+behavior, and static guardrails keeping the active VM paths free of alternate
+runtimes or unguarded process calls.
