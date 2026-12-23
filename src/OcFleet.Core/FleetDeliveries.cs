@@ -59,6 +59,14 @@ public sealed record DeliveryRecord
     public string? PendingRetargetBaseBranch { get; init; }
 
     /// <summary>
+    /// Base branch the provider request may still target after a retarget
+    /// away from a cancelled parent, recorded until the provider edit that
+    /// moves the request succeeds. While set, the request base is
+    /// unconfirmed and a merge first retries the edit.
+    /// </summary>
+    public string? PendingBaseEditFromBranch { get; init; }
+
+    /// <summary>
     /// Worker-written explanation (why, what, limits) published as the request
     /// and squash-commit body. Persisted so the merge reuses the text that was
     /// validated at delivery.
