@@ -2470,6 +2470,22 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })
 
         editor.add({
+            name: "fleet_quota_wait",
+            description:
+                "Mark a ready or review task as waiting for quota after every configured fallback is exhausted. The task keeps its lane; a later fleet_recover resumes it when a model is available. Never use fleet_block for quota.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    role: { type: "string" },
+                    stage: { type: "string", enum: ["ready", "review"] },
+                    reason: { type: "string" },
+                },
+                ["id", "role", "stage"],
+            ),
+            execute: runTool("fleet_quota_wait"),
+        })
+
+        editor.add({
             name: "fleet_unblock",
             description: "Return a blocked task to ready.",
             input: schema({ id: { type: "string" } }, ["id"]),
