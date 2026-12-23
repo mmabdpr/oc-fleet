@@ -293,6 +293,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         info.location?.directory === projectRoot
     const tickerOwner = deps.ids.uuid()
     const engine = enginePort(root)
+    // Record which build is loaded; "+" is outside the catalog token grammar, so
+    // the stamped version is normalized (for example 1.2.3+abc1234 -> 1.2.3_abc1234).
+    emit(root, "plugin.started", { plugin_version: pluginLogToken(pluginVersion, "unknown") })
     try {
         await engine.ensureCompatible(root)
     } catch (error) {

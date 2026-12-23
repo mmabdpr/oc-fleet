@@ -12,8 +12,10 @@ import { join } from "node:path"
 import test from "node:test"
 import defaultPlugin from "../src/server.ts"
 import { ENGINE_PROTOCOL, ENGINE_VERSION, engineBuildId, resolveEngine } from "../src/engine.ts"
+import { pluginLogToken } from "../src/plugin-log.ts"
 import type { PluginLogOrigin, PluginLogRecord } from "../src/plugin-log.ts"
-import { nodeEnvironment } from "../src/ports.ts"
+import { nodeEnvironment, nodeFilesystem } from "../src/ports.ts"
+import { loadPluginVersion } from "../src/version.ts"
 import { withTimeout } from "./contracts/contract-suite.ts"
 import { defineSessionClientContracts } from "./contracts/session-client.ts"
 import { ROOT, createHarness, engineMethods, flush, harness } from "./support/server-boundary.ts"
@@ -397,6 +399,31 @@ test("reports missing RPC registration", async () => {
     await h.ready()
     try {
         assert.match(h.logs.info[0] ?? "", /rpc=missing/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Test kind: collaboration test between setup and the injected PluginLog port.
+// Startup records which plugin build is loaded, normalized to the closed token
+// grammar so a stamped version such as 1.2.3+abc1234-dirty stays loggable.
+test("setup emits one plugin.started event carrying the plugin version token", async () => {
+    // Arrange
+    const version = loadPluginVersion(nodeFilesystem)
+    const expected = pluginLogToken(version, "unknown")
+
+    // Act
+    const h = await harness()
+    try {
+        const started = h.pluginRecords.filter(
+            (entry) => (entry.record as { event?: string }).event === "plugin.started",
+        )
+
+        // Assert
+        assert.equal(started.length, 1)
+        assert.equal(started[0].origin, "plugin")
+        assert.equal(started[0].root, ROOT)
+        assert.deepEqual((started[0].record as { attrs?: unknown }).attrs, { plugin_version: expected })
     } finally {
         h.runCleanup()
     }

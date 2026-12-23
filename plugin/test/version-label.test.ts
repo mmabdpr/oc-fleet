@@ -26,3 +26,14 @@ test("versionLabel trims present version fields", () => {
         "plugin 0.8.22 · engine 0.8.0 · protocol 12",
     )
 })
+
+test("versionLabel shows the stamped build metadata verbatim", () => {
+    // Arrange
+    const status = { plugin_version: "0.8.23+abc1234-dirty", engine_version: "0.8.1", engine_protocol: 12 }
+
+    // Act
+    const label = versionLabel(status)
+
+    // Assert
+    assert.equal(label, "plugin 0.8.23+abc1234-dirty · engine 0.8.1 · protocol 12")
+})

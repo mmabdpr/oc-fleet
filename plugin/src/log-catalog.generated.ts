@@ -18,6 +18,7 @@ export const LOG_EVENT_CODES = [
     "engine.logging.fallback",
     "plugin.rpc.call",
     "plugin.engine.lifecycle",
+    "plugin.started",
     "plugin.tick",
     "plugin.port.call",
     "ui.action.invoke",
@@ -328,6 +329,24 @@ export const LOG_EVENTS: Readonly<Record<LogEventCode, LogEventSchema>> = {
             },
         ],
     },
+    "plugin.started": {
+        code: "plugin.started",
+        defaultLevel: "info",
+        subsystem: "transport",
+        allowedErrors: [],
+        outcomes: [],
+        fields: [
+            {
+                name: "origin",
+                kind: "text",
+                allowedValues: ["plugin", "gui", "tui"],
+            },
+            {
+                name: "plugin_version",
+                kind: "token",
+            },
+        ],
+    },
     "plugin.tick": {
         code: "plugin.tick",
         defaultLevel: "info",
@@ -538,6 +557,11 @@ export const LOG_ATTR_PROPERTIES: Readonly<Record<string, Record<string, unknown
                 maxLength: 64,
             },
         ],
+    },
+    plugin_version: {
+        type: "string",
+        pattern: "^[a-z0-9][a-z0-9_.:-]*$",
+        maxLength: 64,
     },
     port: {
         type: "string",

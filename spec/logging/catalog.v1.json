@@ -342,6 +342,28 @@
       ]
     },
     {
+      "code": "plugin.started",
+      "default_level": "info",
+      "subsystem": "transport",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "origin",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "gui",
+            "tui"
+          ]
+        },
+        {
+          "name": "plugin_version",
+          "kind": "token"
+        }
+      ]
+    },
+    {
       "code": "plugin.tick",
       "default_level": "info",
       "subsystem": "rpc",
