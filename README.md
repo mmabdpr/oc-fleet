@@ -127,7 +127,9 @@ applies the other role models to the installed agent definitions. Public agent
 prompts stay model-free. All five roles are required; a missing or invalid
 `agent_models` entry fails the tick with a clear configuration error instead of
 falling back to the host default. Configure each value as
-`provider/model` with an optional `#variant` suffix.
+`provider/model` with an optional `#variant` suffix. These values outrank any
+OpenCode user-level or project agent model pin; a competing pin is reported by
+`fleet_models` and `fleet_doctor` with its source file (see the install guide).
 
 Never commit `.fleet/config.json`; the Fleet directory is ignored on purpose.
 

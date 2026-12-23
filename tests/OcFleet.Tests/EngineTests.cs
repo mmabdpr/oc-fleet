@@ -6360,6 +6360,144 @@ public sealed class EngineTests
         Assert.Equal("for_review must be an integer", fleetException.Message);
     }
 
+    // -- agent model overrides --
+
+    private sealed class FakeOverrideReader(OpenCodeOverrideScan scan) : IOpenCodeOverrideReader
+    {
+        public OpenCodeOverrideScan Read(string projectRoot) => scan;
+    }
+
+    private sealed class InvalidConfigs : IEngineConfigPort
+    {
+        public FleetConfig Load(string root) =>
+            throw new FleetException("agent_models.worker must be a provider/model reference", "invalid_config");
+    }
+
+    private static OpenCodeOverrideScan Pinned(string role, string model) =>
+        new([new AgentModelPin(role, model, "/cfg/opencode.json")], []);
+
+    [Fact]
+    public void Dispatch_Doctor_ReportsEffectiveModelAndConflictingPin()
+    {
+        // Arrange
+        var harness = new EngineHarness { Overrides = new FakeOverrideReader(Pinned("worker", "other/model")) };
+        harness.Paths.BoardExists = true;
+        harness.Git.InsideWorkTree = true;
+        harness.Capacity.Result = MakeCapacity();
+        harness.Configs.Config = new FleetConfig { AgentModels = new AgentModels { Worker = "a/b" } };
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        Assert.False(result.GetProperty("ok").GetBoolean());
+        var conflict = result.GetProperty("conflicts")[0];
+        Assert.Equal("/cfg/opencode.json", conflict.GetProperty("source_path").GetString());
+        Assert.Equal("other/model", conflict.GetProperty("model").GetString());
+        var worker = result.GetProperty("roles").EnumerateArray()
+            .Single(role => role.GetProperty("role").GetString() == "worker");
+        Assert.Equal("a/b", worker.GetProperty("effective").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Doctor_CleanOverridesPassTheCheck()
+    {
+        // Arrange
+        var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
+        harness.Git.InsideWorkTree = true;
+        harness.Paths.BoardExists = true;
+        harness.Capacity.Result = MakeCapacity();
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        var check = result.GetProperty("checks").EnumerateArray()
+            .Single(item => item.GetProperty("check").GetString() == "agent_model_overrides");
+        Assert.True(check.GetProperty("ok").GetBoolean());
+        Assert.Equal(0, result.GetProperty("conflicts").GetArrayLength());
+    }
+
+    [Fact]
+    public void Dispatch_Doctor_InvalidAgentModelsFailsClosed()
+    {
+        // Arrange
+        var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
+        harness.Git.InsideWorkTree = true;
+        var engine = new FleetEngine(
+            harness.Root,
+            harness.CreateEngineWith(new InvalidConfigs()));
+
+        // Act
+        var result = Json(engine.Dispatch("doctor", default));
+
+        // Assert
+        var check = result.GetProperty("checks").EnumerateArray()
+            .Single(item => item.GetProperty("check").GetString() == "agent_model_overrides");
+        Assert.False(check.GetProperty("ok").GetBoolean());
+        Assert.Contains("invalid fleet config", check.GetProperty("detail").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dispatch_Quota_ReportsUnreadableOverrideAsConfigError()
+    {
+        // Arrange
+        var scan = new OpenCodeOverrideScan([], [new UnreadableOverrideFile("/cfg/opencode.json", "bad json")]);
+        var harness = new EngineHarness { Overrides = new FakeOverrideReader(scan) };
+
+        // Act
+        var result = Json(harness.Dispatch("quota"));
+
+        // Assert
+        Assert.True(result.GetProperty("degraded").GetBoolean());
+        Assert.Contains(
+            "/cfg/opencode.json is unreadable: bad json",
+            result.GetProperty("config_errors").EnumerateArray().Select(item => item.GetString()));
+    }
+
+    [Fact]
+    public void Dispatch_Quota_ReportsConflictingPinWithFleetConfigWinning()
+    {
+        // Arrange
+        var harness = new EngineHarness { Overrides = new FakeOverrideReader(Pinned("fleet", "x/y")) };
+        harness.Configs.Config = new FleetConfig { AgentModels = new AgentModels { Fleet = "a/b" } };
+
+        // Act
+        var result = Json(harness.Dispatch("quota"));
+
+        // Assert
+        Assert.Contains(
+            "/cfg/opencode.json pins fleet to x/y; fleet config wins",
+            result.GetProperty("config_errors").EnumerateArray().Select(item => item.GetString()));
+    }
+
+    [Fact]
+    public void Dispatch_Quota_CleanOverridesLeavePlanUntouched()
+    {
+        // Arrange
+        var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
+
+        // Act
+        var result = Json(harness.Dispatch("quota"));
+
+        // Assert
+        Assert.Equal(0, result.GetProperty("config_errors").GetArrayLength());
+    }
+
+    [Fact]
+    public void Dispatch_Quota_InvalidAgentModelsLeavesPlanUntouched()
+    {
+        // Arrange
+        var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
+        var engine = new FleetEngine(harness.Root, harness.CreateEngineWith(new InvalidConfigs()));
+
+        // Act
+        var result = Json(engine.Dispatch("quota", default));
+
+        // Assert
+        Assert.Equal(0, result.GetProperty("config_errors").GetArrayLength());
+    }
+
     // -- doctor --
 
     [Fact]
@@ -7954,6 +8092,31 @@ public sealed class EngineTests
 
         public FakeBoard Board => (FakeBoard)Boards.Board!;
 
+        public EnginePorts CreateEngineWith(IEngineConfigPort configs) => CreatePorts() with { Configs = configs };
+
+        private EnginePorts CreatePorts() =>
+            new(
+                Boards,
+                Paths,
+                Environment,
+                Git,
+                Processes,
+                Capacity,
+                Configs,
+                Clock,
+                Loop,
+                Ticker,
+                Sync,
+                Rules,
+                Postmortems,
+                RuleReviews,
+                BoardReviews,
+                Initializer,
+                Quota,
+                EffortSupport: EffortSupport,
+                EffortLog: EffortLog,
+                Overrides: Overrides);
+
         public FleetEngine CreateEngine() => new(
             Root,
             new EnginePorts(
@@ -7975,7 +8138,10 @@ public sealed class EngineTests
                 Initializer,
                 Quota,
                 EffortSupport: EffortSupport,
-                EffortLog: EffortLog));
+                EffortLog: EffortLog,
+                Overrides: Overrides));
+
+        public IOpenCodeOverrideReader? Overrides { get; set; }
 
         public object Dispatch(string method, JsonElement? parameters = null) =>
             CreateEngine().Dispatch(method, parameters ?? default);
