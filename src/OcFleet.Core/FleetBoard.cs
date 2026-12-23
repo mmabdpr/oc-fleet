@@ -601,6 +601,26 @@ public sealed partial class FleetBoard
             DetectCapacity(),
             active.Select(static task => task.Size));
 
+        var waits = ReadQuotaWaitByTask(
+            database,
+            readyRows.Concat(review).ToDictionary(
+                static row => row.Id,
+                static row => row.Status,
+                StringComparer.Ordinal));
+        var quotaWaiting = readyRows.Concat(review)
+            .Where(row => waits.ContainsKey(row.Id))
+            .Select(row => new QuotaWaitingTask
+            {
+                Id = row.Id,
+                Title = row.Title,
+                Stage = waits[row.Id].Stage,
+                Role = waits[row.Id].Role,
+                Since = waits[row.Id].Since,
+                Reason = waits[row.Id].Reason,
+            })
+            .OrderBy(static task => task.Since, StringComparer.Ordinal)
+            .ThenBy(static task => task.Id, StringComparer.Ordinal)
+            .ToArray();
         var ready = new List<ReadyTask>(readyRows.Length);
         var claimableIds = new HashSet<string>(StringComparer.Ordinal);
         var readyBlockers = new List<string>();
@@ -618,6 +638,11 @@ public sealed partial class FleetBoard
                 active,
                 capacity,
                 _config.MaxAttempts);
+            if (reason is null && waits.ContainsKey(row.Id))
+            {
+                reason = "waiting for quota";
+            }
+
             if (reason is null)
             {
                 claimableIds.Add(row.Id);
@@ -810,6 +835,7 @@ public sealed partial class FleetBoard
                 Attempts = row.Attempts,
             }).ToArray(),
             ReviewsPending = reviewsPending.ToArray(),
+            QuotaWaiting = quotaWaiting,
             DeliveryPending = deliveryPending,
             Ready = ready.ToArray(),
             Blocked = blocked.Select(static row => new BlockedTask
@@ -868,6 +894,9 @@ public sealed partial class FleetBoard
 
         var ids = rows.Select(static row => row.Id).ToArray();
         var startedByTask = ReadStartedAtByTask(database, ids);
+        var waitsByTask = ReadQuotaWaitByTask(
+            database,
+            rows.ToDictionary(static row => row.Id, static row => row.Status, StringComparer.Ordinal));
         var dependencies = database.Dependencies
             .AsNoTracking()
             .Where(dependency => ids.Contains(dependency.TaskId))
@@ -916,7 +945,8 @@ public sealed partial class FleetBoard
                 deliveries.GetValueOrDefault(row.Id),
                 row.CreatedAt,
                 row.CompletedAt,
-                startedByTask.GetValueOrDefault(row.Id));
+                startedByTask.GetValueOrDefault(row.Id),
+                waitsByTask.GetValueOrDefault(row.Id));
         }
 
         return tasks;
@@ -1042,6 +1072,9 @@ public sealed partial class FleetBoard
                 static group => group.Select(static verification => verification.HeadSha).ToArray(),
                 StringComparer.Ordinal);
         var startedByTask = ReadStartedAtByTask(database, ids);
+        var waitsByTask = ReadQuotaWaitByTask(
+            database,
+            entities.ToDictionary(static entity => entity.Id, static entity => entity.Status, StringComparer.Ordinal));
 
         var now = clock.UtcNow;
         var hydrated = new FleetTask[entities.Count];
@@ -1065,6 +1098,7 @@ public sealed partial class FleetBoard
                 ReviewTotal = stats.Total,
                 Verified = verified,
                 StartedAt = startedByTask.GetValueOrDefault(task.Id),
+                QuotaWait = waitsByTask.GetValueOrDefault(task.Id),
                 LeaseExpired = FleetTime.Parse(task.LeaseUntil) is { } lease && lease < now,
                 CanFinish = task.Status == TaskStatus.Review
                             && stats.Approvals >= task.ReviewCount
@@ -1110,6 +1144,10 @@ public sealed partial class FleetBoard
         var stats = ReadReviewStats(database, task.Id, task.HeadSha);
         var verified = ReadVerified(database, task.Id, task.HeadSha);
         var startedAt = ReadStartedAtByTask(database, [task.Id]).GetValueOrDefault(task.Id);
+        var quotaWait = ReadQuotaWaitByTask(
+            database,
+            new Dictionary<string, TaskStatus>(StringComparer.Ordinal) { [task.Id] = task.Status })
+            .GetValueOrDefault(task.Id);
         var leaseExpired = FleetTime.Parse(task.LeaseUntil) is { } lease
                            && lease < clock.UtcNow;
         var hydrated = task with
@@ -1124,6 +1162,7 @@ public sealed partial class FleetBoard
             ReviewTotal = stats.Total,
             Verified = verified,
             StartedAt = startedAt,
+            QuotaWait = quotaWait,
             LeaseExpired = leaseExpired,
             CanFinish = task.Status == TaskStatus.Review
                         && stats.Approvals >= task.ReviewCount

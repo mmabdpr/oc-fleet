@@ -247,6 +247,7 @@ export function taskFlags(task: BoardTask): string[] {
     if (task.review_count > 0) flags.push(`review ${task.approvals}/${task.review_count}`)
     if (task.verify_required) flags.push(task.verified ? "verified" : "verify required")
     if (task.lease_expired) flags.push("lease expired")
+    if (task.quota_wait) flags.push("waiting for quota")
     if (task.integrated_at) flags.push("integrated")
     if (task.delivery?.merged) flags.push("merged")
     else if (task.delivery?.pull_request_number) flags.push(`PR #${task.delivery.pull_request_number}`)

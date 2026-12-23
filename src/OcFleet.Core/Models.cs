@@ -50,6 +50,12 @@ public sealed record FleetTask
     public string? StartedAt { get; init; }
     public string? ArchivedAt { get; init; }
 
+    /// <summary>
+    /// Waiting-for-quota marker derived from the activity log; the task keeps its lane while set.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public QuotaWait? QuotaWait { get; init; }
+
     public IReadOnlyList<string> Deps { get; init; } = [];
     public IReadOnlyList<string> Dependents { get; init; } = [];
     public bool DepsDone { get; init; } = true;
@@ -246,7 +252,8 @@ public sealed record BoardTask(
     DeliveryRecord? Delivery = null,
     string? CreatedAt = null,
     string? CompletedAt = null,
-    string? StartedAt = null);
+    string? StartedAt = null,
+    QuotaWait? QuotaWait = null);
 
 public sealed record DeliveryPendingTask
 {
@@ -328,6 +335,7 @@ public sealed record BoardStatus
     public IReadOnlyList<string> Reasons { get; init; } = [];
     public IReadOnlyList<InFlightTask> InFlight { get; init; } = [];
     public IReadOnlyList<ReviewPendingTask> ReviewsPending { get; init; } = [];
+    public IReadOnlyList<QuotaWaitingTask> QuotaWaiting { get; init; } = [];
     public IReadOnlyList<DeliveryPendingTask> DeliveryPending { get; init; } = [];
     public IReadOnlyList<ReadyTask> Ready { get; init; } = [];
     public IReadOnlyList<BlockedTask> Blocked { get; init; } = [];

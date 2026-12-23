@@ -1847,6 +1847,28 @@ describe("gui board rendering (state-based render tests)", () => {
         }
     })
 
+    it("renders the waiting-for-quota marker on a waiting card", async () => {
+        // Arrange
+        const waiting = boardTask({
+            id: "T-0009",
+            status: "review",
+            title: "Waiting card",
+            quota_wait: { role: "reviewer", stage: "review", since: "2026-01-02T00:00:00Z", reason: "exhausted" },
+        })
+        const harness = boardHarness({ tasks: [waiting] })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            expect(mounted.container.textContent ?? "").toContain("waiting for quota")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("renders blocked and cancelled reasons on cards", async () => {
         // Arrange
         const harness = boardHarness({ tasks: boardLaneTasks() })

@@ -26,7 +26,7 @@ public sealed partial class FleetBoard
             {
                 var archived = ArchivedIds();
                 candidates = ListTasks(database, _clock, TaskStatus.Ready, archived: archived)
-                    .Where(static task => task.DepsDone)
+                    .Where(static task => task.DepsDone && task.QuotaWait is null)
                     .ToArray();
                 backlogCandidates = ActionableBacklogTasks(database, archived, capacity);
             }

@@ -107,6 +107,7 @@ export type BoardTask = {
     deps: string[]
     blocked_reason?: string
     lease_expired: boolean
+    quota_wait?: { role: string; stage: string; since: string; reason: string }
     integrated_at?: string
     owner?: string
     created_at?: string
