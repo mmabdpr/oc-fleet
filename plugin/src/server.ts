@@ -1345,7 +1345,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         params: Record<string, unknown> = {},
     ): Promise<LoopStatus | undefined> => {
         try {
-            return await deps.engine(projectRoot).call<LoopStatus>("loop_status", params, projectRoot)
+            return await enginePort(projectRoot).call<LoopStatus>("loop_status", params, projectRoot)
         } catch (error) {
             if (notInitialized(error)) {
                 return undefined

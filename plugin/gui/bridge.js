@@ -25,7 +25,7 @@ const HOST_TIMEOUT = /^\s*timeout\s*$|:\s*timeout\s*$/i
 // Read methods that do real git or network work and outlive the
 // short query budget. They share the long ceiling with write commands so the
 // panel never claims the engine stopped while the work is still running.
-const LONG_QUERY_METHODS = new Set(["export", "open_attachment", "quota", "sync_plan"])
+const LONG_QUERY_METHODS = new Set(["export", "open_attachment", "sync_plan"])
 
 function normalizeTransportFailure(error, method, timeoutMs) {
     const message = error instanceof Error ? error.message : String(error)

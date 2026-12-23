@@ -386,7 +386,7 @@ export class EngineClient {
                     reject(new Error("oc-fleet engine timed out on log_ingest"))
                 }, ENGINE_INGEST_TIMEOUT_MS)
 
-                const item = { resolve, reject, timer }
+                const item = { method: "log_ingest", resolve, reject, timer }
                 this.pending.set(id, item)
                 try {
                     child.stdin.write(payload, (error) => {

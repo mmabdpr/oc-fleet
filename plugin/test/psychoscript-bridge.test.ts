@@ -685,7 +685,7 @@ test("queries use the short bounded deadline by default", async () => {
     assert.match(String((failure as Error).message), /within 30 seconds/)
 })
 
-for (const method of ["export", "open_attachment", "quota", "sync_plan"]) {
+for (const method of ["export", "open_attachment", "sync_plan"]) {
     test(`query ${method} uses the long deadline for long-running file or network work`, async () => {
         // Arrange
         const { scheduled, timers } = manualTimers()

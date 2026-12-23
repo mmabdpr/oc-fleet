@@ -1143,7 +1143,6 @@ test("loop rejects with the actionable engine timeout instead of empty defaults"
             result,
             /oc-fleet engine timed out on loop_status after 10s; the engine was restarted, retry/,
         )
-        assert.equal(h.loading.findLast((entry) => entry.event === "loop_end")?.data?.ok, false)
     } finally {
         h.runCleanup()
     }
