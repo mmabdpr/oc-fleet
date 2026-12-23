@@ -467,7 +467,7 @@ public sealed class DeliveryQueryCoverageTests
 
         public (string TaskId, string Actor) MergeCall { get; private set; }
 
-        public DeliveryRecord Deliver(string taskId, string actor)
+        public DeliveryRecord Deliver(string taskId, string actor, string? body = null)
         {
             DeliverCall = (taskId, actor);
             return Delivered;

@@ -803,7 +803,7 @@ public sealed class EngineCqrsCoverageTests
 
         public FleetTask TaskValue { get; } = MakeTask();
 
-        public DeliveryRecord Deliver(string taskId, string actor)
+        public DeliveryRecord Deliver(string taskId, string actor, string? body = null)
         {
             Calls.Add(nameof(Deliver));
             return Delivery;

@@ -7397,7 +7397,7 @@ public sealed class EngineTests
             return Task;
         }
 
-        public DeliveryRecord Deliver(string id, string actor)
+        public DeliveryRecord Deliver(string id, string actor, string? body = null)
         {
             Calls.Add("deliver");
             LastId = id;

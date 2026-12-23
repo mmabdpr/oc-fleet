@@ -313,6 +313,101 @@ public sealed class DeliveryCoverageTests
         Assert.False(delivery.HasCommand("glab"));
     }
 
+    // ------------------------------------------------------ delivery body gate
+
+    private const string Explanation =
+        "Reviewers could not tell why deliveries changed, so delivery now requires an "
+        + "explanation of the change. A file list is refused; very short notes are too.";
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("## Changes\n\n- src/a.cs\n- src/b.cs")]
+    public void DeliverRejectsMissingOrFileListBodyBeforeAnyWrite(string? body)
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, branch: null, reviewCount: 1);
+        harness.Approve(id);
+
+        // Act
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(id, "fleet", body));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_body_rejected", error.Code);
+        Assert.Empty(harness.Process.ProviderCalls);
+        Assert.DoesNotContain(harness.Process.GitCalls, call => call.Contains("push", StringComparison.Ordinal));
+        Assert.Null(harness.Store.Get(id));
+    }
+
+    [Fact]
+    public void DeliverPublishesAndPersistsTheExplanation()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, branch: null, reviewCount: 1);
+        harness.Approve(id);
+        Script(
+            harness.Process,
+            Ok("""
+                [{"number":42,"url":"https://github.com/acme/repo/pull/42","headRefOid":"reviewed-head","state":"OPEN"}]
+                """),
+            Ok());
+
+        // Act
+        var record = harness.Board.Deliver(id, "fleet", Explanation);
+
+        // Assert
+        Assert.Equal(Explanation, record.Prose);
+        Assert.Equal(Explanation, harness.Store.Get(id)!.Prose);
+        Assert.Contains(Explanation, harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MergeDeliveryRejectsAMissingExplanationBeforeAnyProviderCall()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
+        _ = harness.Store.Save(Delivery(id, head: "parent-head", review: "fleet_approved"));
+
+        // Act
+        var exception = Xunit.Record.Exception(() => harness.Board.MergeDelivery(id));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_body_rejected", error.Code);
+        Assert.Empty(harness.Process.ProviderCalls);
+    }
+
+    [Fact]
+    public void MergeDeliveryReusesThePersistedExplanationAsTheSquashBody()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
+        _ = harness.Store.Save(
+            Delivery(id, head: "parent-head", review: "fleet_approved") with { Prose = Explanation });
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        // Act
+        var finished = harness.Board.MergeDelivery(id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        Assert.Contains(
+            harness.Process.ProviderCalls,
+            call => call.Contains("pr merge", StringComparison.Ordinal)
+                    && call.Contains(Explanation, StringComparison.Ordinal));
+    }
+
     // ------------------------------------------------------------- deliver
 
     [Fact]
@@ -3115,7 +3210,7 @@ public sealed class DeliveryCoverageTests
                 repo.Root,
                 new FleetDbContextFactory(repo.Root),
                 TestClocks.Real(),
-                FleetConfig.Load(repo.Root, TestFiles.FileSystem),
+                LoadUnenforced(repo.Root),
                 process,
                 new SystemProcessRunner(),
                 new DeliveryQueryHandler(store),
@@ -3525,6 +3620,13 @@ public sealed class DeliveryCoverageTests
             },
         });
 
+    private static FleetConfig LoadUnenforced(string root)
+    {
+        var config = FleetConfig.Load(root, TestFiles.FileSystem);
+        config.DeliveryBody.Enabled = false;
+        return config;
+    }
+
     private sealed class Harness : IDisposable
     {
         private readonly RepoFixture _repo;
@@ -3535,7 +3637,8 @@ public sealed class DeliveryCoverageTests
             Func<string, string?>? readConfig = null,
             IDeliveryReadPort? deliveryRead = null,
             IDeliveryWritePort? deliveryWrite = null,
-            IClock? clock = null)
+            IClock? clock = null,
+            bool enforceBody = false)
         {
             _repo = new RepoFixture();
             if (recordRemote)
@@ -3544,6 +3647,7 @@ public sealed class DeliveryCoverageTests
             }
 
             Config = FleetConfig.Load(_repo.Root, TestFiles.FileSystem);
+            Config.DeliveryBody.Enabled = enforceBody;
             Process = new FakeDeliveryProcess
             {
                 GitOutputHandler = (_, arguments) => arguments[0] switch
