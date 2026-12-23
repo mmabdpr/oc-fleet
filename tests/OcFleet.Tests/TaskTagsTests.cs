@@ -42,6 +42,7 @@ public sealed class TaskTagsTests : IDisposable
     [InlineData("two words")]
     [InlineData("a,b")]
     [InlineData("tab\tchar")]
+    [InlineData("a\u0001b")]
     public void NormalizeTagRejectsBlankAndMalformedTags(string? value)
     {
         var error = Assert.Throws<FleetException>(() => FleetValues.NormalizeTag(value));
@@ -120,18 +121,25 @@ public sealed class TaskTagsTests : IDisposable
     }
 
     [Fact]
-    public void RefineReplacesTagsAndOmittedTagsLeaveThemUnchanged()
+    public void RefineWithoutTagsLeavesThemUnchanged()
     {
         var board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
 
         _ = board.UpdateTask(id, new UpdateTaskRequest { Title = "renamed" });
-        var unchanged = board.GetTask(id).Tags;
-        _ = board.UpdateTask(id, new UpdateTaskRequest { Tags = ["Two", "three"] });
-        var replaced = board.GetTask(id).Tags;
 
-        Assert.Equal(["one"], unchanged);
-        Assert.Equal(["two", "three"], replaced);
+        Assert.Equal(["one"], board.GetTask(id).Tags);
+    }
+
+    [Fact]
+    public void RefineWithTagsReplacesThemNormalized()
+    {
+        var board = OpenBoard();
+        var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
+
+        _ = board.UpdateTask(id, new UpdateTaskRequest { Tags = ["Two", "three"] });
+
+        Assert.Equal(["two", "three"], board.GetTask(id).Tags);
     }
 
     [Fact]
@@ -160,8 +168,11 @@ public sealed class TaskTagsTests : IDisposable
         Assert.Equal(["one"], task.Tags);
     }
 
-    [Fact]
-    public void ListFiltersByWholeNormalizedTagBeforePagination()
+    [Theory]
+    [InlineData(" WEB ", 0, 0, "a,c,e")]
+    [InlineData("web", 1, 1, "c")]
+    [InlineData("we", 0, 0, "")]
+    public void ListFiltersByWholeNormalizedTagBeforePagination(string tag, int limit, int offset, string expected)
     {
         var board = OpenBoard();
         _ = board.AddTask(new AddTaskRequest { Title = "a", Tags = ["web"] });
@@ -170,13 +181,10 @@ public sealed class TaskTagsTests : IDisposable
         _ = board.AddTask(new AddTaskRequest { Title = "d" });
         _ = board.AddTask(new AddTaskRequest { Title = "e", Tags = ["web"] });
 
-        var all = board.ListTasks(tag: " WEB ").Select(task => task.Title).ToArray();
-        var page = board.ListTasks(limit: 1, offset: 1, tag: "web").Select(task => task.Title).ToArray();
-        var none = board.ListTasks(tag: "we");
+        var titles = board.ListTasks(limit: limit == 0 ? null : limit, offset: offset == 0 ? null : offset, tag: tag)
+            .Select(task => task.Title);
 
-        Assert.Equal(["a", "c", "e"], all);
-        Assert.Equal(["c"], page);
-        Assert.Empty(none);
+        Assert.Equal(expected, string.Join(",", titles));
     }
 
     [Fact]
@@ -189,30 +197,50 @@ public sealed class TaskTagsTests : IDisposable
         Assert.Equal("invalid_params", error.Code);
     }
 
-    [Fact]
-    public void MalformedStoredTagsReadAsEmpty()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("null")]
+    public void MalformedStoredTagsReadAsEmpty(string? stored)
     {
-        Assert.Empty(FleetMapping.ParseTags(null));
-        Assert.Empty(FleetMapping.ParseTags(""));
-        Assert.Empty(FleetMapping.ParseTags("not json"));
-        Assert.Empty(FleetMapping.ParseTags("null"));
-        Assert.Equal(["x"], FleetMapping.ParseTags("[\"x\"]"));
+        var tags = FleetMapping.ParseTags(stored);
+
+        Assert.Empty(tags);
+    }
+
+    [Fact]
+    public void StoredTagsReadBackAsTheirList()
+    {
+        var tags = FleetMapping.ParseTags("[\"x\"]");
+
+        Assert.Equal(["x"], tags);
     }
 
     // ----------------------------------------------------- SQLite boundary
 
     [Fact]
-    public void LegacyBoardGainsTheColumnOnOpenAndRepeatedOpenIsIdempotent()
+    public void LegacyBoardGainsTheColumnOnOpenAndReadsEmptyTags()
     {
         var id = SeedLegacyBoard();
 
-        var first = OpenBoard().GetTask(id);
-        var second = OpenBoard().GetTask(id);
+        var task = OpenBoard().GetTask(id);
 
-        Assert.Empty(first.Tags);
-        Assert.Empty(second.Tags);
+        Assert.Empty(task.Tags);
         Assert.Equal(1, ColumnCount(BoardPath()));
-        Assert.Equal("legacy", second.Title);
+        Assert.Equal("legacy", task.Title);
+    }
+
+    [Fact]
+    public void RepeatedOpenOfAnUpgradedBoardKeepsOneColumn()
+    {
+        var id = SeedLegacyBoard();
+        _ = OpenBoard();
+
+        var task = OpenBoard().GetTask(id);
+
+        Assert.Equal(1, ColumnCount(BoardPath()));
+        Assert.Equal("legacy", task.Title);
     }
 
     [Fact]
@@ -240,19 +268,67 @@ public sealed class TaskTagsTests : IDisposable
     }
 
     [Fact]
-    public void StagedLegacyBoardIsUpgradedForImportAndRestore()
+    public void StagedLegacyBoardIsUpgradedByTheSharedMigration()
     {
-        var id = SeedLegacyBoard();
-        var staging = Path.Combine(_root, "staging");
-        Directory.CreateDirectory(staging);
-        var staged = Path.Combine(staging, FleetBackupFormat.BoardSnapshotPath);
-        File.Copy(BoardPath(), staged);
+        _ = SeedLegacyBoard();
+        var staged = StageBoard();
 
-        SqliteBoardImportTarget.MigrateStagedBoard(staging);
-        SqliteBoardImportTarget.MigrateStagedBoard(staging);
+        SqliteBoardImportTarget.MigrateStagedBoard(Path.GetDirectoryName(staged)!);
 
         Assert.Equal(1, ColumnCount(staged));
-        Assert.NotNull(id);
+    }
+
+    [Fact]
+    public void StagedMigrationIsIdempotent()
+    {
+        _ = SeedLegacyBoard();
+        var staged = StageBoard();
+        SqliteBoardImportTarget.MigrateStagedBoard(Path.GetDirectoryName(staged)!);
+
+        SqliteBoardImportTarget.MigrateStagedBoard(Path.GetDirectoryName(staged)!);
+
+        Assert.Equal(1, ColumnCount(staged));
+    }
+
+    [Fact]
+    public void ImportEntryPointUpgradesALegacySnapshotBeforeInstallingIt()
+    {
+        var id = SeedLegacyBoard();
+        var staged = StageBoard();
+        var plan = Plan(staged);
+        var target = Path.Combine(_root, "import-target");
+        var importer = new SqliteBoardImportTarget();
+
+        importer.Apply(target, Path.GetDirectoryName(staged)!, plan);
+
+        var installed = FleetRoot.BoardPath(target);
+        Assert.Equal(1, ColumnCount(installed));
+        Assert.Equal("legacy", ReadTitle(installed, id));
+    }
+
+    [Fact]
+    public void RestoreEntryPointUpgradesALegacySnapshotBeforeSwappingItIn()
+    {
+        var id = SeedLegacyBoard();
+        var staged = StageBoard();
+        var plan = Plan(staged);
+        var target = Path.Combine(_root, "restore-target");
+        Directory.CreateDirectory(Path.Combine(target, FleetRoot.FleetDir));
+        File.WriteAllText(FleetRoot.BoardPath(target), "old board");
+        var restoreDirectory = Path.Combine(_root, "restore");
+        var restorer = new SqliteBoardReplaceTarget(
+            TestFiles.FileSystem,
+            new FileBackupRestoreJournalStore(TestFiles.FileSystem, restoreDirectory, false),
+            restoreDirectory,
+            false,
+            new SqliteBoardConnectionPool(),
+            new SqliteBackupStagedBoardMigrator());
+
+        restorer.ApplyReplace(target, Path.GetDirectoryName(staged)!, plan);
+
+        var installed = FleetRoot.BoardPath(target);
+        Assert.Equal(1, ColumnCount(installed));
+        Assert.Equal("legacy", ReadTitle(installed, id));
     }
 
     [Fact]
@@ -291,6 +367,47 @@ public sealed class TaskTagsTests : IDisposable
         }
 
         return TestBoards.Open(_root);
+    }
+
+    private string StageBoard()
+    {
+        var staging = Path.Combine(_root, "staging-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        var staged = Path.Combine(staging, FleetBackupFormat.BoardSnapshotPath);
+        File.Copy(BoardPath(), staged);
+        return staged;
+    }
+
+    private static BackupImportPlan Plan(string staged)
+    {
+        var bytes = File.ReadAllBytes(staged);
+        var entry = new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, bytes);
+        return new BackupImportPlan
+        {
+            Manifest = new BackupManifest
+            {
+                IncludesConfig = false,
+                Entries =
+                [
+                    new BackupManifestEntry
+                    {
+                        Path = entry.Path,
+                        ByteSize = bytes.LongLength,
+                        Sha256 = AttachmentRules.ComputeSha256(bytes),
+                    },
+                ],
+            },
+            Entries = [entry],
+        };
+    }
+
+    private static string ReadTitle(string path, string id)
+    {
+        using var connection = Open(path);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT title FROM tasks WHERE id = $id";
+        _ = command.Parameters.AddWithValue("$id", id);
+        return (string)command.ExecuteScalar()!;
     }
 
     private string BoardPath() => new FleetDbContextFactory(_root, create: true).DatabasePath;

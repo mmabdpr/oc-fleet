@@ -168,6 +168,51 @@ public sealed class EngineCqrsCoverageTests
 
     // Test kind: collaboration test.
     [Fact]
+    public void TagFilterReachesTheReadPortAndNoWritePort()
+    {
+        using var repo = new TempRepo();
+        var (adapter, read, writes, taskWrites) = TagAdapter(repo);
+
+        _ = adapter.ListTasks(null, false, null, false, null, "web");
+
+        Assert.Equal("web", read.TagFilter);
+        Assert.Equal([nameof(RecordingReadPort.ReadTasks)], read.Calls);
+        Assert.Empty(writes.Calls);
+        Assert.Empty(taskWrites.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void TaggedAddReachesTheWritePortAndNoReadPort()
+    {
+        using var repo = new TempRepo();
+        var (adapter, read, writes, taskWrites) = TagAdapter(repo);
+
+        _ = adapter.AddTask(new AddTaskRequest { Title = "t", Tags = ["a", "b"] });
+
+        Assert.Equal(["a", "b"], writes.LastAdd!.Tags!);
+        Assert.Equal([nameof(RecordingWritePort.AddTask)], writes.Calls);
+        Assert.Empty(read.Calls);
+        Assert.Empty(taskWrites.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void TaggedRefineReachesTheWritePortAndNoReadPort()
+    {
+        using var repo = new TempRepo();
+        var (adapter, read, writes, taskWrites) = TagAdapter(repo);
+
+        _ = adapter.Refine("T-0001", true, "actor", new UpdateTaskRequest { Tags = [] });
+
+        Assert.Empty(writes.LastRefine!.Tags!);
+        Assert.Equal([nameof(RecordingWritePort.Refine)], writes.Calls);
+        Assert.Empty(read.Calls);
+        Assert.Empty(taskWrites.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
     public void CompositionRootRoutesExportThroughTheReadOnlyBackupPort()
     {
         // Arrange
@@ -270,6 +315,23 @@ public sealed class EngineCqrsCoverageTests
         // Assert
         Assert.Equal(repo.Root, status.Root);
         Assert.Equal(0, status.Counts.Ready);
+    }
+
+    private static (OcFleet.Engine.FleetBoardAdapter Adapter, RecordingReadPort Read, RecordingWritePort Writes, RecordingTaskCommandPort TaskWrites) TagAdapter(TempRepo repo)
+    {
+        var board = TestBoards.Open(repo.Root);
+        var read = new RecordingReadPort();
+        var writes = new RecordingWritePort();
+        var taskWrites = new RecordingTaskCommandPort();
+        var adapter = new OcFleet.Engine.FleetBoardAdapter(
+            board,
+            new BoardQueryHandler(read),
+            new BoardCommandHandler(writes),
+            new DeliveryCommandHandler(new RecordingDeliveryCommandPort()),
+            new DeliveryQueryHandler(new RecordingDeliveryReadPort()),
+            new BoardTaskCommandHandler(taskWrites),
+            new BoardDetailQueryHandler(new RecordingDetailReadPort()));
+        return (adapter, read, writes, taskWrites);
     }
 
     private static void RunRead(OcFleet.Engine.FleetBoardAdapter board, string command)
@@ -610,9 +672,14 @@ public sealed class EngineCqrsCoverageTests
 
         public FleetTask TaskValue { get; } = MakeTask();
 
+        public AddTaskRequest? LastAdd { get; private set; }
+
+        public UpdateTaskRequest? LastRefine { get; private set; }
+
         public FleetTask AddTask(AddTaskRequest request)
         {
             Calls.Add(nameof(AddTask));
+            LastAdd = request;
             return TaskValue;
         }
 
@@ -625,6 +692,7 @@ public sealed class EngineCqrsCoverageTests
         public FleetTask Refine(string taskId, bool ready, string actor, UpdateTaskRequest changes)
         {
             Calls.Add(nameof(Refine));
+            LastRefine = changes;
             return TaskValue;
         }
 

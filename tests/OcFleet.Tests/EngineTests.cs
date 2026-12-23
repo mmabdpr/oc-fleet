@@ -4315,17 +4315,19 @@ public sealed partial class EngineTests
         Assert.Equal("web", harness.Board.LastTag);
     }
 
-    [Fact]
-    public void Dispatch_List_ForwardsNullTagAsBlankFilter()
+    [Theory]
+    [InlineData("{\"tag\":null}")]
+    [InlineData("{\"tag\":true}")]
+    [InlineData("{\"tag\":5}")]
+    [InlineData("{\"tag\":[\"a\"]}")]
+    public void Dispatch_List_RejectsNonStringTagBeforeAnyBoardCall(string parameters)
     {
-        // Arrange
         var harness = new EngineHarness();
 
-        // Act
-        _ = harness.Dispatch("list", Parse("{\"tag\":null}"));
+        var exception = Record.Exception(() => harness.Dispatch("list", Parse(parameters)));
 
-        // Assert
-        Assert.Equal(string.Empty, harness.Board.LastTag);
+        Assert.Equal("invalid_params", Assert.IsType<FleetException>(exception).Code);
+        Assert.Empty(harness.Board.Calls);
     }
 
     [Fact]
@@ -4354,17 +4356,30 @@ public sealed partial class EngineTests
         Assert.Empty(harness.Board.LastUpdate!.Tags!);
     }
 
-    [Fact]
-    public void Dispatch_Refine_NullTagsLeavesTagsUnchanged()
+    [Theory]
+    [InlineData("{\"id\":\"T-0001\",\"title\":\"x\",\"tags\":null}")]
+    [InlineData("{\"id\":\"T-0001\",\"title\":\"x\",\"tags\":\"web\"}")]
+    [InlineData("{\"id\":\"T-0001\",\"title\":\"x\",\"tags\":[1]}")]
+    public void Dispatch_Refine_RejectsMalformedTagsBeforeAnyBoardCall(string parameters)
     {
-        // Arrange
         var harness = new EngineHarness();
 
-        // Act
-        _ = harness.Dispatch("refine", Parse("{\"id\":\"T-0001\",\"tags\":null}"));
+        var exception = Record.Exception(() => harness.Dispatch("refine", Parse(parameters)));
 
-        // Assert
-        Assert.Null(harness.Board.LastUpdate!.Tags);
+        Assert.Equal("invalid_params", Assert.IsType<FleetException>(exception).Code);
+        Assert.Empty(harness.Board.Calls);
+        Assert.Null(harness.Board.LastUpdate);
+    }
+
+    [Fact]
+    public void Dispatch_Add_RejectsNullTagsBeforeAnyBoardCall()
+    {
+        var harness = new EngineHarness();
+
+        var exception = Record.Exception(() => harness.Dispatch("add", Parse("{\"title\":\"T\",\"tags\":null}")));
+
+        Assert.Equal("invalid_params", Assert.IsType<FleetException>(exception).Code);
+        Assert.Empty(harness.Board.Calls);
     }
 
     [Theory]

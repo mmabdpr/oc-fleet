@@ -556,7 +556,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 quotaCache,
                 new EngineQuotaDiagnosticsLog(_fileSystem)),
             new FleetQuotaQuery(_clock, quotaConfigs, quotaCache));
-        return new FleetEngine(
+        var engine = new FleetEngine(
             root,
             new EnginePorts(
                 new FleetBoardSource(_paths, _boards, _clock, _fileSystem),
@@ -581,6 +581,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new AnyEffortVariantSupport(),
                 new EngineEffortDecisionLog(_fileSystem, _clock),
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable)));
+        engine.OpenBoard();
+        return engine;
     }
 
     internal static IEngineBackupPort CreateBackupPort(string root, IFleetFileSystem? fileSystem = null)
@@ -1439,13 +1441,14 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         TaskStatus? status = Param(parameters, "status") is { } value
             ? FleetValues.ParseStatus(value)
             : null;
+        var tag = ParamTag(parameters);
         return Board().ListTasks(
             status,
             ParamBool(parameters, "ready") ?? false,
             ParamInt(parameters, "limit"),
             ParamBool(parameters, "include_archived") ?? false,
             ParamInt(parameters, "offset"),
-            Has(parameters, "tag") ? Param(parameters, "tag") ?? string.Empty : null);
+            tag);
     }
 
     private FleetTask Show(JsonElement parameters)
@@ -1468,13 +1471,14 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private FleetTask Add(JsonElement parameters)
     {
         var touches = ParamStrings(parameters, "touches");
+        var tags = ParamTags(parameters);
         return Board().AddTask(new AddTaskRequest
         {
             Title = Required(parameters, "title"),
             Body = Param(parameters, "body") ?? string.Empty,
             Acceptance = Param(parameters, "acceptance") ?? string.Empty,
             Touches = touches is null ? null : FleetValues.NormalizeTouches(touches),
-            Tags = ParamTags(parameters),
+            Tags = tags,
             Size = Param(parameters, "size") is { } size ? FleetValues.ParseSize(size) : TaskSize.S,
             Risk = Param(parameters, "risk") is { } risk ? FleetValues.ParseRisk(risk) : TaskRisk.Standard,
             Priority = ParamInt(parameters, "priority") ?? 50,
@@ -2225,6 +2229,21 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         }
     }
 
+    /// <summary>
+    /// Opens the board when the engine is created, before any request is
+    /// dispatched. Opening applies the additive schema upgrade, so query
+    /// handlers only ever read an already-upgraded board and never run DDL.
+    /// An uninitialized root has no board to open; init opens it later.
+    /// </summary>
+    internal void OpenBoard()
+    {
+        if (_board is null && ports.Boards.Open(_root) is { } opened)
+        {
+            _board = opened;
+            _boardRevision = ports.Configs.Snapshot(_root).Revision;
+        }
+    }
+
     private IEngineBoard Board()
     {
         if (_board is null)
@@ -2313,15 +2332,31 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     }
 
     /// <summary>
-    /// Reads the optional tags array. Absent or null means omitted; a non-array
+    /// Reads the optional tag filter. Absent means no filter; a present value
+    /// must be a JSON string so a number, boolean, or null is never coerced.
+    /// </summary>
+    private static string? ParamTag(JsonElement parameters)
+    {
+        if (parameters.ValueKind != JsonValueKind.Object
+            || !parameters.TryGetProperty("tag", out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : throw new FleetException("tag must be a string", "invalid_params");
+    }
+
+    /// <summary>
+    /// Reads the optional tags array. Absent means omitted; null, a non-array,
     /// or a non-string element is rejected so malformed input never reaches
     /// the board. Blank tags are rejected by the shared normalizer.
     /// </summary>
     private static string[]? ParamTags(JsonElement parameters)
     {
         if (parameters.ValueKind != JsonValueKind.Object
-            || !parameters.TryGetProperty("tags", out var value)
-            || value.ValueKind == JsonValueKind.Null)
+            || !parameters.TryGetProperty("tags", out var value))
         {
             return null;
         }
