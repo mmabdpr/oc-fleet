@@ -1703,6 +1703,19 @@ test("the host adapter notify shows a toast through the toast service", () => {
     assert.deepEqual(fixture.toastCalls, [{ title: "Saved", variant: "success" }])
 })
 
+test("the host adapter notify forwards the default variant with the pause reason as the toast title", () => {
+    // Arrange
+    const { fixture, host } = createHost()
+
+    // Act
+    host.notify("Manual pause cleared. Auto ticks remain paused: peak hours", "default")
+
+    // Assert
+    assert.deepEqual(fixture.toastCalls, [
+        { title: "Manual pause cleared. Auto ticks remain paused: peak hours", variant: "default" },
+    ])
+})
+
 test("the host adapter openSide opens the panel through the layout service", () => {
     // Arrange
     const { fixture, host } = createHost()

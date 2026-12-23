@@ -58,6 +58,31 @@ public sealed class EngineLoggingTests
         Assert.Equal(32, write.LastContext!.CorrelationId.Length);
     }
 
+    // Test kind: state-based unit test. The peak-hour decision reports the
+    // pause state and, when active, the window token only.
+    [Theory]
+    [InlineData(true, "01:00-04:00", "paused", "01:00-04:00")]
+    [InlineData(false, null, "running", null)]
+    public void PeakHourDecisionEmitsTheStateAndOptionalWindow(
+        bool active,
+        string? window,
+        string expectedState,
+        string? expectedWindow)
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+
+        // Act
+        log.PeakHourDecision(log.NewOperation(), active, window);
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.peak_hours.decision", spec.EventCode);
+        Assert.Equal(expectedState, spec.Fields.Values["state"].Text);
+        Assert.Equal(expectedWindow is not null, spec.Fields.Values.ContainsKey("window"));
+    }
+
     // Test kind: state-based unit test. A lifecycle event retries a transient
     // admission rejection once and then succeeds.
     [Fact]
@@ -902,6 +927,7 @@ public sealed class EngineLoggingTests
     [InlineData("dispatch")]
     [InlineData("user-action")]
     [InlineData("rejected")]
+    [InlineData("peak-hours")]
     [InlineData("fallback")]
     [InlineData("host-stop")]
     [InlineData("pipeline-stop")]
@@ -928,6 +954,9 @@ public sealed class EngineLoggingTests
                 break;
             case "rejected":
                 log.RequestRejected(operation, "add", "invalid_params");
+                break;
+            case "peak-hours":
+                log.PeakHourDecision(operation, true, "01:00-04:00");
                 break;
             case "fallback":
                 log.LoggingFallback("store_busy");

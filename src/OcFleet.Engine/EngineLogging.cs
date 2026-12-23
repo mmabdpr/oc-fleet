@@ -221,6 +221,9 @@ internal interface IEngineLog
 
     void UserAction(OperationContext operation, string method, LogOutcome outcome);
 
+    /// <summary>Records a change in the derived peak-hour pause state.</summary>
+    void PeakHourDecision(OperationContext operation, bool active, string? window);
+
     void LoggingFallback(string reason);
 }
 
@@ -391,6 +394,15 @@ internal sealed class EngineLog : IEngineLog
             LogLevel.Info,
             outcome,
             fields: LogFields.From(("method", LogValue.FromText(method))));
+
+    public void PeakHourDecision(OperationContext operation, bool active, string? window)
+    {
+        var state = active ? "paused" : "running";
+        var fields = window is null
+            ? LogFields.From(("state", LogValue.FromText(state)))
+            : LogFields.From(("state", LogValue.FromText(state)), ("window", LogValue.FromText(window)));
+        Emit(operation, "engine.peak_hours.decision", LogLevel.Info, fields: fields);
+    }
 
     public void LoggingFallback(string reason) =>
         EmitLifecycle(
@@ -640,6 +652,10 @@ internal sealed class NullEngineLog : IEngineLog
     }
 
     public void UserAction(OperationContext operation, string method, LogOutcome outcome)
+    {
+    }
+
+    public void PeakHourDecision(OperationContext operation, bool active, string? window)
     {
     }
 

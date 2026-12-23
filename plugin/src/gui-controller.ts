@@ -4,6 +4,7 @@ import { chooseFleetCommand, chooseTaskAction, runTaskAction, type ActionApi, ty
 import { riskToneColor, type RiskTone } from "./tui-format.ts"
 export { parseMarkdown, verdictTone } from "./tui-format.ts"
 import { loopRestartToast, type LoopRestartReply } from "./loop-restart.ts"
+import { resumeNotice } from "./resume-notice.ts"
 export { loopRestartToast, type LoopRestartReply } from "./loop-restart.ts"
 
 /**
@@ -857,8 +858,11 @@ export function createSetupController(ports: SetupPorts): SetupController {
             const current = ports.session()
             if (!current) return
             try {
-                await ports.bridge.resume({ root: current.directory })
-                ports.toast("Auto ticks resumed.", "success")
+                const notice = resumeNotice(
+                    await ports.bridge.resume({ root: current.directory }),
+                    "Auto ticks resumed.",
+                )
+                ports.toast(notice.message, notice.variant === "warning" ? "default" : notice.variant)
             } catch (error) {
                 ports.toast(message(error), "error")
             }
@@ -1218,8 +1222,11 @@ export function createBoardActionsController(ports: BoardActionsPorts): BoardAct
             ports.setBusy(true)
             try {
                 if (ports.paused()) {
-                    await ports.bridge.resume({ root: ports.root() })
-                    ports.toast("Auto ticks resumed.", "success")
+                    const notice = resumeNotice(
+                        await ports.bridge.resume({ root: ports.root() }),
+                        "Auto ticks resumed.",
+                    )
+                    ports.toast(notice.message, notice.variant === "warning" ? "default" : notice.variant)
                 } else {
                     await ports.bridge.pause({ root: ports.root() })
                     ports.toast("Auto ticks paused.", "success")

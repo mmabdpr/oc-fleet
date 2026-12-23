@@ -251,6 +251,27 @@
       ]
     },
     {
+      "code": "engine.peak_hours.decision",
+      "default_level": "info",
+      "subsystem": "method",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "state",
+          "kind": "text",
+          "allowed_values": [
+            "paused",
+            "running"
+          ]
+        },
+        {
+          "name": "window",
+          "kind": "token"
+        }
+      ]
+    },
+    {
       "code": "engine.request.rejected",
       "default_level": "warn",
       "subsystem": "method",

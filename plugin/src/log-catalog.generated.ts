@@ -14,6 +14,7 @@ export const LOG_EVENT_CODES = [
     "engine.command.dispatch",
     "engine.query.dispatch",
     "engine.user.action",
+    "engine.peak_hours.decision",
     "engine.request.rejected",
     "engine.logging.fallback",
     "plugin.rpc.call",
@@ -256,6 +257,24 @@ export const LOG_EVENTS: Readonly<Record<LogEventCode, LogEventSchema>> = {
         fields: [
             {
                 name: "method",
+                kind: "token",
+            },
+        ],
+    },
+    "engine.peak_hours.decision": {
+        code: "engine.peak_hours.decision",
+        defaultLevel: "info",
+        subsystem: "method",
+        allowedErrors: [],
+        outcomes: [],
+        fields: [
+            {
+                name: "state",
+                kind: "text",
+                allowedValues: ["paused", "running"],
+            },
+            {
+                name: "window",
                 kind: "token",
             },
         ],
@@ -529,6 +548,15 @@ export const LOG_ATTR_PROPERTIES: Readonly<Record<string, Record<string, unknown
         minimum: 0,
     },
     method: {
+        type: "string",
+        pattern: "^[a-z0-9][a-z0-9_.:-]*$",
+        maxLength: 64,
+    },
+    state: {
+        type: "string",
+        enum: ["paused", "running"],
+    },
+    window: {
         type: "string",
         pattern: "^[a-z0-9][a-z0-9_.:-]*$",
         maxLength: 64,

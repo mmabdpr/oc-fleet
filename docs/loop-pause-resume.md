@@ -4,12 +4,13 @@ Audience: oc-fleet users and contributors who operate or modify the automatic
 loop. This guide explains the pause marker, how ticks and context maintenance
 behave while paused, and how to pause, resume, or force a tick.
 
-Pause is engine state, not a conversation state. The only supported way to stop
-automatic fleet ticks is the engine pause marker. The loop never keeps a private
-stop flag and never refuses ticks one by one: an automatic (non-forced) tick
-that begins while the marker is set resolves once through the tick protocol,
-acknowledges the pause, and ends without board work; a forced tick proceeds
-with board work.
+Pause is engine state, not a conversation state. Automatic fleet ticks stop when
+the *effective pause* is active. Two sources feed it: the manual pause marker
+(the only thing an operator can set or clear) and the optional peak-hour
+schedule described below. The loop never keeps a private stop flag and never
+refuses ticks one by one: an automatic (non-forced) tick that begins during an
+effective pause resolves once through the tick protocol, acknowledges the
+pause, and ends without board work; a forced tick proceeds with board work.
 
 ## The marker
 
@@ -27,13 +28,15 @@ The engine keeps the pause marker at `.fleet/loop/paused`. It is a JSON file:
 - `reason` explains why ticks are paused and is shown in status and the UI.
 - `paused_at` is the UTC time the pause was recorded.
 
-A missing marker means running. A legacy or corrupt marker still counts as
-paused with no reason, so an interrupted upgrade cannot silently resume an
+A missing marker means no manual pause; whether ticks run then depends on the
+effective pause (the peak-hour schedule can still hold them). A legacy or
+corrupt marker still counts as paused with no reason, so an interrupted upgrade cannot silently resume an
 intentional stop. Resuming deletes the marker; nothing else clears a pause.
 
 ## One source of truth
 
-Every tick producer and every loop entry point reads the same marker:
+Every tick producer and every loop entry point reads the same effective pause
+(the manual marker first, then the derived peak-hour state):
 
 1. The engine `loop_preflight` response reports `paused` and `paused_reason`.
 2. The plugin `runTick` refuses admission before it creates a session or sends
@@ -44,8 +47,8 @@ Every tick producer and every loop entry point reads the same marker:
    reason. Automatic decisions wait instead of ticking.
 5. The periodic tick loop calls the same `runTick` guard, so a pause stops both
    manual and timer-driven admission.
-6. The legacy `fleetd loop` and `fleetd once` producer reads the same marker
-   through its board-status port before spawning. While paused it skips the
+6. The legacy `fleetd loop` and `fleetd once` producer reads the same effective
+   pause through its board-status port before spawning. While paused it skips the
    automatic `opencode run ... fleet tick` spawn and reports `paused` with the
    reason; after resume it spawns and reports ticks normally. `--force` bypasses
    that spawn suppression and queues the distinguishable `fleet tick (forced)`
@@ -182,11 +185,75 @@ a previous turn said "stopped".
 
 ## Resuming
 
-Use `fleet_resume` or `/fleet resume`. Resuming removes the marker and returns
-`paused: false`. The next eligible tick performs normal work exactly once. It
+Use `fleet_resume` or `/fleet resume`. Resuming removes the manual marker and returns the effective
+pause: `paused: false` normally, or `paused: true` with the reason when the
+peak-hour schedule still pauses automatic ticks (the plugin then says so
+instead of announcing that ticks resumed). The next eligible tick performs normal work exactly once. It
 does not replay every tick that was suppressed during the pause, and it does
 not need a new session: session restart or rotation preserves the marker and
 therefore preserves an intentional stop.
+
+## Peak-hour auto-pause
+
+Peak-hour auto-pause is opt-in. When `peak_hour_auto_pause` is missing or
+`false` in `.fleet/config.json`, nothing changes. Set it to `true` to pause
+automatic ticks during the default peak windows, evaluated in UTC (never local
+time, so daylight-saving changes do not move it):
+
+| Days (UTC) | Window (UTC) |
+| --- | --- |
+| Monday to Friday | `01:00` up to but not including `04:00` |
+| Monday to Friday | `06:00` up to but not including `10:00` |
+
+Windows are half-open: `00:59:59` is outside, `01:00:00` is inside, and
+`03:59:59` is the last second inside the first window. Saturdays and Sundays
+are never paused, and the weekday is the UTC weekday of the instant, so
+`01:00` to `04:00` on a UTC Monday is Sunday evening in North America.
+
+For reference, against fixed Eastern Standard Time (UTC-5, ignoring daylight
+saving), `01:00-04:00` UTC Monday to Friday is `20:00-23:00` EST the previous
+day (Sunday to Thursday), and `06:00-10:00` UTC Monday to Friday is
+`01:00-05:00` EST the same day. This is documentation only; the schedule is
+always computed in UTC.
+
+To customise, use an object:
+
+```json
+{
+  "peak_hour_auto_pause": {
+    "enabled": true,
+    "days": ["mon", "tue", "wed", "thu", "fri"],
+    "windows": [{ "start": "01:00", "end": "04:00" }]
+  }
+}
+```
+
+`days` takes `sun` to `sat`; `windows` take 24-hour `HH:mm` times, where `end`
+may be `24:00`, `start` must be before `end`, and a window cannot cross
+midnight (split it in two). Overlapping or adjacent windows are merged, so the
+reported resume time is the end of the continuous paused span. Omitted `days` or `windows` use the defaults. An
+invalid schedule is reported with a clear message naming the offending field
+while the option is enabled. To roll back, set `"peak_hour_auto_pause": false`
+or remove the key.
+
+Behaviour during a peak window:
+
+- status and preflight report `paused: true` with a reason such as
+  `peak hours (01:00-04:00 UTC); auto-ticks resume at 04:00 UTC`, and automatic
+  ticks and new worker spawns wait;
+- a manual pause always wins: its marker and reason are never overwritten, and
+  `fleet_resume` only clears the manual marker, so it does not lift a scheduled
+  pause;
+- forced ticks, context maintenance, and work already in flight are unchanged;
+- the schedule is derived on each check and never written to the marker, so the
+  loop resumes by itself when the window ends, with no cleanup;
+- if the configuration cannot be read (including access denied) or fails
+  validation, scheduled pausing is skipped rather than stopping the fleet, and
+  the failure is reported as `config_diagnostic` in the preflight, loop status,
+  and loop decision results;
+- the engine logs one `engine.peak_hours.decision` event each time the state
+  changes, whether observed through preflight, status, or an automatic tick
+  admission; an always-disabled schedule logs nothing. The event carries only `state` (`paused` or `running`) and the window.
 
 ## Filling free capacity on every tick
 

@@ -826,3 +826,42 @@ test("guardrail: the shell and bridge never route ensure through the query port"
     // Assert
     assert.deepEqual(violations, [])
 })
+
+test("resumeFleet reports the effective pause with its reason as a default notice", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({
+        resume: async () => ({ paused: true, paused_reason: " peak hours " }),
+    })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.resumeFleet()
+
+    // Assert
+    assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused: peak hours")
+    assert.equal((state as { noticeVariant?: string }).noticeVariant, "default")
+})
+
+test("resumeFleet reports the effective pause without a reason when none is given", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({ resume: async () => ({ paused: true }) })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.resumeFleet()
+
+    // Assert
+    assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused.")
+})
+
+test("a resume that returns nothing is treated as resumed", async () => {
+    // Arrange
+    const recorder = bridgeRecorder({ resume: async () => undefined })
+    const { controller } = await readyController(recorder)
+
+    // Act
+    const state = await controller.resumeFleet()
+
+    // Assert
+    assert.equal(state.notice, "fleet resumed")
+})

@@ -1468,8 +1468,17 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const resumeFleet = async (projectRoot: string) => {
-        await enginePort(projectRoot).call("loop_resume", {}, projectRoot)
-        return { paused: false }
+        const resumed = await enginePort(projectRoot).call<{ paused?: boolean; paused_reason?: string | null }>(
+            "loop_resume",
+            {},
+            projectRoot,
+        )
+        // Resume only clears the manual marker; report the effective state so a
+        // scheduled peak-hour pause is not announced as resumed.
+        const reason = typeof resumed?.paused_reason === "string" ? resumed.paused_reason : undefined
+        return resumed?.paused === true
+            ? { paused: true, ...(reason ? { paused_reason: reason } : {}) }
+            : { paused: false }
     }
 
     const rpcRoot = (input: unknown): string => {

@@ -921,6 +921,16 @@ test("pause and resume drive the loop engine and interrupt an owned session", as
         const resumed = await h.handlers().resume({ root: ROOT })
         assert.deepEqual(resumed, { paused: false })
         assert.ok(engineMethods(h).includes("loop_resume"))
+
+        h.setEngine("loop_resume", () => ({ paused: true, paused_reason: "peak hours (01:00-04:00 UTC)" }))
+        const scheduled = await h.handlers().resume({ root: ROOT })
+        assert.deepEqual(scheduled, { paused: true, paused_reason: "peak hours (01:00-04:00 UTC)" })
+
+        h.setEngine("loop_resume", () => ({ paused: true }))
+        assert.deepEqual(await h.handlers().resume({ root: ROOT }), { paused: true })
+
+        h.setEngine("loop_resume", () => null)
+        assert.deepEqual(await h.handlers().resume({ root: ROOT }), { paused: false })
     } finally {
         h.runCleanup()
     }
