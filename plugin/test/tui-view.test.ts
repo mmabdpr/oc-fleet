@@ -622,6 +622,12 @@ test("the card meta line omits an absent owner", () => {
     assert.equal(meta, "P10 · S · standard")
 })
 
+test("the card meta line omits blank size, risk, and owner without dangling separators", () => {
+    const meta = taskCardMeta({ priority: 5, size: "  ", risk: undefined as unknown as string, owner: undefined })
+
+    assert.equal(meta, "P5")
+})
+
 test("a card with a sync reference or pull request is taller", () => {
     const synced = taskCardHeight(task({ sync_reference: "#7" }))
     const pullRequest = taskCardHeight(task({ delivery: { pull_request_number: 9 } }))

@@ -142,7 +142,8 @@ export function columnScrollLeft(index: number, viewport: number, current: numbe
 export const CARD_CONTENT_WIDTH = 28
 
 export function taskCardMeta(task: Pick<BoardTask, "priority" | "size" | "risk" | "owner">): string {
-    return `P${task.priority} · ${task.size} · ${task.risk}${task.owner ? ` · @${task.owner}` : ""}`
+    const parts = [`P${task.priority}`, task.size, task.risk, task.owner ? `@${task.owner}` : ""]
+    return parts.filter((part) => typeof part === "string" && part.trim() !== "").join(" · ")
 }
 
 /** External reference shown on a card: the sync reference, else a pull request. */

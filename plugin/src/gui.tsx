@@ -64,6 +64,7 @@ import {
     loadLine,
     message,
     parseMarkdown,
+    hasText,
     riskColor,
     statusTone,
     tickLine,
@@ -1043,15 +1044,19 @@ export function Board(props: {
                                                         >
                                                             <div style={s.cardTop}>
                                                                 <span style={s.cardId}>{item.id}</span>
-                                                                <span style={s.badge}>{item.size}</span>
-                                                                <span
-                                                                    style={{
-                                                                        ...s.badge,
-                                                                        color: riskColor(item.risk),
-                                                                    }}
-                                                                >
-                                                                    {item.risk}
-                                                                </span>
+                                                                {hasText(item.size) ? (
+                                                                    <span style={s.badge}>{item.size}</span>
+                                                                ) : null}
+                                                                {hasText(item.risk) ? (
+                                                                    <span
+                                                                        style={{
+                                                                            ...s.badge,
+                                                                            color: riskColor(item.risk),
+                                                                        }}
+                                                                    >
+                                                                        {item.risk}
+                                                                    </span>
+                                                                ) : null}
                                                                 <span style={s.badge}>P{item.priority}</span>
                                                             </div>
                                                             <div style={s.cardTitle}>{item.title}</div>
