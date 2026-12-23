@@ -98,6 +98,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             head = RebaseRetargetOrResume(task, previous!, plan, worktree, head);
         }
 
+        var existing = provider == "github"
+            ? FindGithubPullRequest(branch)
+            : FindGitlabMergeRequest(branch);
+        RequireExplanation(prose, DeliveryTitles(task, storedDelivery?.RequestTitle, existing?.RequestTitle));
+
         var push = _deliveryProcess.Git(
             worktree,
             PushArguments(worktree, branch, retarget, [.. reviewedTips, head]));
@@ -120,9 +125,6 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
 
         var stackBaseSha = ResolveStackBaseSha(plan, previous, worktree);
-        var existing = provider == "github"
-            ? FindGithubPullRequest(branch)
-            : FindGitlabMergeRequest(branch);
         if (existing is not null)
         {
             // Providers that omit the base in their list output fall back to
@@ -199,10 +201,14 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// the title already published on the request, which a maintainer may have
     /// edited.
     /// </summary>
-    private IReadOnlyList<string?> DeliveryTitles(FleetTask task, string? requestTitle) =>
+    private IReadOnlyList<string?> DeliveryTitles(
+        FleetTask task,
+        string? requestTitle,
+        string? liveTitle = null) =>
     [
         PublicDelivery.Compose(task, _config, DeliveryConfigText()).Title,
         requestTitle,
+        liveTitle,
     ];
 
     /// <summary>

@@ -518,6 +518,61 @@ public sealed class DeliveryCoverageTests
         Assert.DoesNotContain(harness.Process.GitCalls, call => call.Contains("push", StringComparison.Ordinal));
     }
 
+    // Threshold-sensitive: each title alone clears the default prose minimum,
+    // so only the echo exclusion can reject a body that repeats it.
+    private const string LongTitle =
+        "feat(delivery): reject request bodies that merely repeat the subject line in the summary";
+
+    private const string LongEditedTitle =
+        "fix(delivery): refuse summaries that only restate an edited request title before pushing";
+
+    [Fact]
+    public void DeliverRejectsABodyThatOnlyRepeatsALongGeneratedTitleBeforeAnyWrite()
+    {
+        // Arrange
+        Assert.True(LongTitle.Length >= new DeliveryBodyConfig().MinProseChars);
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, branch: null, reviewCount: 1, title: LongTitle);
+        harness.Approve(id);
+
+        // Act
+        var exception = Xunit.Record.Exception(
+            () => harness.Board.Deliver(id, "fleet", "## Summary\n\n" + LongTitle));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_body_rejected", error.Code);
+        Assert.Empty(harness.Process.ProviderCalls);
+        Assert.DoesNotContain(harness.Process.GitCalls, call => call.Contains("push", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void DeliverRejectsABodyThatOnlyRepeatsAnUncachedEditedRequestTitleBeforePushOrEdit()
+    {
+        // Arrange
+        Assert.True(LongEditedTitle.Length >= new DeliveryBodyConfig().MinProseChars);
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, branch: null, reviewCount: 1, title: LongTitle);
+        harness.Approve(id);
+        Script(
+            harness.Process,
+            Ok(
+                "[{\"number\":42,\"url\":\"https://github.com/acme/repo/pull/42\","
+                + "\"headRefOid\":\"reviewed-head\",\"state\":\"OPEN\",\"title\":\""
+                + LongEditedTitle + "\"}]"));
+
+        // Act
+        var exception = Xunit.Record.Exception(
+            () => harness.Board.Deliver(id, "fleet", "## Summary\n\n" + LongEditedTitle));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_body_rejected", error.Code);
+        var call = Assert.Single(harness.Process.ProviderCalls);
+        Assert.Contains("pr list", call, StringComparison.Ordinal);
+        Assert.DoesNotContain(harness.Process.GitCalls, git => git.Contains("push", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void MergeDeliveryRejectsAStoredTitleEchoBodyBeforeAnyProviderWrite()
     {
@@ -2285,6 +2340,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var id = harness.NewTask(harness.Worktree);
+        Script(harness.Process, Ok("[]"));
         harness.Process.GitHandler = (_, arguments) => arguments[0] == "push"
             ? new GitResult(1, string.Empty, "denied")
             : new GitResult(0, string.Empty, string.Empty);
