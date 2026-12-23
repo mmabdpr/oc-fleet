@@ -1916,7 +1916,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
     // Effort selection is a pure query over task signals and config; only the
     // variant suffix of each selected model changes, never its family.
-    private IReadOnlyList<ReviewerChoice> ApplyEffort(
+    private List<ReviewerChoice> ApplyEffort(
         JsonElement parameters,
         string taskId,
         IReadOnlyList<ReviewerChoice> picked)

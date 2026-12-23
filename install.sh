@@ -356,7 +356,7 @@ fi
 remove_stale_install_dirs
 
 echo "publishing the oc-fleet engine…"
-dotnet publish "$repo/src/OcFleet.Engine/OcFleet.Engine.csproj" -c Release -o "$repo/artifacts/engine" --nologo
+dotnet publish "$repo/src/OcFleet.Engine/OcFleet.Engine.csproj" -c Release -o "$repo/artifacts/engine" --nologo -warnaserror
 
 echo "building the OpenCode plugin…"
 (cd "$repo/plugin" && npm ci --no-audit --no-fund && npm run build:gui)

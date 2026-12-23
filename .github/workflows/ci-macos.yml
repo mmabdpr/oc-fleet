@@ -50,8 +50,8 @@ jobs:
 
       - name: Build Release
         run: |
-          dotnet build OcFleet.slnx -c Release --no-restore
-          dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
+          dotnet build OcFleet.slnx -c Release --no-restore -warnaserror
+          dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore -warnaserror
 
       - name: Run architecture guardrails
         shell: bash

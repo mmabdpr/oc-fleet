@@ -58,7 +58,7 @@ jobs:
 
       - name: Build C# for CodeQL
         if: matrix.language == 'csharp'
-        run: dotnet build OcFleet.slnx -c Release --no-restore
+        run: dotnet build OcFleet.slnx -c Release --no-restore -warnaserror
 
       - name: Analyze
         uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6

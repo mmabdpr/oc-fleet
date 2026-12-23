@@ -54,8 +54,8 @@ jobs:
 
       - name: Build Release
         run: |
-          dotnet build OcFleet.slnx -c Release --no-restore
-          dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
+          dotnet build OcFleet.slnx -c Release --no-restore -warnaserror
+          dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore -warnaserror
 
       - name: Run tests with coverage
         run: >-
@@ -151,7 +151,7 @@ jobs:
       - name: Publish engine
         run: >-
           dotnet publish src/OcFleet.Engine/OcFleet.Engine.csproj
-          -c Release --no-restore
+          -c Release --no-restore -warnaserror
           -o staging/engine
           -p:ContinuousIntegrationBuild=true
           -p:Deterministic=true
