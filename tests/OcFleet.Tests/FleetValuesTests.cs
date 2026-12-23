@@ -103,19 +103,49 @@ public sealed class FleetValuesTests
         Assert.False(FleetValues.IsApproving(ReviewVerdict.Insufficient));
     }
 
-    [Fact]
-    public void NormalizeTouchesHandlesTextAndSequences()
+    [Theory]
+    [InlineData(null, new string[0])]
+    [InlineData("   ", new string[0])]
+    [InlineData(".src/", new[] { ".src/" })]
+    [InlineData("./A.cs,\t.//docs//; src/", new[] { "A.cs", "docs//;", "src/" })]
+    [InlineData(".github/workflows/ci.yml,./.fleet/config.json,/.fleet/x", new[] { ".fleet/config.json", ".fleet/x", ".github/workflows/ci.yml" })]
+    public void NormalizeTouchesTextKeepsLeadingDotsOfNames(string? text, string[] expected)
     {
-        Assert.Empty(FleetValues.NormalizeTouches((string?)null));
-        Assert.Empty(FleetValues.NormalizeTouches("   "));
-        Assert.Empty(FleetValues.NormalizeTouches((IEnumerable<string>?)null));
-        Assert.Empty(FleetValues.NormalizeTouches([]));
-        Assert.Equal(["src/"], FleetValues.NormalizeTouches(".src/"));
-        Assert.Equal(["A.cs", "docs//;", "src/"], FleetValues.NormalizeTouches("./A.cs,\t.//docs//; src/"));
+        var result = FleetValues.NormalizeTouches(text);
 
-        IEnumerable<string> values = ["aaaa", " aaaa , bbbb ", "cccc/dddd", "", "  "];
-        Assert.Equal(["aaaa", "bbbb", "cccc/dddd"], FleetValues.NormalizeTouches(values));
-        Assert.Empty(FleetValues.NormalizeTouches(["", ".", "/"]));
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData(new string[0], new string[0])]
+    [InlineData(new[] { "", "." , "/" }, new string[0])]
+    [InlineData(new[] { "aaaa", " aaaa , bbbb ", "cccc/dddd", "", "  " }, new[] { "aaaa", "bbbb", "cccc/dddd" })]
+    [InlineData(new[] { ".github/workflows/ci.yml", ".fleet/config.json", "./.fleet/config.json", "/.fleet/x" }, new[] { ".fleet/config.json", ".fleet/x", ".github/workflows/ci.yml" })]
+    public void NormalizeTouchesSequenceKeepsLeadingDotsOfNames(string[] values, string[] expected)
+    {
+        var result = FleetValues.NormalizeTouches((IEnumerable<string>)values);
+
+        Assert.Equal(expected, result);
+    }
+
+    [Fact]
+    public void NormalizeTouchesNullSequenceIsEmpty()
+    {
+        var result = FleetValues.NormalizeTouches((IEnumerable<string>?)null);
+
+        Assert.Empty(result);
+    }
+
+    [Theory]
+    [InlineData(".fleet/config.json", "./.fleet/config.json", true)]
+    [InlineData(".github/**", ".github/workflows/ci.yml", true)]
+    [InlineData(".fleet/config.json", "fleet/config.json", false)]
+    [InlineData("github/workflows/ci.yml", ".github/workflows/ci.yml", false)]
+    public void TouchesOverlapDistinguishesDottedPathsFromLookalikes(string left, string right, bool expected)
+    {
+        var result = FleetValues.TouchesOverlap([left], [right]);
+
+        Assert.Equal(expected, result);
     }
 
     [Fact]
