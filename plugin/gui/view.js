@@ -18,6 +18,25 @@ function blockTxt(ui, key, content, size, color, extra) {
     return txt(ui, key, content, size, color, { w: "full", ...extra })
 }
 
+// A bordered chip around blank text renders as an empty rectangle, so the
+// whole chip is omitted unless its value has visible text.
+function badge(ui, name, id, value, color) {
+    if (typeof value !== "string" || value.trim() === "") return null
+    return ui.row(
+        {
+            key: `fleet-card-badge-${name}-${id}`,
+            minW: 0,
+            shrink: true,
+            gap: 0,
+            pad: 2,
+            border: "border-weak",
+            radius: 3,
+            align: "center",
+        },
+        [txt(ui, `fleet-card-${name}-${id}`, value, 10, color)],
+    )
+}
+
 function headingTxt(ui, key, content) {
     return blockTxt(ui, key, content, 13, "text-base", { weight: 600 })
 }
@@ -193,45 +212,11 @@ function columnNode(ui, view, column, handlers, layout) {
                 },
                 [
                     txt(ui, `fleet-card-id-${item.id}`, item.id, 12, "text-base", { weight: 600 }),
-                    ui.row(
-                        {
-                            key: `fleet-card-badge-size-${item.id}`,
-                            minW: 0,
-                            shrink: true,
-                            gap: 0,
-                            pad: 2,
-                            border: "border-weak",
-                            radius: 3,
-                            align: "center",
-                        },
-                        [txt(ui, `fleet-card-size-${item.id}`, item.size, 10, "text-weak")],
-                    ),
-                    ui.row(
-                        {
-                            key: `fleet-card-badge-risk-${item.id}`,
-                            minW: 0,
-                            shrink: true,
-                            gap: 0,
-                            pad: 2,
-                            border: "border-weak",
-                            radius: 3,
-                            align: "center",
-                        },
-                        [txt(ui, `fleet-card-risk-${item.id}`, item.risk, 10, item.riskColor)],
-                    ),
-                    ui.row(
-                        {
-                            key: `fleet-card-badge-priority-${item.id}`,
-                            minW: 0,
-                            shrink: true,
-                            gap: 0,
-                            pad: 2,
-                            border: "border-weak",
-                            radius: 3,
-                            align: "center",
-                        },
-                        [txt(ui, `fleet-card-priority-${item.id}`, item.priority, 10, "text-base")],
-                    ),
+                    ...[
+                        badge(ui, "size", item.id, item.size, "text-weak"),
+                        badge(ui, "risk", item.id, item.risk, item.riskColor),
+                        badge(ui, "priority", item.id, item.priority, "text-base"),
+                    ].filter(Boolean),
                 ],
             ),
             blockTxt(ui, `fleet-card-title-${item.id}`, item.title, 13, "text-base", { weight: 600 }),

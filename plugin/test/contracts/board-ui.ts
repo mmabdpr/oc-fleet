@@ -605,6 +605,58 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
+        name: "omits the whole chip for a missing, empty, or whitespace-only size, risk, or priority",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const blanks = [undefined, "", "   "]
+            const tasks = blanks.map((blank, index) => ({
+                ...quietTask,
+                id: `T-020${index}`,
+                title: `Blank ${index}`,
+                status: "ready",
+                size: blank as unknown as string,
+                risk: blank as unknown as string,
+                priority: undefined as unknown as number,
+            }))
+            const model = boardModelFor({ tasks })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            for (const task of tasks) {
+                const top = findUiNode(rendered.node, `fleet-card-top-${task.id}`)
+                assert.deepEqual(
+                    top?.children?.map((child) => child.props.key),
+                    [`fleet-card-id-${task.id}`],
+                )
+            }
+        },
+    },
+    {
+        name: "keeps chip order size, risk, priority when every chip has text",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(boardModel, handlers)
+
+            // Assert
+            const top = findUiNode(rendered.node, "fleet-card-top-T-0001")
+            assert.deepEqual(
+                top?.children?.map((child) => child.props.key),
+                [
+                    "fleet-card-id-T-0001",
+                    "fleet-card-badge-size-T-0001",
+                    "fleet-card-badge-risk-T-0001",
+                    "fleet-card-badge-priority-T-0001",
+                ],
+            )
+        },
+    },
+    {
         name: "keeps each semantic risk tone visually distinct",
         run(_t, subject) {
             // Arrange

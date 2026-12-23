@@ -129,6 +129,40 @@ describe("GUI layout analyzer", () => {
         expect(violations).toEqual([])
     })
 
+    it.each([undefined, "", "   "])("reports an empty chip element with text %j", (text) => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry(),
+            element("fleet-card-badge-risk-T-0101", "row", box(100, 107, 20, 14), "fleet-card-T-0101", { text }),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "empty-chip",
+            key: "fleet-card-badge-risk-T-0101",
+            message: "chip renders as an empty bordered rectangle",
+        })
+    })
+
+    it("accepts a chip element that has text", () => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry(),
+            element("fleet-card-badge-risk-T-0101", "row", box(100, 107, 40, 14), "fleet-card-T-0101", {
+                text: "risky",
+            }),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
     it("reports a task detail rendered outside the host task dialog overlay", () => {
         // Arrange
         const elements = [

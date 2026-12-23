@@ -1767,6 +1767,27 @@ describe("gui board rendering (state-based render tests)", () => {
         }
     })
 
+    it("renders no empty chip for a card with blank size and risk", async () => {
+        // Arrange
+        const harness = boardHarness({
+            tasks: [boardTask({ id: "T-0001", status: "ready", risk: "  ", size: "" } as never)],
+        })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            const idChip = [...mounted.container.querySelectorAll("span")].find((el) => el.textContent === "T-0001")
+            const top = idChip?.parentElement
+            const chips = [...(top?.querySelectorAll("span") ?? [])].map((chip) => chip.textContent)
+            expect(chips).toEqual(["T-0001", "P50"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("renders card lease, integration, and delivery stack fields", async () => {
         // Arrange
         const harness = boardHarness({ tasks: boardLaneTasks() })

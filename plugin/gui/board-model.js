@@ -576,7 +576,7 @@ function cardModel(task) {
         size: task.size,
         risk: task.risk,
         riskColor: riskColor(task.risk),
-        priority: `P${task.priority}`,
+        priority: Number.isFinite(task.priority) ? `P${task.priority}` : "",
         flags: flags.join(" · "),
         blocked: task.blocked_reason
             ? `${task.status === "cancelled" ? "Cancelled" : "Blocked"}: ${task.blocked_reason}`

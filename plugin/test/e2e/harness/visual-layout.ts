@@ -79,6 +79,7 @@ export const GUI_GEOMETRY_EXPRESSION = `(() => {
 
 const COLUMN_KEY = /^fleet-column-(backlog|ready|doing|review|blocked|done|cancelled)$/
 const CARD_KEY = /^fleet-card-T-\d+$/
+const CHIP_KEY = /^fleet-card-badge-/
 const COLUMN_ROW_KEY = "fleet-columns"
 const CONTAINER_KEYS = new Set([
     "host-panel",
@@ -247,6 +248,12 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
                     push("clipped-column", child.key, "column header control overflows horizontally")
                 }
             }
+        }
+    }
+
+    for (const chip of geometry.elements) {
+        if (CHIP_KEY.test(chip.key) && (chip.text ?? "").trim() === "") {
+            push("empty-chip", chip.key, "chip renders as an empty bordered rectangle")
         }
     }
 
