@@ -189,9 +189,11 @@ public sealed class FileShellPermissionSource(IFleetFileSystem files) : IShellPe
         AllowTrailingCommas = true,
     };
 
+    private static readonly string[] GlobalConfigFileNames = ["opencode.jsonc", "opencode.json"];
+
     public ShellRulesRead ReadGlobalRules(string configDirectory)
     {
-        var path = new[] { "opencode.jsonc", "opencode.json" }
+        var path = GlobalConfigFileNames
             .Select(name => Path.Combine(configDirectory, name))
             .FirstOrDefault(files.FileExists);
         return path is null ? ShellRulesRead.Missing : Guard(() => ParseJson(files.ReadAllText(path)));
