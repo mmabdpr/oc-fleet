@@ -2746,6 +2746,17 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
         await expect(click).resolves.toBeUndefined()
     })
 
+    it("dispatches mouseMoved and mouseWheel for wheelKey", async () => {
+        // Arrange
+        const key = "fleet-sort-flip-backlog"
+
+        // Act
+        const wheel = host.wheelKey(key, 120)
+
+        // Assert
+        await expect(wheel).resolves.toBeUndefined()
+    })
+
     it("inserts text through the browser input path", async () => {
         // Arrange
         const text = "beta"

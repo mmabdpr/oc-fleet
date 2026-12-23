@@ -125,6 +125,10 @@ if (mode === "silent" || mode === "stderr-silent") {
                 }
                 return { result: {} }
             }
+            if (params.type === "mouseWheel") {
+                if (params.deltaX !== 0 || params.deltaY !== 120) return { error: { message: "invalid mouseWheel" } }
+                return { result: {} }
+            }
             return { error: { message: "unknown mouse event" } }
         }
         const respond = (socket, payload) => {

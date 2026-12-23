@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { createBoardDataPort } from "./harness/board-data.ts"
+import { createBoardDataPort, type BoardDataPort } from "./harness/board-data.ts"
 import { desktopGuiTimeouts, launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
 
@@ -9,6 +9,20 @@ const timeouts = desktopGuiTimeouts(30000)
 // Fleet GUI modules run in a real Chromium browser through the owned host
 // adapter and deterministic board port. The browser uses an isolated profile
 // and never touches OpenCode layout state or drafts.sqlite (R-0016).
+
+type PerColumnProbe = {
+    rowScrollTop: number
+    windowInnerHeight: number
+    columns: Array<{
+        key: string
+        overflowY: string
+        scrollHeight: number
+        clientHeight: number
+        scrollTop: number
+        headerY: number
+        headerBottom: number
+    }>
+}
 
 type ColumnProbe = {
     overflowX: string
@@ -24,10 +38,29 @@ type ColumnProbe = {
     columns: Array<{ key: string; x: number; y: number; width: number }>
 }
 
-const SCROLL_BOARD_TO_END = `(() => {
+// Brings the Done column into the horizontal viewport of the board row.
+const SCROLL_DONE_INTO_VIEW = `(() => {
+  document.querySelector('[data-key="fleet-column-done"]').scrollIntoView({ inline: "center", block: "nearest" })
+  return true
+})()`
+
+const PER_COLUMN_PROBE = `(() => {
   const row = document.querySelector('[data-key="fleet-columns"]')
-  row.scrollTop = row.scrollHeight
-  return row.scrollTop
+  const ids = ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]
+  const columns = ids.map((id) => {
+    const cards = document.querySelector('[data-key="fleet-column-cards-' + id + '"]')
+    const header = document.querySelector('[data-key="fleet-column-header-' + id + '"]').getBoundingClientRect()
+    return {
+      key: "fleet-column-" + id,
+      overflowY: getComputedStyle(cards).overflowY,
+      scrollHeight: cards.scrollHeight,
+      clientHeight: cards.clientHeight,
+      scrollTop: cards.scrollTop,
+      headerY: header.y,
+      headerBottom: header.bottom
+    }
+  })
+  return { rowScrollTop: row.scrollTop, windowInnerHeight: window.innerHeight, columns }
 })()`
 
 const COLUMN_LAYOUT_PROBE = `(() => {
@@ -67,17 +100,40 @@ async function openPanel(host: DesktopGuiHost, url: string): Promise<void> {
     await host.waitForKey("fleet-card-T-0101")
 }
 
+const LONG_DONE_CARDS = 30
+
+/** Populated board whose Done column holds many more cards than the others. */
+function createLongDoneColumnPort(): BoardDataPort {
+    const base = createBoardDataPort()
+    return {
+        ...base,
+        call(method, params) {
+            const result = base.call(method, params)
+            if (method !== "board_tasks" || !Array.isArray(result) || result.length === 0) return result
+            const extra = Array.from({ length: LONG_DONE_CARDS }, (_, index) => ({
+                ...result[0],
+                id: `T-09${String(index).padStart(2, "0")}`,
+                title: `Done filler ${index}`,
+                status: "done",
+            }))
+            return [...result, ...extra]
+        },
+    }
+}
+
 describe(
     "OpenCode Desktop Fleet GUI presentation regressions",
     () => {
         let populatedServer: PluginHostServer
         let blockedServer: PluginHostServer
+        let longColumnServer: PluginHostServer
         let host: DesktopGuiHost
         let shortHost: DesktopGuiHost
 
         beforeAll(async () => {
             populatedServer = await startPluginHostServer()
             blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
+            longColumnServer = await startPluginHostServer({ boardPort: createLongDoneColumnPort() })
             host = await launchChromeGuiHost({ timeoutMs: timeouts.launchTimeoutMs })
             shortHost = await launchChromeGuiHost({
                 timeoutMs: timeouts.launchTimeoutMs,
@@ -90,6 +146,7 @@ describe(
             if (shortHost) await shortHost.close()
             if (populatedServer) await populatedServer.close()
             if (blockedServer) await blockedServer.close()
+            if (longColumnServer) await longColumnServer.close()
         })
 
         it("keeps every board column side by side in a horizontally scrollable row", async () => {
@@ -118,27 +175,55 @@ describe(
             }
         })
 
-        for (const mode of ["side", "inbox"] as const) {
-            it(`scrolls the board row vertically, not the document, in the ${mode} layout`, async () => {
+        for (const mode of ["side", "popup", "inbox"] as const) {
+            it(`does not scroll the board row vertically in the ${mode} layout`, async () => {
                 // Arrange
-                await openPanel(shortHost, `${populatedServer.url}/?mode=${mode}`)
+                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}`)
 
                 // Act
-                await shortHost.evaluate<number>(SCROLL_BOARD_TO_END)
+                const probe = await shortHost.evaluate<ColumnProbe | null>(COLUMN_LAYOUT_PROBE)
 
                 // Assert
-                const probe = await shortHost.evaluate<ColumnProbe | null>(COLUMN_LAYOUT_PROBE)
                 expect(probe).not.toBeNull()
                 if (!probe) return
                 expect(probe.documentScrollHeight).toBeLessThanOrEqual(probe.windowInnerHeight)
-                expect(probe.overflowY).toBe("auto")
-                expect(probe.scrollHeight).toBeGreaterThan(probe.clientHeight)
-                expect(probe.scrollTop).toBeGreaterThan(0)
+                expect(probe.overflowY).toBe("hidden")
+                expect(probe.scrollHeight).toBeLessThanOrEqual(probe.clientHeight)
+                expect(probe.scrollTop).toBe(0)
                 const tops = new Set(probe.columns.map((column) => Math.round(column.y)))
                 expect(tops.size).toBe(1)
                 const lefts = probe.columns.map((column) => column.x)
                 expect(lefts).toEqual([...lefts].sort((a, b) => a - b))
                 expect(new Set(lefts).size).toBe(lefts.length)
+            })
+
+            it(`wheels only the long column's cards and keeps headers in view in the ${mode} layout`, async () => {
+                // Arrange
+                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}`)
+                await shortHost.evaluate<boolean>(SCROLL_DONE_INTO_VIEW)
+                const before = await shortHost.evaluate<PerColumnProbe>(PER_COLUMN_PROBE)
+
+                // Act
+                await shortHost.wheelKey("fleet-column-cards-done", 400)
+
+                // Assert
+                await expect
+                    .poll(async () => {
+                        const probe = await shortHost.evaluate<PerColumnProbe>(PER_COLUMN_PROBE)
+                        return probe.columns.find((column) => column.key === "fleet-column-done")?.scrollTop ?? 0
+                    })
+                    .toBeGreaterThan(0)
+                const after = await shortHost.evaluate<PerColumnProbe>(PER_COLUMN_PROBE)
+                expect(after.rowScrollTop).toBe(0)
+                const scrolled = after.columns.filter((column) => column.scrollTop > 0)
+                expect(scrolled.map((column) => column.key)).toEqual(["fleet-column-done"])
+                const long = after.columns.find((column) => column.key === "fleet-column-done")
+                expect(long?.overflowY).toBe("auto")
+                expect(long?.scrollHeight).toBeGreaterThan(long?.clientHeight ?? 0)
+                after.columns.forEach((column, index) => {
+                    expect(column.headerY).toBe(before.columns[index].headerY)
+                    expect(column.headerBottom).toBeLessThanOrEqual(after.windowInnerHeight)
+                })
             })
         }
 

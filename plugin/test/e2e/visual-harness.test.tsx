@@ -82,11 +82,14 @@ function cleanBoardGeometry(): VisualElement[] {
             scrollWidth: 1800,
             clientWidth: 581,
             overflowX: "auto",
-            overflowY: "auto",
+            overflowY: "hidden",
             flexWrap: "nowrap",
         }),
         element("fleet-column-backlog", "col", box(21, 60, 230, 300), "fleet-columns"),
         element("fleet-column-header-backlog", "row", box(29, 69, 214, 24), "fleet-column-backlog"),
+        element("fleet-column-cards-backlog", "col", box(29, 100, 214, 250), "fleet-column-backlog", {
+            overflowY: "auto",
+        }),
         element("fleet-column-title-backlog", "text", box(29, 69, 60, 20), "fleet-column-header-backlog", {
             text: "Backlog",
         }),
@@ -96,12 +99,15 @@ function cleanBoardGeometry(): VisualElement[] {
         element("fleet-column-count-backlog", "text", box(211, 69, 12, 20), "fleet-column-header-backlog", {
             text: "3",
         }),
-        element("fleet-card-T-0101", "col", box(29, 100, 214, 90), "fleet-column-backlog"),
+        element("fleet-card-T-0101", "col", box(29, 100, 214, 90), "fleet-column-cards-backlog"),
         element("fleet-card-title-T-0101", "text", box(36, 107, 120, 20), "fleet-card-T-0101", {
             text: "Backlog alpha",
         }),
         element("fleet-column-ready", "col", box(259, 60, 230, 300), "fleet-columns"),
         element("fleet-column-header-ready", "row", box(267, 69, 214, 24), "fleet-column-ready"),
+        element("fleet-column-cards-ready", "col", box(267, 100, 214, 250), "fleet-column-ready", {
+            overflowY: "auto",
+        }),
         element("fleet-column-title-ready", "text", box(267, 69, 40, 20), "fleet-column-header-ready", {
             text: "Ready",
         }),
@@ -191,10 +197,10 @@ describe("GUI layout analyzer", () => {
         })
     })
 
-    it("reports a column row that does not scroll vertically", () => {
+    it("reports a column row that scrolls vertically", () => {
         // Arrange
         const elements = cleanBoardGeometry().map((entry) =>
-            entry.key === "fleet-columns" ? { ...entry, overflowY: "hidden" } : entry,
+            entry.key === "fleet-columns" ? { ...entry, overflowY: "auto" } : entry,
         )
 
         // Act
@@ -204,14 +210,46 @@ describe("GUI layout analyzer", () => {
         expect(violations).toContainEqual({
             rule: "column-layout",
             key: "fleet-columns",
-            message: "column row must scroll vertically",
+            message: "column row must not scroll vertically",
         })
     })
 
-    it("accepts a column row that scrolls vertically with overflow scroll", () => {
+    it("reports a column whose card list does not scroll vertically", () => {
         // Arrange
         const elements = cleanBoardGeometry().map((entry) =>
-            entry.key === "fleet-columns" ? { ...entry, overflowY: "scroll" } : entry,
+            entry.key === "fleet-column-cards-ready" ? { ...entry, overflowY: "hidden" } : entry,
+        )
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "column-layout",
+            key: "fleet-column-cards-ready",
+            message: "column card list must scroll vertically",
+        })
+    })
+
+    it("reports a column without a card list", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().filter((entry) => entry.key !== "fleet-column-cards-backlog")
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "column-layout",
+            key: "fleet-column-cards-backlog",
+            message: "column card list must scroll vertically",
+        })
+    })
+
+    it("accepts card lists that scroll vertically with overflow scroll", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) =>
+            entry.key.startsWith("fleet-column-cards-") ? { ...entry, overflowY: "scroll" } : entry,
         )
 
         // Act
@@ -283,6 +321,9 @@ describe("GUI layout analyzer", () => {
             ...cleanBoardGeometry(),
             element("fleet-column-done", "col", box(720, 60, 230, 300), "fleet-columns"),
             element("fleet-column-header-done", "row", box(728, 69, 214, 24), "fleet-column-done"),
+            element("fleet-column-cards-done", "col", box(728, 100, 214, 250), "fleet-column-done", {
+                overflowY: "auto",
+            }),
         ]
 
         // Act
@@ -1059,6 +1100,8 @@ describe("visual artifacts and baselines", () => {
                     "fleet-card-T-0101",
                     "fleet-card-title-T-0101",
                     "fleet-column-backlog",
+                    "fleet-column-cards-backlog",
+                    "fleet-column-cards-ready",
                     "fleet-column-count-backlog",
                     "fleet-column-count-ready",
                     "fleet-column-header-backlog",
