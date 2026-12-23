@@ -1,5 +1,7 @@
 using OcFleet.Core;
 
+#pragma warning disable CA1707 // Test names use underscores as readable separators
+
 namespace OcFleet.Tests;
 
 /// <summary>State-based unit tests for the pure worker shell permission evaluator.</summary>

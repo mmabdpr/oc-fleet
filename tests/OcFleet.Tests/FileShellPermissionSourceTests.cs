@@ -1,5 +1,7 @@
 using OcFleet.Core;
 
+#pragma warning disable CA1707 // Test names use underscores as readable separators
+
 namespace OcFleet.Tests;
 
 /// <summary>Contract tests for the adapter that reads shell rules through the file port.</summary>
