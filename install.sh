@@ -54,6 +54,43 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 
 version="$(cd "$repo/plugin" && node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")"
+# Interim installs carry the short commit hash so the loaded build is visible in
+# the GUI, TUI, and startup log. It is read before any build step can touch the
+# tree, and it is stamped onto the staged package only, never the tracked file.
+# OC_FLEET_BUILD_STAMP overrides the suffix; outside a git checkout there is none.
+short_hash() {
+  if [ -n "${OC_FLEET_BUILD_STAMP-}" ]; then
+    printf "%s" "$OC_FLEET_BUILD_STAMP"
+    return 0
+  fi
+  local hash
+  hash="$(git -C "$repo" rev-parse --short HEAD 2>/dev/null)" || return 0
+  if [ -z "$hash" ]; then
+    return 0
+  fi
+  if [ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ]; then
+    hash="$hash-dirty"
+  fi
+  printf "%s" "$hash"
+}
+
+build_suffix="$(short_hash)"
+stamped_version="$version"
+if [ -n "$build_suffix" ]; then
+  stamped_version="$version+$build_suffix"
+fi
+
+# Copy a package manifest with its version replaced by the stamped version.
+stamp_package_json() {
+  node -e '
+    const fs = require("node:fs")
+    const [source, target, stamped] = process.argv.slice(1)
+    const manifest = JSON.parse(fs.readFileSync(source, "utf8"))
+    manifest.version = stamped
+    fs.writeFileSync(target, JSON.stringify(manifest, null, 2) + "\n")
+  ' "$1" "$2" "$stamped_version"
+}
+
 release_dir="$release_root/oc-fleet-$version"
 release_archive="$release_root/oc-fleet-$version.tar.gz"
 plugin_install_dir="$config_dir/plugins/oc-fleet"
@@ -240,9 +277,24 @@ verify_gui_package() {
 # files against the revision being built makes a stale release visible instead
 # of letting an old GUI or engine keep running.
 verify_installed_plugin() {
+  local stamped_manifest status=0
+  stamped_manifest="$(mktemp "${TMPDIR:-/tmp}/oc-fleet-verify.XXXXXX")"
+  stamp_package_json "$repo/plugin/package.json" "$stamped_manifest"
+  compare_installed_plugin "$stamped_manifest" || status=$?
+  rm -f "$stamped_manifest"
+  return "$status"
+}
+
+# The installed package.json carries the stamped version, so it is compared
+# against a stamped copy of the checkout manifest rather than the tracked file.
+compare_installed_plugin() {
+  local stamped_manifest="$1"
   local relative
   for relative in package.json package-lock.json boundary-manifest.json src dist gui; do
     local source="$repo/plugin/$relative"
+    if [ "$relative" = "package.json" ]; then
+      source="$stamped_manifest"
+    fi
     local installed="$plugin_install_dir/$relative"
     if [ ! -e "$source" ]; then
       echo "install: checkout is missing plugin/$relative" >&2
@@ -294,7 +346,7 @@ if [ "$mode" = "verify" ]; then
   fi
   verify_installed_plugin
   verify_installed_engine
-  echo "installed oc-fleet $version matches this checkout"
+  echo "installed oc-fleet $stamped_version matches this checkout"
   echo "  plugin: $plugin_install_dir"
   echo
   echo "Reload OpenCode and restart the OpenCode service or Desktop app if it was running before the install."
@@ -320,7 +372,8 @@ fi
 if [ -f "$installed_release_archive" ]; then
   mv "$installed_release_archive" "$data_install_dir/releases/oc-fleet-$version-$build_stamp.tar.gz"
 fi
-cp "$repo/plugin/package.json" "$repo/plugin/package-lock.json" "$release_dir/plugin/"
+cp "$repo/plugin/package-lock.json" "$release_dir/plugin/"
+stamp_package_json "$repo/plugin/package.json" "$release_dir/plugin/package.json"
 cp -R "$repo/plugin/src" "$release_dir/plugin/src"
 cp -R "$repo/plugin/dist" "$release_dir/plugin/dist"
 cp -R "$repo/plugin/gui" "$release_dir/plugin/gui"
@@ -340,7 +393,7 @@ done
 cat > "$release_dir/RELEASE.json" <<EOF
 {
   "name": "oc-fleet",
-  "version": "$version"
+  "version": "$stamped_version"
 }
 EOF
 # Disable macOS AppleDouble metadata and, when supported by the local tar,
@@ -403,7 +456,7 @@ for binary in fleetctl fleetd; do
 done
 
 echo
-echo "installed oc-fleet $version"
+echo "installed oc-fleet $stamped_version"
 echo "  plugin: $plugin_install_dir"
 if [ "$engine_installed" -eq 1 ]; then
   echo "  engine: $engine_install_dir"

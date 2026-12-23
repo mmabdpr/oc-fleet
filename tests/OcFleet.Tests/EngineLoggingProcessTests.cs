@@ -321,8 +321,8 @@ public sealed class EngineLoggingProcessTests
                     || record.Event.StartsWith("ui.", StringComparison.Ordinal)
                     || record.Event == "logging.ingress.dropped")
                 .ToArray();
-            Assert.Equal(8, ingested.Length);
-            Assert.Equal(4, ingested.Count(record => record.Attributes.Values["origin"].Text == "plugin"));
+            Assert.Equal(9, ingested.Length);
+            Assert.Equal(5, ingested.Count(record => record.Attributes.Values["origin"].Text == "plugin"));
             Assert.Equal(3, ingested.Count(record => record.Attributes.Values["origin"].Text == "gui"));
             Assert.Equal(1, ingested.Count(record => record.Attributes.Values["origin"].Text == "tui"));
             Assert.All(ingested, record =>

@@ -508,6 +508,14 @@ public sealed class LogCatalog
                     LogFieldDefinition.Text("action", "spawn", "ready", "exit", "restart", "stop"),
                 ]),
             new LogEventDefinition(
+                "plugin.started",
+                LogLevel.Info,
+                LogSubsystem.Transport,
+                [
+                    LogFieldDefinition.Text("origin", "plugin", "gui", "tui"),
+                    LogFieldDefinition.Token("plugin_version"),
+                ]),
+            new LogEventDefinition(
                 "plugin.tick",
                 LogLevel.Info,
                 LogSubsystem.Rpc,

@@ -240,6 +240,7 @@ public sealed class LoggingCatalogManifestTests
         {
             "plugin.rpc.call",
             "plugin.engine.lifecycle",
+            "plugin.started",
             "plugin.tick",
             "plugin.port.call",
             "ui.action.invoke",
@@ -254,7 +255,7 @@ public sealed class LoggingCatalogManifestTests
             .ToArray();
 
         // Assert
-        Assert.Equal(20, catalog.Definitions.Count);
+        Assert.Equal(21, catalog.Definitions.Count);
         Assert.Equal(approved.Order(), events.Select(definition => definition.Code).Order());
         Assert.DoesNotContain(catalog.Definitions, definition => definition.Code.StartsWith("board.", StringComparison.Ordinal));
         Assert.Equal(LogLevel.Info, events.Single(def => def.Code == "plugin.rpc.call").DefaultLevel);
@@ -324,6 +325,7 @@ public sealed class LoggingCatalogManifestTests
                 "plugin.engine.lifecycle",
                 "plugin.port.call",
                 "plugin.rpc.call",
+                "plugin.started",
                 "plugin.tick",
                 "ui.action.invoke",
                 "ui.error",

@@ -527,6 +527,38 @@ describe("gui shell smoke", () => {
             }
         })
 
+        it("shows the stamped plugin version in the Inbox popup header", async () => {
+            // Arrange
+            const stamped = "0.8.23+abc1234-dirty"
+            const harness = createHarness({
+                ensure: () => ({ result: { ok: true, initialized: true, version: "1", protocol: 1 } }),
+                board_tasks: () => ({ result: [boardTask()] }),
+                status: () => ({
+                    result: status({ plugin_version: stamped, engine_version: "0.8.1", engine_protocol: 12 }),
+                }),
+                loop: () => loopInfo(),
+            })
+            harness.setup.sessions.current.mockReturnValue(session())
+            harness.tabList.mockReturnValue([
+                { key: "tab-other", session: { id: "ses_other", server: { id: "srv_1" } } },
+            ])
+            plugin.setup!(harness.setup as never)
+            commandRegistration(harness, "open").run()
+            await flush()
+            const opened = harness.handles[0]
+
+            // Act
+            const mounted = mount(() => opened.render(opened.handle))
+            try {
+                await flush()
+
+                // Assert
+                expect(mounted.container.textContent).toContain(`plugin ${stamped} · engine 0.8.1 · protocol 12`)
+            } finally {
+                mounted.dispose()
+            }
+        })
+
         it("renders the side panel board from the registered panel", async () => {
             // Arrange
             const harness = createHarness({

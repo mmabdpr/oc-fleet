@@ -1212,6 +1212,18 @@ test("pluginLogToken normalizes punctuation and case to a closed catalog token",
     assert.equal(token, expected)
 })
 
+test("pluginLogToken keeps a stamped version loggable and distinguishable", () => {
+    // Arrange
+    const clean = "0.8.23+abc1234"
+    const dirty = "0.8.23+abc1234-dirty"
+
+    // Act
+    const tokens = [pluginLogToken(clean, "unknown"), pluginLogToken(dirty, "unknown")]
+
+    // Assert
+    assert.deepEqual(tokens, ["0.8.23_abc1234", "0.8.23_abc1234-dirty"])
+})
+
 test("pluginLogToken truncates long labels to the closed token limit", () => {
     // Arrange
     const raw = "A".repeat(PLUGIN_LOG_TOKEN_MAX_LENGTH + 10)
