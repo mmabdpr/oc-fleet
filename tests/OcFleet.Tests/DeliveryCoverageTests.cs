@@ -874,7 +874,7 @@ public sealed class DeliveryCoverageTests
         Assert.Contains("merge-base --is-ancestor parent-head HEAD", harness.Process.GitCalls);
         Assert.Contains("rebase --onto origin/main parent-head", harness.Process.GitCalls);
         Assert.Contains(
-            "push --force-with-lease -u origin fleet/" + child,
+            "push -u origin fleet/" + child,
             harness.Process.GitCalls);
         Assert.Contains("--base main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
         var saved = harness.Store.Get(child)!;
@@ -882,6 +882,119 @@ public sealed class DeliveryCoverageTests
         Assert.Null(saved.StackParentId);
         Assert.Equal("rebased-head", saved.HeadSha);
         Assert.Equal("rebased-head", harness.Board.GetTask(child).HeadSha);
+    }
+
+    [Fact]
+    public void DeliverRebasesOnlyChildCommitsWhenTheStackParentWasCancelled()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Cancelled, title: "parent");
+        _ = harness.Store.Save(Delivery(parent, head: "parent-head"));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(StackedDelivery(child, parent) with { StackBaseSha = "cut-point" });
+        var heads = new Queue<string>(["reviewed-head", "rebased-head"]);
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => heads.Dequeue(),
+            _ => null,
+        };
+        Script(
+            harness.Process,
+            Ok(GithubFind(9, baseBranch: "fleet/" + parent)),
+            Ok());
+
+        // Act
+        var record = harness.Board.Deliver(child);
+
+        // Assert
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Null(record.StackParentId);
+        Assert.Equal("rebased-head", record.HeadSha);
+        Assert.Contains("rebase --onto origin/main cut-point", harness.Process.GitCalls);
+        Assert.Contains("push -u origin fleet/" + child, harness.Process.GitCalls);
+        Assert.Contains("--base main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Equal("main", harness.Store.Get(child)!.BaseBranch);
+    }
+
+    [Fact]
+    public void DeliverRetargetsFromTheHeadOfACancelledParentWithNoRecordedCutPoint()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Cancelled, title: "parent");
+        _ = harness.Store.Save(Delivery(parent, head: "parent-head"));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(StackedDelivery(child, parent));
+        var heads = new Queue<string>(["reviewed-head", "rebased-head"]);
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => heads.Dequeue(),
+            _ => null,
+        };
+        Script(
+            harness.Process,
+            Ok(GithubFind(9, baseBranch: "fleet/" + parent)),
+            Ok());
+
+        // Act
+        _ = harness.Board.Deliver(child);
+
+        // Assert
+        Assert.Contains("rebase --onto origin/main parent-head", harness.Process.GitCalls);
+    }
+
+    [Fact]
+    public void DeliverRetargetsACancelledParentWithoutDeliveryStateFromTheRecordedCutPoint()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Cancelled, title: "parent");
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(StackedDelivery(child, parent) with { StackBaseSha = "cut-point" });
+        var heads = new Queue<string>(["reviewed-head", "rebased-head"]);
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => heads.Dequeue(),
+            _ => null,
+        };
+        Script(
+            harness.Process,
+            Ok(GithubFind(9, baseBranch: "fleet/" + parent)),
+            Ok());
+
+        // Act
+        var record = harness.Board.Deliver(child);
+
+        // Assert
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Contains("rebase --onto origin/main cut-point", harness.Process.GitCalls);
+    }
+
+    [Fact]
+    public void DeliverFailsBeforeAnyRewriteWhenACancelledParentLeavesNoCutPoint()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Cancelled, title: "parent");
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(StackedDelivery(child, parent));
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => "reviewed-head",
+            _ => null,
+        };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+
+        // Assert
+        Assert.Equal("delivery_parent_unknown", error.Code);
+        AssertNoRetargetWrite(harness);
     }
 
     [Fact]
@@ -923,7 +1036,7 @@ public sealed class DeliveryCoverageTests
             call => call.StartsWith("fetch", StringComparison.Ordinal)
                     || call.StartsWith("rebase", StringComparison.Ordinal));
         Assert.Contains(
-            "push --force-with-lease -u origin fleet/" + child,
+            "push -u origin fleet/" + child,
             harness.Process.GitCalls);
         Assert.Contains("--base main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
         Assert.Equal(1, RetargetEvents(harness, child));
@@ -956,7 +1069,7 @@ public sealed class DeliveryCoverageTests
             harness.Process.GitCalls,
             call => call.StartsWith("rebase --onto", StringComparison.Ordinal));
         Assert.Contains(
-            "push --force-with-lease -u origin fleet/" + child,
+            "push -u origin fleet/" + child,
             harness.Process.GitCalls);
     }
 
@@ -1050,7 +1163,7 @@ public sealed class DeliveryCoverageTests
         Assert.Contains("fetch origin dev", harness.Process.GitCalls);
         Assert.Contains("rebase --onto origin/dev parent-head", harness.Process.GitCalls);
         Assert.Contains(
-            "push --force-with-lease -u origin fleet/" + child,
+            "push -u origin fleet/" + child,
             harness.Process.GitCalls);
         Assert.Equal(1, RetargetEvents(harness, child));
     }
@@ -1228,7 +1341,7 @@ public sealed class DeliveryCoverageTests
         Assert.Contains("merge-base --is-ancestor parent-head HEAD", harness.Process.GitCalls);
         Assert.Contains("rebase --onto origin/main parent-head", harness.Process.GitCalls);
         Assert.Contains(
-            "push --force-with-lease -u origin fleet/" + child,
+            "push -u origin fleet/" + child,
             harness.Process.GitCalls);
         Assert.DoesNotContain(
             harness.Process.ProviderCalls,
@@ -3270,7 +3383,7 @@ public sealed class DeliveryCoverageTests
             call => call.StartsWith("fetch", StringComparison.Ordinal)
                     || call.StartsWith("rebase", StringComparison.Ordinal));
         Assert.Contains(
-            "push --force-with-lease -u origin fleet/" + child,
+            "push -u origin fleet/" + child,
             harness.Process.GitCalls);
     }
 
@@ -3427,6 +3540,520 @@ public sealed class DeliveryCoverageTests
                 // Best effort.
             }
         }
+    }
+
+    // Test kind: true external-boundary integration test of the
+    // cancelled-parent retarget path against the real git executable and a local bare remote.
+    [Fact]
+    public void RefreshDeliveryRetargetsACancelledParentChildAtTheRealGitBoundary()
+    {
+        var remote = Path.Combine(
+            Path.GetTempPath(),
+            "oc-fleet-cancelled-remote-" + Guid.NewGuid().ToString("N") + ".git");
+        var template = CreateEmptyTemplateDirectory();
+        try
+        {
+            // Arrange
+            static string RequireOut(string root, string[] arguments) =>
+                IsolatedGitOut(root, arguments)
+                ?? throw new InvalidOperationException("git output was empty");
+
+            using var repo = new RepoFixture();
+            // Mirror a developer machine that requests signed commits and
+            // pushes: the fixture and delivery adapter must explicitly override
+            // both settings instead of inheriting ambient configuration.
+            EnsureIsolatedGit(repo.Root, "config", "--local", "commit.gpgsign", "true");
+            EnsureIsolatedGit(repo.Root, "config", "--local", "push.gpgSign", "true");
+            Directory.CreateDirectory(remote);
+            EnsureIsolatedGit(
+                remote,
+                "init",
+                "--bare",
+                "-q",
+                "--initial-branch=main",
+                "--template=" + template);
+            File.AppendAllText(
+                Path.Combine(repo.Root, ".git", "info", "exclude"),
+                "\n.fleet/\nworktree/\n");
+            EnsureIsolatedGit(repo.Root, "remote", "add", "origin", remote);
+            EnsureIsolatedGit(repo.Root, "push", "-q", "origin", "main");
+            var mainSha = RequireOut(repo.Root, ["rev-parse", "main"]);
+            EnsureIsolatedGit(repo.Root, "checkout", "-q", "-b", "fleet/parent");
+            File.WriteAllText(Path.Combine(repo.Root, "parent.txt"), "parent\n");
+            EnsureIsolatedGit(repo.Root, "add", "parent.txt");
+            EnsureIsolatedGit(repo.Root, "commit", "-q", "-m", "parent");
+            var parentSha = RequireOut(repo.Root, ["rev-parse", "HEAD"]);
+            EnsureIsolatedGit(repo.Root, "checkout", "-q", "-b", "fleet/child");
+            File.WriteAllText(Path.Combine(repo.Root, "child.txt"), "child\n");
+            EnsureIsolatedGit(repo.Root, "add", "child.txt");
+            EnsureIsolatedGit(repo.Root, "commit", "-q", "-m", "child");
+            var childSha = RequireOut(repo.Root, ["rev-parse", "HEAD"]);
+            EnsureIsolatedGit(repo.Root, "push", "-q", "-u", "origin", "fleet/child");
+
+            var store = new InMemoryDeliveryStore();
+            var process = new RealGitFakeProvider
+            {
+                ProviderHandler = (command, arguments) =>
+                {
+                    if (command == "gh" && arguments is ["pr", "view", "7", ..])
+                    {
+                        return Ok(GithubView(state: "MERGED", headRefOid: parentSha));
+                    }
+
+                    if (command == "gh" && arguments is ["pr", "view", "9", ..])
+                    {
+                        return Ok(GithubView(state: "OPEN", headRefOid: null));
+                    }
+
+                    if (command == "gh" && arguments is ["pr", "edit", "9", ..])
+                    {
+                        return Ok();
+                    }
+
+                    throw new InvalidOperationException(
+                        $"unexpected provider call {command} {string.Join(' ', arguments)}");
+                },
+            };
+            var board = new FleetBoard(
+                repo.Root,
+                new FleetDbContextFactory(repo.Root),
+                TestClocks.Real(),
+                LoadUnenforced(repo.Root),
+                process,
+                new SystemProcessRunner(),
+                new DeliveryQueryHandler(store),
+                new DeliveryStateCommandHandler(store),
+                new SystemGitProbe(),
+                TestFiles.FileSystem);
+            var parentTask = board.AddTask(new AddTaskRequest
+            {
+                Title = "parent",
+                Acceptance = "done",
+                Ready = true,
+            });
+            var childTask = board.AddTask(new AddTaskRequest
+            {
+                Title = "child",
+                Acceptance = "done",
+                Ready = true,
+            });
+            SetTaskFields(board, parentTask.Id, TaskStatus.Cancelled, "fleet/parent", worktree: null, parentSha, null);
+            SetTaskFields(board, childTask.Id, TaskStatus.Review, "fleet/child", repo.Root, childSha, parentTask.Id);
+            _ = store.Save(
+                StackedDelivery(childTask.Id, parentTask.Id, number: 9, head: childSha) with
+                {
+                    Branch = "fleet/child",
+                    StackBaseSha = parentSha,
+                });
+
+            // Act
+            var record = board.RefreshDelivery(childTask.Id);
+
+            // Assert
+            var newHead = RequireOut(repo.Root, ["rev-parse", "HEAD"]);
+            Assert.NotEqual(childSha, newHead);
+            Assert.Equal(newHead, record.HeadSha);
+            Assert.Equal("main", record.BaseBranch);
+            Assert.Null(record.StackParentId);
+            Assert.Null(record.StackBaseSha);
+            Assert.Null(record.PendingRetargetHeadSha);
+            Assert.Null(record.PendingRetargetBaseBranch);
+            Assert.Equal(newHead, store.Get(childTask.Id)!.HeadSha);
+            Assert.Equal(newHead, board.GetTask(childTask.Id).HeadSha);
+            Assert.Equal(
+                newHead,
+                RequireOut(remote, ["rev-parse", "refs/heads/fleet/child"]));
+            Assert.Equal(mainSha, RequireOut(repo.Root, ["rev-parse", newHead + "^"]));
+            Assert.NotEqual(
+                0,
+                new SystemGitProbe()
+                    .Run(repo.Root, ["merge-base", "--is-ancestor", parentSha, newHead])
+                    .ExitCode);
+            Assert.Contains(
+                process.ProviderCalls,
+                call => call.StartsWith("gh pr edit 9 ", StringComparison.Ordinal)
+                        && call.Contains("--base main", StringComparison.Ordinal));
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(remote, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort.
+            }
+
+            try
+            {
+                Directory.Delete(template, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best effort.
+            }
+        }
+    }
+
+    private static void ScriptHeads(Harness harness, params string[] heads)
+    {
+        var queue = new Queue<string>(heads);
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => queue.Count > 1 ? queue.Dequeue() : queue.Peek(),
+            _ => null,
+        };
+    }
+
+    private static (string Parent, string Child) CancelledParentWithStackedChild(
+        Harness harness,
+        string provider = "github")
+    {
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Cancelled, title: "parent");
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(
+            StackedDelivery(child, parent, provider: provider) with { StackBaseSha = "cut-point" });
+        return (parent, child);
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    [Fact]
+    public void DeliverRefusesACancelledParentCutPointOutsideTheChildHistory()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (_, child) = CancelledParentWithStackedChild(harness);
+        ScriptHeads(harness, "reviewed-head");
+        harness.Process.GitHandler = (_, arguments) =>
+            arguments[0] == "merge-base"
+                ? new GitResult(1, string.Empty, string.Empty)
+                : new GitResult(0, string.Empty, string.Empty);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+
+        // Assert
+        Assert.Equal("delivery_rebase_failed", error.Code);
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            call => call.StartsWith("rebase", StringComparison.Ordinal)
+                    || call.StartsWith("push", StringComparison.Ordinal));
+        Assert.Empty(harness.Process.ProviderCalls);
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    [Fact]
+    public void DeliverPinsTheRetargetLeaseToTheVerifiedRemoteTip()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = CancelledParentWithStackedChild(harness);
+        ScriptHeads(harness, "reviewed-head", "rebased-head");
+        harness.Process.GitHandler = (_, arguments) => arguments[0] == "ls-remote"
+            ? new GitResult(0, "reviewed-head\trefs/heads/fleet/" + child + "\n", string.Empty)
+            : new GitResult(0, string.Empty, string.Empty);
+        Script(harness.Process, Ok(GithubFind(9, baseBranch: "fleet/" + parent)), Ok());
+
+        // Act
+        _ = harness.Board.Deliver(child);
+
+        // Assert
+        Assert.Contains(
+            $"push --force-with-lease=refs/heads/fleet/{child}:reviewed-head -u origin fleet/{child}",
+            harness.Process.GitCalls);
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    [Fact]
+    public void DeliverRefusesToOverwriteAnUnreviewedRemoteChildTip()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (_, child) = CancelledParentWithStackedChild(harness);
+        ScriptHeads(harness, "reviewed-head", "rebased-head");
+        harness.Process.GitHandler = (_, arguments) => arguments[0] == "ls-remote"
+            ? new GitResult(0, "foreign-head\trefs/heads/fleet/" + child + "\n", string.Empty)
+            : new GitResult(0, string.Empty, string.Empty);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+
+        // Assert
+        Assert.Equal("delivery_remote_changed", error.Code);
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            call => call.StartsWith("push", StringComparison.Ordinal));
+        Assert.Empty(harness.Process.ProviderCalls);
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    [Theory]
+    [InlineData("github")]
+    [InlineData("gitlab")]
+    public void DeliverKeepsTheOldBaseMarkedWhenTheProviderEditFails(string provider)
+    {
+        // Arrange
+        var gitlab = provider == "gitlab";
+        using var harness = new Harness(remoteUrl: gitlab ? GitlabRemote : GithubRemote);
+        var (parent, child) = CancelledParentWithStackedChild(harness, provider);
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => gitlab ? GitlabRemote : GithubRemote,
+            "rev-parse" => "reviewed-head",
+            _ => null,
+        };
+        Script(
+            harness.Process,
+            Ok(gitlab ? GitlabFind(9, baseBranch: "fleet/" + parent) : GithubFind(9, baseBranch: "fleet/" + parent)),
+            Fail("boom"));
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+
+        // Assert
+        Assert.Equal("delivery_unsafe", error.Code);
+        var saved = harness.Store.Get(child)!;
+        Assert.Equal("main", saved.BaseBranch);
+        Assert.Null(saved.StackParentId);
+        Assert.Equal("fleet/" + parent, saved.PendingBaseEditFromBranch);
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    [Theory]
+    [InlineData("github", "--base main")]
+    [InlineData("gitlab", "--target-branch main")]
+    public void DeliverRetriesOnlyTheProviderEditAfterAFailedBaseEdit(string provider, string expectedFlag)
+    {
+        // Arrange
+        var gitlab = provider == "gitlab";
+        using var harness = new Harness(remoteUrl: gitlab ? GitlabRemote : GithubRemote);
+        var (parent, child) = CancelledParentWithStackedChild(harness, provider);
+        _ = harness.Store.Save(
+            StackedDelivery(child, parent, provider: provider) with
+            {
+                BaseBranch = "main",
+                StackParentId = null,
+                StackOrder = null,
+                HeadSha = "rebased-head",
+                PendingBaseEditFromBranch = "fleet/" + parent,
+            });
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => gitlab ? GitlabRemote : GithubRemote,
+            "rev-parse" => "rebased-head",
+            _ => null,
+        };
+        Script(harness.Process, Ok(gitlab ? GitlabFind(9) : GithubFind(9)), Ok());
+
+        // Act
+        var record = harness.Board.Deliver(child);
+
+        // Assert
+        Assert.Contains(expectedFlag, harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            call => call.StartsWith("rebase", StringComparison.Ordinal));
+        Assert.Null(record.PendingBaseEditFromBranch);
+        Assert.Null(harness.Store.Get(child)!.PendingBaseEditFromBranch);
+    }
+
+    // Test kind: contract test of the GitLab mapping for a cancelled-parent retarget.
+    [Fact]
+    public void DeliverRetargetsAGitlabChildOfACancelledParentToTheConfiguredBase()
+    {
+        // Arrange
+        using var harness = new Harness(remoteUrl: GitlabRemote);
+        var (parent, child) = CancelledParentWithStackedChild(harness, "gitlab");
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GitlabRemote,
+            "rev-parse" => "reviewed-head",
+            _ => null,
+        };
+        Script(harness.Process, Ok(GitlabFind(9, baseBranch: "fleet/" + parent)), Ok());
+
+        // Act
+        var record = harness.Board.Deliver(child);
+
+        // Assert
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Contains("rebase --onto origin/main cut-point", harness.Process.GitCalls);
+        Assert.Contains("--target-branch main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    [Fact]
+    public void MergeRetriesAnUnconfirmedBaseEditBeforeMerging()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: "child");
+        _ = harness.Store.Save(
+            Delivery(id, head: "child-head", review: "fleet_approved") with
+            {
+                Prose = Explanation,
+                PendingBaseEditFromBranch = "fleet/T-9999",
+            });
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Ok(),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        // Act
+        var finished = harness.Board.MergeDelivery(id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        Assert.Contains("pr edit 7", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Contains("--base main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Null(harness.Store.Get(id)!.PendingBaseEditFromBranch);
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    [Fact]
+    public void MergeRefusesWhileTheRequestBaseIsStillUnconfirmed()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: "child");
+        _ = harness.Store.Save(
+            Delivery(id, head: "child-head", review: "fleet_approved") with
+            {
+                Prose = Explanation,
+                PendingBaseEditFromBranch = "fleet/T-9999",
+            });
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")),
+            Fail("denied"));
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Board.MergeDelivery(id));
+
+        // Assert
+        Assert.Equal("delivery_unsafe", error.Code);
+        Assert.DoesNotContain(
+            harness.Process.ProviderCalls,
+            call => call.Contains("pr merge", StringComparison.Ordinal));
+        Assert.Equal("fleet/T-9999", harness.Store.Get(id)!.PendingBaseEditFromBranch);
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    [Fact]
+    public void DeliverLeavesACancelledParentEvenWhenAnotherDependencyIsLive()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (_, child) = CancelledParentWithStackedChild(harness);
+        var live = harness.NewTask(harness.Worktree, branch: "fleet/live-branch", status: TaskStatus.Review, title: "live");
+        _ = harness.Board.AddDependency(child, live);
+        ScriptHeads(harness, "reviewed-head", "rebased-head");
+        Script(harness.Process, Ok(GithubFind(9, baseBranch: "fleet/T-old")), Ok());
+
+        // Act
+        var record = harness.Board.Deliver(child);
+
+        // Assert
+        Assert.Equal("fleet/live-branch", record.BaseBranch);
+        Assert.Equal(live, record.StackParentId);
+        Assert.Contains("rebase --onto origin/fleet/live-branch cut-point", harness.Process.GitCalls);
+        Assert.Contains("--base fleet/live-branch", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    [Fact]
+    public void DeliverKeepsAnExplicitOverrideOverACancelledParent()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Cancelled, title: "parent");
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(
+            StackedDelivery(child, parent) with
+            {
+                BaseBranch = "release",
+                BaseBranchOverride = "release",
+            });
+        ScriptHeads(harness, "reviewed-head");
+        Script(harness.Process, Ok(GithubFind(9, baseBranch: "release")), Ok());
+
+        // Act
+        var record = harness.Board.Deliver(child);
+
+        // Assert
+        Assert.Equal("release", record.BaseBranch);
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            call => call.StartsWith("rebase", StringComparison.Ordinal));
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    [Fact]
+    public void RefreshDeliveryRetargetsAChildOfACancelledParent()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = CancelledParentWithStackedChild(harness);
+        _ = harness.Store.Save(Delivery(parent, head: "parent-head"));
+        Script(
+            harness.Process,
+            Ok(GithubView(headRefOid: "parent-head")),
+            Ok(GithubView()),
+            Ok(),
+            Ok(GithubView()));
+
+        // Act
+        var record = harness.Board.RefreshDelivery(child);
+
+        // Assert
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Null(record.StackParentId);
+        Assert.Contains("rebase --onto origin/main cut-point", harness.Process.GitCalls);
+        Assert.Contains("--base main", harness.Process.ProviderCalls[2], StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test of the pure planner.
+    [Fact]
+    public void RetargetPushArgumentsPinTheLeaseOrRefuseAnUnknownTip()
+    {
+        // Arrange
+        string?[] trusted = [null, "known"];
+
+        // Act
+        var fresh = DeliveryRetargetPlanner.RetargetPushArguments("b", null, trusted);
+        var pinned = DeliveryRetargetPlanner.RetargetPushArguments("b", "known", trusted);
+        var error = Assert.Throws<FleetException>(
+            () => DeliveryRetargetPlanner.RetargetPushArguments("b", "other", trusted));
+
+        // Assert
+        Assert.Equal(["push", "-u", "origin", "b"], fresh);
+        Assert.Equal(["push", "--force-with-lease=refs/heads/b:known", "-u", "origin", "b"], pinned);
+        Assert.Equal("delivery_remote_changed", error.Code);
+    }
+
+    // Test kind: state-based unit test of the pure planner.
+    [Fact]
+    public void ShouldRetargetFollowsACancelledRecordedParentEvenWithAnotherPlannedParent()
+    {
+        // Arrange
+        var previous = new DeliveryRecord { TaskId = "T-1", Branch = "fleet/T-1", StackParentId = "T-2" };
+        var plan = new DeliveryStackPlan("fleet/T-3", "T-3", 2, null);
+
+        // Act
+        var live = DeliveryRetargetPlanner.ShouldRetarget(previous, plan);
+        var cancelled = DeliveryRetargetPlanner.ShouldRetarget(previous, plan, recordedParentCancelled: true);
+
+        // Assert
+        Assert.False(live);
+        Assert.True(cancelled);
     }
 
     private static void SetTaskFields(
@@ -4253,13 +4880,11 @@ public sealed class DeliveryRetargetPlannerTests
     }
 
     [Theory]
-    [InlineData(true, "fleet/T-0001", null, 1, "boom", new[] { "push", "--force-with-lease", "-u", "origin", "fleet/T-0001" })]
-    [InlineData(false, "fleet/T-0001", null, 1, "boom", new[] { "push", "-u", "origin", "fleet/T-0001" })]
-    [InlineData(false, "fleet/T-0001", "remote-head", 0, "", new[] { "push", "-u", "origin", "fleet/T-0001" })]
-    [InlineData(false, "fleet/T-0001", "remote-head", 1, "", new[] { "push", "--force-with-lease=refs/heads/fleet/T-0001:remote-head", "-u", "origin", "fleet/T-0001" })]
-    [InlineData(false, "fleet/T-0001", "remote-head", 2, "boom", null)]
+    [InlineData("fleet/T-0001", null, 1, "boom", new[] { "push", "-u", "origin", "fleet/T-0001" })]
+    [InlineData("fleet/T-0001", "remote-head", 0, "", new[] { "push", "-u", "origin", "fleet/T-0001" })]
+    [InlineData("fleet/T-0001", "remote-head", 1, "", new[] { "push", "--force-with-lease=refs/heads/fleet/T-0001:remote-head", "-u", "origin", "fleet/T-0001" })]
+    [InlineData("fleet/T-0001", "remote-head", 2, "boom", null)]
     public void PushArgumentsLeaseOnlyWhenTheRemoteHeadIsNotAnAncestor(
-        bool retarget,
         string branch,
         string? remoteHead,
         int ancestorExit,
@@ -4275,7 +4900,6 @@ public sealed class DeliveryRetargetPlannerTests
         {
             actual = DeliveryRetargetPlanner.PushArguments(
                 branch,
-                retarget,
                 remoteHead,
                 ancestorExit,
                 ancestorDetail);
@@ -4389,7 +5013,9 @@ public sealed class DeliveryRetargetPlannerTests
     [Theory]
     [InlineData(false, "none", "none", null, "has been deleted from the board", "unknown branch", "restore or reopen")]
     [InlineData(false, "none", "merged", null, null, null, null)]
-    [InlineData(false, "cancelled", "none", "fleet/T-0001", "was cancelled", "fleet/T-0001", "restore or reopen")]
+    [InlineData(false, "cancelled", "none", "fleet/T-0001", null, null, null)]
+    [InlineData(false, "cancelled", "open", "fleet/T-0001", null, null, null)]
+    [InlineData(false, "cancelled", "closed", "fleet/T-0001", null, null, null)]
     [InlineData(false, "cancelled", "merged", null, null, null, null)]
     [InlineData(false, "done", "none", "fleet/T-0001", "has no delivery state", "fleet/T-0001", "restore or reopen")]
     [InlineData(false, "blocked", "none", "fleet/T-0001", "has no delivery state", "fleet/T-0001", "restore or reopen")]
@@ -4493,6 +5119,39 @@ public sealed class DeliveryRetargetPlannerTests
             Assert.Null(error);
             Assert.Equal(expected, actual);
         }
+    }
+
+    [Theory]
+    [InlineData(false, "recorded-base", "parent-head", null, "recorded-base")]
+    [InlineData(true, null, "parent-head", null, "parent-head")]
+    [InlineData(true, "recorded-base", "parent-head", "release", "none")]
+    [InlineData(true, "recorded-base", "parent-head", "   ", "recorded-base")]
+    public void RetargetBaseShaRebasesACancelledUnmergedParentUnlessOverridden(
+        bool hasParentRecord,
+        string? recorded,
+        string? parentHead,
+        string? baseOverride,
+        string expected)
+    {
+        // Arrange
+        var previous = Delivery("T-0002") with
+        {
+            StackParentId = "T-0001",
+            StackBaseSha = recorded,
+            BaseBranchOverride = baseOverride,
+        };
+        var parent = hasParentRecord ? Delivery("T-0001") with { HeadSha = parentHead } : null;
+
+        // Act
+        var actual = DeliveryRetargetPlanner.RetargetBaseSha(
+            "T-0002",
+            "T-0001",
+            previous,
+            parent,
+            parentCancelled: true);
+
+        // Assert
+        Assert.Equal(expected == "none" ? null : expected, actual);
     }
 
     [Theory]

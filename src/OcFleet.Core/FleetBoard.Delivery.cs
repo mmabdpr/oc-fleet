@@ -85,13 +85,19 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
         var plan = ResolveDeliveryPlan(task, previous);
         EnsureStackParentAvailable(task, previous, plan);
-        var retarget = DeliveryRetargetPlanner.ShouldRetarget(previous, plan);
+        var retarget = DeliveryRetargetPlanner.ShouldRetarget(
+            previous,
+            plan,
+            RecordedParentCancelled(previous));
+        var reviewedTips = new[] { task.HeadSha, previous?.HeadSha, previous?.PendingRetargetHeadSha, head };
         if (retarget)
         {
             head = RebaseRetargetOrResume(task, previous!, plan, worktree, head);
         }
 
-        var push = _deliveryProcess.Git(worktree, PushArguments(worktree, branch, retarget));
+        var push = _deliveryProcess.Git(
+            worktree,
+            PushArguments(worktree, branch, retarget, [.. reviewedTips, head]));
         if (push.ExitCode != 0)
         {
             throw new FleetException($"cannot push {branch}: {push.Detail}", "delivery_push_failed");
@@ -102,7 +108,12 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             // Persist the retargeted state before the provider base edit so a
             // failed reconcile cannot leave the child stacked on the old base
             // and force a second rebase or retarget event on retry.
-            PersistRetargetedState(task.Id, plan, head, actor);
+            PersistRetargetedState(
+                task.Id,
+                plan,
+                head,
+                actor,
+                RecordedParentCancelled(previous) ? previous!.BaseBranch : null);
         }
 
         var stackBaseSha = ResolveStackBaseSha(plan, previous, worktree);
@@ -117,7 +128,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             existing = existing with
             {
                 BaseBranch = string.IsNullOrWhiteSpace(existing.BaseBranch)
-                    ? previous?.BaseBranch
+                    ? previous?.PendingBaseEditFromBranch ?? previous?.BaseBranch
                     : existing.BaseBranch,
             };
         }
@@ -141,6 +152,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             HeadSha = head,
             PushedAt = record.PushedAt ?? FleetTime.Format(_clock.UtcNow),
             UpdatedAt = FleetTime.Format(_clock.UtcNow),
+            PendingBaseEditFromBranch = null,
             LastError = null,
             Prose = prose,
         };
@@ -177,16 +189,27 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 : RequireExplanation(stored);
 
     /// <summary>
-    /// A retargeted stacked child always rewrites its branch, so it keeps the
-    /// plain lease push. Any other push must also force when the remote branch
+    /// A retargeted stacked child always rewrites its branch, so it force
+    /// pushes with a lease pinned to the remote tip that was just read, and
+    /// only when that tip is a head the fleet itself produced or reviewed;
+    /// an unknown remote tip is refused instead of overwritten. Any other push must also force when the remote branch
     /// already exists at a commit the local head does not descend from, which
     /// is what a branch rebased after review looks like: a plain push would be
     /// rejected as non-fast-forward. A brand-new remote branch keeps the plain
     /// upstream push.
     /// </summary>
-    private string[] PushArguments(string worktree, string branch, bool retarget)
+    private string[] PushArguments(
+        string worktree,
+        string branch,
+        bool retarget,
+        IReadOnlyList<string?> trustedTips)
     {
-        var remoteHead = retarget ? null : RemoteBranchHead(worktree, branch);
+        var remoteHead = RemoteBranchHead(worktree, branch);
+        if (retarget)
+        {
+            return DeliveryRetargetPlanner.RetargetPushArguments(branch, remoteHead, trustedTips);
+        }
+
         var ancestorExit = 0;
         var ancestorDetail = string.Empty;
         if (remoteHead is not null)
@@ -200,7 +223,6 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
         return DeliveryRetargetPlanner.PushArguments(
             branch,
-            retarget,
             remoteHead,
             ancestorExit,
             ancestorDetail);
@@ -304,7 +326,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         RefreshStackParent(record, actor);
         var plan = ResolveDeliveryPlan(task, record);
         EnsureStackParentAvailable(task, record, plan);
-        if (!DeliveryRetargetPlanner.ShouldRetarget(record, plan))
+        if (!DeliveryRetargetPlanner.ShouldRetarget(record, plan, RecordedParentCancelled(record)))
         {
             return (record, false);
         }
@@ -355,9 +377,16 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         DeliveryRetargetPlanner.RequireReviewedHead(task.HeadSha, previous, head);
 
         var branch = previous.Branch;
+        var reviewedHead = head;
         head = RebaseRetargetOrResume(task, previous, plan, worktree, head);
 
-        var push = _deliveryProcess.Git(worktree, PushArguments(worktree, branch, retarget: true));
+        var push = _deliveryProcess.Git(
+            worktree,
+            PushArguments(
+                worktree,
+                branch,
+                retarget: true,
+                [task.HeadSha, previous.HeadSha, previous.PendingRetargetHeadSha, reviewedHead, head]));
         if (push.ExitCode != 0)
         {
             throw new FleetException($"cannot push {branch}: {push.Detail}", "delivery_push_failed");
@@ -508,8 +537,14 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // Deliver rerun; otherwise it keeps the recorded base, matching the
         // remote.
         var targetBase = DeliveryMergePolicy.TargetBase(record);
-        var reconciled = ReconcileExistingDelivery(record.Provider, record, publicText, targetBase);
-        record = reconciled.Record with { Prose = prose };
+        // A retarget whose provider edit failed leaves the request on its old
+        // base. Reconcile from that base so the edit is retried now and the
+        // merge is refused when it still fails.
+        var requestState = record.PendingBaseEditFromBranch is { } unconfirmed
+            ? record with { BaseBranch = unconfirmed }
+            : record;
+        var reconciled = ReconcileExistingDelivery(record.Provider, requestState, publicText, targetBase);
+        record = reconciled.Record with { Prose = prose, PendingBaseEditFromBranch = null };
         publicText = reconciled.Text;
         // The squash commit message must describe the change itself, so the
         // body is composed from structured task metadata rather than reused
@@ -698,9 +733,10 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
     /// <summary>
     /// A recorded stack parent must still be usable before the child pushes or
-    /// rewrites anything. The parent task may have been deleted, cancelled, or
-    /// left without a branch, and a terminal parent whose request never merged
-    /// is closed. A live parent without delivery state is still a branch base.
+    /// rewrites anything. The parent task may have been deleted or left without
+    /// a branch, and a terminal parent whose request never merged is closed. A
+    /// cancelled parent is treated as absent for delivery and refresh, so the
+    /// child retargets onto the configured base with only its own commits. A live parent without delivery state is still a branch base.
     /// An explicit base override means the child deliberately targets its own
     /// base, so the parent's availability is irrelevant and the merge reconcile
     /// moves the request onto that base before merging. When the resolved plan
@@ -735,6 +771,26 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     }
 
     /// <summary>
+    /// True when the recorded stack parent is a cancelled task and the child
+    /// has no explicit base override. Such a parent never merges, so the child
+    /// must leave it even when another live dependency becomes the planned
+    /// parent; otherwise the cancelled parent's commits would be published
+    /// under the other base.
+    /// </summary>
+    private bool RecordedParentCancelled(DeliveryRecord? previous)
+    {
+        if (previous?.StackParentId is not { } parentId
+            || !string.IsNullOrWhiteSpace(previous.BaseBranchOverride))
+        {
+            return false;
+        }
+
+        return ListTasks(includeArchived: true).Any(candidate =>
+            string.Equals(candidate.Id, parentId, StringComparison.Ordinal)
+            && candidate.Status == TaskStatus.Cancelled);
+    }
+
+    /// <summary>
     /// Rebase a stacked child so only its own commits remain. The child's
     /// recorded stack base is the cut point, falling back to the parent's
     /// delivery head for legacy records; the parent must have merged and its
@@ -747,14 +803,26 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         string worktree)
     {
         var parentId = previous.StackParentId!;
-        var parent = DeliveryQueries.Status(parentId).Delivery
-                     ?? throw new FleetException(
-                         $"stack parent {parentId} of {task.Id} has no delivery state",
-                         "delivery_parent_unknown");
-        var baseSha = DeliveryRetargetPlanner.RetargetBaseSha(task.Id, parentId, previous, parent);
+        var parentTask = ListTasks(includeArchived: true)
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, parentId, StringComparison.Ordinal));
+        var parent = DeliveryQueries.Status(parentId).Delivery;
+        var parentCancelled = parentTask?.Status == TaskStatus.Cancelled;
+        if (parent is null && !parentCancelled)
+        {
+            throw new FleetException(
+                $"stack parent {parentId} of {task.Id} has no delivery state",
+                "delivery_parent_unknown");
+        }
+
+        var baseSha = DeliveryRetargetPlanner.RetargetBaseSha(
+            task.Id,
+            parentId,
+            previous,
+            parent,
+            parentCancelled);
         return baseSha is null
             ? Head(worktree)
-            : RebaseOntoBase(worktree, plan.BaseBranch, baseSha);
+            : RebaseOntoBase(worktree, plan.BaseBranch, baseSha, requireCutPoint: parentCancelled);
     }
 
     /// <summary>
@@ -787,9 +855,16 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// Fetch the new base and replay the child commits that sit above the old
     /// parent head. A recorded cut point that is already gone only counts as an
     /// already-retargeted branch when HEAD already sits on the new base; any
-    /// other mismatch fails closed instead of silently skipping the rebase.
+    /// other mismatch fails closed instead of silently skipping the rebase. A
+    /// cancelled parent's cut point is never trusted that way: a fresh
+    /// retarget must find it in the child history, and only a matching pending
+    /// marker (handled before this method) resumes an interrupted rebase.
     /// </summary>
-    private string RebaseOntoBase(string worktree, string baseBranch, string parentHead)
+    private string RebaseOntoBase(
+        string worktree,
+        string baseBranch,
+        string parentHead,
+        bool requireCutPoint = false)
     {
         var fetch = _deliveryProcess.Git(worktree, ["fetch", "origin", baseBranch]);
         DeliveryRetargetPlanner.RequireFetch(baseBranch, fetch.ExitCode, fetch.Detail);
@@ -800,7 +875,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var step = DeliveryRetargetPlanner.AfterParentAncestry(
             parentHead,
             ancestor.ExitCode,
-            ancestor.Detail);
+            ancestor.Detail,
+            requireCutPoint);
         if (step == RetargetAncestry.CheckBaseAncestor)
         {
             var baseAncestor = _deliveryProcess.Git(
@@ -847,13 +923,16 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// Persist the retargeted base and head before the provider edit runs. The
     /// delivery file is the idempotency marker: if the remote edit fails, a
     /// retry sees that the child is no longer stacked and neither rebases it
-    /// again nor logs a second retarget event.
+    /// again nor logs a second retarget event. When the old base belonged to a
+    /// cancelled parent, that branch is kept as the unconfirmed remote base
+    /// until the provider edit succeeds, so a merge cannot land on it.
     /// </summary>
     private void PersistRetargetedState(
         string taskId,
         DeliveryStackPlan plan,
         string head,
-        string actor)
+        string actor,
+        string? unconfirmedBaseBranch = null)
     {
         var stamp = FleetTime.Format(_clock.UtcNow);
         _ = DeliveryStateCommands.Update(taskId, record => record with
@@ -865,6 +944,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             StackBaseSha = null,
             PendingRetargetHeadSha = null,
             PendingRetargetBaseBranch = null,
+            PendingBaseEditFromBranch = unconfirmedBaseBranch,
             HeadSha = head,
             PushedAt = stamp,
             UpdatedAt = stamp,
@@ -1374,9 +1454,12 @@ internal readonly record struct RetargetDependent(string TaskId, string Provider
 /// </summary>
 internal static class DeliveryRetargetPlanner
 {
-    public static bool ShouldRetarget(DeliveryRecord? previous, DeliveryStackPlan plan) =>
+    public static bool ShouldRetarget(
+        DeliveryRecord? previous,
+        DeliveryStackPlan plan,
+        bool recordedParentCancelled = false) =>
         previous is { StackParentId: not null }
-        && plan.StackParentId is null;
+        && (plan.StackParentId is null || recordedParentCancelled);
 
     public static bool CanRetargetOnRefresh(DeliveryRecord record) =>
         record.StackParentId is not null
@@ -1414,18 +1497,39 @@ internal static class DeliveryRetargetPlanner
     public static string? SelectCapturedStackBase(string parentHead, string? mergeBase) =>
         string.IsNullOrWhiteSpace(mergeBase) ? parentHead : mergeBase;
 
+    /// <summary>
+    /// A retarget rewrites the child branch, so the lease is pinned to the
+    /// remote tip that was read and must be a head the fleet reviewed or
+    /// produced. Any other remote commit is unreviewed work that a force push
+    /// would silently discard.
+    /// </summary>
+    public static string[] RetargetPushArguments(
+        string branch,
+        string? remoteHead,
+        IReadOnlyList<string?> trustedTips)
+    {
+        if (remoteHead is null)
+        {
+            return ["push", "-u", "origin", branch];
+        }
+
+        if (!trustedTips.Contains(remoteHead, StringComparer.Ordinal))
+        {
+            throw new FleetException(
+                $"the remote branch {branch} is at {remoteHead}, which is not a head the fleet "
+                + "reviewed or produced; refusing to overwrite unreviewed remote commits",
+                "delivery_remote_changed");
+        }
+
+        return ["push", $"--force-with-lease=refs/heads/{branch}:{remoteHead}", "-u", "origin", branch];
+    }
+
     public static string[] PushArguments(
         string branch,
-        bool retarget,
         string? remoteHead,
         int ancestorExitCode,
         string ancestorDetail)
     {
-        if (retarget)
-        {
-            return ["push", "--force-with-lease", "-u", "origin", branch];
-        }
-
         if (remoteHead is null)
         {
             return ["push", "-u", "origin", branch];
@@ -1560,9 +1664,11 @@ internal static class DeliveryRetargetPlanner
             throw ParentUnavailable(taskId, parentId, branch, "has been deleted from the board", parent);
         }
 
+        // A cancelled parent is treated as absent: the child retargets onto
+        // the configured base with only its own commits.
         if (parentTask.Status == TaskStatus.Cancelled)
         {
-            throw ParentUnavailable(taskId, parentId, branch, "was cancelled", parent);
+            return;
         }
 
         if (string.IsNullOrWhiteSpace(parentTask.Branch))
@@ -1605,9 +1711,16 @@ internal static class DeliveryRetargetPlanner
         string taskId,
         string parentId,
         DeliveryRecord previous,
-        DeliveryRecord parent)
+        DeliveryRecord? parent,
+        bool parentCancelled = false)
     {
-        if (!parent.Merged)
+        // A cancelled parent never merged, so its commits are not in the base.
+        // The child must be rebased down to its own commits unless an explicit
+        // base override says it was never cut from the parent branch.
+        var cancelledUnmerged = parentCancelled
+            && parent?.Merged != true
+            && string.IsNullOrWhiteSpace(previous.BaseBranchOverride);
+        if (parent?.Merged != true && !cancelledUnmerged)
         {
             // Availability was enforced before this method runs, so only an
             // explicit base override reaches here: the child was never cut
@@ -1619,7 +1732,7 @@ internal static class DeliveryRetargetPlanner
         var baseSha = previous.StackBaseSha;
         if (string.IsNullOrWhiteSpace(baseSha))
         {
-            baseSha = parent.HeadSha;
+            baseSha = parent?.HeadSha;
         }
 
         if (string.IsNullOrWhiteSpace(baseSha))
@@ -1670,11 +1783,20 @@ internal static class DeliveryRetargetPlanner
     public static RetargetAncestry AfterParentAncestry(
         string parentHead,
         int exitCode,
-        string detail)
+        string detail,
+        bool requireCutPoint = false)
     {
         if (exitCode == 0)
         {
             return RetargetAncestry.Rebase;
+        }
+
+        if (exitCode == 1 && requireCutPoint)
+        {
+            throw new FleetException(
+                $"cannot retarget: the recorded cut point {parentHead} is not in the child's "
+                + "history, so its own commits cannot be separated from the cancelled parent's",
+                "delivery_rebase_failed");
         }
 
         if (exitCode == 1)
