@@ -482,7 +482,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // write, so the orchestrator can rewrite it from the diff. A legacy
         // delivery without stored prose falls back to its existing request
         // body when that body is itself a real explanation.
-        var prose = RequireMergeExplanation(DeliveryQueries.Status(taskId).Delivery?.Prose, record.RequestBody);
+        var prose = RequireMergeExplanation(record.Prose, record.RequestBody);
 
         // A delivered stacked child must not merge after its parent became
         // unusable: the merge would land the child commits on a closed or
@@ -1004,7 +1004,20 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
         var sensitive = PublicDelivery.SensitiveValues(_config, DeliveryConfigText());
         var rewriteTitle = !PublicDelivery.IsCleanPublicText(existing.RequestTitle, sensitive);
-        var rewriteBody = !PublicDelivery.IsCleanPublicText(existing.RequestBody, sensitive)
+        var bodyClean = PublicDelivery.IsCleanPublicText(existing.RequestBody, sensitive);
+
+        // Keeping the published body means the composed text is a generated
+        // file list; an unclean existing body must fail closed, not be
+        // replaced by that list.
+        if (!enforceBodyPolicy && !bodyClean)
+        {
+            throw new FleetException(
+                "the existing request body is not publishable and no valid explanation is stored; "
+                + "re-run fleet_deliver with delivery_body set to a why/what/limits explanation",
+                "delivery_body_rejected");
+        }
+
+        var rewriteBody = !bodyClean
             || (enforceBodyPolicy && !DeliveryBodyPolicy.Validate(existing.RequestBody, _config.DeliveryBody).Ok);
         var published = new PublicDeliveryText(
             rewriteTitle ? publicText.Title : existing.RequestTitle!,

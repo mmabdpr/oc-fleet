@@ -131,7 +131,7 @@ public static class FleetInitializer
             kind: "prevention",
             severity: "must",
             enforcement: "command",
-            check: "fleet_deliver and fleet_merge_pr reject such a body (set delivery_body; tune the gate with deliveryBody in .fleet/config.json).",
+            check: "fleet_deliver and fleet_merge_pr reject such a body (set delivery_body; tune the gate with delivery_body in .fleet/config.json).",
             source: "agent");
     }
 

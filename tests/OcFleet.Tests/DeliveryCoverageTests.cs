@@ -518,6 +518,36 @@ public sealed class DeliveryCoverageTests
         Assert.DoesNotContain("--body", edit, StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration through the owned delivery process port.
+    // A retarget that keeps the body must not publish a generated file list
+    // over an existing body that is itself unpublishable.
+    [Fact]
+    public void RefreshDeliveryRetargetFailsClosedWhenTheKeptBodyIsNotPublishable()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = harness.Store.Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(StackedDelivery(child, parent));
+        const string title = "fix(delivery): keep the published body";
+        var body = "Details live in " + child + " on branch fleet/" + child + ".";
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView(title: title, body: body)),
+            Ok(),
+            Ok(GithubView(title: title, body: body)));
+
+        // Act
+        var exception = Xunit.Record.Exception(() => harness.Board.RefreshDelivery(child));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_body_rejected", error.Code);
+        Assert.DoesNotContain(harness.Process.ProviderCalls, call => call.Contains("--body", StringComparison.Ordinal));
+    }
+
     // ------------------------------------------------------------- deliver
 
     [Fact]
