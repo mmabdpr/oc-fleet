@@ -130,6 +130,7 @@ public sealed partial class FleetBoard
         var iteration = request.Iteration
                         ?? int.Parse(check.GetMeta("current_iteration", "1")!, CultureInfo.InvariantCulture);
         var touches = FleetValues.NormalizeTouches(request.Touches);
+        var tags = FleetValues.NormalizeTags(request.Tags ?? []);
         var status = request.Ready ? TaskStatus.Ready : TaskStatus.Backlog;
         if (request.Ready)
         {
@@ -160,6 +161,7 @@ public sealed partial class FleetBoard
                 Iteration = iteration,
                 Acceptance = request.Acceptance.Trim(),
                 TouchesJson = FleetMapping.SerializeTouches(touches),
+                TagsJson = FleetMapping.SerializeTags(tags),
                 ParentId = request.ParentId,
                 CreatedAt = now,
                 UpdatedAt = now,
@@ -180,6 +182,7 @@ public sealed partial class FleetBoard
                     risk = request.Risk.ToDb(),
                     status = status.ToDb(),
                     touches,
+                    tags,
                 });
             database.SaveChanges();
             transaction.Commit();
@@ -191,6 +194,8 @@ public sealed partial class FleetBoard
 
     public FleetTask UpdateTask(string taskId, UpdateTaskRequest request)
     {
+        // Validate before any write transaction so a bad tag mutates nothing.
+        var newTags = request.Tags is null ? null : FleetValues.NormalizeTags(request.Tags);
         WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
@@ -230,6 +235,11 @@ public sealed partial class FleetBoard
             if (request.Touches is not null)
             {
                 fields["touches"] = touches;
+            }
+
+            if (newTags is not null)
+            {
+                fields["tags"] = newTags;
             }
 
             if (request.Size is not null)
@@ -283,6 +293,11 @@ public sealed partial class FleetBoard
             task.Title = title;
             task.Acceptance = acceptance;
             task.TouchesJson = FleetMapping.SerializeTouches(touches);
+            if (newTags is not null)
+            {
+                task.TagsJson = FleetMapping.SerializeTags(newTags);
+            }
+
             task.Size = size;
             task.Risk = risk;
             task.Priority = priority;
@@ -412,8 +427,10 @@ public sealed partial class FleetBoard
         bool readyOnly = false,
         int? limit = null,
         bool includeArchived = false,
-        int? offset = null)
+        int? offset = null,
+        string? tag = null)
     {
+        var normalizedTag = tag is null ? null : FleetValues.NormalizeTag(tag);
         using var database = _store.Create();
         var tasks = HydrateFinishReadiness(ListTasks(
             database,
@@ -422,7 +439,8 @@ public sealed partial class FleetBoard
             readyOnly,
             limit,
             includeArchived ? null : ArchivedIds(),
-            offset));
+            offset,
+            normalizedTag));
         if (!includeArchived || tasks.Count == 0)
         {
             return tasks;
@@ -980,7 +998,8 @@ public sealed partial class FleetBoard
         bool readyOnly = false,
         int? limit = null,
         IReadOnlySet<string>? archived = null,
-        int? offset = null)
+        int? offset = null,
+        string? tag = null)
     {
         var query = database.Tasks.AsNoTracking();
         if (status is not null)
@@ -998,6 +1017,14 @@ public sealed partial class FleetBoard
         if (archived is { Count: > 0 })
         {
             rows = rows.Where(row => !archived.Contains(row.Id)).ToList();
+        }
+
+        if (tag is not null)
+        {
+            // Whole-tag match on candidate rows, before paging and hydration.
+            rows = rows
+                .Where(row => FleetMapping.ParseTags(row.TagsJson).Contains(tag, StringComparer.Ordinal))
+                .ToList();
         }
 
         if (offset is > 0)
@@ -1551,6 +1578,9 @@ public sealed record AddTaskRequest
     public string Body { get; init; } = string.Empty;
     public string Acceptance { get; init; } = string.Empty;
     public IReadOnlyList<string>? Touches { get; init; }
+
+    /// <summary>Tags for the new task; omitted means none.</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
     public TaskSize Size { get; init; } = TaskSize.S;
     public TaskRisk Risk { get; init; } = TaskRisk.Standard;
     public int Priority { get; init; } = 50;
@@ -1568,6 +1598,9 @@ public sealed record UpdateTaskRequest
     public string? Title { get; init; }
     public string? Acceptance { get; init; }
     public IReadOnlyList<string>? Touches { get; init; }
+
+    /// <summary>Replacement tags; omitted leaves tags unchanged, empty clears them.</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
     public TaskSize? Size { get; init; }
     public TaskRisk? Risk { get; init; }
     public int? Priority { get; init; }

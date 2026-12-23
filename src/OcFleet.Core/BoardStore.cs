@@ -1159,6 +1159,7 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
             using var transaction = connection.BeginTransaction();
             Execute(connection, transaction, CreateAttachmentsTableSql);
             Execute(connection, transaction, CreateAttachmentsIndexSql);
+            TaskTagsColumn.Ensure(connection, transaction);
             Execute(connection, transaction, ResetClaimsSql);
             Execute(
                 connection,

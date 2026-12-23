@@ -2945,7 +2945,7 @@ public sealed partial class EngineTests
         Assert.Equal("0.8.1", result.GetProperty("version").GetString());
         Assert.Equal(12, result.GetProperty("protocol").GetInt32());
         Assert.Equal(
-            ["log_ingest"],
+            ["log_ingest", "task_tags"],
             result.GetProperty("capabilities").EnumerateArray().Select(item => item.GetString()!).ToArray());
     }
 
@@ -4300,6 +4300,88 @@ public sealed partial class EngineTests
         // Assert
         var fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("limit must be an integer", fleetException.Message);
+    }
+
+    [Fact]
+    public void Dispatch_List_ForwardsTagFilter()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("list", Parse("{\"tag\":\"web\"}"));
+
+        // Assert
+        Assert.Equal("web", harness.Board.LastTag);
+    }
+
+    [Fact]
+    public void Dispatch_List_ForwardsNullTagAsBlankFilter()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("list", Parse("{\"tag\":null}"));
+
+        // Assert
+        Assert.Equal(string.Empty, harness.Board.LastTag);
+    }
+
+    [Fact]
+    public void Dispatch_Add_ForwardsTags()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("add", Parse("{\"title\":\"T\",\"tags\":[\"a\",\"b\"]}"));
+
+        // Assert
+        Assert.Equal(["a", "b"], harness.Board.LastAdd!.Tags!);
+    }
+
+    [Fact]
+    public void Dispatch_Refine_ForwardsEmptyTagsAsClear()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("refine", Parse("{\"id\":\"T-0001\",\"tags\":[]}"));
+
+        // Assert
+        Assert.Empty(harness.Board.LastUpdate!.Tags!);
+    }
+
+    [Fact]
+    public void Dispatch_Refine_NullTagsLeavesTagsUnchanged()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("refine", Parse("{\"id\":\"T-0001\",\"tags\":null}"));
+
+        // Assert
+        Assert.Null(harness.Board.LastUpdate!.Tags);
+    }
+
+    [Theory]
+    [InlineData("{\"title\":\"T\",\"tags\":\"web\"}")]
+    [InlineData("{\"title\":\"T\",\"tags\":[1]}")]
+    public void Dispatch_Add_RejectsMalformedTags(string parameters)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Record.Exception(() => harness.Dispatch("add", Parse(parameters)));
+
+        // Assert
+        var fleetException = Assert.IsType<FleetException>(exception);
+        Assert.Equal("invalid_params", fleetException.Code);
+        Assert.Null(harness.Board.LastAdd);
     }
 
     [Fact]
@@ -7354,6 +7436,7 @@ public sealed partial class EngineTests
         public bool? LastIncludeArchived { get; private set; }
 
         public int? LastOffset { get; private set; }
+        public string? LastTag { get; private set; }
 
         public bool? LastIncludeReviews { get; private set; }
 
@@ -7463,9 +7546,11 @@ public sealed partial class EngineTests
             bool ready,
             int? limit,
             bool includeArchived,
-            int? offset)
+            int? offset,
+            string? tag = null)
         {
             Calls.Add("list");
+            LastTag = tag;
             LastStatusFilter = status;
             LastReadyFilter = ready;
             LastLimit = limit;

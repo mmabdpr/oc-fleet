@@ -518,6 +518,8 @@ public sealed class BoardQueryCoverageTests
 
         public TaskStatus? StatusFilter { get; private set; }
 
+        public string? TagFilter { get; private set; }
+
         public bool ReadyOnly { get; private set; }
 
         public int? Limit { get; private set; }
@@ -543,9 +545,11 @@ public sealed class BoardQueryCoverageTests
             bool readyOnly,
             int? limit,
             bool includeArchived,
-            int? offset)
+            int? offset,
+            string? tag = null)
         {
             Calls.Add("ReadTasks");
+            TagFilter = tag;
             StatusFilter = status;
             ReadyOnly = readyOnly;
             Limit = limit;

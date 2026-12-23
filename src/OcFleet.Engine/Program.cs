@@ -697,7 +697,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             initialized = ports.Paths.HasBoard(_root),
             version = EngineVersion,
             protocol = EngineProtocol,
-            capabilities = new[] { "log_ingest" },
+            capabilities = new[] { "log_ingest", "task_tags" },
         },
         "init" => Init(parameters),
         "status" => Status(parameters),
@@ -1444,7 +1444,8 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             ParamBool(parameters, "ready") ?? false,
             ParamInt(parameters, "limit"),
             ParamBool(parameters, "include_archived") ?? false,
-            ParamInt(parameters, "offset"));
+            ParamInt(parameters, "offset"),
+            Has(parameters, "tag") ? Param(parameters, "tag") ?? string.Empty : null);
     }
 
     private FleetTask Show(JsonElement parameters)
@@ -1473,6 +1474,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             Body = Param(parameters, "body") ?? string.Empty,
             Acceptance = Param(parameters, "acceptance") ?? string.Empty,
             Touches = touches is null ? null : FleetValues.NormalizeTouches(touches),
+            Tags = ParamTags(parameters),
             Size = Param(parameters, "size") is { } size ? FleetValues.ParseSize(size) : TaskSize.S,
             Risk = Param(parameters, "risk") is { } risk ? FleetValues.ParseRisk(risk) : TaskRisk.Standard,
             Priority = ParamInt(parameters, "priority") ?? 50,
@@ -1495,6 +1497,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             Touches = ParamStrings(parameters, "touches") is { } touches
                 ? FleetValues.NormalizeTouches(touches)
                 : null,
+            Tags = ParamTags(parameters),
             Size = Param(parameters, "size") is { } size ? FleetValues.ParseSize(size) : null,
             Risk = Param(parameters, "risk") is { } risk ? FleetValues.ParseRisk(risk) : null,
             Priority = ParamInt(parameters, "priority"),
@@ -2309,6 +2312,29 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         };
     }
 
+    /// <summary>
+    /// Reads the optional tags array. Absent or null means omitted; a non-array
+    /// or a non-string element is rejected so malformed input never reaches
+    /// the board. Blank tags are rejected by the shared normalizer.
+    /// </summary>
+    private static string[]? ParamTags(JsonElement parameters)
+    {
+        if (parameters.ValueKind != JsonValueKind.Object
+            || !parameters.TryGetProperty("tags", out var value)
+            || value.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (value.ValueKind != JsonValueKind.Array
+            || value.EnumerateArray().Any(static item => item.ValueKind != JsonValueKind.String))
+        {
+            throw new FleetException("tags must be an array of strings", "invalid_params");
+        }
+
+        return value.EnumerateArray().Select(static item => item.GetString()!).ToArray();
+    }
+
     private static IReadOnlyList<string>? ParamStrings(JsonElement parameters, string name)
     {
         if (parameters.ValueKind != JsonValueKind.Object
@@ -2525,7 +2551,8 @@ internal interface IEngineBoard
         bool ready,
         int? limit,
         bool includeArchived,
-        int? offset);
+        int? offset,
+        string? tag = null);
 
     FleetTask GetTask(string id, bool includeReviews, bool includeAttachments);
 
@@ -2934,8 +2961,9 @@ internal sealed class FleetBoardAdapter(
         bool ready,
         int? limit,
         bool includeArchived,
-        int? offset) =>
-        queries.List(status, ready, limit, includeArchived, offset).Tasks;
+        int? offset,
+        string? tag = null) =>
+        queries.List(status, ready, limit, includeArchived, offset, tag).Tasks;
 
     public FleetTask GetTask(string id, bool includeReviews, bool includeAttachments) =>
         queries.Show(id, includeReviews, includeAttachments).Task;
