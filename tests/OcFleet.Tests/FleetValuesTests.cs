@@ -118,7 +118,7 @@ public sealed class FleetValuesTests
 
     [Theory]
     [InlineData(new string[0], new string[0])]
-    [InlineData(new[] { "", "." , "/" }, new string[0])]
+    [InlineData(new[] { "", ".", "/" }, new string[0])]
     [InlineData(new[] { "aaaa", " aaaa , bbbb ", "cccc/dddd", "", "  " }, new[] { "aaaa", "bbbb", "cccc/dddd" })]
     [InlineData(new[] { ".github/workflows/ci.yml", ".fleet/config.json", "./.fleet/config.json", "/.fleet/x" }, new[] { ".fleet/config.json", ".fleet/x", ".github/workflows/ci.yml" })]
     public void NormalizeTouchesSequenceKeepsLeadingDotsOfNames(string[] values, string[] expected)
