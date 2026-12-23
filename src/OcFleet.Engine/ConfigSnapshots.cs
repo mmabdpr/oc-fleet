@@ -76,7 +76,7 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
     {
         lock (_gate)
         {
-            return _pins.TryGetValue(root, out var pin) ? pin.Snapshot : Refresh(root);
+            return _pins.TryGetValue(root, out var pin) ? pin.Resolve() : Refresh(root);
         }
     }
 
@@ -90,18 +90,20 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
                 return new PinScope(this, root);
             }
 
-            ConfigSnapshot snapshot;
+            PinState created;
             try
             {
-                snapshot = Refresh(root);
+                created = new PinState(Refresh(root), null);
             }
-            catch (FleetException)
+            catch (FleetException exception)
             {
-                // Cold start with an invalid config: each read reports the error itself.
-                return new NoPinScope();
+                // Cold start with an invalid config: the rejection is pinned too, so
+                // every read of this dispatch reports it even if the file is repaired
+                // mid-request, and config-independent methods still proceed.
+                created = new PinState(null, exception);
             }
 
-            _pins[root] = new PinState(snapshot);
+            _pins[root] = created;
             return new PinScope(this, root);
         }
     }
@@ -210,18 +212,11 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
         string? RejectedDetail,
         string? GoodKey);
 
-    private sealed class PinState(ConfigSnapshot snapshot)
+    private sealed class PinState(ConfigSnapshot? snapshot, FleetException? failure)
     {
-        public ConfigSnapshot Snapshot { get; } = snapshot;
+        public ConfigSnapshot Resolve() => snapshot ?? throw failure!;
 
         public int Depth { get; set; } = 1;
-    }
-
-    private sealed class NoPinScope : IDisposable
-    {
-        public void Dispose()
-        {
-        }
     }
 
     private sealed class PinScope(FleetConfigLoader owner, string root) : IDisposable

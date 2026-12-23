@@ -127,7 +127,7 @@ before any session change; the fleet never falls back to the host default.
 #### Live configuration reload
 
 Edits to `.fleet/config.json` apply without restarting OpenCode. The engine
-hashes the exact file bytes at every request, tick, and tool call, and
+hashes the config text (decoded, then re-encoded as UTF-8, so a byte-order mark or encoding-only change does not count as an edit) at every request, tick, and tool call, and
 publishes a validated snapshot in memory. Each operation pins one snapshot, so
 board, quota, and routing reads within a single operation never see two
 different configurations.
@@ -141,10 +141,12 @@ accepted file clears the rejection without a new revision. A file that stays
 unreadable (for example a permission error) is reported once, not on every
 request. The plugin warning carries only the reason code (`invalid_config` or
 `unreadable`), never parser text. A cold start with an invalid file still fails
-with the validation error. Raw configuration content and model identifiers are
+with the validation error, and that rejection stays pinned for the whole dispatch even if the file is repaired mid-request; config-independent methods such as `ping` still proceed. The plugin applies the same accept or reject decision as the engine (comments and trailing commas are accepted, and an edit the engine rejects, such as `owner_idle_grace_minutes` of 0, keeps the last good routing even when its model entries parse); shared test vectors keep the two in step. Raw configuration content and model identifiers are
 never logged.
 
 A valid edit reaches the next request on every consumer: board policy (leases, retry limits, worktree locations, delivery gates) is rebound in place without reopening the board database, and a cached quota plan is reused only when it was built under the same review models, status keys, and probe command, so an edit to those settings forces a fresh probe instead of serving a stale reviewer choice. Cache files written before this behavior carry no settings identity and are treated as misses.
+
+Delivery sanitization is the one fail-closed exception: it rereads the live config text so every configured model value is scrubbed from public delivery text, and a read failure aborts the delivery instead of publishing unsanitized text.
 
 Reload never changes running sessions. When the live loop model differs from
 the accepted `fleet-loop` entry, `fleet_status` adds a `loop_model` notice with

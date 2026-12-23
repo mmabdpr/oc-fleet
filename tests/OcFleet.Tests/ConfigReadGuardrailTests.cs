@@ -41,7 +41,7 @@ public sealed class ConfigReadGuardrailTests
         // One-shot initialization writes the config it just read.
         ["OcFleet.Core/FleetInitializer.cs"] = 1,
 
-        // Raw text read so unmapped model values are sanitized from delivery output.
+        // Raw live text read (fail-closed exception to the pinned snapshot) so every configured model value is sanitized from delivery output.
         ["OcFleet.Core/FleetBoard.Delivery.cs"] = 1,
 
         // Backup archive copies the config file bytes verbatim.

@@ -8503,7 +8503,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. Reload observations reach the engine log
     // for the workspace and carry only the revision or the closed reason.
     [Fact]
-    public void ConfigReloadLogAdapterEmitsWorkspaceScopedEvents()
+    public void ConfigReloadLogAdapterEmitsAWorkspaceScopedReloadedEvent()
     {
         // Arrange
         var logging = new RecordingEngineLogging();
@@ -8511,11 +8511,27 @@ public sealed partial class EngineTests
 
         // Act
         adapter.Reloaded("/workspace", 2);
+
+        // Assert
+        Assert.Equal(["config_reloaded"], logging.Events.Events.Select(call => call.Event));
+        Assert.Equal(["/workspace"], logging.Events.OperationRequests.Select(request => request.Workspace));
+    }
+
+    // Test kind: collaboration test. A rejected edit reaches the engine log for
+    // the workspace with the closed reason.
+    [Fact]
+    public void ConfigReloadLogAdapterEmitsAWorkspaceScopedRejectedEvent()
+    {
+        // Arrange
+        var logging = new RecordingEngineLogging();
+        var adapter = new EngineConfigReloadLog(logging);
+
+        // Act
         adapter.Rejected("/workspace", "invalid_config");
 
         // Assert
-        Assert.Equal(["config_reloaded", "config_reload_rejected"], logging.Events.Events.Select(call => call.Event));
-        Assert.Equal(["/workspace", "/workspace"], logging.Events.OperationRequests.Select(request => request.Workspace));
+        Assert.Equal(["config_reload_rejected"], logging.Events.Events.Select(call => call.Event));
+        Assert.Equal(["/workspace"], logging.Events.OperationRequests.Select(request => request.Workspace));
     }
 
     private sealed class RecordingEngineLogging : IEngineLogging

@@ -289,7 +289,7 @@ public sealed class EngineLoggingTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void ConfigReloadEventsCarryOnlyTheRevisionOrClosedReason()
+    public void ConfigReloadedEventCarriesOnlyTheRevision()
     {
         // Arrange
         var write = new RecordingLogWrite();
@@ -298,12 +298,29 @@ public sealed class EngineLoggingTests
 
         // Act
         log.ConfigReloaded(operation, 3);
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.config.reloaded", spec.EventCode);
+        Assert.Equal(3, spec.Fields.Values["revision"].IntegerValue);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ConfigReloadRejectedEventCarriesOnlyTheClosedReason()
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+        var operation = log.NewOperation();
+
+        // Act
         log.ConfigReloadRejected(operation, "invalid_config");
 
         // Assert
-        Assert.Equal(["engine.config.reloaded", "engine.config.reload_rejected"], write.Specs.Select(spec => spec.EventCode));
-        Assert.Equal(3, write.Specs[0].Fields.Values["revision"].IntegerValue);
-        Assert.Equal("invalid_config", write.Specs[1].Fields.Values["reason"].Text);
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.config.reload_rejected", spec.EventCode);
+        Assert.Equal("invalid_config", spec.Fields.Values["reason"].Text);
     }
 
     // Test kind: state-based unit test.
