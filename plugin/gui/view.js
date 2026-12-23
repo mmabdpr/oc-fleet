@@ -152,20 +152,19 @@ function columnNode(ui, view, column, handlers, layout) {
         )
     }
     headerChildren.push(txt(ui, `fleet-column-count-${column.id}`, column.countText, 12, "text-base"))
-    const children = [
-        ui.row(
-            {
-                key: `fleet-column-header-${column.id}`,
-                w: "full",
-                minW: 0,
-                shrink: true,
-                gap: 4,
-                align: "center",
-                wrap: true,
-            },
-            headerChildren,
-        ),
-    ]
+    const header = ui.row(
+        {
+            key: `fleet-column-header-${column.id}`,
+            w: "full",
+            minW: 0,
+            shrink: true,
+            gap: 4,
+            align: "center",
+            wrap: true,
+        },
+        headerChildren,
+    )
+    const children = []
     if (column.loading) {
         children.push(blockTxt(ui, `fleet-column-loading-${column.id}`, "loading…", 12, "text-weak"))
     }
@@ -260,11 +259,26 @@ function columnNode(ui, view, column, handlers, layout) {
             ),
         )
     }
+    const list = ui.col(
+        {
+            key: `fleet-column-cards-${column.id}`,
+            w: "full",
+            minW: 0,
+            minH: 0,
+            shrink: true,
+            grow: 1,
+            gap: 6,
+            scrollY: true,
+        },
+        children,
+    )
     return ui.col(
         {
             key: `fleet-column-${column.id}`,
             w: layout.columnWidth,
             minW: layout.columnWidth,
+            h: "full",
+            minH: 0,
             shrink: false,
             clip: true,
             gap: 6,
@@ -272,7 +286,7 @@ function columnNode(ui, view, column, handlers, layout) {
             border: "border-weak",
             radius: 6,
         },
-        children,
+        [header, list],
     )
 }
 
@@ -290,7 +304,6 @@ function columnsNode(ui, view, model, handlers) {
             align: "start",
             clip: true,
             scrollX: true,
-            scrollY: true,
         },
         model.columns.map((column) => columnNode(ui, view, column, handlers, layout)),
     )

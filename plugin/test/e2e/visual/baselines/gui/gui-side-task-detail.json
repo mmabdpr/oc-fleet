@@ -6,20 +6,12 @@
     {
       "id": "backlog",
       "width": 230,
-      "cardIds": [
-        "T-0102",
-        "T-0103",
-        "T-0101"
-      ]
+      "cardIds": ["T-0102", "T-0103", "T-0101"]
     },
     {
       "id": "ready",
       "width": 230,
-      "cardIds": [
-        "T-0202",
-        "T-0203",
-        "T-0201"
-      ]
+      "cardIds": ["T-0202", "T-0203", "T-0201"]
     },
     {
       "id": "doing",
@@ -116,6 +108,13 @@
     "fleet-column-backlog",
     "fleet-column-blocked",
     "fleet-column-cancelled",
+    "fleet-column-cards-backlog",
+    "fleet-column-cards-blocked",
+    "fleet-column-cards-cancelled",
+    "fleet-column-cards-doing",
+    "fleet-column-cards-done",
+    "fleet-column-cards-ready",
+    "fleet-column-cards-review",
     "fleet-column-count-backlog",
     "fleet-column-count-blocked",
     "fleet-column-count-cancelled",

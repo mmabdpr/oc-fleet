@@ -2912,7 +2912,7 @@ describe("gui board layout chain (state-based render tests)", () => {
         return { root, columns, column, cards }
     }
 
-    it("bounds the root and lets the columns scroll vertically", async () => {
+    it("bounds the root and lets each column scroll its own cards", async () => {
         // Arrange
         const harness = boardHarness()
         const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
@@ -2939,10 +2939,10 @@ describe("gui board layout chain (state-based render tests)", () => {
                 rootHeight: "100%",
                 rootMax: "100vh",
                 rootOverflow: "hidden",
-                columnsOverflowY: "auto",
+                columnsOverflowY: "hidden",
                 columnsOverflowX: "auto",
                 columnsMin: "0px",
-                columnMax: "",
+                columnMax: "100%",
                 columnMin: "0px",
                 cardsOverflowY: "auto",
                 cardsMin: "0px",

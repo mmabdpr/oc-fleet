@@ -9,7 +9,7 @@
     },
     {
       "path": "gui/gui-inbox-popup.json",
-      "sha256": "a6d3cbf5fa41a3b0f7ad4d24b9a7fb21d906a040176ccb96cdbeb04b7a776cab"
+      "sha256": "a839e7dfb38a7daa66e6d3811a3f77107c2b2020d3fdddb3b09ab254a46da3d0"
     },
     {
       "path": "gui/gui-inbox-task-detail.json",
@@ -17,47 +17,47 @@
     },
     {
       "path": "gui/gui-mobile.json",
-      "sha256": "fc40ce0b6491d6d90fd918870ca7677ca3f584da33f5803bc214552fd56fa045"
+      "sha256": "f0576e287527a576a2c1630cee8ebecd0a55a21e1269625936c146c3dfeb29a8"
     },
     {
       "path": "gui/gui-narrow-side.json",
-      "sha256": "09473851e3ac70383057e860fbbe3da57142015a496ab793dde82e77798e85ed"
+      "sha256": "1f9e6e2e4bf8206677a995f1dee7ff17bf096e2e336a1e11e5bc3c4a9eb694ae"
     },
     {
       "path": "gui/gui-popup.json",
-      "sha256": "02f1933e49deed761f2e63d85001dc85e1998b88794bed7d993d595123c6b937"
+      "sha256": "b6890775240aad9ad2c565feaf310e04ee4efc25d13fb3b0943329b6b45c2bee"
     },
     {
       "path": "gui/gui-side-blocked.json",
-      "sha256": "b69a1249df3576709540f14d4dcb216774bb5a7268e6eacf9d6a2d12d87d8057"
+      "sha256": "ced7337f1323ee60a240de769efb6872426253b50f60c2c373f2fb4972ae4904"
     },
     {
       "path": "gui/gui-side-empty.json",
-      "sha256": "d2d400215f4da0e6c79e8ff15f8eaad45d12c769edd3ac27ef2a60099080a6b6"
+      "sha256": "a894b1edeb3442fdc6ffc53d32773f20321f09224a5b70841ab663444d669ee0"
     },
     {
       "path": "gui/gui-side-error.json",
-      "sha256": "532c3e02a6bf59c1fb4b278fb694c7c69e2d921359286ea8a8309991ad328d6d"
+      "sha256": "421b34dca98eeac79eda4e0f00a7d18414602b56917cd96cec9d3743a5098b1f"
     },
     {
       "path": "gui/gui-side-loading.json",
-      "sha256": "7ffdd0100a38f4658f979aec27abc5e499b4d92837ba29c0f3b5d0889315ae27"
+      "sha256": "2acf6c195cb946e5d972f3d9ba0780e2c5ab3235c7426dd49726851c1937ade9"
     },
     {
       "path": "gui/gui-side-populated.json",
-      "sha256": "ea1a9101380a28d23111081ba45a8323a0afa5da7274f944b14dcec71b2a270a"
+      "sha256": "528fd338863427cfc1940e56403afc8c56cc1998054281ebf4265dc44fed4325"
     },
     {
       "path": "gui/gui-side-task-detail.json",
-      "sha256": "b54cff41a12ddcaa8d9d8ca1d9ebc0755fbae77e122976c3b73f5dde0a55805e"
+      "sha256": "a996c2617991c3611338b1c475d1e165b7fc3310c63ee6605fb7cf6de8c8521c"
     },
     {
       "path": "gui/gui-sort-dialog.json",
-      "sha256": "5141c1f6045f5e0409f1993d5d80342d89f1ec73dedd0c53db4fe26ee7bdabdb"
+      "sha256": "ce69683751298a9bf6e652b7c72366396b9029c20a44cd85338d2c23353f9b4f"
     },
     {
       "path": "gui/gui-tokens.json",
-      "sha256": "fbd10d35239a470914d91d6a36efe9746093cf70ec19786708b5f9cd771c5f69"
+      "sha256": "d64fb8a80e30c682dfad4c1936d58e55cee84632d54d0e15a825c7a648a6121f"
     },
     {
       "path": "screenshots/gui/gui-inbox-popup.png",

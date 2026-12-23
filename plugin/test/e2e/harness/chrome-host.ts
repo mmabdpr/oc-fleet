@@ -55,6 +55,8 @@ export type DesktopGuiHost = {
     pressKey(key: string): Promise<void>
     releaseKey(key: string): Promise<void>
     clickKey(key: string): Promise<void>
+    /** Sends a real mouse-wheel gesture over the element's center (CDP, not a synthetic DOM event). */
+    wheelKey(key: string, deltaY: number): Promise<void>
     typeText(text: string): Promise<void>
     close(): Promise<void>
 }
@@ -510,6 +512,11 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
                 await mouse("mouseMoved", point, { button: "none", buttons: 0 })
                 await mouse("mousePressed", point, { button: "left", buttons: 1, clickCount: 1 })
                 await mouse("mouseReleased", point, { button: "left", buttons: 0, clickCount: 1 })
+            },
+            async wheelKey(key, deltaY) {
+                const point = await center(key)
+                await mouse("mouseMoved", point, { button: "none", buttons: 0 })
+                await mouse("mouseWheel", point, { deltaX: 0, deltaY })
             },
             async typeText(text) {
                 await send("Input.insertText", { text })

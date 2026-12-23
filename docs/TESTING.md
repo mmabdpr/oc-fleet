@@ -1281,17 +1281,19 @@ scenarios exercise the full rendered layouts:
   and `scrollWidth > clientWidth`; the browser presentation suite additionally
   probes all seven columns in the row and asserts `flexWrap: nowrap` and the
   overflow geometry.
-- The board scrolls vertically when cards overflow the viewport. The column
-  row is the single vertical scroll surface (`overflow-y: auto`); columns
-  keep their natural height so tall columns extend the row's scroll height.
-  The analyzer rejects a column row that is not a vertical `auto`/`scroll`
-  scroller (`column-layout`, "column row must scroll vertically"). The browser
-  presentation suite uses a short viewport in the side and Inbox layouts and
-  asserts the document itself does not scroll, `overflowY: auto`,
-  `scrollHeight > clientHeight`, that setting `scrollTop` moves the row, and
-  that columns still share one top with strictly increasing left edges. The
-  fixture bounds the board frame to the viewport so overflow must scroll
-  inside the row. These real-browser tests run only in the selected VM.
+- Each column scrolls its own cards vertically. The column row is bounded
+  to the viewport and scrolls horizontally only (`overflow-y` is not
+  `auto`/`scroll`); every column holds a fixed header
+  (`fleet-column-header-<id>`) and a card list (`fleet-column-cards-<id>`)
+  that owns the vertical scroll, so a long column such as Done never moves
+  shorter columns. The analyzer rejects a column row that scrolls vertically
+  and any column whose card list is missing or not an `auto`/`scroll`
+  vertical scroller (`column-layout`). The browser presentation suite uses a
+  short viewport in the side, popup, and Inbox layouts, scrolls the Done column
+  into horizontal view, sends a real mouse wheel (CDP `mouseWheel`) over its
+  card list, and asserts only that list's `scrollTop` changes, the row stays at
+  `scrollTop` 0, and every column header keeps its position. These
+  real-browser tests run only in the selected VM.
 - Task detail is a host-owned modal overlay, not inline content at the page
   bottom. The real-browser interaction and presentation suites assert
   `host-dialog-task` and `host-dialog-task-frame` exist while the board remains
