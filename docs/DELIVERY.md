@@ -111,6 +111,26 @@ matching.
 If the local config exists but cannot be read or parsed, delivery stops with
 `delivery_unsafe`; an unknown model value is never published.
 
+## Stacked children and cancelled parents
+
+A child task that depends on or is parented to another task is delivered as a
+stacked request against the parent branch. When that parent task is cancelled,
+the parent is treated as absent: delivery rebases only the child's own commits
+(everything above the recorded stack base) onto the configured base branch,
+pushes with a lease, saves the unstacked state, and then moves the request
+base. The parent branch is never rewritten, and the parent's commits are not
+published through the child.
+
+- An explicit base branch override on the child still wins; no rebase happens.
+- The cut point is the recorded stack base, falling back to the parent's last
+  delivered head. If neither exists, or the cut point is no longer an ancestor
+  of the child head, delivery fails before any rewrite or push.
+- The retargeted state is saved before the provider edit, so a failed edit is
+  retried without rebasing again.
+- A deleted parent, a parent whose request closed without merging, or a parent
+  that is done or blocked without a merged request still refuses delivery. The
+  merge step also refuses a cancelled parent and asks for a refresh first.
+
 ## Reused pull/merge requests
 
 When delivery finds an existing request for the task branch, it reads that

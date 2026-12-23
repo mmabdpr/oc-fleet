@@ -885,6 +885,119 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
+    public void DeliverRebasesOnlyChildCommitsWhenTheStackParentWasCancelled()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Cancelled, title: "parent");
+        _ = harness.Store.Save(Delivery(parent, head: "parent-head"));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(StackedDelivery(child, parent) with { StackBaseSha = "cut-point" });
+        var heads = new Queue<string>(["reviewed-head", "rebased-head"]);
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => heads.Dequeue(),
+            _ => null,
+        };
+        Script(
+            harness.Process,
+            Ok(GithubFind(9, baseBranch: "fleet/" + parent)),
+            Ok());
+
+        // Act
+        var record = harness.Board.Deliver(child);
+
+        // Assert
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Null(record.StackParentId);
+        Assert.Equal("rebased-head", record.HeadSha);
+        Assert.Contains("rebase --onto origin/main cut-point", harness.Process.GitCalls);
+        Assert.Contains("push --force-with-lease -u origin fleet/" + child, harness.Process.GitCalls);
+        Assert.Contains("--base main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+        Assert.Equal("main", harness.Store.Get(child)!.BaseBranch);
+    }
+
+    [Fact]
+    public void DeliverRetargetsFromTheHeadOfACancelledParentWithNoRecordedCutPoint()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Cancelled, title: "parent");
+        _ = harness.Store.Save(Delivery(parent, head: "parent-head"));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(StackedDelivery(child, parent));
+        var heads = new Queue<string>(["reviewed-head", "rebased-head"]);
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => heads.Dequeue(),
+            _ => null,
+        };
+        Script(
+            harness.Process,
+            Ok(GithubFind(9, baseBranch: "fleet/" + parent)),
+            Ok());
+
+        // Act
+        _ = harness.Board.Deliver(child);
+
+        // Assert
+        Assert.Contains("rebase --onto origin/main parent-head", harness.Process.GitCalls);
+    }
+
+    [Fact]
+    public void DeliverRetargetsACancelledParentWithoutDeliveryStateFromTheRecordedCutPoint()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Cancelled, title: "parent");
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(StackedDelivery(child, parent) with { StackBaseSha = "cut-point" });
+        var heads = new Queue<string>(["reviewed-head", "rebased-head"]);
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => heads.Dequeue(),
+            _ => null,
+        };
+        Script(
+            harness.Process,
+            Ok(GithubFind(9, baseBranch: "fleet/" + parent)),
+            Ok());
+
+        // Act
+        var record = harness.Board.Deliver(child);
+
+        // Assert
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Contains("rebase --onto origin/main cut-point", harness.Process.GitCalls);
+    }
+
+    [Fact]
+    public void DeliverFailsBeforeAnyRewriteWhenACancelledParentLeavesNoCutPoint()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Cancelled, title: "parent");
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(StackedDelivery(child, parent));
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => "reviewed-head",
+            _ => null,
+        };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Board.Deliver(child));
+
+        // Assert
+        Assert.Equal("delivery_parent_unknown", error.Code);
+        AssertNoRetargetWrite(harness);
+    }
+
+    [Fact]
     public void DeliverResumesAnInterruptedRetargetWithoutReplayingTheRebase()
     {
         using var harness = new Harness();
@@ -4389,7 +4502,9 @@ public sealed class DeliveryRetargetPlannerTests
     [Theory]
     [InlineData(false, "none", "none", null, "has been deleted from the board", "unknown branch", "restore or reopen")]
     [InlineData(false, "none", "merged", null, null, null, null)]
-    [InlineData(false, "cancelled", "none", "fleet/T-0001", "was cancelled", "fleet/T-0001", "restore or reopen")]
+    [InlineData(false, "cancelled", "none", "fleet/T-0001", null, null, null)]
+    [InlineData(false, "cancelled", "open", "fleet/T-0001", null, null, null)]
+    [InlineData(false, "cancelled", "closed", "fleet/T-0001", null, null, null)]
     [InlineData(false, "cancelled", "merged", null, null, null, null)]
     [InlineData(false, "done", "none", "fleet/T-0001", "has no delivery state", "fleet/T-0001", "restore or reopen")]
     [InlineData(false, "blocked", "none", "fleet/T-0001", "has no delivery state", "fleet/T-0001", "restore or reopen")]
@@ -4493,6 +4608,39 @@ public sealed class DeliveryRetargetPlannerTests
             Assert.Null(error);
             Assert.Equal(expected, actual);
         }
+    }
+
+    [Theory]
+    [InlineData(false, "recorded-base", "parent-head", null, "recorded-base")]
+    [InlineData(true, null, "parent-head", null, "parent-head")]
+    [InlineData(true, "recorded-base", "parent-head", "release", "none")]
+    [InlineData(true, "recorded-base", "parent-head", "   ", "recorded-base")]
+    public void RetargetBaseShaRebasesACancelledUnmergedParentUnlessOverridden(
+        bool hasParentRecord,
+        string? recorded,
+        string? parentHead,
+        string? baseOverride,
+        string expected)
+    {
+        // Arrange
+        var previous = Delivery("T-0002") with
+        {
+            StackParentId = "T-0001",
+            StackBaseSha = recorded,
+            BaseBranchOverride = baseOverride,
+        };
+        var parent = hasParentRecord ? Delivery("T-0001") with { HeadSha = parentHead } : null;
+
+        // Act
+        var actual = DeliveryRetargetPlanner.RetargetBaseSha(
+            "T-0002",
+            "T-0001",
+            previous,
+            parent,
+            parentCancelled: true);
+
+        // Assert
+        Assert.Equal(expected == "none" ? null : expected, actual);
     }
 
     [Theory]

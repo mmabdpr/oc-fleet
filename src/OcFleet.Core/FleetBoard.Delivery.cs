@@ -698,9 +698,10 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
 
     /// <summary>
     /// A recorded stack parent must still be usable before the child pushes or
-    /// rewrites anything. The parent task may have been deleted, cancelled, or
-    /// left without a branch, and a terminal parent whose request never merged
-    /// is closed. A live parent without delivery state is still a branch base.
+    /// rewrites anything. The parent task may have been deleted or left without
+    /// a branch, and a terminal parent whose request never merged is closed. A
+    /// cancelled parent is treated as absent for delivery and refresh, so the
+    /// child retargets onto the configured base with only its own commits. A live parent without delivery state is still a branch base.
     /// An explicit base override means the child deliberately targets its own
     /// base, so the parent's availability is irrelevant and the merge reconcile
     /// moves the request onto that base before merging. When the resolved plan
@@ -747,11 +748,23 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         string worktree)
     {
         var parentId = previous.StackParentId!;
-        var parent = DeliveryQueries.Status(parentId).Delivery
-                     ?? throw new FleetException(
-                         $"stack parent {parentId} of {task.Id} has no delivery state",
-                         "delivery_parent_unknown");
-        var baseSha = DeliveryRetargetPlanner.RetargetBaseSha(task.Id, parentId, previous, parent);
+        var parentTask = ListTasks(includeArchived: true)
+            .FirstOrDefault(candidate => string.Equals(candidate.Id, parentId, StringComparison.Ordinal));
+        var parent = DeliveryQueries.Status(parentId).Delivery;
+        var parentCancelled = parentTask?.Status == TaskStatus.Cancelled;
+        if (parent is null && !parentCancelled)
+        {
+            throw new FleetException(
+                $"stack parent {parentId} of {task.Id} has no delivery state",
+                "delivery_parent_unknown");
+        }
+
+        var baseSha = DeliveryRetargetPlanner.RetargetBaseSha(
+            task.Id,
+            parentId,
+            previous,
+            parent,
+            parentCancelled);
         return baseSha is null
             ? Head(worktree)
             : RebaseOntoBase(worktree, plan.BaseBranch, baseSha);
@@ -1560,9 +1573,11 @@ internal static class DeliveryRetargetPlanner
             throw ParentUnavailable(taskId, parentId, branch, "has been deleted from the board", parent);
         }
 
+        // A cancelled parent is treated as absent: the child retargets onto
+        // the configured base with only its own commits.
         if (parentTask.Status == TaskStatus.Cancelled)
         {
-            throw ParentUnavailable(taskId, parentId, branch, "was cancelled", parent);
+            return;
         }
 
         if (string.IsNullOrWhiteSpace(parentTask.Branch))
@@ -1605,9 +1620,16 @@ internal static class DeliveryRetargetPlanner
         string taskId,
         string parentId,
         DeliveryRecord previous,
-        DeliveryRecord parent)
+        DeliveryRecord? parent,
+        bool parentCancelled = false)
     {
-        if (!parent.Merged)
+        // A cancelled parent never merged, so its commits are not in the base.
+        // The child must be rebased down to its own commits unless an explicit
+        // base override says it was never cut from the parent branch.
+        var cancelledUnmerged = parentCancelled
+            && parent?.Merged != true
+            && string.IsNullOrWhiteSpace(previous.BaseBranchOverride);
+        if (parent?.Merged != true && !cancelledUnmerged)
         {
             // Availability was enforced before this method runs, so only an
             // explicit base override reaches here: the child was never cut
@@ -1619,7 +1641,7 @@ internal static class DeliveryRetargetPlanner
         var baseSha = previous.StackBaseSha;
         if (string.IsNullOrWhiteSpace(baseSha))
         {
-            baseSha = parent.HeadSha;
+            baseSha = parent?.HeadSha;
         }
 
         if (string.IsNullOrWhiteSpace(baseSha))
