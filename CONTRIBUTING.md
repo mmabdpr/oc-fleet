@@ -137,6 +137,24 @@ for the exact commands and the negative proof.
 
 Bug fixes should include a regression test when the failure is reproducible.
 
+## Architecture declarations: CQRS and boundaries
+
+Changes that touch state or an external boundary state the architecture in the
+pull request under **Risk**. The canonical guidance is
+[`docs/CQRS.md`](docs/CQRS.md) and
+[`docs/BOUNDARY-PLAYBOOK.md`](docs/BOUNDARY-PLAYBOOK.md).
+
+- `CQRS:` applies when a change adds or modifies command or query handlers,
+  read or write ports, or persistence. Name the read path and the write path,
+  and explain how they stay separate: queries return read models and never
+  mutate state; commands change state only through their write port.
+- `Boundary:` applies when a change adds or modifies an external (unowned)
+  boundary or a layer dependency. Name the boundary owner, the dependency
+  direction, and how it is verified (for example the narrow owned port, its
+  adapter, and the contract or guardrail test).
+- Both are risk-based. For a docs-only or otherwise local change, write
+  `CQRS: not applicable` and `Boundary: not applicable`, or omit them.
+
 ## CI and security automation
 
 Checks that run on every pull request targeting `dev` or `main` and are the
