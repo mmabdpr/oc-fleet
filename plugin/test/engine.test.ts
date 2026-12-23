@@ -605,9 +605,12 @@ test("call times out, restarts a stuck engine, and ignores a late write callback
         (error: unknown) => error,
     )
 
+    const killSignalsAtTimeout = [...child.killSignals]
+    child.deliverWriteError(new Error("late failure"))
+
     // Assert
     assert.match((rejection as Error).message, /oc-fleet engine timed out on slow/)
-    child.deliverWriteError(new Error("late failure"))
+    assert.deepEqual(killSignalsAtTimeout, ["SIGTERM"])
     assert.deepEqual(child.killSignals, ["SIGTERM"])
     client.stop()
 })
@@ -757,12 +760,14 @@ test("a timed-out read keeps a pending file write alive instead of killing it", 
         () => undefined,
         (error: unknown) => error,
     )
+    const killSignalsAtTimeout = [...child.killSignals]
+    respond(child, { id: "req-1", result: { attached: true } })
+    const settled = await write
 
     // Assert
     assert.match((rejection as Error).message, /oc-fleet engine timed out on board_tasks/)
-    assert.deepEqual(child.killSignals, [])
-    respond(child, { id: "req-1", result: { attached: true } })
-    assert.deepEqual(await write, { attached: true })
+    assert.deepEqual(killSignalsAtTimeout, [])
+    assert.deepEqual(settled, { attached: true })
     client.stop()
 })
 
@@ -786,12 +791,14 @@ test("a timed-out read keeps a long request in flight instead of killing it", as
         () => undefined,
         (error: unknown) => error,
     )
+    const killSignalsAtTimeout = [...child.killSignals]
+    respond(child, { id: "req-1", result: { integrated: true } })
+    const settled = await long
 
     // Assert
     assert.match((rejection as Error).message, /oc-fleet engine timed out on board_tasks/)
-    assert.deepEqual(child.killSignals, [])
-    respond(child, { id: "req-1", result: { integrated: true } })
-    assert.deepEqual(await long, { integrated: true })
+    assert.deepEqual(killSignalsAtTimeout, [])
+    assert.deepEqual(settled, { integrated: true })
     client.stop()
 })
 
@@ -813,13 +820,15 @@ test("ensure does not stop an engine that is busy with a long request", async (t
     // Act
     t.mock.timers.tick(100)
     const failure = await ensured.catch((error: unknown) => error)
+    const killSignalsAtFailure = [...child.killSignals]
+    respond(child, { id: "req-1", result: { integrated: true } })
+    const settled = await long
 
     // Assert
     assert.ok(failure instanceof Error)
     assert.match(failure.message, /busy with a long request/)
-    assert.deepEqual(child.killSignals, [])
-    respond(child, { id: "req-1", result: { integrated: true } })
-    assert.deepEqual(await long, { integrated: true })
+    assert.deepEqual(killSignalsAtFailure, [])
+    assert.deepEqual(settled, { integrated: true })
     client.stop()
 })
 
@@ -835,13 +844,15 @@ test("ensure defers a version restart while a long request is in flight", async 
 
     // Act
     const failure = await ensured.catch((error: unknown) => error)
+    const killSignalsAtFailure = [...child.killSignals]
+    respond(child, { id: "req-1", result: { integrated: true } })
+    const settled = await long
 
     // Assert
     assert.ok(failure instanceof Error)
     assert.match(failure.message, /busy with a long request/)
-    assert.deepEqual(child.killSignals, [])
-    respond(child, { id: "req-1", result: { integrated: true } })
-    assert.deepEqual(await long, { integrated: true })
+    assert.deepEqual(killSignalsAtFailure, [])
+    assert.deepEqual(settled, { integrated: true })
     client.stop()
 })
 
