@@ -75,6 +75,7 @@
         const s = el.style
         s.boxSizing = "border-box"
         s.minWidth = typeof p.minW === "number" ? `${p.minW}px` : "auto"
+        if (typeof p.minH === "number") s.minHeight = `${p.minH}px`
         s.flexShrink = p.shrink ? "1" : "0"
         const width = styleWidth(p.w)
         if (width !== undefined) s.width = width
