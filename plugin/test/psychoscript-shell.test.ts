@@ -827,7 +827,7 @@ test("guardrail: the shell and bridge never route ensure through the query port"
     assert.deepEqual(violations, [])
 })
 
-test("resumeFleet reports the effective pause with its reason as a warning", async () => {
+test("resumeFleet reports the effective pause with its reason as a default notice", async () => {
     // Arrange
     const recorder = bridgeRecorder({
         resume: async () => ({ paused: true, paused_reason: " peak hours " }),
@@ -839,7 +839,7 @@ test("resumeFleet reports the effective pause with its reason as a warning", asy
 
     // Assert
     assert.equal(state.notice, "Manual pause cleared. Auto ticks remain paused: peak hours")
-    assert.equal((state as { noticeVariant?: string }).noticeVariant, "warning")
+    assert.equal((state as { noticeVariant?: string }).noticeVariant, "default")
 })
 
 test("resumeFleet reports the effective pause without a reason when none is given", async () => {

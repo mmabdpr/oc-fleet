@@ -9,6 +9,9 @@ public sealed partial class EngineCoverageTests
     private const string AlwaysPeakConfig =
         """{"peak_hour_auto_pause":{"enabled":true,"days":["sun","mon","tue","wed","thu","fri","sat"],"windows":[{"start":"00:00","end":"24:00"}]}}""";
 
+    private const string InvalidPeakConfig =
+        """{"peak_hour_auto_pause":{"enabled":true,"days":["xyz"]}}""";
+
     private static void EnableAlwaysPeak(Harness harness) =>
         File.WriteAllText(
             Path.Combine(harness.Root, FleetRoot.FleetDir, FleetRoot.ConfigName),
@@ -92,7 +95,81 @@ public sealed partial class EngineCoverageTests
         var observation = harness.ObservePeakHours();
 
         // Assert
-        Assert.Equal(new PeakHourObservation(false, null), observation);
+        Assert.Null(observation);
+    }
+
+    // Test kind: collaboration test; a manual pause set after a peak window was
+    // observed leaves the schedule unevaluated rather than inactive, so no false
+    // resume transition can be derived from it.
+    [Fact]
+    public void ObservePeakHoursIsUnevaluatedWhenAManualMarkerFollowsAPeakPause()
+    {
+        // Arrange
+        using var harness = new Harness();
+        EnableAlwaysPeak(harness);
+        _ = harness.Dispatch("loop_preflight");
+        _ = harness.ObservePeakHours();
+        _ = harness.Loop.Pause("maintenance");
+        _ = harness.Dispatch("loop_preflight");
+
+        // Act
+        var observation = harness.ObservePeakHours();
+
+        // Assert
+        Assert.Null(observation);
+    }
+
+    // Test kind: collaboration test; a config failure is not an inactive window.
+    [Fact]
+    public void ObservePeakHoursIsUnevaluatedWhenTheSettingIsInvalid()
+    {
+        // Arrange
+        using var harness = new Harness();
+        File.WriteAllText(
+            Path.Combine(harness.Root, FleetRoot.FleetDir, FleetRoot.ConfigName),
+            InvalidPeakConfig);
+        _ = harness.Dispatch("loop_preflight");
+
+        // Act
+        var observation = harness.ObservePeakHours();
+
+        // Assert
+        Assert.Null(observation);
+    }
+
+    // Test kind: collaboration test; the real decision path with an invalid
+    // peak-hour setting still returns a decision carrying the diagnostic.
+    [Fact]
+    public void LoopDecisionReturnsTheConfigDiagnosticForAnInvalidPeakSetting()
+    {
+        // Arrange
+        using var harness = new Harness();
+        File.WriteAllText(
+            Path.Combine(harness.Root, FleetRoot.FleetDir, FleetRoot.ConfigName),
+            InvalidPeakConfig);
+
+        // Act
+        var result = Json(harness.Dispatch("loop_decision", "{}"));
+
+        // Assert
+        Assert.Contains("peak_hour_auto_pause", result.GetProperty("config_diagnostic").GetString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test; real status admission with an invalid setting.
+    [Fact]
+    public void StatusStaysAvailableForAnInvalidPeakSetting()
+    {
+        // Arrange
+        using var harness = new Harness();
+        File.WriteAllText(
+            Path.Combine(harness.Root, FleetRoot.FleetDir, FleetRoot.ConfigName),
+            InvalidPeakConfig);
+
+        // Act
+        var result = Json(harness.Dispatch("status"));
+
+        // Assert
+        Assert.False(result.GetProperty("paused").GetBoolean());
     }
 
     // Test kind: collaboration test; the observation is consumed once.

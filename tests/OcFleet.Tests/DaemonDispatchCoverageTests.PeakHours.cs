@@ -29,4 +29,27 @@ public sealed partial class DaemonDispatchCoverageTests
         Assert.False(status.NeedsTick);
         Assert.Contains("peak hours", status.PausedReason, StringComparison.Ordinal);
     }
+
+    // Test kind: collaboration test. An invalid peak-hour setting must not stop
+    // the daemon from opening the board and reporting status.
+    [Fact]
+    public void BoardStatusSourceStaysAvailableForAnInvalidPeakSetting()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        File.WriteAllText(
+            Path.Combine(repo.Root, FleetRoot.FleetDir, FleetRoot.ConfigName),
+            """{"peak_hour_auto_pause":{"enabled":true,"days":["xyz"]}}""");
+        var source = new FleetBoardStatusSource(
+            TestBoards.Source(new SystemGitProbe()),
+            new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())),
+            TestFiles.FileSystem,
+            new SystemClock());
+
+        // Act
+        var status = source.Status(repo.Root);
+
+        // Assert
+        Assert.False(status.Paused);
+    }
 }

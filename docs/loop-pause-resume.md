@@ -28,13 +28,15 @@ The engine keeps the pause marker at `.fleet/loop/paused`. It is a JSON file:
 - `reason` explains why ticks are paused and is shown in status and the UI.
 - `paused_at` is the UTC time the pause was recorded.
 
-A missing marker means running. A legacy or corrupt marker still counts as
-paused with no reason, so an interrupted upgrade cannot silently resume an
+A missing marker means no manual pause; whether ticks run then depends on the
+effective pause (the peak-hour schedule can still hold them). A legacy or
+corrupt marker still counts as paused with no reason, so an interrupted upgrade cannot silently resume an
 intentional stop. Resuming deletes the marker; nothing else clears a pause.
 
 ## One source of truth
 
-Every tick producer and every loop entry point reads the same marker:
+Every tick producer and every loop entry point reads the same effective pause
+(the manual marker first, then the derived peak-hour state):
 
 1. The engine `loop_preflight` response reports `paused` and `paused_reason`.
 2. The plugin `runTick` refuses admission before it creates a session or sends
@@ -45,8 +47,8 @@ Every tick producer and every loop entry point reads the same marker:
    reason. Automatic decisions wait instead of ticking.
 5. The periodic tick loop calls the same `runTick` guard, so a pause stops both
    manual and timer-driven admission.
-6. The legacy `fleetd loop` and `fleetd once` producer reads the same marker
-   through its board-status port before spawning. While paused it skips the
+6. The legacy `fleetd loop` and `fleetd once` producer reads the same effective
+   pause through its board-status port before spawning. While paused it skips the
    automatic `opencode run ... fleet tick` spawn and reports `paused` with the
    reason; after resume it spawns and reports ticks normally. `--force` bypasses
    that spawn suppression and queues the distinguishable `fleet tick (forced)`

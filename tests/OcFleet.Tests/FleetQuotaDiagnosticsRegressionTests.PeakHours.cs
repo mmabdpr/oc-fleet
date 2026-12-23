@@ -262,6 +262,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     [Theory]
     [InlineData("""{"peak_hour_auto_pause":7}""", "must be true, false, or an object")]
     [InlineData("""{"peak_hour_auto_pause":{"enabled":true,"days":[]}}""", "days must list at least one weekday")]
+    [InlineData("""{"peak_hour_auto_pause":{"days":"mon"}}""", "has an invalid shape")]
     public void MalformedOptionIsRejectedWithADiagnostic(string json, string expected)
     {
         // Arrange
@@ -269,11 +270,30 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         repo.WriteConfig(json);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(repo.Root, TestFiles.FileSystem));
+        var error = Assert.Throws<FleetException>(
+            () => FleetConfig.Load(repo.Root, TestFiles.FileSystem).PeakHours("config"));
 
         // Assert
         Assert.Equal("invalid_config", error.Code);
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test; an invalid peak-hour setting never fails the
+    // operational config load that board open and admission depend on.
+    [Theory]
+    [InlineData("""{"peak_hour_auto_pause":7}""")]
+    [InlineData("""{"peak_hour_auto_pause":{"enabled":true,"days":["xyz"]}}""")]
+    public void MalformedOptionDoesNotFailOperationalConfigLoad(string json)
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        repo.WriteConfig(json);
+
+        // Act
+        var config = FleetConfig.Load(repo.Root, TestFiles.FileSystem);
+
+        // Assert
+        Assert.True(config.PeakHourAutoPause.Enabled);
     }
 
     // Test kind: contract test of the written config form.

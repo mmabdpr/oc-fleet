@@ -835,9 +835,13 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private LoopPauseState ReadPauseState()
     {
         var pause = ports.Loop.PauseState();
-        _peak = new PeakHourObservation(
-            string.Equals(pause.Source, FleetLoop.PeakHourSource, StringComparison.Ordinal),
-            pause.Window);
+        var peakPause = string.Equals(pause.Source, FleetLoop.PeakHourSource, StringComparison.Ordinal);
+
+        // A manual marker or a config failure leaves the schedule unevaluated;
+        // recording that as "inactive" would log a false resume transition.
+        _peak = peakPause || pause.ScheduleEvaluated
+            ? new PeakHourObservation(peakPause, pause.Window)
+            : null;
         if (pause.Paused || !ports.Paths.FileExists(ports.Paths.PausePath(_root)))
         {
             return pause;

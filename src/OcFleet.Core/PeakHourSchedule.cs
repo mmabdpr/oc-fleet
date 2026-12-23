@@ -32,6 +32,14 @@ public sealed class PeakHourPauseConfig
 
     /// <summary>UTC windows; null means the default 01:00-04:00 and 06:00-10:00.</summary>
     public List<PeakWindowConfig>? Windows { get; set; }
+
+    /// <summary>
+    /// Set when the option could not be read (wrong JSON shape). It is kept out
+    /// of config loading so a bad peak-hour setting never blocks board open or
+    /// tick admission; the schedule build reports it instead.
+    /// </summary>
+    [JsonIgnore]
+    public string? ShapeError { get; set; }
 }
 
 /// <summary>
@@ -52,11 +60,24 @@ public sealed class PeakHourPauseConfigConverter : JsonConverter<PeakHourPauseCo
             case JsonTokenType.False:
                 return new PeakHourPauseConfig();
             case JsonTokenType.StartObject:
-                return JsonSerializer.Deserialize<PeakHourPauseConfig>(ref reader, options)!;
+                var element = JsonElement.ParseValue(ref reader);
+                try
+                {
+                    return element.Deserialize<PeakHourPauseConfig>(options)!;
+                }
+                catch (JsonException exception)
+                {
+                    return Malformed($"has an invalid shape: {exception.Message}");
+                }
+
             default:
-                throw new JsonException("peak_hour_auto_pause must be true, false, or an object");
+                reader.Skip();
+                return Malformed("must be true, false, or an object");
         }
     }
+
+    private static PeakHourPauseConfig Malformed(string detail) =>
+        new() { Enabled = true, ShapeError = detail };
 
     public override void Write(
         Utf8JsonWriter writer,
@@ -124,6 +145,11 @@ public sealed class PeakHourSchedule
     /// </summary>
     public static PeakHourSchedule FromConfig(PeakHourPauseConfig config, string path)
     {
+        if (config.ShapeError is { } shape)
+        {
+            throw Invalid(path, shape);
+        }
+
         if (!config.Enabled)
         {
             return Disabled;

@@ -304,8 +304,8 @@ function createBoardController(ports) {
         return lifecycle(
             (controller) => controller.resumeFleet(),
             (next) =>
-                next.noticeVariant === "warning"
-                    ? { text: next.notice, variant: "warning" }
+                next.noticeVariant === "default"
+                    ? { text: next.notice, variant: "default" }
                     : { text: "Auto ticks resumed.", variant: "success" },
         )
     }

@@ -82,7 +82,6 @@ public sealed class FleetConfig
             config.DeliveryBody.PlaceholderPatterns ??= [];
             config.DeliveryBody.PathPatterns ??= [];
             config.PeakHourAutoPause ??= new PeakHourPauseConfig();
-            _ = config.PeakHours(path);
             config.AgentModels.Validate(path);
             if (config.OwnerIdleGraceMinutes < 1)
             {

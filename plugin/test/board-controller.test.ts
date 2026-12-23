@@ -875,7 +875,7 @@ test("resumeFleet resumes ticks through the command port", async () => {
     assert.deepEqual(harness.calls.notify.at(-1), { text: "Auto ticks resumed.", variant: "success" })
 })
 
-test("resumeFleet warns instead of claiming a resume while a scheduled pause still holds", async () => {
+test("resumeFleet notices instead of claiming a resume while a scheduled pause still holds", async () => {
     // Arrange
     const harness = await readyHarness({
         resumeResult: { paused: true, paused_reason: "peak hours 01:00-04:00 UTC" },
@@ -887,7 +887,7 @@ test("resumeFleet warns instead of claiming a resume while a scheduled pause sti
     // Assert
     assert.deepEqual(harness.calls.notify.at(-1), {
         text: "Manual pause cleared. Auto ticks remain paused: peak hours 01:00-04:00 UTC",
-        variant: "warning",
+        variant: "default",
     })
 })
 

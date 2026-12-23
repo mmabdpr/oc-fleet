@@ -50,7 +50,7 @@ function resumeOutcome(result) {
         notice: reason
             ? `Manual pause cleared. Auto ticks remain paused: ${reason}`
             : "Manual pause cleared. Auto ticks remain paused.",
-        variant: "warning",
+        variant: "default",
     }
 }
 

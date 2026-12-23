@@ -87,6 +87,13 @@ public sealed record LoopPauseState
     /// schedule was skipped (fail open). Admission is never blocked by it.
     /// </summary>
     public string? ConfigDiagnostic { get; init; }
+
+    /// <summary>
+    /// True when the peak-hour schedule was evaluated for this snapshot. It is
+    /// false when a manual marker short-circuited the read or the config could
+    /// not be read, so no schedule state may be inferred from the snapshot.
+    /// </summary>
+    public bool ScheduleEvaluated { get; init; }
 }
 
 public sealed class FleetLoop
@@ -148,7 +155,11 @@ public sealed class FleetLoop
         }
 
         var (peak, diagnostic) = PeakHourPause();
-        return (peak ?? manual) with { ConfigDiagnostic = diagnostic };
+        return (peak ?? manual) with
+        {
+            ConfigDiagnostic = diagnostic,
+            ScheduleEvaluated = diagnostic is null,
+        };
     }
 
     /// <summary>The durable manual pause marker only, ignoring any schedule.</summary>
