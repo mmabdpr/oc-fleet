@@ -2824,3 +2824,56 @@ describe("gui logging producers (collaboration tests)", () => {
         }
     })
 })
+
+describe("gui board layout chain (state-based render tests)", () => {
+    function layout(container: HTMLElement) {
+        const root = container.firstElementChild as HTMLElement
+        const columns = [...root.children].find(
+            (item) => (item as HTMLElement).style.overflowX === "auto",
+        ) as HTMLElement
+        const column = columns.firstElementChild as HTMLElement
+        const cards = column.children[1] as HTMLElement
+        return { root, columns, column, cards }
+    }
+
+    it("bounds the root and lets the columns scroll vertically", async () => {
+        // Arrange
+        const harness = boardHarness()
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            const { root, columns, column, cards } = layout(mounted.container)
+
+            // Assert
+            expect({
+                rootHeight: root.style.height,
+                rootMax: root.style.maxHeight,
+                rootOverflow: root.style.overflow,
+                columnsOverflowY: columns.style.overflowY,
+                columnsOverflowX: columns.style.overflowX,
+                columnsMin: columns.style.minHeight,
+                columnMax: column.style.maxHeight,
+                columnMin: column.style.minHeight,
+                cardsOverflowY: cards.style.overflowY,
+                cardsMin: cards.style.minHeight,
+                rootMin: root.style.minHeight,
+            }).toEqual({
+                rootHeight: "100%",
+                rootMax: "100vh",
+                rootOverflow: "hidden",
+                columnsOverflowY: "auto",
+                columnsOverflowX: "auto",
+                columnsMin: "0px",
+                columnMax: "",
+                columnMin: "0px",
+                cardsOverflowY: "auto",
+                cardsMin: "0px",
+                rootMin: "0px",
+            })
+        } finally {
+            mounted.dispose()
+        }
+    })
+})
