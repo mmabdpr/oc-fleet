@@ -493,7 +493,6 @@ internal sealed class EngineLog : IEngineLog
 /// </summary>
 internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuotaDiagnosticsLog
 {
-    private const long MaxLogBytes = 5 * 1024 * 1024;
     private static readonly JsonSerializerOptions LineJson = new(FleetJson.Options)
     {
         WriteIndented = false,
@@ -533,14 +532,7 @@ internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuota
                     .ToArray(),
             };
             var line = JsonSerializer.Serialize(entry, LineJson) + files.NewLine;
-            if (files.FileExists(target) && files.GetFileLength(target) + line.Length > MaxLogBytes)
-            {
-                var rotated = target + ".1";
-                files.DeleteFile(rotated);
-                files.Move(target, rotated);
-            }
-
-            files.AppendAllText(target, line, Encoding.UTF8);
+            LoadingLogAppender.Append(files, target, line);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
@@ -551,6 +543,60 @@ internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuota
 
     private string? Sanitize(string? value) =>
         value is null ? null : redactor.SanitizeText(value);
+}
+
+/// <summary>Appends a line to the loading log, rotating to <c>.1</c> past 5 MiB.</summary>
+internal static class LoadingLogAppender
+{
+    private const long MaxLogBytes = 5 * 1024 * 1024;
+
+    public static void Append(IFleetFileSystem files, string target, string line)
+    {
+        if (files.FileExists(target) && files.GetFileLength(target) + line.Length > MaxLogBytes)
+        {
+            var rotated = target + ".1";
+            files.DeleteFile(rotated);
+            files.Move(target, rotated);
+        }
+
+        files.AppendAllText(target, line, Encoding.UTF8);
+    }
+}
+
+/// <summary>
+/// Structured effort-decision log adapter. Records only role, level, reason
+/// code, and task id; never model identifiers or paths.
+/// </summary>
+internal sealed class EngineEffortDecisionLog(IFleetFileSystem files, IClock clock) : IEffortDecisionLog
+{
+    private static readonly JsonSerializerOptions LineJson = new(FleetJson.Options)
+    {
+        WriteIndented = false,
+    };
+
+    public void Record(string root, string? taskId, EffortDecision decision)
+    {
+        try
+        {
+            var target = Path.Combine(root, FleetRoot.FleetDir, "logs", "loading.jsonl");
+            files.CreateDirectory(Path.GetDirectoryName(target)!);
+            var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["ts"] = FleetTime.Format(clock.UtcNow),
+                ["event"] = "effort_decision",
+                ["task"] = taskId,
+                ["role"] = decision.Role,
+                ["level"] = decision.Level,
+                ["reason"] = decision.Reason,
+            };
+            LoadingLogAppender.Append(files, target, JsonSerializer.Serialize(entry, LineJson) + files.NewLine);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Diagnostics must never fail the board operation.
+            _ = exception;
+        }
+    }
 }
 
 /// <summary>No-op engine log used by hosts that run without instrumentation.</summary>

@@ -81,3 +81,22 @@ test("quota tool preserves malformed plan content without legacy summary writes"
         await flush()
     }
 })
+
+test("quota tool forwards task, role, and diff_lines to the engine", async () => {
+    // Arrange
+    const h = await quotaHarness(FULL_PLAN)
+    try {
+        const args = { for_review: 3, task: "task-1", role: "architect", diff_lines: 42 }
+
+        // Act
+        await h.tool("fleet_quota").execute(args, { sessionID: "ses_quota" })
+
+        // Assert
+        const toolCall = h.engineCalls.find((call) => call.method === "tool")
+        assert.equal(toolCall?.params.name, "fleet_quota")
+        assert.deepEqual(toolCall?.params.input, args)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})

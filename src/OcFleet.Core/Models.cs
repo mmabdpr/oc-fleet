@@ -32,6 +32,10 @@ public sealed record FleetTask
     public string? IntegrationSha { get; init; }
     public DeliveryRecord? Delivery { get; init; }
 
+    /// <summary>Architect effort chosen for this task; populated on detail reads only.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EffortDecision? Effort { get; init; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SyncReference { get; init; }
 
@@ -301,6 +305,9 @@ public sealed record BoardStatus
     public QuotaPlan? Quota { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EffortSettings? Effort { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? EngineVersion { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -408,6 +415,9 @@ public sealed record ReviewerChoice
     public string? Error { get; init; }
 
     public IReadOnlyList<string> Warnings { get; init; } = [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EffortDecision? Effort { get; init; }
 }
 
 public sealed record QuotaPlan

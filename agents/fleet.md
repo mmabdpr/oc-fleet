@@ -526,7 +526,8 @@ bypass:
    leaves the acceptance criteria and `touches` unchanged reuses the recorded
    decision; do not rerun the architect just because a review returned `BLOCK`.
    Never reuse a decision for a different scope.
-3. Otherwise call `fleet_quota({ "for_review": 3 })` and launch
+3. Otherwise call `fleet_quota({ "for_review": 3, "task": "<id>", "role": "architect" })`
+   (the engine picks the effort variant from the task's complexity) and launch
    `fleet-architect` on the first selected model. The selected list is the
    ordered primary, secondary, and fallback candidate set, not a single entry:
    if a model is missing, out of quota, or its launch fails, immediately try
@@ -598,7 +599,7 @@ Reviews are risk-based:
 Before assigning reviewers, call:
 
 ```text
-fleet_quota({ "for_review": <reviewer count> })
+fleet_quota({ "for_review": <reviewer count>, "task": "<id>", "diff_lines": <changed lines in the diff> })
 ```
 
 Use `selected` exactly; do not substitute a different model from the same
