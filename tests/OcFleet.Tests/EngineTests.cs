@@ -2512,7 +2512,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
         var paused = loop.Paused();
@@ -2526,7 +2526,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
         var paused = loop.Pause();
@@ -2540,10 +2540,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var status = loop.Status(force: false);
+        var status = loop.Status(force: false, new StubLoopBoardReads());
 
         // Assert
         Assert.NotNull(status);
@@ -2554,10 +2554,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var decision = loop.Decide(new LoopObservation());
+        var decision = loop.Decide(new LoopObservation(), new LoopPauseState(), new StubLoopBoardReads());
 
         // Assert
         Assert.NotNull(decision);
@@ -2568,10 +2568,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var info = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null);
+        var info = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null, new StubLoopBoardReads());
 
         // Assert
         Assert.NotNull(info);
@@ -2582,7 +2582,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
         var info = loop.StatusInfo(new LoopObservation());
@@ -2596,7 +2596,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
         var info = loop.Reset();
@@ -2610,7 +2610,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         _ = loop.Pause();
 
         // Act
@@ -8171,6 +8171,13 @@ public sealed partial class EngineTests
         }
     }
 
+    private sealed class StubLoopBoardReads : ILoopBoardReads
+    {
+        public BoardStatus StatusSummary() => MakeStatus();
+
+        public bool HasTasks() => false;
+    }
+
     private sealed class FakeLoop : IEngineLoopPort
     {
         public bool PausedResult { get; set; }
@@ -8199,19 +8206,24 @@ public sealed partial class EngineTests
 
         public bool Paused() => PausedResult;
 
-        public BoardStatus Status(bool force)
+        public BoardStatus Status(bool force, ILoopBoardReads board)
         {
             LastForce = force;
             return StatusResult;
         }
 
-        public LoopDecision Decide(LoopObservation observation)
+        public LoopDecision Decide(LoopObservation observation, LoopPauseState pause, ILoopBoardReads board)
         {
             LastObservation = observation;
             return Decision;
         }
 
-        public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error)
+        public LoopStatusInfo RecordTick(
+            bool success,
+            bool waitingForUser,
+            bool contextError,
+            string? error,
+            ILoopBoardReads board)
         {
             LastSuccess = success;
             LastWaiting = waitingForUser;

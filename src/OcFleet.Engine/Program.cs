@@ -567,7 +567,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 _capacity,
                 _configs,
                 _clock,
-                new FleetLoopPort(root, _clock, _boards, _probe, _fileSystem),
+                new FleetLoopPort(root, _clock, _fileSystem),
                 new FleetTickerPort(root, _clock, _fileSystem),
                 new FleetSyncPort(root, _clock, _boards, _boardGit, _processRunner, _fileSystem),
                 new FleetRulesPort(root, _clock, _fileSystem),
@@ -667,7 +667,7 @@ internal enum BoardLifecycle
     /// <summary>The lifecycle binds the board (single schema upgrade) before the handler runs.</summary>
     Bound,
 
-    /// <summary>Binds the board only when the request names a task.</summary>
+    /// <summary>Binds the board only when the request names a task and asks for reviewers (the only path that reads the task).</summary>
     BoundForTask,
 
     /// <summary>The handler creates or replaces the board file and binds the result itself.</summary>
@@ -734,20 +734,20 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         ["status"] = new(BoardLifecycle.Bound, p => Status(p)),
         ["board_tasks"] = new(BoardLifecycle.Bound, p => BoardTasks()),
         ["context"] = new(BoardLifecycle.Bound, p => Context()),
-        ["needs_tick"] = new(BoardLifecycle.Exempt, p => NeedsTick(p)),
+        ["needs_tick"] = new(BoardLifecycle.Bound, p => NeedsTick(p)),
         ["loop_preflight"] = new(BoardLifecycle.Exempt, p => LoopPreflight()),
         ["loop_restart_plan"] = new(BoardLifecycle.Exempt, p => LoopRestartPlan(p)),
-        ["loop_decision"] = new(BoardLifecycle.Exempt, p => LoopDecide(p)),
-        ["loop_tick"] = new(BoardLifecycle.Exempt, p => LoopTick(p)),
+        ["loop_decision"] = new(BoardLifecycle.Bound, p => LoopDecide(p)),
+        ["loop_tick"] = new(BoardLifecycle.Bound, p => LoopTick(p)),
         ["loop_status"] = new(BoardLifecycle.Exempt, p => LoopStatus(p)),
         ["loop_reset"] = new(BoardLifecycle.Exempt, p => LoopReset()),
         ["loop_pause"] = new(BoardLifecycle.Exempt, p => LoopPause(p)),
         ["loop_resume"] = new(BoardLifecycle.Exempt, p => LoopResume()),
         ["loop_ticker"] = new(BoardLifecycle.Exempt, p => LoopTicker(p)),
-        ["sync_plan"] = new(BoardLifecycle.Exempt, p => SyncPlan(p)),
+        ["sync_plan"] = new(BoardLifecycle.Bound, p => SyncPlan(p)),
         ["sync_enable"] = new(BoardLifecycle.Exempt, p => SyncEnable(p)),
         ["sync_status"] = new(BoardLifecycle.Exempt, p => SyncStatus(p)),
-        ["sync_now"] = new(BoardLifecycle.Exempt, p => SyncNow(p)),
+        ["sync_now"] = new(BoardLifecycle.Bound, p => SyncNow(p)),
         ["sync_disable"] = new(BoardLifecycle.Exempt, p => SyncDisable(p)),
         ["tool"] = new(BoardLifecycle.Exempt, p => Tool(p)),
         ["board"] = new(BoardLifecycle.Bound, p => Board(p)),
@@ -1107,7 +1107,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private object NeedsTick(JsonElement parameters)
     {
         var force = ParamBool(parameters, "force") ?? false;
-        var status = ports.Loop.Status(force);
+        var status = ports.Loop.Status(force, LoopBoardReads());
         return new
         {
             needs_tick = status.NeedsTick,
@@ -1121,7 +1121,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private OcFleet.Core.LoopDecision LoopDecide(JsonElement parameters)
     {
         var pause = ReadPauseState();
-        return ports.Loop.Decide(ParseObservation(parameters), pause);
+        return ports.Loop.Decide(ParseObservation(parameters), pause, LoopBoardReads());
     }
 
     private OcFleet.Core.LoopStatusInfo LoopTick(JsonElement parameters)
@@ -1132,8 +1132,13 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             ParamBool(parameters, "success") ?? false,
             ParamBool(parameters, "waiting_for_user") ?? observation.PendingForms > 0,
             ParamBool(parameters, "context_error") ?? LooksLikeContextError(error),
-            error);
+            error,
+            LoopBoardReads());
     }
+
+    // The loop reads the board the lifecycle already bound; it has no board
+    // source of its own, so it can never open the writable store.
+    private EngineLoopBoardReads LoopBoardReads() => new(Board());
 
     private OcFleet.Core.LoopStatusInfo LoopStatus(JsonElement parameters)
     {
@@ -2308,7 +2313,9 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         }
 
         if (lifecycle is BoardLifecycle.Bound
-            || (lifecycle is BoardLifecycle.BoundForTask && Param(parameters, "task") is not null))
+            || (lifecycle is BoardLifecycle.BoundForTask
+                && Param(parameters, "task") is not null
+                && ParamInt(parameters, "for_review") is not null))
         {
             OpenBoard();
         }
@@ -3393,13 +3400,16 @@ internal interface IEngineLoopPort
         ? new LoopPauseState { Paused = true }
         : new LoopPauseState();
 
-    BoardStatus Status(bool force);
+    BoardStatus Status(bool force, ILoopBoardReads board);
 
-    LoopDecision Decide(LoopObservation observation);
+    LoopDecision Decide(LoopObservation observation, LoopPauseState pause, ILoopBoardReads board);
 
-    LoopDecision Decide(LoopObservation observation, LoopPauseState pause) => Decide(observation);
-
-    LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error);
+    LoopStatusInfo RecordTick(
+        bool success,
+        bool waitingForUser,
+        bool contextError,
+        string? error,
+        ILoopBoardReads board);
 
     LoopStatusInfo StatusInfo(LoopObservation observation);
 
@@ -3414,64 +3424,47 @@ internal interface IEngineLoopPort
     bool Resume();
 }
 
-internal sealed class FleetLoopPort : IEngineLoopPort
+internal sealed class FleetLoopPort(string root, IClock clock, IFleetFileSystem files) : IEngineLoopPort
 {
-    private readonly string _root;
-    private readonly IClock _clock;
-    private readonly IBoardSource _boards;
-    private readonly IBoardProbe _probe;
-    private readonly IFleetFileSystem _files;
+    private FleetLoop Loop => new(root, clock, files);
 
-    public FleetLoopPort(string root, IClock clock, IBoardSource boards, IFleetFileSystem files)
-        : this(root, clock, boards, new SqliteBoardProbe(files), files)
-    {
-    }
+    public bool Paused() => Loop.Paused();
 
-    public FleetLoopPort(
-        string root,
-        IClock clock,
-        IBoardSource boards,
-        IBoardProbe probe,
-        IFleetFileSystem files)
-    {
-        _root = root;
-        _clock = clock;
-        _boards = boards;
-        _probe = probe;
-        _files = files;
-    }
+    public LoopPauseState PauseState() => Loop.PauseState();
 
-    public bool Paused() => new FleetLoop(_root, _clock, _boards, _probe, _files).Paused();
+    public BoardStatus Status(bool force, ILoopBoardReads board) => Loop.Status(force, board);
 
-    public LoopPauseState PauseState() =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).PauseState();
+    public LoopDecision Decide(LoopObservation observation, LoopPauseState pause, ILoopBoardReads board) =>
+        Loop.Decide(observation, pause, board);
 
-    public BoardStatus Status(bool force) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).Status(force);
+    public LoopStatusInfo RecordTick(
+        bool success,
+        bool waitingForUser,
+        bool contextError,
+        string? error,
+        ILoopBoardReads board) =>
+        Loop.RecordTick(success, waitingForUser, contextError, error, board);
 
-    public LoopDecision Decide(LoopObservation observation) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).Decide(observation);
-
-    public LoopDecision Decide(LoopObservation observation, LoopPauseState pause) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).Decide(observation, pause);
-
-    public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files)
-            .RecordTick(success, waitingForUser, contextError, error);
-
-    public LoopStatusInfo StatusInfo(LoopObservation observation) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).StatusInfo(observation);
+    public LoopStatusInfo StatusInfo(LoopObservation observation) => Loop.StatusInfo(observation);
 
     public LoopStatusInfo StatusInfo(LoopObservation observation, LoopPauseState pause) =>
-        new FleetLoop(_root, _clock, _boards, _probe, _files).StatusInfo(observation, pause);
+        Loop.StatusInfo(observation, pause);
 
-    public LoopStatusInfo Reset() => new FleetLoop(_root, _clock, _boards, _probe, _files).Reset();
+    public LoopStatusInfo Reset() => Loop.Reset();
 
-    public bool Pause() => new FleetLoop(_root, _clock, _boards, _probe, _files).Pause();
+    public bool Pause() => Loop.Pause();
 
-    public bool Pause(string? reason) => new FleetLoop(_root, _clock, _boards, _probe, _files).Pause(reason);
+    public bool Pause(string? reason) => Loop.Pause(reason);
 
-    public bool Resume() => new FleetLoop(_root, _clock, _boards, _probe, _files).Resume();
+    public bool Resume() => Loop.Resume();
+}
+
+/// <summary>Adapts the bound engine board to the reads a loop evaluation needs.</summary>
+internal sealed class EngineLoopBoardReads(IEngineBoard board) : ILoopBoardReads
+{
+    public BoardStatus StatusSummary() => board.StatusSummary();
+
+    public bool HasTasks() => board.ListTasks(null, false, 1, false, null).Count > 0;
 }
 
 internal interface IEngineTickerPort

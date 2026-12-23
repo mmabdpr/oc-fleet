@@ -125,6 +125,10 @@ public sealed partial class EngineCoverageTests
     [InlineData("board_tasks")]
     [InlineData("stats")]
     [InlineData("board_review_status")]
+    [InlineData("needs_tick")]
+    [InlineData("loop_decision")]
+    [InlineData("loop_tick")]
+    [InlineData("sync_plan")]
     public void EveryBoardBackedQueryOnAColdLegacyBoardUpgradesOnlyThroughTheLifecycleBind(string method)
     {
         // Arrange

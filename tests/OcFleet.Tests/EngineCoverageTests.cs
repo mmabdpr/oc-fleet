@@ -592,7 +592,7 @@ public sealed partial class EngineCoverageTests
                 new FleetCapacityProbe(new SystemGitProbe(), TestFiles.FileSystem, clock),
                 new FleetConfigLoader(TestFiles.FileSystem),
                 clock,
-                new FleetLoopPort(Root, clock, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem),
+                new FleetLoopPort(Root, clock, TestFiles.FileSystem),
                 new FleetTickerPort(Root, clock, TestFiles.FileSystem),
                 new FleetSyncPort(
                     Root,

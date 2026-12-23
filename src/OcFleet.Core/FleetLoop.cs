@@ -96,6 +96,17 @@ public sealed record LoopPauseState
     public bool ScheduleEvaluated { get; init; }
 }
 
+/// <summary>
+/// The board facts a loop evaluation needs, supplied by a caller that already
+/// bound the board. The loop reads them and never opens the store itself.
+/// </summary>
+public interface ILoopBoardReads
+{
+    BoardStatus StatusSummary();
+
+    bool HasTasks();
+}
+
 public sealed class FleetLoop
 {
     public const int ContextLimit = 350_000;
@@ -134,6 +145,16 @@ public sealed class FleetLoop
         _probe = probe;
         _path = FleetRoot.LoopStatePath(root);
         _lockPath = Path.Combine(FleetRoot.LoopDir(root), "state.lock");
+    }
+
+    /// <summary>
+    /// Creates a loop that has no board source: every board read must come
+    /// from the caller through <see cref="ILoopBoardReads"/>, so the loop can
+    /// never open the writable store on its own.
+    /// </summary>
+    public FleetLoop(string root, IClock clock, IFleetFileSystem files)
+        : this(root, clock, new UnboundBoards(), new UnboundBoards(), files)
+    {
     }
 
     public bool Paused()
@@ -247,10 +268,15 @@ public sealed class FleetLoop
 
     public BoardStatus Status(bool force = false) => Status(force, PauseState());
 
-    private BoardStatus Status(bool force, LoopPauseState pause)
+    private BoardStatus Status(bool force, LoopPauseState pause) =>
+        Status(force, pause, new OpenedBoardReads(_root, _boards, _probe));
+
+    public BoardStatus Status(bool force, ILoopBoardReads board) => Status(force, PauseState(), board);
+
+    private BoardStatus Status(bool force, LoopPauseState pause, ILoopBoardReads board)
     {
         var paused = pause.Paused;
-        var status = _boards.Open(_root).StatusSummary();
+        var status = board.StatusSummary();
         if (paused)
         {
             status = status with
@@ -272,7 +298,7 @@ public sealed class FleetLoop
             };
         }
 
-        if (allowed && new FleetBoardReviews(_root, _clock, _boards, _probe, _files).Status().Due)
+        if (allowed && new FleetBoardReviews(_root, _clock, _boards, _probe, _files).Status(board.HasTasks()).Due)
         {
             status = status with
             {
@@ -288,12 +314,16 @@ public sealed class FleetLoop
 
     /// <summary>Decides using the pause snapshot the caller already observed.</summary>
     public LoopDecision Decide(LoopObservation observation, LoopPauseState pause) =>
-        DecideCore(observation, pause) with { ConfigDiagnostic = pause.ConfigDiagnostic };
+        Decide(observation, pause, new OpenedBoardReads(_root, _boards, _probe));
 
-    private LoopDecision DecideCore(LoopObservation observation, LoopPauseState pause)
+    /// <summary>Decides from board reads the caller already bound.</summary>
+    public LoopDecision Decide(LoopObservation observation, LoopPauseState pause, ILoopBoardReads board) =>
+        DecideCore(observation, pause, board) with { ConfigDiagnostic = pause.ConfigDiagnostic };
+
+    private LoopDecision DecideCore(LoopObservation observation, LoopPauseState pause, ILoopBoardReads board)
     {
         var paused = pause.Paused;
-        var status = Status(observation.Force, pause);
+        var status = Status(observation.Force, pause, board);
         var phase = Phase(observation);
         var now = Now();
         var state = Load();
@@ -439,7 +469,16 @@ public sealed class FleetLoop
             state);
     }
 
-    public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error)
+    public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error) =>
+        RecordTick(success, waitingForUser, contextError, error, new OpenedBoardReads(_root, _boards, _probe));
+
+    /// <summary>Records a tick using board reads the caller already bound.</summary>
+    public LoopStatusInfo RecordTick(
+        bool success,
+        bool waitingForUser,
+        bool contextError,
+        string? error,
+        ILoopBoardReads board)
     {
         var now = Now();
         var state = Load();
@@ -458,7 +497,7 @@ public sealed class FleetLoop
             next = next with { Ticks = state.Ticks + 1 };
             if (!waitingForUser)
             {
-                var signature = Signature(Status(force: true));
+                var signature = Signature(Status(true, PauseState(), board));
                 next = signature == state.LastBoardSignature
                     ? next with { NextTickAt = now + BackoffMs }
                     : next with { NextTickAt = null };
@@ -665,4 +704,22 @@ public sealed class FleetLoop
             ? DateTimeOffset.FromUnixTimeMilliseconds(timestamp)
                 .ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)
             : null;
+}
+
+/// <summary>Reads board facts by opening the store; used only by callers with no bound board.</summary>
+internal sealed class OpenedBoardReads(string root, IBoardSource boards, IBoardProbe probe) : ILoopBoardReads
+{
+    public BoardStatus StatusSummary() => boards.Open(root).StatusSummary();
+
+    public bool HasTasks() => probe.HasBoard(root) && boards.Open(root).ListTasks(limit: 1).Count > 0;
+}
+
+/// <summary>Stands in for the board source of a loop whose callers always bind the board first.</summary>
+internal sealed class UnboundBoards : IBoardSource, IBoardProbe
+{
+    public FleetBoard Open(string root) =>
+        throw new FleetException("the loop has no board source; bind the board first", "board_not_bound");
+
+    public bool HasBoard(string root) =>
+        throw new FleetException("the loop has no board source; bind the board first", "board_not_bound");
 }

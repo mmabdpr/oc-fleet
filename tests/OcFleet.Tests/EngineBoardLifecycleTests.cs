@@ -14,13 +14,15 @@ public sealed partial class EngineTests
 {
     private static readonly string[] ExemptRoutes =
     [
-        "ping", "needs_tick", "loop_preflight", "loop_restart_plan", "loop_decision", "loop_tick",
-        "loop_status", "loop_reset", "loop_pause", "loop_resume", "loop_ticker", "sync_plan",
-        "sync_enable", "sync_status", "sync_now", "sync_disable", "tool", "rules", "rule_show",
+        "ping", "loop_preflight", "loop_restart_plan",
+        "loop_status", "loop_reset", "loop_pause", "loop_resume", "loop_ticker",
+        "sync_enable", "sync_status", "sync_disable", "tool", "rules", "rule_show",
         "rule_add", "rule_update", "rule_archive", "postmortems", "postmortem_show", "postmortem_add",
         "postmortem_update", "postmortem_close", "rules_review_status", "rules_review_complete",
         "board_review_complete", "export", "doctor",
     ];
+
+    private static readonly string[] ProductionProjects = ["OcFleet.Core", "OcFleet.Engine"];
 
     public static TheoryData<string> BoundRoutes() => RoutesWhere(BoardLifecycle.Bound);
 
@@ -146,7 +148,7 @@ public sealed partial class EngineTests
 
     // Test kind: collaboration test.
     [Fact]
-    public void QuotaWithATaskBindsTheBoardBeforeReadingIt()
+    public void QuotaWithATaskButNoReviewerCountSucceedsWithoutOpeningTheBoard()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -154,10 +156,67 @@ public sealed partial class EngineTests
         using var parameters = JsonDocument.Parse("{\"task\":\"T-0001\"}");
 
         // Act
+        var result = engine.Dispatch("quota", parameters.RootElement);
+
+        // Assert
+        Assert.NotNull(result);
+        Assert.Empty(harness.Boards.Opened);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void QuotaWithATaskAndReviewerCountBindsTheBoardBeforeReadingIt()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var engine = harness.CreateEngine();
+        using var parameters = JsonDocument.Parse("{\"task\":\"T-0001\",\"for_review\":1}");
+
+        // Act
         _ = Record.Exception(() => engine.Dispatch("quota", parameters.RootElement));
 
         // Assert
         Assert.Equal(["/root"], harness.Boards.Opened);
+    }
+
+    // Test kind: contract (guardrail) test. Pins every production call site that
+    // opens the writable board store, so a collaborator cannot open it behind
+    // the lifecycle bind unnoticed.
+    [Fact]
+    public void OnlyThePinnedCollaboratorsOpenTheBoardStoreInProductionCode()
+    {
+        // Arrange
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent ?? throw new InvalidOperationException("repository root not found");
+        }
+
+        var pattern = new System.Text.RegularExpressions.Regex(@"\b_?boards\.Open\(|\bports\.Boards\.Open\(");
+        var sources = ProductionProjects
+            .SelectMany(project => Directory.EnumerateFiles(
+                Path.Combine(directory.FullName, "src", project),
+                "*.cs",
+                SearchOption.AllDirectories))
+            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}"));
+
+        // Act
+        var opens = sources
+            .Select(path => (File: Path.GetFileName(path), Count: pattern.Count(File.ReadAllText(path))))
+            .Where(entry => entry.Count > 0)
+            .OrderBy(entry => entry.File, StringComparer.Ordinal)
+            .Select(entry => $"{entry.File}:{entry.Count}")
+            .ToList();
+
+        // Assert
+        Assert.Equal(
+            [
+                "FleetBoardReviews.cs:1",
+                "FleetLoop.cs:2",
+                "FleetSync.cs:1",
+                "Program.cs:2",
+            ],
+            opens);
     }
 
     private static List<string> NamesWhere(BoardLifecycle lifecycle) =>
