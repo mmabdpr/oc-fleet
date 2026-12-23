@@ -25,6 +25,12 @@ public sealed class TaskEntity
     public int Iteration { get; set; }
     public string Acceptance { get; set; } = string.Empty;
     public string TouchesJson { get; set; } = "[]";
+
+    /// <summary>
+    /// JSON array of normalized tags. Null (a legacy row or a task that never
+    /// had tags) reads as no tags; there is no store default.
+    /// </summary>
+    public string? TagsJson { get; set; }
     public string? ParentId { get; set; }
     public string? Owner { get; set; }
     public string? OwnerSession { get; set; }
@@ -285,6 +291,7 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
         entity.Property(task => task.Iteration).HasColumnName("iteration");
         entity.Property(task => task.Acceptance).HasColumnName("acceptance").HasDefaultValue(string.Empty);
         entity.Property(task => task.TouchesJson).HasColumnName("touches").HasDefaultValue("[]");
+        entity.Property(task => task.TagsJson).HasColumnName("tags_json");
         entity.Property(task => task.ParentId).HasColumnName("parent_id");
         entity.Property(task => task.Owner).HasColumnName("owner");
         entity.Property(task => task.OwnerSession).HasColumnName("owner_session");
@@ -388,6 +395,53 @@ public sealed class FleetDbContextFactory : IBoardStore
     {
         context.Database.ExecuteSqlRaw(CreateAttachmentsTableSql);
         context.Database.ExecuteSqlRaw(CreateAttachmentsIndexSql);
+
+        var connection = (SqliteConnection)context.Database.GetDbConnection();
+        connection.Open();
+        // An immediate transaction takes the write lock before the column
+        // check, so two processes opening the same legacy board cannot both
+        // decide the column is missing.
+        using var transaction = connection.BeginTransaction(deferred: false);
+        TaskTagsColumn.Ensure(connection, transaction);
+        transaction.Commit();
+    }
+}
+
+/// <summary>
+/// The additive <c>tags_json</c> task column shared by every upgrade path: a
+/// writable board open or init, and a staged import or restore snapshot. The
+/// column is nullable with no store default, and the schema version does not
+/// change. Callers run it inside the write transaction that owns the upgrade.
+/// </summary>
+internal static class TaskTagsColumn
+{
+    internal const string AddColumnSql = """ALTER TABLE "tasks" ADD COLUMN "tags_json" TEXT NULL""";
+
+    internal static void Ensure(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        var hasTasksTable = false;
+        var hasColumn = false;
+        using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = """SELECT "name" FROM pragma_table_info('tasks')""";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                hasTasksTable = true;
+                hasColumn |= string.Equals(reader.GetString(0), "tags_json", StringComparison.Ordinal);
+            }
+        }
+
+        if (!hasTasksTable || hasColumn)
+        {
+            return;
+        }
+
+        using var alter = connection.CreateCommand();
+        alter.Transaction = transaction;
+        alter.CommandText = AddColumnSql;
+        _ = alter.ExecuteNonQuery();
     }
 }
 
@@ -407,6 +461,7 @@ public static class FleetMapping
         Iteration = entity.Iteration,
         Acceptance = entity.Acceptance,
         Touches = ParseTouches(entity.TouchesJson),
+        Tags = ParseTags(entity.TagsJson),
         ParentId = entity.ParentId,
         Owner = entity.Owner,
         OwnerSession = entity.OwnerSession,
@@ -440,6 +495,30 @@ public static class FleetMapping
             return [];
         }
     }
+
+    /// <summary>
+    /// Reads stored tags. A null, blank, or unreadable value is no tags, so a
+    /// legacy row never fails a read.
+    /// </summary>
+    public static IReadOnlyList<string> ParseTags(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<string[]>(json) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    public static string SerializeTags(IReadOnlyList<string> tags) =>
+        JsonSerializer.Serialize(tags);
 
     public static string SerializeTouches(IEnumerable<string> touches) =>
         JsonSerializer.Serialize(FleetValues.NormalizeTouches(touches));

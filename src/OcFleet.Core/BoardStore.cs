@@ -1159,6 +1159,7 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
             using var transaction = connection.BeginTransaction();
             Execute(connection, transaction, CreateAttachmentsTableSql);
             Execute(connection, transaction, CreateAttachmentsIndexSql);
+            TaskTagsColumn.Ensure(connection, transaction);
             Execute(connection, transaction, ResetClaimsSql);
             Execute(
                 connection,
@@ -1684,4 +1685,52 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
             SqliteBackupStagedBoardValidator.ValidateTree(files, stagingRoot, plan);
     }
 
+}
+
+/// <summary>
+/// Reports whether a root has any non-archived task without opening the
+/// writable board, so a read-only caller never runs schema changes.
+/// </summary>
+public interface IBoardTaskProbe
+{
+    bool HasTasks(string root);
+}
+
+public sealed class SqliteBoardTaskProbe(IFleetFileSystem files, IClock clock) : IBoardTaskProbe
+{
+    public bool HasTasks(string root)
+    {
+        var path = FleetRoot.BoardPath(root);
+        try
+        {
+            if (!files.FileExists(path) || files.GetFileLength(path) == 0) return false;
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Mode = SqliteOpenMode.ReadOnly,
+                // Unpooled so a later replace import is never masked by a
+                // cached handle on the previous file.
+                Pooling = false,
+            }.ToString();
+            var ids = ReadTaskIds(connectionString);
+            var archived = new FleetArchives(root, clock, files).Ids();
+            return ids.Any(id => !archived.Contains(id));
+        }
+        catch (SqliteException)
+        {
+            return false;
+        }
+    }
+
+    private static List<string> ReadTaskIds(string connectionString)
+    {
+        using var connection = new SqliteConnection(connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT id FROM tasks";
+        using var reader = command.ExecuteReader();
+        var ids = new List<string>();
+        while (reader.Read()) ids.Add(reader.GetString(0));
+        return ids;
+    }
 }

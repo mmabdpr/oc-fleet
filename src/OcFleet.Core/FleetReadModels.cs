@@ -35,7 +35,8 @@ public interface IBoardReadPort
         bool readyOnly,
         int? limit,
         bool includeArchived,
-        int? offset);
+        int? offset,
+        string? tag = null);
 
     FleetTask ReadTask(string taskId, bool includeReviews, bool includeAttachments);
 
@@ -55,8 +56,9 @@ public sealed class BoardQueryHandler(IBoardReadPort read)
         bool readyOnly = false,
         int? limit = null,
         bool includeArchived = false,
-        int? offset = null) =>
-        new(read.ReadTasks(status, readyOnly, limit, includeArchived, offset));
+        int? offset = null,
+        string? tag = null) =>
+        new(read.ReadTasks(status, readyOnly, limit, includeArchived, offset, tag));
 
     public TaskDetailReadModel Show(
         string taskId,
@@ -81,8 +83,9 @@ public sealed class FleetBoardReadAdapter(FleetBoard board) : IBoardReadPort
         bool readyOnly,
         int? limit,
         bool includeArchived,
-        int? offset) =>
-        board.ListTasks(status, readyOnly, limit, includeArchived, offset);
+        int? offset,
+        string? tag = null) =>
+        board.ListTasks(status, readyOnly, limit, includeArchived, offset, tag);
 
     public FleetTask ReadTask(string taskId, bool includeReviews, bool includeAttachments) =>
         board.GetTask(taskId, includeReviews, includeAttachments);

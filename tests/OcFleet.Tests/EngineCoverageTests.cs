@@ -592,12 +592,11 @@ public sealed partial class EngineCoverageTests
                 new FleetCapacityProbe(new SystemGitProbe(), TestFiles.FileSystem, clock),
                 new FleetConfigLoader(TestFiles.FileSystem),
                 clock,
-                new FleetLoopPort(Root, clock, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem),
+                new FleetLoopPort(Root, clock, TestFiles.FileSystem),
                 new FleetTickerPort(Root, clock, TestFiles.FileSystem),
                 new FleetSyncPort(
                     Root,
                     clock,
-                    TestBoards.Source(new SystemGitProbe()),
                     new SystemGitProbe(),
                     TestProcesses.Runner(),
                     TestFiles.FileSystem),
@@ -607,8 +606,8 @@ public sealed partial class EngineCoverageTests
                 new FleetBoardReviewsPort(
                     Root,
                     clock,
-                    TestBoards.Source(new SystemGitProbe()),
-                    TestFiles.FileSystem),
+                    TestFiles.FileSystem,
+                    new SqliteBoardTaskProbe(TestFiles.FileSystem, clock)),
                 new FleetInitializerPort(new SystemGitProbe(), TestFiles.FileSystem, clock),
                 new FleetQuotaPort(TestProcesses.Runner(), clock, TestFiles.FileSystem),
                 Backup,
@@ -622,10 +621,12 @@ public sealed partial class EngineCoverageTests
 
         public IEngine CreateEngine(
             Func<string, IEngineBackupPort>? backupPorts = null,
-            Func<string, IEngineImportPort>? importPorts = null)
+            Func<string, IEngineImportPort>? importPorts = null,
+            Func<IBoardSource, IBoardSource>? wrapBoards = null,
+            IProcessRunner? processes = null)
         {
             var git = new SystemGitProbe();
-            var runner = TestProcesses.Runner();
+            var runner = processes ?? TestProcesses.Runner();
             var clock = new SystemClock();
             var factory = new FleetEngineFactory(
                 new FleetRootPaths(TestFiles.FileSystem),
@@ -635,12 +636,12 @@ public sealed partial class EngineCoverageTests
                 new FleetCapacityProbe(git, TestFiles.FileSystem, clock),
                 new FleetConfigLoader(TestFiles.FileSystem),
                 clock,
-                new SqliteBoardSource(
+                (wrapBoards ?? (static source => source))(new SqliteBoardSource(
                     git,
                     runner,
                     new SystemDeliveryProcess(runner, git),
                     TestFiles.FileSystem,
-                    clock),
+                    clock)),
                 new SqliteBoardStoreFactory(),
                 new SqliteBoardProbe(TestFiles.FileSystem),
                 git,

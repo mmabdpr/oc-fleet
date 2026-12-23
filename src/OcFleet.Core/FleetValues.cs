@@ -161,6 +161,62 @@ public static class FleetValues
     public static bool IsApproving(this ReviewVerdict value) =>
         value is ReviewVerdict.Approve or ReviewVerdict.ApproveWithNotes;
 
+    /// <summary>Longest accepted tag, in characters, after trimming.</summary>
+    public const int MaxTagLength = 64;
+
+    /// <summary>Most tags one task may carry.</summary>
+    public const int MaxTagsPerTask = 32;
+
+    /// <summary>
+    /// Normalizes one tag: trim, invariant lowercase. A tag must be 1 to
+    /// <see cref="MaxTagLength"/> characters with no whitespace, control
+    /// characters, or commas, so the same text always matches the same tag.
+    /// </summary>
+    public static string NormalizeTag(string? value)
+    {
+        var tag = value?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (tag.Length == 0)
+        {
+            throw new FleetException("tag must not be blank", "invalid_params");
+        }
+
+        if (tag.Length > MaxTagLength
+            || tag.Any(static character => char.IsWhiteSpace(character) || char.IsControl(character) || character == ','))
+        {
+            throw new FleetException(
+                $"tag \"{tag}\" must be at most {MaxTagLength} characters with no whitespace, control characters, or commas",
+                "invalid_params");
+        }
+
+        return tag;
+    }
+
+    /// <summary>
+    /// Normalizes a tag list: each tag is normalized, duplicates are dropped by
+    /// ordinal comparison, and first-seen order is kept. Any blank or malformed
+    /// tag rejects the whole list so nothing is partially applied.
+    /// </summary>
+    public static IReadOnlyList<string> NormalizeTags(IEnumerable<string?> values)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>();
+        foreach (var value in values)
+        {
+            var tag = NormalizeTag(value);
+            if (seen.Add(tag))
+            {
+                result.Add(tag);
+            }
+        }
+
+        if (result.Count > MaxTagsPerTask)
+        {
+            throw new FleetException($"a task may have at most {MaxTagsPerTask} tags", "invalid_params");
+        }
+
+        return result;
+    }
+
     public static IReadOnlyList<string> NormalizeTouches(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))

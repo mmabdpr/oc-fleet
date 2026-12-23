@@ -209,6 +209,14 @@ public partial class TaskEntityEntityType
         status.AddAnnotation("Relational:ColumnName", "status");
         status.AddAnnotation("Relational:DefaultValue", TaskStatus.Backlog);
 
+        var tagsJson = runtimeEntityType.AddProperty(
+            "TagsJson",
+            typeof(string),
+            propertyInfo: typeof(TaskEntity).GetProperty("TagsJson", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly),
+            fieldInfo: typeof(TaskEntity).GetField("<TagsJson>k__BackingField", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly),
+            nullable: true);
+        tagsJson.AddAnnotation("Relational:ColumnName", "tags_json");
+
         var title = runtimeEntityType.AddProperty(
             "Title",
             typeof(string),

@@ -2469,10 +2469,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem, new SqliteBoardTaskProbe(TestFiles.FileSystem, TestClocks.Real()));
 
         // Act
-        var status = reviews.Status();
+        var status = reviews.Status(false);
 
         // Assert
         Assert.False(status.Due);
@@ -2483,10 +2483,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem, new SqliteBoardTaskProbe(TestFiles.FileSystem, TestClocks.Real()));
 
         // Act
-        var status = reviews.SetTask("T-0002");
+        var status = reviews.SetTask("T-0002", hasTasks: true);
 
         // Assert
         Assert.Equal("T-0002", status.TaskId);
@@ -2497,8 +2497,8 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
-        _ = reviews.SetTask("T-0002");
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem, new SqliteBoardTaskProbe(TestFiles.FileSystem, TestClocks.Real()));
+        _ = reviews.SetTask("T-0002", hasTasks: true);
 
         // Act
         var status = reviews.MarkReviewed(4);
@@ -2512,7 +2512,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
         var paused = loop.Paused();
@@ -2526,7 +2526,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
         var paused = loop.Pause();
@@ -2540,10 +2540,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var status = loop.Status(force: false);
+        var status = loop.Status(force: false, new StubLoopBoardReads());
 
         // Assert
         Assert.NotNull(status);
@@ -2554,10 +2554,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var decision = loop.Decide(new LoopObservation());
+        var decision = loop.Decide(new LoopObservation(), new LoopPauseState(), new StubLoopBoardReads());
 
         // Assert
         Assert.NotNull(decision);
@@ -2568,10 +2568,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var info = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null);
+        var info = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null, new StubLoopBoardReads());
 
         // Assert
         Assert.NotNull(info);
@@ -2582,7 +2582,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
         var info = loop.StatusInfo(new LoopObservation());
@@ -2596,7 +2596,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
         var info = loop.Reset();
@@ -2610,7 +2610,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var loop = new FleetLoopPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
         _ = loop.Pause();
 
         // Act
@@ -2654,10 +2654,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
+        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
-        var plan = sync.Plan(null);
+        var plan = sync.Plan(null, TestBoards.Source(new SystemGitProbe()));
 
         // Assert
         Assert.False(plan.Enabled);
@@ -2668,7 +2668,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
+        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
         var status = sync.Status();
@@ -2682,7 +2682,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
+        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
         var status = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
@@ -2696,7 +2696,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
+        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
         _ = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
 
         // Act
@@ -2711,10 +2711,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
+        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
-        var exception = Record.Exception(() => sync.Now(dryRun: true));
+        var exception = Record.Exception(() => sync.Now(dryRun: true, TestBoards.Source(new SystemGitProbe())));
 
         // Assert
         var fleetException = Assert.IsType<FleetException>(exception);
@@ -2945,7 +2945,7 @@ public sealed partial class EngineTests
         Assert.Equal("0.8.1", result.GetProperty("version").GetString());
         Assert.Equal(12, result.GetProperty("protocol").GetInt32());
         Assert.Equal(
-            ["log_ingest"],
+            ["log_ingest", "task_tags"],
             result.GetProperty("capabilities").EnumerateArray().Select(item => item.GetString()!).ToArray());
     }
 
@@ -3799,6 +3799,26 @@ public sealed partial class EngineTests
         Assert.Equal("github", result.GetProperty("provider").GetString());
     }
 
+    [Theory]
+    [InlineData("sync_plan")]
+    [InlineData("sync_now")]
+    public void Dispatch_SyncRoutes_ReceiveABoardSourceThatResolvesToTheBoundBoardLazily(string method)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        _ = harness.Dispatch(method, Parse("{}"));
+        var deferred = harness.Sync.LastBoards!;
+        var beforeResolve = harness.Board.Recorder.Opens;
+
+        // Act
+        var error = Record.Exception(() => deferred.Open("root"));
+
+        // Assert
+        Assert.IsType<InvalidOperationException>(error);
+        Assert.Equal(0, beforeResolve);
+        Assert.Equal(1, harness.Board.Recorder.Opens);
+    }
+
     [Fact]
     public void Dispatch_SyncPlan_ExplicitFlatConfigIsNormalized()
     {
@@ -4300,6 +4320,103 @@ public sealed partial class EngineTests
         // Assert
         var fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("limit must be an integer", fleetException.Message);
+    }
+
+    [Fact]
+    public void Dispatch_List_ForwardsTagFilter()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("list", Parse("{\"tag\":\"web\"}"));
+
+        // Assert
+        Assert.Equal("web", harness.Board.LastTag);
+    }
+
+    [Theory]
+    [InlineData("{\"tag\":null}")]
+    [InlineData("{\"tag\":true}")]
+    [InlineData("{\"tag\":5}")]
+    [InlineData("{\"tag\":[\"a\"]}")]
+    public void Dispatch_List_RejectsNonStringTagBeforeAnyBoardCall(string parameters)
+    {
+        var harness = new EngineHarness();
+
+        var exception = Record.Exception(() => harness.Dispatch("list", Parse(parameters)));
+
+        Assert.Equal("invalid_params", Assert.IsType<FleetException>(exception).Code);
+        Assert.Empty(harness.Board.Calls);
+    }
+
+    [Fact]
+    public void Dispatch_Add_ForwardsTags()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("add", Parse("{\"title\":\"T\",\"tags\":[\"a\",\"b\"]}"));
+
+        // Assert
+        Assert.Equal(["a", "b"], harness.Board.LastAdd!.Tags!);
+    }
+
+    [Fact]
+    public void Dispatch_Refine_ForwardsEmptyTagsAsClear()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("refine", Parse("{\"id\":\"T-0001\",\"tags\":[]}"));
+
+        // Assert
+        Assert.Empty(harness.Board.LastUpdate!.Tags!);
+    }
+
+    [Theory]
+    [InlineData("{\"id\":\"T-0001\",\"title\":\"x\",\"tags\":null}")]
+    [InlineData("{\"id\":\"T-0001\",\"title\":\"x\",\"tags\":\"web\"}")]
+    [InlineData("{\"id\":\"T-0001\",\"title\":\"x\",\"tags\":[1]}")]
+    public void Dispatch_Refine_RejectsMalformedTagsBeforeAnyBoardCall(string parameters)
+    {
+        var harness = new EngineHarness();
+
+        var exception = Record.Exception(() => harness.Dispatch("refine", Parse(parameters)));
+
+        Assert.Equal("invalid_params", Assert.IsType<FleetException>(exception).Code);
+        Assert.Empty(harness.Board.Calls);
+        Assert.Null(harness.Board.LastUpdate);
+    }
+
+    [Fact]
+    public void Dispatch_Add_RejectsNullTagsBeforeAnyBoardCall()
+    {
+        var harness = new EngineHarness();
+
+        var exception = Record.Exception(() => harness.Dispatch("add", Parse("{\"title\":\"T\",\"tags\":null}")));
+
+        Assert.Equal("invalid_params", Assert.IsType<FleetException>(exception).Code);
+        Assert.Empty(harness.Board.Calls);
+    }
+
+    [Theory]
+    [InlineData("{\"title\":\"T\",\"tags\":\"web\"}")]
+    [InlineData("{\"title\":\"T\",\"tags\":[1]}")]
+    public void Dispatch_Add_RejectsMalformedTags(string parameters)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Record.Exception(() => harness.Dispatch("add", Parse(parameters)));
+
+        // Assert
+        var fleetException = Assert.IsType<FleetException>(exception);
+        Assert.Equal("invalid_params", fleetException.Code);
+        Assert.Null(harness.Board.LastAdd);
     }
 
     [Fact]
@@ -7284,10 +7401,24 @@ public sealed partial class EngineTests
 
         public List<string> Opened { get; } = [];
 
+        public List<int> CallsAtOpen { get; } = [];
+
         public IEngineBoard? Open(string root)
         {
             Opened.Add(root);
+            CallsAtOpen.Add((Board as FakeBoard)?.Calls.Count ?? 0);
             return Board;
+        }
+    }
+
+    private sealed class RecordingBoardSource : IBoardSource
+    {
+        public int Opens { get; private set; }
+
+        public FleetBoard Open(string root)
+        {
+            Opens++;
+            throw new InvalidOperationException("recorded");
         }
     }
 
@@ -7296,6 +7427,10 @@ public sealed partial class EngineTests
         public List<string> Calls { get; } = [];
 
         public List<FleetConfig> BoundConfigs { get; } = [];
+
+        public RecordingBoardSource Recorder { get; } = new();
+
+        public IBoardSource Source => Recorder;
 
         public void BindConfig(FleetConfig config) => BoundConfigs.Add(config);
 
@@ -7354,6 +7489,7 @@ public sealed partial class EngineTests
         public bool? LastIncludeArchived { get; private set; }
 
         public int? LastOffset { get; private set; }
+        public string? LastTag { get; private set; }
 
         public bool? LastIncludeReviews { get; private set; }
 
@@ -7463,9 +7599,11 @@ public sealed partial class EngineTests
             bool ready,
             int? limit,
             bool includeArchived,
-            int? offset)
+            int? offset,
+            string? tag = null)
         {
             Calls.Add("list");
+            LastTag = tag;
             LastStatusFilter = status;
             LastReadyFilter = ready;
             LastLimit = limit;
@@ -8047,12 +8185,20 @@ public sealed partial class EngineTests
 
         public int? LastIntervalDays { get; private set; }
 
-        public BoardReviewStatus Status() =>
-            Statuses.Count > 0 ? Statuses.Dequeue() : StatusResult;
+        public bool? LastHasTasks { get; private set; }
 
-        public BoardReviewStatus SetTask(string taskId)
+        public bool? LastSetTaskHasTasks { get; private set; }
+
+        public BoardReviewStatus Status(bool hasTasks)
+        {
+            LastHasTasks = hasTasks;
+            return Statuses.Count > 0 ? Statuses.Dequeue() : StatusResult;
+        }
+
+        public BoardReviewStatus SetTask(string taskId, bool hasTasks)
         {
             LastTaskId = taskId;
+            LastSetTaskHasTasks = hasTasks;
             return StatusResult;
         }
 
@@ -8061,6 +8207,13 @@ public sealed partial class EngineTests
             LastIntervalDays = intervalDays;
             return StatusResult;
         }
+    }
+
+    private sealed class StubLoopBoardReads : ILoopBoardReads
+    {
+        public BoardStatus StatusSummary() => MakeStatus();
+
+        public bool HasTasks() => false;
     }
 
     private sealed class FakeLoop : IEngineLoopPort
@@ -8091,19 +8244,24 @@ public sealed partial class EngineTests
 
         public bool Paused() => PausedResult;
 
-        public BoardStatus Status(bool force)
+        public BoardStatus Status(bool force, ILoopBoardReads board)
         {
             LastForce = force;
             return StatusResult;
         }
 
-        public LoopDecision Decide(LoopObservation observation)
+        public LoopDecision Decide(LoopObservation observation, LoopPauseState pause, ILoopBoardReads board)
         {
             LastObservation = observation;
             return Decision;
         }
 
-        public LoopStatusInfo RecordTick(bool success, bool waitingForUser, bool contextError, string? error)
+        public LoopStatusInfo RecordTick(
+            bool success,
+            bool waitingForUser,
+            bool contextError,
+            string? error,
+            ILoopBoardReads board)
         {
             LastSuccess = success;
             LastWaiting = waitingForUser;
@@ -8167,8 +8325,11 @@ public sealed partial class EngineTests
 
         public bool? LastDryRun { get; private set; }
 
-        public SyncPlan Plan(FleetSyncConfig? config)
+        public IBoardSource? LastBoards { get; private set; }
+
+        public SyncPlan Plan(FleetSyncConfig? config, IBoardSource boards)
         {
+            LastBoards = boards;
             PlanCalled = true;
             LastPlanConfig = config;
             return PlanResult;
@@ -8183,8 +8344,9 @@ public sealed partial class EngineTests
 
         public SyncStatus Status() => StatusResult;
 
-        public SyncRunResult Now(bool dryRun)
+        public SyncRunResult Now(bool dryRun, IBoardSource boards)
         {
+            LastBoards = boards;
             LastDryRun = dryRun;
             return RunResult;
         }

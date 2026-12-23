@@ -17,6 +17,9 @@ public sealed record FleetTask
     public required int Iteration { get; init; }
     public required string Acceptance { get; init; }
     public required IReadOnlyList<string> Touches { get; init; }
+
+    /// <summary>Normalized task tags; always present, empty when untagged.</summary>
+    public IReadOnlyList<string> Tags { get; init; } = [];
     public string? ParentId { get; init; }
     public IReadOnlyList<FleetTaskLink>? Children { get; init; }
     public string? Owner { get; init; }

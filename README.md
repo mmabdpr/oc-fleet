@@ -657,6 +657,7 @@ use the typed `fleet_*` tools:
 ```text
 fleet_status
 fleet_list({ "status": "review" })
+fleet_list({ "tag": "backend" })
 fleet_show({ "id": "T-0001", "reviews": true })
 fleet_claim_next({ "owner": "fleet-worker" })
 fleet_checkpoint({ "id": "T-0001", "note": "...", "next": "..." })
@@ -677,6 +678,13 @@ fleet_export({ "archive": "backup.zip" })
 fleet_import({ "archive": "backup.zip", "verify_only": true })
 fleet_import({ "archive": "backup.zip", "replace": true })
 ```
+
+Tasks can carry tags: pass `tags` to `fleet_add` or `fleet_refine`
+(omitted leaves them unchanged, `[]` clears them). Tags are trimmed,
+lowercased, and de-duplicated; each is at most 64 characters with no
+whitespace or commas, and a task holds up to 32. `fleet_list` accepts one
+`tag` and returns only tasks carrying exactly that tag, before `limit` and
+`offset` apply. `fleet_list` and `fleet_show` return a `tags` array.
 
 The engine-driven loop starts automatically while the plugin is loaded. It uses
 the same board-driven check and does not require `fleetd`.
