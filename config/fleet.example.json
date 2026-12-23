@@ -36,6 +36,8 @@
     "verifier": "<verifier model id>",
     "scout": "<scout model id>"
   },
+  "effort_levels": ["low", "medium", "high"],
+  "effort_pins": {},
   "opencode_bin": "opencode",
   "agent_name": "fleet"
 }

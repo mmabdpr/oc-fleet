@@ -541,7 +541,9 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
                 quotaPort,
                 _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root),
-                _importPorts is null ? CreateImportPort(root, _fileSystem) : _importPorts(root)));
+                _importPorts is null ? CreateImportPort(root, _fileSystem) : _importPorts(root),
+                new AnyEffortVariantSupport(),
+                new EngineEffortDecisionLog(_fileSystem, _clock)));
     }
 
     internal static IEngineBackupPort CreateBackupPort(string root, IFleetFileSystem? fileSystem = null)
@@ -611,7 +613,9 @@ internal sealed record EnginePorts(
     IEngineInitializerPort Initializer,
     IEngineQuotaPort Quota,
     IEngineBackupPort? Backup = null,
-    IEngineImportPort? Import = null);
+    IEngineImportPort? Import = null,
+    IEffortVariantSupport? EffortSupport = null,
+    IEffortDecisionLog? EffortLog = null);
 
 internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 {
@@ -733,6 +737,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private object Status(JsonElement parameters)
     {
         var pause = ReadPauseState();
+        var config = ports.Configs.Load(_root);
         var status = EffectiveStatus(pause);
         if (Has(parameters, "owner_liveness"))
         {
@@ -744,6 +749,11 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         return status with
         {
             Quota = StatusQuota(),
+            Effort = new EffortSettings
+            {
+                Levels = config.EffortLevels,
+                Pins = config.EffortPins.ToDictionary(),
+            },
             EngineVersion = EngineVersion,
             EngineProtocol = EngineProtocol,
         };
@@ -1353,11 +1363,22 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             ParamInt(parameters, "offset"));
     }
 
-    private FleetTask Show(JsonElement parameters) =>
-        Board().GetTask(
+    private FleetTask Show(JsonElement parameters)
+    {
+        var task = Board().GetTask(
             Required(parameters, "id"),
             ParamBool(parameters, "reviews") ?? false,
             includeAttachments: true);
+        var config = ports.Configs.Load(_root);
+        return task with
+        {
+            Effort = EffortPolicy.Decide(
+                EffortRoles.Architect,
+                EffortSignals.FromTask(task),
+                config.EffortLevels,
+                config.EffortPins),
+        };
+    }
 
     private FleetTask Add(JsonElement parameters)
     {
@@ -1866,9 +1887,43 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             _root,
             ParamBool(parameters, "refresh") ?? false,
             ParamInt(parameters, "max_age"));
-        return ParamInt(parameters, "for_review") is { } count
-            ? plan with { Selected = ports.Quota.PickReviewers(plan, count) }
-            : plan;
+        if (ParamInt(parameters, "for_review") is not { } count)
+        {
+            return plan;
+        }
+
+        var picked = ports.Quota.PickReviewers(plan, count);
+        var taskId = Param(parameters, "task");
+        return plan with
+        {
+            Selected = taskId is null ? picked : ApplyEffort(parameters, taskId, picked),
+        };
+    }
+
+    // Effort selection is a pure query over task signals and config; only the
+    // variant suffix of each selected model changes, never its family.
+    private IReadOnlyList<ReviewerChoice> ApplyEffort(
+        JsonElement parameters,
+        string taskId,
+        IReadOnlyList<ReviewerChoice> picked)
+    {
+        var config = ports.Configs.Load(_root);
+        var signals = EffortSignals.FromTask(
+            Board().GetTask(taskId, false, includeAttachments: false),
+            ParamInt(parameters, "diff_lines") ?? 0);
+        var architect = string.Equals(Param(parameters, "role"), "architect", StringComparison.Ordinal);
+        var support = ports.EffortSupport ?? new AnyEffortVariantSupport();
+        var result = new List<ReviewerChoice>();
+        foreach (var choice in picked)
+        {
+            var role = architect ? EffortRoles.Architect : EffortRoles.ForReviewFamily(choice.Family);
+            var decision = EffortPolicy.Decide(role, signals, config.EffortLevels, config.EffortPins);
+            var (model, applied) = EffortPolicy.ApplyVariant(choice.Model, decision, config.EffortLevels, support);
+            ports.EffortLog?.Record(_root, taskId, applied);
+            result.Add(choice with { Model = model, Effort = applied });
+        }
+
+        return result;
     }
 
     private DoctorResult Doctor()

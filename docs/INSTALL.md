@@ -73,7 +73,8 @@ other role models to the installed agent definitions. Values use
 to supply the `primary`, `secondary`, and `fallback` reviewer roles. Public
 agent prompts stay model-free, and a missing or invalid `agent_models` entry
 fails the next tick with a clear configuration error instead of falling back to
-the host default.
+the host default. Reviewer and architect effort variants are chosen per task
+from `effort_levels` and `effort_pins`; see [EFFORT.md](EFFORT.md).
 
 #### Model changes and recovery
 

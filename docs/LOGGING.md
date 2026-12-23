@@ -441,6 +441,18 @@ legacy `tool_end` loading entry; the engine remains the owner of the
 `quota_probe` diagnostics file. The closed engine event catalog is unchanged;
 cached query reads emit neither a cache write nor a quota diagnostics entry.
 
+### Effort decision events
+
+When `fleet_quota` is called with a `task` (and optionally `role` and
+`diff_lines`), the engine selects a reasoning-effort level for the chosen
+reviewer or architect model and appends one `effort_decision` entry to
+`.fleet/logs/loading.jsonl` with `ts`, `event`, `task`, `role`, `level`, and a
+stable `reason` code. Model identifiers and paths are never logged. The file
+shares the quota diagnostics rotation (past 5 MiB it rotates to `.1`), and write
+failures are swallowed so logging cannot fail a board operation. The effort
+shown by `fleet_show` is computed on read from the task signals and
+configuration; it is not stored separately.
+
 ## Persistent segmented JSONL store
 
 The collector persists accepted records as canonical JSON lines in

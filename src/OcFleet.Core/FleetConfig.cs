@@ -33,6 +33,8 @@ public sealed class FleetConfig
     public QuotaStatusKeys QuotaStatusKeys { get; set; } = new();
     public ReviewModels ReviewModels { get; set; } = new();
     public AgentModels AgentModels { get; set; } = new();
+    public List<string> EffortLevels { get; set; } = [.. EffortPolicy.DefaultLevels];
+    public EffortPins EffortPins { get; set; } = new();
     public string OpencodeBin { get; set; } = "opencode";
     public string AgentName { get; set; } = "fleet";
 
@@ -61,6 +63,9 @@ public sealed class FleetConfig
                     "invalid_config");
             }
 
+            config.EffortLevels ??= [.. EffortPolicy.DefaultLevels];
+            config.EffortPins ??= new EffortPins();
+            EffortPolicy.Validate(config.EffortLevels, config.EffortPins, path);
             config.QuotaProbe ??= [];
             if (!HasQuotaProbeProperty(json))
             {
