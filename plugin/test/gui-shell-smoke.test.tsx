@@ -167,6 +167,11 @@ function createHarness(handlers: Record<string, Handler> = {}) {
             const handler = handlers.loop
             return handler ? await handler(input) : null
         }),
+        restartLoop: vi.fn(async (input: Record<string, unknown>) => {
+            calls.push({ method: "restartLoop", input })
+            const handler = handlers.restartLoop
+            return handler ? await handler(input) : { ok: true, action: "restarted", session: "ses_new", next_step: "" }
+        }),
     }
 
     const toasts: Array<{ title?: string; description?: string; variant?: string }> = []

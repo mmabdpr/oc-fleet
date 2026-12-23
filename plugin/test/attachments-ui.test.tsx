@@ -253,6 +253,7 @@ function mountBoard() {
         resume: vi.fn(),
         log: vi.fn(async () => ({ accepted: 0 })),
         loop: vi.fn(async () => ({ paused: false, running: false, ticks: 0 })),
+        restartLoop: vi.fn(),
     }
     const shell = { ...ctx, main: () => bridge } as ShellContext
     const mounted = mount(() =>

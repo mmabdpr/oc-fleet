@@ -85,7 +85,18 @@ test("registers the fleet RPC command surface", async () => {
         const methods = Object.keys(h.handlers()).sort()
 
         // Assert
-        assert.deepEqual(methods, ["call", "ensure", "gui_log", "loop", "pause", "ping", "resume", "tick", "tui_log"])
+        assert.deepEqual(methods, [
+            "call",
+            "ensure",
+            "gui_log",
+            "loop",
+            "pause",
+            "ping",
+            "restart_loop",
+            "resume",
+            "tick",
+            "tui_log",
+        ])
     } finally {
         h.runCleanup()
     }

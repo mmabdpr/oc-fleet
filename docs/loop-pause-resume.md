@@ -273,6 +273,23 @@ If the process stops after the old session is archived but before a new one is
 tracked, the next tick creates a session; `fleet_model_recover` also repairs
 this state.
 
+### Restarting from the board
+
+Every board layout (side panel, popup, and the Inbox popup) has a **Restart
+loop** button, and the command palette offers **Fleet: Restart loop session**.
+Both call the same restart contract. The board passes the loop session it last
+read as the expected session, so a stale view cannot replace a newer loop. The
+result appears as a notification:
+
+| Result | Notification |
+| --- | --- |
+| `restarted` | The new session id (a warning is added if the old session could not be retired). |
+| `already_replaced` | The session that is live now; nothing was changed. |
+| `busy`, `no_session` | The reason and the suggested next step. |
+| `failed`, `config-error` | An error with the engine's next step; the old session stays live. |
+
+The button is disabled while a restart runs, and the board refreshes afterwards.
+
 ## Test coverage
 
 Focused tests cover the marker format, legacy and corrupt markers, pause

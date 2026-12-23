@@ -57,6 +57,42 @@ export type LoopInfo = {
     ticks?: number
 }
 
+/** Result of the loop restart contract (the `fleet_loop_restart` tool reply). */
+export type LoopRestartReply = {
+    ok?: boolean
+    action?: string
+    session?: string
+    previous_session?: string
+    paused?: boolean
+    retirement_failed?: boolean
+    error?: string
+    next_step?: string
+}
+
+/** Pure mapping from a restart reply to the toast the board shows. */
+export function loopRestartToast(reply: LoopRestartReply): { text: string; variant: ToastVariant } {
+    const next = reply.next_step ? ` ${reply.next_step}` : ""
+    switch (reply.action) {
+        case "restarted": {
+            const text = `Loop restarted. New session ${reply.session ?? "unknown"}.`
+            return reply.retirement_failed
+                ? { text: `${text} The old session could not be retired.${next}`, variant: "default" }
+                : { text, variant: "success" }
+        }
+        case "already_replaced":
+            return { text: `Loop already replaced. Live session ${reply.session ?? "unknown"}.`, variant: "default" }
+        case "busy":
+            return { text: `Another loop operation is running.${next}`, variant: "default" }
+        case "no_session":
+            return { text: `No live loop session.${next}`, variant: "default" }
+        default:
+            return {
+                text: `Loop restart failed: ${reply.error ?? reply.action ?? "unknown error"}.${next}`,
+                variant: "error",
+            }
+    }
+}
+
 export type EngineEnsure = {
     ok: boolean
     root: string
@@ -712,6 +748,7 @@ export type SetupBridge = {
     pause(input: { root: string }): Promise<unknown>
     resume(input: { root: string }): Promise<unknown>
     loop(input: { root: string }): Promise<unknown>
+    restartLoop(input: { root: string; parent: string }): Promise<unknown>
 }
 
 export type SetupPorts = BoardTabPorts<GuiSession> & {
@@ -740,6 +777,7 @@ export type SetupController = {
     openLoop(): Promise<void>
     pause(): Promise<void>
     resume(): Promise<void>
+    restartLoop(): Promise<void>
     add(): Promise<void>
     context(): Promise<void>
 }
@@ -849,6 +887,20 @@ export function createSetupController(ports: SetupPorts): SetupController {
             try {
                 await ports.bridge.resume({ root: current.directory })
                 ports.toast("Auto ticks resumed.", "success")
+            } catch (error) {
+                ports.toast(message(error), "error")
+            }
+        },
+        async restartLoop() {
+            const current = ports.session()
+            if (!current) return
+            try {
+                const reply = (await ports.bridge.restartLoop({
+                    root: current.directory,
+                    parent: current.id,
+                })) as LoopRestartReply
+                const toast = loopRestartToast(reply)
+                ports.toast(toast.text, toast.variant)
             } catch (error) {
                 ports.toast(message(error), "error")
             }
@@ -1114,7 +1166,10 @@ export type BoardActionsPorts = {
         tick(input: { root: string; force: boolean; parent: string }): Promise<unknown>
         pause(input: { root: string }): Promise<unknown>
         resume(input: { root: string }): Promise<unknown>
+        restartLoop(input: { root: string; expectedSession?: string; parent: string }): Promise<unknown>
     }
+    /** Live loop session the board last read; the restart compares against it. */
+    loopSession(): string | undefined
     dialogs: BoardActionsDialogs
     toast(description: string, variant: ToastVariant): void
     t(key: string): string
@@ -1130,6 +1185,7 @@ export type BoardActionsPorts = {
 export type BoardActionsController = {
     run(): Promise<void>
     togglePause(): Promise<void>
+    restartLoop(): Promise<void>
     add(): Promise<void>
     search(): Promise<void>
     task(preset?: string): Promise<void>
@@ -1196,6 +1252,24 @@ export function createBoardActionsController(ports: BoardActionsPorts): BoardAct
                     await ports.bridge.pause({ root: ports.root() })
                     ports.toast("Auto ticks paused.", "success")
                 }
+                await ports.refresh()
+            } catch (cause) {
+                ports.toast(message(cause), "error")
+            } finally {
+                ports.setBusy(false)
+            }
+        },
+        async restartLoop() {
+            ports.setBusy(true)
+            try {
+                const expected = ports.loopSession()
+                const reply = (await ports.bridge.restartLoop({
+                    root: ports.root(),
+                    ...(expected ? { expectedSession: expected } : {}),
+                    parent: ports.sessionId(),
+                })) as LoopRestartReply
+                const toast = loopRestartToast(reply)
+                ports.toast(toast.text, toast.variant)
                 await ports.refresh()
             } catch (cause) {
                 ports.toast(message(cause), "error")

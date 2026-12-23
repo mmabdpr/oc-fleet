@@ -120,6 +120,7 @@ const definition = Plugin.define({
             "command.loop": "Fleet: Open loop session",
             "command.pause": "Fleet: Pause auto ticks",
             "command.resume": "Fleet: Resume auto ticks",
+            "command.restartLoop": "Fleet: Restart loop session",
             "command.add": "Fleet: Add task",
             "command.context": "Fleet: Repository context",
             "board.refresh": "Refresh",
@@ -129,6 +130,7 @@ const definition = Plugin.define({
             "board.run": "Run tick",
             "board.pause": "Pause ticks",
             "board.resume": "Resume ticks",
+            "board.restartLoop": "Restart loop",
             "board.add": "Add task",
             "board.rules": "Rules",
             "board.empty": "No tasks yet.",
@@ -181,6 +183,11 @@ export default Plugin.define({
             },
             resume: async (input) => await callServer(ctx, input.root, "resume", {}),
             loop: async (input) => await callServer(ctx, input.root, "loop", {}),
+            restartLoop: async (input) =>
+                await callServer(ctx, input.root, "restart_loop", {
+                    expected_session: input.expectedSession,
+                    parent: input.parent,
+                }),
         })
     },
     setup(ctx) {
@@ -261,6 +268,7 @@ export default Plugin.define({
                 pause: (input) => bridge.pause(input),
                 resume: (input) => bridge.resume(input),
                 loop: (input) => bridge.loop(input),
+                restartLoop: (input) => bridge.restartLoop(input),
             },
             openTab: (server, id) => ctx.tabs.open({ server, id }, { focus: true }),
             boardPresence: readPresence,
@@ -296,6 +304,7 @@ export default Plugin.define({
                 openLoop: "open_loop",
                 pause: "pause",
                 resume: "resume",
+                restartLoop: "restart_loop",
                 add: "add",
                 context: "context",
             },
@@ -395,6 +404,13 @@ export default Plugin.define({
             title: ctx.t("command.resume"),
             group: ctx.t("title"),
             run: setup.resume,
+        }))
+
+        ctx.add(Command, () => ({
+            id: "restart-loop",
+            title: ctx.t("command.restartLoop"),
+            group: ctx.t("title"),
+            run: setup.restartLoop,
         }))
 
         ctx.add(Command, () => ({
@@ -615,7 +631,9 @@ export function Board(props: {
             tick: (input) => bridge.tick(input),
             pause: (input) => bridge.pause(input),
             resume: (input) => bridge.resume(input),
+            restartLoop: (input) => bridge.restartLoop(input),
         },
+        loopSession: () => loop()?.session,
         dialogs: {
             alert: (options) => ctx.dialogs.alert(options),
             confirm: (options) => ctx.dialogs.confirm(options),
@@ -652,6 +670,10 @@ export function Board(props: {
     const togglePause = async () => {
         logAction(status()?.paused ? "resume" : "pause")
         await actions.togglePause()
+    }
+    const restartLoop = async () => {
+        logAction("restart_loop")
+        await actions.restartLoop()
     }
     const add = async () => {
         logAction("add")
@@ -884,6 +906,9 @@ export function Board(props: {
                         </ctx.ui.Button>
                         <ctx.ui.Button size="small" onClick={() => void togglePause()}>
                             {status()?.paused ? ctx.t("board.resume") : ctx.t("board.pause")}
+                        </ctx.ui.Button>
+                        <ctx.ui.Button size="small" busy={busy()} onClick={() => void restartLoop()}>
+                            {ctx.t("board.restartLoop")}
                         </ctx.ui.Button>
                         <ctx.ui.Button size="small" onClick={() => void add()}>
                             {ctx.t("board.add")}
