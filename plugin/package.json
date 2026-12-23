@@ -38,6 +38,15 @@
     "test:visual:update": "node test/e2e/run-visual-regression.mjs --update",
     "build:gui": "vite build"
   },
+  "allowScripts": {
+    "bun": true,
+    "esbuild": true,
+    "fsevents": true
+  },
+  "overrides": {
+    "glob": "^14.0.9",
+    "node-domexception": "npm:@nolyfill/domexception@^1.0.28"
+  },
   "dependencies": {
     "@opencode/plugin": "^2.0.4",
     "effect": "^4.1.0"
