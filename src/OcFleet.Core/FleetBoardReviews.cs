@@ -39,6 +39,15 @@ public sealed class FleetBoardReviews
     {
     }
 
+    /// <summary>
+    /// For callers that always supply task presence themselves: any attempt to
+    /// open the board throws instead of reopening the writable store.
+    /// </summary>
+    public FleetBoardReviews(string root, IClock clock, IFleetFileSystem files)
+        : this(root, clock, new UnboundBoards(), new UnboundBoards(), files)
+    {
+    }
+
     public FleetBoardReviews(
         string root,
         IClock clock,
@@ -113,22 +122,34 @@ public sealed class FleetBoardReviews
         };
     }
 
-    public BoardReviewStatus MarkReviewed(int? intervalDays = null)
-    {
-        return Update(state => state with
+    public BoardReviewStatus MarkReviewed(int? intervalDays = null) =>
+        Update(Reviewed(intervalDays), Status);
+
+    /// <summary>Marks the review done using task presence the caller already knows.</summary>
+    public BoardReviewStatus MarkReviewed(int? intervalDays, bool hasTasks) =>
+        Update(Reviewed(intervalDays), () => Status(hasTasks));
+
+    public BoardReviewStatus SetTask(string taskId) =>
+        Update(Linked(taskId), Status);
+
+    /// <summary>Links the review task using task presence the caller already knows.</summary>
+    public BoardReviewStatus SetTask(string taskId, bool hasTasks) =>
+        Update(Linked(taskId), () => Status(hasTasks));
+
+    private Func<BoardReviewState, BoardReviewState> Reviewed(int? intervalDays) =>
+        state => state with
         {
             LastReviewedAt = FleetTime.Format(_clock.UtcNow),
             IntervalDays = intervalDays is > 0 ? intervalDays.Value : state.IntervalDays,
             TaskId = null,
-        });
-    }
+        };
 
-    public BoardReviewStatus SetTask(string taskId)
-    {
-        return Update(state => state with { TaskId = string.IsNullOrWhiteSpace(taskId) ? null : taskId });
-    }
+    private static Func<BoardReviewState, BoardReviewState> Linked(string taskId) =>
+        state => state with { TaskId = string.IsNullOrWhiteSpace(taskId) ? null : taskId };
 
-    private BoardReviewStatus Update(Func<BoardReviewState, BoardReviewState> change)
+    private BoardReviewStatus Update(
+        Func<BoardReviewState, BoardReviewState> change,
+        Func<BoardReviewStatus> status)
     {
         _files.CreateDirectory(Path.GetDirectoryName(_path)!);
         using var guard = Acquire();
@@ -136,7 +157,7 @@ public sealed class FleetBoardReviews
         var temp = $"{_path}.{_files.ProcessId}.tmp";
         _files.WriteAllText(temp, JsonSerializer.Serialize(next, FleetJson.Options));
         _files.Move(temp, _path);
-        return Status();
+        return status();
     }
 
     private Stream Acquire()

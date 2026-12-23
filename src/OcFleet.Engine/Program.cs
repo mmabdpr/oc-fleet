@@ -569,11 +569,11 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 _clock,
                 new FleetLoopPort(root, _clock, _fileSystem),
                 new FleetTickerPort(root, _clock, _fileSystem),
-                new FleetSyncPort(root, _clock, _boards, _boardGit, _processRunner, _fileSystem),
+                new FleetSyncPort(root, _clock, _boardGit, _processRunner, _fileSystem),
                 new FleetRulesPort(root, _clock, _fileSystem),
                 new FleetPostmortemsPort(root, _clock, _fileSystem),
                 new FleetRuleReviewsPort(root, _clock, _fileSystem),
-                new FleetBoardReviewsPort(root, _clock, _boards, _probe, _fileSystem),
+                new FleetBoardReviewsPort(root, _clock, _fileSystem, new SqliteBoardTaskProbe(_fileSystem, _clock)),
                 new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
                 quotaPort,
                 _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root),
@@ -2036,7 +2036,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             Ready = true,
             Actor = "fleet",
         });
-        ports.BoardReviews.SetTask(task.Id);
+        ports.BoardReviews.SetTask(task.Id, hasTasks: true);
         return new { due = true, status = ReviewStatus(), task_id = task.Id, created = true };
     }
 
@@ -3357,50 +3357,33 @@ internal interface IEngineBoardReviewsPort
 {
     BoardReviewStatus Status(bool hasTasks);
 
-    BoardReviewStatus SetTask(string taskId);
+    BoardReviewStatus SetTask(string taskId, bool hasTasks);
 
     BoardReviewStatus MarkReviewed(int? intervalDays);
 }
 
 internal sealed class FleetBoardReviewsPort : IEngineBoardReviewsPort
 {
+    private readonly FleetBoardReviews _reviews;
     private readonly string _root;
-    private readonly IClock _clock;
-    private readonly IBoardSource _boards;
-    private readonly IBoardProbe _probe;
-    private readonly IFleetFileSystem _files;
+    private readonly IBoardTaskProbe _tasks;
 
-    public FleetBoardReviewsPort(
-        string root,
-        IClock clock,
-        IBoardSource boards,
-        IFleetFileSystem files)
-        : this(root, clock, boards, new SqliteBoardProbe(files), files)
-    {
-    }
-
-    public FleetBoardReviewsPort(
-        string root,
-        IClock clock,
-        IBoardSource boards,
-        IBoardProbe probe,
-        IFleetFileSystem files)
+    // The reviews collaborator has no board source: task presence arrives from
+    // the lifecycle-bound board or from a read-only probe, so it can never
+    // reopen the writable store.
+    public FleetBoardReviewsPort(string root, IClock clock, IFleetFileSystem files, IBoardTaskProbe tasks)
     {
         _root = root;
-        _clock = clock;
-        _boards = boards;
-        _probe = probe;
-        _files = files;
+        _tasks = tasks;
+        _reviews = new FleetBoardReviews(root, clock, files);
     }
 
-    public BoardReviewStatus Status(bool hasTasks) =>
-        new FleetBoardReviews(_root, _clock, _boards, _probe, _files).Status(hasTasks);
+    public BoardReviewStatus Status(bool hasTasks) => _reviews.Status(hasTasks);
 
-    public BoardReviewStatus SetTask(string taskId) =>
-        new FleetBoardReviews(_root, _clock, _boards, _probe, _files).SetTask(taskId);
+    public BoardReviewStatus SetTask(string taskId, bool hasTasks) => _reviews.SetTask(taskId, hasTasks);
 
     public BoardReviewStatus MarkReviewed(int? intervalDays) =>
-        new FleetBoardReviews(_root, _clock, _boards, _probe, _files).MarkReviewed(intervalDays);
+        _reviews.MarkReviewed(intervalDays, _tasks.HasTasks(_root));
 }
 
 internal interface IEngineLoopPort
@@ -3512,22 +3495,23 @@ internal sealed class FleetSyncPort : IEngineSyncPort
 {
     private readonly string _root;
     private readonly IClock _clock;
-    private readonly IBoardSource _boards;
     private readonly IGit _git;
     private readonly IProcessRunner _processes;
     private readonly IFleetFileSystem _files;
 
+    // Enable, status and disable never read tasks, so they get a source that
+    // throws; plan and now receive the lifecycle-bound board per call.
+    private static readonly IBoardSource NoBoards = new UnboundBoardSource();
+
     public FleetSyncPort(
         string root,
         IClock clock,
-        IBoardSource boards,
         IGit git,
         IProcessRunner processes,
         IFleetFileSystem files)
     {
         _root = root;
         _clock = clock;
-        _boards = boards;
         _git = git;
         _processes = processes;
         _files = files;
@@ -3537,17 +3521,17 @@ internal sealed class FleetSyncPort : IEngineSyncPort
         new FleetSyncService(_root, _clock, _git, _processes, _files, null, boards).Plan(config);
 
     public SyncStatus Enable(FleetSyncConfig config, bool confirmed) =>
-        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards)
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, NoBoards)
             .Enable(config, confirmed);
 
     public SyncStatus Status() =>
-        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Status();
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, NoBoards).Status();
 
     public SyncRunResult Now(bool dryRun, IBoardSource boards) =>
         new FleetSyncService(_root, _clock, _git, _processes, _files, null, boards).Now(dryRun);
 
     public SyncStatus Disable() =>
-        new FleetSyncService(_root, _clock, _git, _processes, _files, null, _boards).Disable();
+        new FleetSyncService(_root, _clock, _git, _processes, _files, null, NoBoards).Disable();
 }
 
 internal interface IEngineInitializerPort
@@ -3701,6 +3685,13 @@ internal sealed class FleetImportPort(
 internal sealed class BoundBoardSource(FleetBoard board) : IBoardSource
 {
     public FleetBoard Open(string root) => board;
+}
+
+/// <summary>A board source for collaborators that must never open the board themselves.</summary>
+internal sealed class UnboundBoardSource : IBoardSource
+{
+    public FleetBoard Open(string root) =>
+        throw new FleetException("this collaborator has no board source; use the bound board", "board_not_bound");
 }
 
 /// <summary>Resolves the bound board source on first use instead of at construction.</summary>

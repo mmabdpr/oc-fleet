@@ -597,7 +597,6 @@ public sealed partial class EngineCoverageTests
                 new FleetSyncPort(
                     Root,
                     clock,
-                    TestBoards.Source(new SystemGitProbe()),
                     new SystemGitProbe(),
                     TestProcesses.Runner(),
                     TestFiles.FileSystem),
@@ -607,8 +606,8 @@ public sealed partial class EngineCoverageTests
                 new FleetBoardReviewsPort(
                     Root,
                     clock,
-                    TestBoards.Source(new SystemGitProbe()),
-                    TestFiles.FileSystem),
+                    TestFiles.FileSystem,
+                    new SqliteBoardTaskProbe(TestFiles.FileSystem, clock)),
                 new FleetInitializerPort(new SystemGitProbe(), TestFiles.FileSystem, clock),
                 new FleetQuotaPort(TestProcesses.Runner(), clock, TestFiles.FileSystem),
                 Backup,

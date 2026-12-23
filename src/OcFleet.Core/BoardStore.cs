@@ -1686,3 +1686,45 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
     }
 
 }
+
+/// <summary>
+/// Reports whether a root has any non-archived task without opening the
+/// writable board, so a read-only caller never runs schema changes.
+/// </summary>
+public interface IBoardTaskProbe
+{
+    bool HasTasks(string root);
+}
+
+public sealed class SqliteBoardTaskProbe(IFleetFileSystem files, IClock clock) : IBoardTaskProbe
+{
+    public bool HasTasks(string root)
+    {
+        var path = FleetRoot.BoardPath(root);
+        try
+        {
+            if (!files.FileExists(path) || files.GetFileLength(path) == 0) return false;
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = path,
+                Mode = SqliteOpenMode.ReadOnly,
+            }.ToString();
+            using var connection = new SqliteConnection(connectionString);
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT id FROM tasks";
+            using var reader = command.ExecuteReader();
+            var archived = new FleetArchives(root, clock, files).Ids();
+            while (reader.Read())
+            {
+                if (!archived.Contains(reader.GetString(0))) return true;
+            }
+
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+}

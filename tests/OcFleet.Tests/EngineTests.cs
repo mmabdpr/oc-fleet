@@ -2469,7 +2469,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem, new SqliteBoardTaskProbe(TestFiles.FileSystem, TestClocks.Real()));
 
         // Act
         var status = reviews.Status(false);
@@ -2483,10 +2483,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem, new SqliteBoardTaskProbe(TestFiles.FileSystem, TestClocks.Real()));
 
         // Act
-        var status = reviews.SetTask("T-0002");
+        var status = reviews.SetTask("T-0002", hasTasks: true);
 
         // Assert
         Assert.Equal("T-0002", status.TaskId);
@@ -2497,8 +2497,8 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
-        _ = reviews.SetTask("T-0002");
+        var reviews = new FleetBoardReviewsPort(repo.Root, TestClocks.Real(), TestFiles.FileSystem, new SqliteBoardTaskProbe(TestFiles.FileSystem, TestClocks.Real()));
+        _ = reviews.SetTask("T-0002", hasTasks: true);
 
         // Act
         var status = reviews.MarkReviewed(4);
@@ -2654,7 +2654,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
+        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
         var plan = sync.Plan(null, TestBoards.Source(new SystemGitProbe()));
@@ -2668,7 +2668,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
+        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
         var status = sync.Status();
@@ -2682,7 +2682,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
+        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
         var status = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
@@ -2696,7 +2696,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
+        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
         _ = sync.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
 
         // Act
@@ -2711,7 +2711,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
+        var sync = new FleetSyncPort(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestProcesses.Runner(), TestFiles.FileSystem);
 
         // Act
         var exception = Record.Exception(() => sync.Now(dryRun: true, TestBoards.Source(new SystemGitProbe())));
@@ -8187,15 +8187,18 @@ public sealed partial class EngineTests
 
         public bool? LastHasTasks { get; private set; }
 
+        public bool? LastSetTaskHasTasks { get; private set; }
+
         public BoardReviewStatus Status(bool hasTasks)
         {
             LastHasTasks = hasTasks;
             return Statuses.Count > 0 ? Statuses.Dequeue() : StatusResult;
         }
 
-        public BoardReviewStatus SetTask(string taskId)
+        public BoardReviewStatus SetTask(string taskId, bool hasTasks)
         {
             LastTaskId = taskId;
+            LastSetTaskHasTasks = hasTasks;
             return StatusResult;
         }
 

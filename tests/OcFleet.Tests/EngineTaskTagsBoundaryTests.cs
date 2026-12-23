@@ -309,6 +309,68 @@ public sealed partial class EngineCoverageTests
         Assert.Equal(JsonValueKind.Object, status.ValueKind);
     }
 
+    [Fact]
+    public void EnabledSyncNowDryRunThroughTheProductionPortOpensTheWritableBoardOnceOnAColdBoard()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
+        var path = DropTagsColumn(harness);
+        var opens = new CountingBoardSource();
+        var engine = harness.CreateEngine(wrapBoards: opens.Wrap, processes: new GhScriptRunner());
+        using var enable = JsonDocument.Parse("{\"provider\":\"github\",\"mode\":\"export\",\"export_new\":true,\"board\":{\"owner\":\"o\",\"repo\":\"r\"},\"confirmed\":true}");
+        _ = engine.Dispatch("sync_enable", enable.RootElement);
+        using var document = JsonDocument.Parse("{\"dry_run\":true}");
+
+        // Act
+        var run = Json(engine.Dispatch("sync_now", document.RootElement));
+
+        // Assert
+        Assert.Equal(JsonValueKind.Object, run.ValueKind);
+        Assert.Equal(1, opens.Count);
+        Assert.Equal(1, TagsColumnCount(path));
+    }
+
+    [Fact]
+    public void DueBoardReviewOnAWarmBoardRunsNoSchemaStatements()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", "{\"title\":\"present\"}");
+        var engine = harness.CreateEngine();
+        using var warm = JsonDocument.Parse("{}");
+        _ = engine.Dispatch("list", warm.RootElement);
+        DropAttachmentsTable(harness);
+        using var document = JsonDocument.Parse("{}");
+
+        // Act
+        var review = Json(engine.Dispatch("board_review", document.RootElement));
+
+        // Assert
+        Assert.True(review.GetProperty("created").GetBoolean());
+        Assert.Equal(0, AttachmentsTableCount(FleetRoot.BoardPath(harness.Root)));
+    }
+
+    [Fact]
+    public void BoardReviewCompletionOnAColdLegacyBoardOpensNoWritableBoard()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
+        var path = DropTagsColumn(harness);
+        var opens = new CountingBoardSource();
+        var engine = harness.CreateEngine(wrapBoards: opens.Wrap);
+        using var document = JsonDocument.Parse("{}");
+
+        // Act
+        var status = Json(engine.Dispatch("board_review_complete", document.RootElement));
+
+        // Assert
+        Assert.NotNull(status.GetProperty("last_reviewed_at").GetString());
+        Assert.Equal(0, opens.Count);
+        Assert.Equal(0, TagsColumnCount(path));
+    }
+
     private sealed class CountingBoardSource : IBoardSource
     {
         private IBoardSource? _inner;
