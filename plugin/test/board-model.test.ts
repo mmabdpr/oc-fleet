@@ -1109,6 +1109,23 @@ unitCases(
             },
         },
         {
+            name: "renders the waiting-for-quota marker without blocking",
+            input: task("T-0004", {
+                status: "review",
+                quota_wait: { role: "reviewer", stage: "review", since: "2026-01-01", reason: "exhausted" },
+            }),
+            expected: {
+                id: "T-0004",
+                title: "Task T-0004",
+                size: "M",
+                risk: "standard",
+                priority: "P2",
+                riskColor: "var(--text-link, #4da3ff)",
+                flags: "waiting for quota",
+                blocked: "",
+            },
+        },
+        {
             name: "renders empty flags for a plain task",
             input: task("T-0003"),
             expected: {

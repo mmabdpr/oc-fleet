@@ -562,6 +562,7 @@ function cardModel(task) {
     if (task.deps && task.deps.length > 0) flags.push(`deps ${task.deps.length}`)
     if (task.review_count > 0) flags.push(`review ${task.approvals || 0}/${task.review_count}`)
     if (task.lease_expired) flags.push("lease expired")
+    if (task.quota_wait) flags.push("waiting for quota")
     if (task.integrated_at) flags.push("integrated")
     if (task.delivery && task.delivery.pull_request_number) {
         flags.push(

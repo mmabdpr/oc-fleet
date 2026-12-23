@@ -646,6 +646,28 @@ public sealed class AgentPromptTests
             $"a full DESIGN decision needs {characterCount} characters but the prompts allow {bounds[0].MaxCharacters}");
     }
 
+    // Test kind: contract test. The prompts are the agent-facing contract for
+    // quota exhaustion: wait through the board tool, never block, never add a
+    // backlog task.
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void OrchestratorPromptWaitsForQuotaInsteadOfBlocking(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("fleet_quota_wait({ \"id\": \"<id>\"", prompt, StringComparison.Ordinal);
+        Assert.Contains("never call `fleet_block` and never add a backlog task for it", prompt, StringComparison.Ordinal);
+        Assert.Contains("never call `fleet_block` for quota", prompt, StringComparison.Ordinal);
+        Assert.Contains("`fleet_recover` rechecks quota on every tick", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("when quota returns", prompt, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("agents/fleet.md")]
     [InlineData("agents/fleet-loop.md")]

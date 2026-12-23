@@ -90,6 +90,7 @@ export type BoardTask = {
     review_total: number
     verified: boolean
     lease_expired: boolean
+    quota_wait?: { role: string; stage: string; since: string; reason: string }
     can_finish: boolean
     delivery?: Delivery
     sync_reference?: string
