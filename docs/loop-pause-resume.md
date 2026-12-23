@@ -188,6 +188,21 @@ does not replay every tick that was suppressed during the pause, and it does
 not need a new session: session restart or rotation preserves the marker and
 therefore preserves an intentional stop.
 
+## Filling free capacity on every tick
+
+When a tick proceeds, the loop fills every free worker slot in that same tick.
+It reads the free slots from `fleet_status`, then claims one ready task per
+slot, runs the design step for it, and launches its worker. It stops when the
+capacity budget is full or a claim returns no task. The loop never postpones a
+ready task to limit load while free slots remain.
+
+A task can still be skipped, and the tick report states why. The reasons are an
+unmet dependency, a `touches` overlap with an active task (the report names that
+task), exhausted quota or capacity budget, and an exhausted retry limit. A task
+with empty `touches` receives them from its design decision when it is claimed,
+so it is not treated as overlapping everything. "Nothing needs action" is only
+reported after a claim attempt returned no task.
+
 ## Owner liveness on every tick
 
 When the tick proceeds, `fleet_tick` also reconciles in-progress tasks with the
