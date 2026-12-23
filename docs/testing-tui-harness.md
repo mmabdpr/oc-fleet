@@ -117,9 +117,39 @@ host and never changes the user's OpenCode layout or edits `drafts.sqlite`.
 - `desktop-interaction.test.tsx`: true external-boundary tests for the command
   palette path, narrow popup without a shell tab, press-only versus release/click
   sorting, the sort dialog, task detail as an overlay with the board mounted,
-  closing via the UI control and host dismissal, and restoring the narrow popup.
+  closing via the UI control and host dismissal, and restoring the narrow popup. A `?state=timeout` scenario returns the host's bare `timeout` RPC
+  failure and asserts the panel shows the bounded, actionable retry message instead
+  of the opaque host text. A `?state=missing` scenario returns an uninitialized
+  `ensure` result and asserts the missing-board guidance, while
+  `?directory=<path>` routes the fake session to another project and asserts every
+  board RPC carries that directory; a Check again interaction then initializes the
+  fixture and reloads the columns.
   `desktop-workflow.test.tsx` extends this to
   [click-through journeys](testing-e2e-workflow.md).
+
+### Installed-panel operator verification
+
+The fixture suite proves the packaged GUI modules, but the installed plugin is
+what users load. This click-through launches a live Desktop host, so it must run
+only inside a dedicated disposable VM or equivalent isolated environment, never
+against a user's live Desktop, OpenCode session, config, layout, or
+`drafts.sqlite`. After reinstalling the packaged plugin and reloading OpenCode
+there, verify in a disposable workspace:
+
+1. A project with no fleet board shows the missing-board guidance, names the
+   `fleet_init` tool, and offers Check again instead of an opaque host timeout.
+2. After initializing a board, Check again loads the columns.
+3. A normally initialized project loads cards and each column scrolls vertically
+   while the board scrolls horizontally.
+4. Record the plugin version, reload time, and captured panel evidence in the
+   release notes.
+
+A stalled engine produces a bounded message within seconds and Retry starts a
+fresh engine. Verification boundary: this click-through needs a prepared base VM
+or disk image that the operator provisions; none ships with the repository.
+Headless fixture and contract tests cover the missing and timeout branches but do
+not replace it, and it must not be reported as executed until a prepared VM
+backend is available.
 
 Set `OPENCODE_GUI_BROWSER` (preferred) or `CHROME_PATH` to a Chrome or Chromium
 executable when it is not in a standard macOS or Linux location. The real-browser
