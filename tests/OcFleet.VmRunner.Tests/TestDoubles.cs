@@ -202,6 +202,18 @@ internal sealed class FakeVmDriver : IVmDriver
         return ExecuteHandler(command);
     }
 
+    public List<ExecCommand> RootExecutes { get; } = [];
+
+    public Func<ExecCommand, ProcessResult> RootHandler { get; set; } =
+        _ => new ProcessResult(0, [], []);
+
+    public ProcessResult ExecuteAsRoot(ExecCommand command)
+    {
+        Operations.Add("exec-root");
+        RootExecutes.Add(command);
+        return RootHandler(command);
+    }
+
     public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes)
     {
         Operations.Add("copy-in");
@@ -255,6 +267,14 @@ internal sealed class TestAuditedVmDriver(
         audit.Append(Record("intent", "exec", string.Join(' ', command.Arguments), null, null));
         var result = inner.Execute(command);
         audit.Append(Record("result", "exec", string.Join(' ', command.Arguments), result.ExitCode, result.StdOut));
+        return result;
+    }
+
+    public ProcessResult ExecuteAsRoot(ExecCommand command)
+    {
+        audit.Append(Record("intent", "exec-root", string.Join(' ', command.Arguments), null, null));
+        var result = inner.ExecuteAsRoot(command);
+        audit.Append(Record("result", "exec-root", string.Join(' ', command.Arguments), result.ExitCode, result.StdOut));
         return result;
     }
 

@@ -41,7 +41,7 @@ internal sealed class CliApplication(
             RejectForbiddenOptions(args);
             if (args.Length == 0)
             {
-                throw new UsageException("expected a command: check, run, exec, guard, coverage, trx-count, or board");
+                throw new UsageException("expected a command: check, run, exec, provision, guard, coverage, trx-count, or board");
             }
 
             return Dispatch(args, environment, currentDirectory);
@@ -63,6 +63,7 @@ internal sealed class CliApplication(
             "check" => RunCheck(args.Skip(1).ToArray(), currentDirectory),
             "run" => RunVm(args.Skip(1).ToArray(), currentDirectory),
             "exec" => RunExec(args.Skip(1).ToArray(), currentDirectory),
+            "provision" => RunProvision(args.Skip(1).ToArray(), currentDirectory),
             "guard" => RunGuard(args.Skip(1).ToArray(), environment, currentDirectory),
             "coverage" => RunCoverage(args.Skip(1).ToArray()),
             "trx-count" => RunTrxCount(args.Skip(1).ToArray()),
@@ -212,6 +213,33 @@ internal sealed class CliApplication(
             workingDirectory,
             command,
             asRoot));
+    }
+
+    private int RunProvision(string[] args, string currentDirectory)
+    {
+        var apply = false;
+        var plan = false;
+        foreach (var flag in args)
+        {
+            switch (flag)
+            {
+                case "--apply":
+                    apply = true;
+                    break;
+                case "--plan" or "--dry-run":
+                    plan = true;
+                    break;
+                default:
+                    throw new UsageException($"unknown provision option '{flag}'");
+            }
+        }
+
+        if (apply && plan)
+        {
+            throw new UsageException("provision accepts either --apply or --plan/--dry-run, not both");
+        }
+
+        return VmService().Provision(new VmProvisionRequest(ResolveRoot(currentDirectory), apply));
     }
 
     private int RunGuard(string[] args, IReadOnlyDictionary<string, string?> environment, string currentDirectory)
