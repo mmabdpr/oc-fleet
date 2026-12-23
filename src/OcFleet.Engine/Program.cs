@@ -680,6 +680,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         "open_attachment" => OpenAttachment(parameters),
         "remove_attachment" => RemoveAttachment(parameters),
         "heartbeat" => Heartbeat(parameters),
+        "quota_wait" => QuotaWait(parameters),
         "checkpoint" => Checkpoint(parameters),
         "handoff" => Handoff(parameters),
         "submit" => Submit(parameters),
@@ -1625,17 +1626,57 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
     private FleetTask Retry(JsonElement parameters) =>
         Board().Retry(Required(parameters, "id"), Param(parameters, "actor") ?? "opencode");
 
+    private FleetTask QuotaWait(JsonElement parameters) =>
+        Board().WaitForQuota(
+            Required(parameters, "id"),
+            Required(parameters, "role"),
+            Required(parameters, "stage"),
+            Param(parameters, "reason") ?? string.Empty,
+            Param(parameters, "actor") ?? "opencode");
+
     private IReadOnlyList<RecoveredTask> Recover(JsonElement parameters)
     {
         var actor = Param(parameters, "actor") ?? "opencode";
         var recovered = Board().Recover(actor);
-        if (!Has(parameters, "owner_liveness"))
+        if (Has(parameters, "owner_liveness"))
         {
-            return recovered;
+            var liveness = SessionLivenessMap.Parse(parameters.GetProperty("owner_liveness"));
+            recovered = [.. recovered, .. Board().RecoverDeadOwners(liveness, actor)];
         }
 
-        var liveness = SessionLivenessMap.Parse(parameters.GetProperty("owner_liveness"));
-        return [.. recovered, .. Board().RecoverDeadOwners(liveness, actor)];
+        ResumeQuotaWaits(actor);
+        return recovered;
+    }
+
+    // A later tick rechecks quota once for every waiting task and clears the
+    // marker when at least one candidate model is available again. The task
+    // keeps its lane, so the normal dispatch resumes the same stage. A failed
+    // probe leaves the wait in place and never blocks the task.
+    private void ResumeQuotaWaits(string actor)
+    {
+        var waiting = Board().QuotaWaiting();
+        if (waiting.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var plan = ports.Quota.Probe(_root, false, null);
+            if (ports.Quota.PickReviewers(plan, 1).Count == 0)
+            {
+                return;
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return;
+        }
+
+        foreach (var task in waiting)
+        {
+            Board().ResumeFromQuota(task.Id, actor);
+        }
     }
 
     private object Assume(JsonElement parameters)
@@ -2390,6 +2431,10 @@ internal interface IEngineBoard
 
     FleetTask Heartbeat(string id, int? minutes);
 
+    FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor);
+
+    FleetTask ResumeFromQuota(string id, string actor);
+
     FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease);
 
     FleetTask Handoff(string id, string note, string next);
@@ -2450,6 +2495,8 @@ internal interface IEngineBoard
 
     IReadOnlyList<AssumptionRecord> ListAssumptions();
 
+    IReadOnlyList<QuotaWaitingTask> QuotaWaiting();
+
     AssumptionRecord AddAssumption(string text, string why, string? taskId, bool reversible, string actor);
 
     FleetTask ArchiveTask(string id, string reason, string actor);
@@ -2477,6 +2524,10 @@ internal interface IBoardTaskCommandPort
     void RemoveAttachment(string id, string attachmentId, string actor);
 
     FleetTask Heartbeat(string id, int? minutes);
+
+    FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor);
+
+    FleetTask ResumeFromQuota(string id, string actor);
 
     FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease);
 
@@ -2540,6 +2591,11 @@ internal sealed class BoardTaskCommandHandler(IBoardTaskCommandPort write)
         write.RemoveAttachment(id, attachmentId, actor);
 
     public FleetTask Heartbeat(string id, int? minutes) => write.Heartbeat(id, minutes);
+
+    public FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor) =>
+        write.WaitForQuota(id, role, stage, reason, actor);
+
+    public FleetTask ResumeFromQuota(string id, string actor) => write.ResumeFromQuota(id, actor);
 
     public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease) =>
         write.Checkpoint(id, note, next, actor, extendLease);
@@ -2612,6 +2668,11 @@ internal sealed class FleetBoardTaskCommandAdapter(FleetBoard board) : IBoardTas
 
     public FleetTask Heartbeat(string id, int? minutes) => board.Heartbeat(id, minutes);
 
+    public FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor) =>
+        board.WaitForQuota(id, role, stage, reason, actor);
+
+    public FleetTask ResumeFromQuota(string id, string actor) => board.ResumeFromQuota(id, actor);
+
     public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease) =>
         board.Checkpoint(id, note, next, actor, extendLease);
 
@@ -2675,6 +2736,8 @@ internal interface IBoardDetailReadPort
 
     IReadOnlyList<AssumptionRecord> ReadAssumptions();
 
+    IReadOnlyList<QuotaWaitingTask> ReadQuotaWaiting();
+
     IReadOnlyList<FleetAttachment> ReadAttachments(string id);
 
     FleetAttachment ReadAttachment(string id, string attachmentId);
@@ -2693,6 +2756,8 @@ internal sealed class BoardDetailQueryHandler(IBoardDetailReadPort read)
 
     public IReadOnlyList<AssumptionRecord> Assumptions() => read.ReadAssumptions();
 
+    public IReadOnlyList<QuotaWaitingTask> QuotaWaiting() => read.ReadQuotaWaiting();
+
     public IReadOnlyList<FleetAttachment> Attachments(string id) => read.ReadAttachments(id);
 
     public FleetAttachment Attachment(string id, string attachmentId) => read.ReadAttachment(id, attachmentId);
@@ -2710,6 +2775,8 @@ internal sealed class FleetBoardDetailReadAdapter(FleetBoard board) : IBoardDeta
     public StatsResult ReadStats() => board.Stats();
 
     public IReadOnlyList<AssumptionRecord> ReadAssumptions() => board.ListAssumptions();
+
+    public IReadOnlyList<QuotaWaitingTask> ReadQuotaWaiting() => board.QuotaWaiting();
 
     public IReadOnlyList<FleetAttachment> ReadAttachments(string id) => board.ListAttachments(id);
 
@@ -2777,6 +2844,13 @@ internal sealed class FleetBoardAdapter(
         taskCommands.RemoveAttachment(id, attachmentId, actor);
 
     public FleetTask Heartbeat(string id, int? minutes) => taskCommands.Heartbeat(id, minutes);
+
+    public FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor) =>
+        taskCommands.WaitForQuota(id, role, stage, reason, actor);
+
+    public FleetTask ResumeFromQuota(string id, string actor) => taskCommands.ResumeFromQuota(id, actor);
+
+    public IReadOnlyList<QuotaWaitingTask> QuotaWaiting() => details.QuotaWaiting();
 
     public FleetTask Checkpoint(string id, string note, string next, string actor, bool extendLease) =>
         taskCommands.Checkpoint(id, note, next, actor, extendLease);
