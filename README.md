@@ -35,23 +35,22 @@ the application. Roslyn analyzers (including Roslynator) run on every build.
 
 ## Branches and releases
 
-`main` is the stable/release branch. `dev` is the integration branch and carries
-active implementation; short-lived feature branches merge into `dev` through pull
-requests. Do not push implementation directly to `main`.
-
-Commits and pull request titles use [Conventional Commits](https://www.conventionalcommits.org/),
-for example `ci: add plugin checks`, `test: cover engine routing`, or
-`chore: configure dependabot`. Write subjects that describe the product change;
-ordinary product words such as board, fleet, worktree, and kanban are allowed
-when they describe the change; never replace descriptive words with
-placeholders such as `[redacted]`. Releases are cut from `v<version>` tags, and
-the tag must match the version in `plugin/package.json`.
+`main` is the stable/release branch and `dev` is the integration branch;
+short-lived branches merge into `dev` through pull requests. Commits and pull
+request titles use [Conventional Commits](https://www.conventionalcommits.org/).
+Write subjects that describe the product change; ordinary product words such as
+board, fleet, worktree, and kanban are allowed when they describe the change;
+never replace descriptive words with placeholders such as `[redacted]`. Keep
+internal metadata such as task IDs, `fleet/` branch names, and `.fleet` paths
+out of commits and pull request text. Releases are cut from `v<version>` tags
+that match `plugin/package.json`. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for
+the full conventions.
 
 ## Requirements
 
 - .NET SDK 11 (C# 15)
 - git
-- Node.js 25+ and npm 11+ (plugin typecheck, tests, and GUI bundle)
+- Node.js 25+ and npm 11+ (plugin typecheck, tests, and GUI checks)
 - OpenCode V2
 
 The board is SQLite through EF Core; the SDK brings the database engine, so
@@ -95,16 +94,13 @@ service keeps the previous plugin modules, restart the OpenCode service. See
 [`docs/INSTALL.md`](docs/INSTALL.md) for the full local release/install,
 verification, and rollback steps.
 
-`install.sh` installs each prompt in `agents/*.md` into
-`$HOME/.local/share/oc-fleet/agents` and links it into
-`${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}/agents/`,
-so the config directory does not reference the checkout. There is no separate
-CLI install subcommand: `./install.sh` is the rollout command for these
-prompts. Re-run `./install.sh` after pulling prompt changes or to repair a
-missing link, then reload OpenCode. The installed `fleet.md` and
-`fleet-loop.md` root agents are coordinator-only: they keep the board moving,
-dispatch work, review, integrate, and delegate every investigation, fix, test,
-and root-cause analysis to workers and scouts.
+`install.sh` also installs the agent prompts in `agents/*.md` and links them into
+the OpenCode config `agents/` directory; re-run it after pulling prompt changes,
+then reload OpenCode. The `fleet.md` and `fleet-loop.md` root agents are
+coordinator-only: they keep the board moving, dispatch work, review, and
+integrate, and delegate every investigation, fix, test, and root-cause analysis
+to workers and scouts. See
+[Installed agents](docs/INSTALL.md#installed-agents-and-design-routing).
 
 ### Model configuration
 
@@ -833,61 +829,18 @@ this is a small sidecar process, not a zero-memory one.
 
 ## Tests and quality gates
 
-Run the same checks locally that CI runs.
-
-.NET:
-
-```sh
-dotnet restore OcFleet.slnx --locked-mode
-dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
-dotnet format OcFleet.slnx --verify-no-changes --no-restore
-dotnet format apps/board-prototype/BoardPrototype.slnx --verify-no-changes --no-restore
-dotnet build OcFleet.slnx -c Release --no-restore
-dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
-dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
-  --collect:"XPlat Code Coverage" --settings tests/OcFleet.Tests/coverlet.runsettings \
-  --results-directory artifacts/coverage
-dotnet test apps/board-prototype/BoardPrototype.Tests/BoardPrototype.Tests.csproj -c Release --no-build \
-  --collect:"XPlat Code Coverage" \
-  --settings apps/board-prototype/coverlet.runsettings \
-  --results-directory artifacts/coverage
-dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj -c Release --no-build \
-  --collect:"XPlat Code Coverage" \
-  --settings tests/OcFleet.VmRunner.Tests/coverlet.runsettings \
-  --results-directory artifacts/coverage
-bash scripts/oc-fleet-vm.sh coverage artifacts/coverage
-```
-
-Plugin:
-
-```sh
-cd plugin
-npm ci
-npm run lint
-npm run format:check
-npm run typecheck
-npm test
-npm run build:gui
-```
-
-Real UI, end-to-end, visual, and coverage suites launch host UI processes, so
-they must run inside the disposable VM instead:
+[`CONTRIBUTING.md`](CONTRIBUTING.md) lists the exact .NET and plugin commands CI
+runs (restore, format, build, tests with coverage, lint, typecheck, GUI build)
+and describes the CI workflows. Real UI, end-to-end, visual, and coverage suites
+launch host UI processes, so they run only inside the disposable VM:
 
 ```sh
 bash scripts/oc-fleet-vm.sh run --suite coverage
 ```
 
 See [`docs/TESTING.md`](docs/TESTING.md) for the VM setup and evidence
-locations.
-
-Pull request CI runs the .NET and plugin jobs on Ubuntu; macOS .NET coverage
-runs separately on pushes to `dev` and `main` and nightly, and does not gate
-pull requests (see [`docs/CI.md`](docs/CI.md)). CI uses
-locked NuGet restores, rejects tracked-file changes produced by the build,
-uploads coverage artifacts, and runs CodeQL, dependency review, and OpenSSF
-Scorecard. .NET and plugin coverage are enforced at 100% across every metric;
-the checkers reject any included file or method below the floor. See
-[`docs/COVERAGE.md`](docs/COVERAGE.md) for the exact commands, documented
+locations. .NET and plugin coverage are enforced at 100% across every metric;
+[`docs/COVERAGE.md`](docs/COVERAGE.md) has the exact commands, documented
 generated-code exclusions, and the negative proof.
 
 The suite covers atomic parallel claims, dependency/capacity/touch gating, leases,

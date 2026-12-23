@@ -139,19 +139,36 @@ Bug fixes should include a regression test when the failure is reproducible.
 
 ## CI and security automation
 
-- `CI` runs the .NET build and tests, plus plugin lint, format, typecheck,
-  tests, coverage, and GUI build, on Ubuntu. It also rejects pull request
-  titles that do not match the Conventional Commit rule above.
-- `CI macOS` runs the .NET build and tests on macOS with a 15-minute timeout
-  on pushes to `dev` and `main` and nightly. It does not gate pull requests;
-  see [`docs/CI.md`](docs/CI.md).
-- `CodeQL` analyzes C# and JavaScript/TypeScript on pull requests, pushes to
-  `dev`, and a weekly schedule.
-- `Dependency review` blocks new high-severity vulnerable dependencies in pull
-  requests.
+Checks that run on every pull request targeting `dev` or `main` and are the
+intended required checks for merging:
+
+| Check                  | Workflow            | What it covers                                                         |
+| ---------------------- | ------------------- | ---------------------------------------------------------------------- |
+| `.NET (ubuntu-latest)` | `CI`                | Locked restore, format, Release build, tests, 100% coverage, packaging |
+| `Plugin`               | `CI`                | Plugin lint, format, typecheck, tests, 100% coverage, GUI build        |
+| `Pull request title`   | `CI`                | Conventional Commit title rule                                         |
+| `Analyze (<language>)` | `CodeQL`            | Static analysis for C# and JavaScript/TypeScript                       |
+| `Dependency review`    | `Dependency review` | Blocks new high-severity vulnerable dependencies                       |
+
+Other automation:
+
+- `CI macOS` (`.github/workflows/ci-macos.yml`) runs the same .NET restore,
+  format, build, architecture guardrail, test, VM runner test, benchmark, and
+  board prototype steps on macOS (`macos-26-intel`), without the Linux-only
+  packaging and coverage-checker steps. It runs on pushes to `dev` and `main`,
+  nightly, and on demand, has no `pull_request` trigger, and has a hard
+  15-minute timeout. A macOS runner outage therefore cannot block a merge, while
+  macOS regressions are still caught shortly after they land.
+- `CodeQL` also runs on pushes to `dev` and on a weekly schedule.
 - `OpenSSF Scorecard` runs weekly and uploads SARIF results.
+- `Release` builds release artifacts (see Releases below).
 - Dependabot proposes NuGet, npm, and GitHub Actions updates. Grouped update
   pull requests still follow Conventional Commits.
+
+Required status checks are configured on the hosting forge (branch protection
+or rulesets), not in this repository. If `.NET (macos-26-intel)` is still a
+required check on `dev` or `main`, a repository administrator must remove it;
+otherwise pull requests wait forever for a check that no longer runs on them.
 
 Do not weaken or skip these checks to merge a change. Fix the failure or explain
 the exact platform limitation in the pull request.
