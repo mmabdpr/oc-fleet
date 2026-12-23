@@ -553,6 +553,7 @@ internal sealed class CliHost(
                 Path = agentPath,
             },
         };
+        checks.Add(WorkerShellCheck(ConfigDir()));
         if (doctor.HasBoard(root))
         {
             var config = doctor.LoadConfig(root);
@@ -583,6 +584,40 @@ internal sealed class CliHost(
                 Environment.NewLine,
                 checks.Select(check => $"{(check.Ok ? "ok " : "FAIL")} {check.Check}: {check.Detail ?? check.Path}")));
         return ok ? 0 : 1;
+    }
+
+    private DoctorCheck WorkerShellCheck(string configDirectory)
+    {
+        var global = doctor.ReadGlobalRules(configDirectory);
+        var worker = doctor.ReadWorkerRules(configDirectory);
+        var failure = global.Error ?? worker.Error;
+        if (failure is not null)
+        {
+            return new DoctorCheck
+            {
+                Check = "worker shell",
+                Ok = false,
+                Detail = $"warning: shell permission config unreadable, effective worker access unknown ({failure})",
+            };
+        }
+
+        var blocked = WorkerShellPolicy.Evaluate(global.Rules, worker.Rules)
+            .Where(probe => probe.Effect != "allow")
+            .ToList();
+        return blocked.Count == 0
+            ? new DoctorCheck { Check = "worker shell", Ok = true, Detail = "worker git add and commit are allowed" }
+            : new DoctorCheck
+            {
+                Check = "worker shell",
+                Ok = false,
+                Detail = "warning: workers would be " + string.Join(
+                    "; ",
+                    blocked.Select(probe =>
+                        $"{(probe.Effect == "deny" ? "denied" : "asked")} on `{probe.Command}` by rule "
+                        + (probe.BlockingRule is null ? "(no matching rule)" : $"`{probe.BlockingRule}`")))
+                    + ". Put an allow rule for shell commands after the blocking rule in the worker agent;"
+                    + " the global config is never edited.",
+            };
     }
 
     private int Export(Parsed parsed)
@@ -990,7 +1025,7 @@ internal sealed class FleetQuotaProbe(IProcessRunner processes, IClock clock, IF
         FleetQuota.PickReviewers(plan, count);
 }
 
-internal interface IDoctorPort
+internal interface IDoctorPort : IShellPermissionSource
 {
     bool IsGitWorkTree(string root);
 
@@ -1007,6 +1042,12 @@ internal interface IDoctorPort
 
 internal sealed class SystemDoctorProbe(IGit git, IFleetFileSystem files, IClock clock) : IDoctorPort
 {
+    private readonly FileShellPermissionSource shellRules = new(files);
+
+    public ShellRulesRead ReadGlobalRules(string configDirectory) => shellRules.ReadGlobalRules(configDirectory);
+
+    public ShellRulesRead ReadWorkerRules(string configDirectory) => shellRules.ReadWorkerRules(configDirectory);
+
     public bool IsGitWorkTree(string root) => git.IsInsideWorkTree(root);
 
     public bool HasBoard(string root) => FleetRoot.HasBoard(root, files);

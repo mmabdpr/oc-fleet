@@ -74,8 +74,10 @@ permissions:
   - action: shell
     resource: "git push*"
     effect: deny
+  # Only the "git -C" form is matched: a broader "git * push *" also matched
+  # commit messages that merely contain the word push.
   - action: shell
-    resource: "git * push *"
+    resource: "git -C * push *"
     effect: deny
   - action: shell
     resource: "gh *"
