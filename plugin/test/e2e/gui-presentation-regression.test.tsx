@@ -21,7 +21,10 @@ type PerColumnProbe = {
         scrollTop: number
         headerY: number
         headerBottom: number
+        headerLeft: number
+        headerRight: number
     }>
+    viewportWidth: number
 }
 
 type ColumnProbe = {
@@ -57,10 +60,12 @@ const PER_COLUMN_PROBE = `(() => {
       clientHeight: cards.clientHeight,
       scrollTop: cards.scrollTop,
       headerY: header.y,
-      headerBottom: header.bottom
+      headerBottom: header.bottom,
+      headerLeft: header.left,
+      headerRight: header.right
     }
   })
-  return { rowScrollTop: row.scrollTop, windowInnerHeight: window.innerHeight, columns }
+  return { rowScrollTop: row.scrollTop, windowInnerHeight: window.innerHeight, viewportWidth: window.innerWidth, columns }
 })()`
 
 const COLUMN_LAYOUT_PROBE = `(() => {
@@ -222,7 +227,20 @@ describe(
                 expect(long?.scrollHeight).toBeGreaterThan(long?.clientHeight ?? 0)
                 after.columns.forEach((column, index) => {
                     expect(column.headerY).toBe(before.columns[index].headerY)
-                    expect(column.headerBottom).toBeLessThanOrEqual(after.windowInnerHeight)
+                })
+                const inView = (column: PerColumnProbe["columns"][number]) =>
+                    column.headerRight > 0 &&
+                    column.headerLeft < after.viewportWidth &&
+                    column.headerY >= 0 &&
+                    column.headerBottom <= after.windowInnerHeight
+                expect(inView(after.columns.find((column) => column.key === "fleet-column-done")!)).toBe(true)
+                const neighbours = after.columns.filter(
+                    (column) => column.key !== "fleet-column-done" && inView(column),
+                )
+                expect(neighbours.length).toBeGreaterThan(0)
+                neighbours.forEach((column) => {
+                    expect(column.scrollTop).toBe(0)
+                    expect(column.headerY).toBe(before.columns[after.columns.indexOf(column)].headerY)
                 })
             })
         }

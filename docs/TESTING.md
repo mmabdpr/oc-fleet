@@ -933,6 +933,12 @@ Reviewed visual baseline updates run only through
 trimmed note of at least 12 characters; the note cannot be combined with
 `--suite board`. Baselines are copied back only after the whole run succeeds.
 
+The review manifest only records file hashes; it is not visual evidence. The
+per-column board scrolling change introduced new card-list keys in the GUI
+layout, so the VM visual gate rejects the current baselines until the layout
+snapshots, screenshots and manifest are regenerated together through the
+guarded VM runner above. Do not hand-edit baseline JSON or manifest hashes.
+
 ### Board app native window checks
 
 The board scripts in `apps/board-prototype/scripts` are thin wrappers around

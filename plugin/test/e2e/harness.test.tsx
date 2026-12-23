@@ -2751,10 +2751,16 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
         const key = "fleet-sort-flip-backlog"
 
         // Act
-        const wheel = host.wheelKey(key, 120)
+        await host.wheelKey(key, 120)
+        const log =
+            await host.evaluate<Array<{ type: string; x: number; y: number; deltaX?: number; deltaY?: number }>>(
+                "__fakeMouseLog",
+            )
 
         // Assert
-        await expect(wheel).resolves.toBeUndefined()
+        const [moved, wheel] = log.slice(-2)
+        expect(moved).toMatchObject({ type: "mouseMoved", x: 60, y: 40 })
+        expect(wheel).toEqual({ type: "mouseWheel", x: 60, y: 40, deltaX: 0, deltaY: 120 })
     })
 
     it("inserts text through the browser input path", async () => {
