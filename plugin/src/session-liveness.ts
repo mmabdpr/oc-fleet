@@ -92,6 +92,35 @@ export async function readOwners(
     return Object.fromEntries(entries)
 }
 
+/** Keep the observed claim but replace the state with a fresh reading. */
+function rebind(reading: OwnerReading, fresh: OwnerState): OwnerReading {
+    const { owner_session, lease_until, attempts } = reading
+    return { owner_session, lease_until, attempts, ...fresh }
+}
+
+/**
+ * Re-read every idle owner immediately before the engine acts, so a worker
+ * that resumed while other lookups ran is not released on a stale idle
+ * reading. A reading is kept only while the session is still idle since the
+ * same moment; otherwise the fresh reading replaces it.
+ */
+export async function confirmIdle(
+    query: Pick<SessionQuery, "get">,
+    readings: OwnerLivenessMap,
+): Promise<OwnerLivenessMap> {
+    const entries = await Promise.all(
+        Object.entries(readings).map(async ([id, reading]) => {
+            if (reading.state !== "idle" || !reading.owner_session) {
+                return [id, reading] as const
+            }
+            const fresh = await readOwner(query, reading.owner_session)
+            const unchanged = fresh.state === "idle" && fresh.idle_since === reading.idle_since
+            return [id, unchanged ? reading : rebind(reading, fresh)] as const
+        }),
+    )
+    return Object.fromEntries(entries)
+}
+
 /** What the tick reports for one task after reconciliation. */
 export type OwnerDisposition = "requeued" | "blocked" | "alive" | "idle" | "missing" | "unknown"
 

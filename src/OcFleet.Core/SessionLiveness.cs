@@ -26,11 +26,16 @@ public enum SessionLivenessState
 public sealed record ObservedClaim(string? OwnerSession, string? LeaseUntil, int Attempts)
 {
     /// <summary>Whether <paramref name="task"/> is still the claim that was observed.</summary>
-    public bool Matches(TaskEntity task) =>
+    public bool Matches(TaskEntity task) => Matches(task.OwnerSession, task.LeaseUntil, task.Attempts);
+
+    /// <summary>Whether the displayed in-flight row still carries the claim that was observed.</summary>
+    public bool Matches(InFlightTask task) => Matches(task.OwnerSession, task.LeaseUntil, task.Attempts);
+
+    private bool Matches(string? ownerSession, string? leaseUntil, int attempts) =>
         OwnerSession is not null
-        && string.Equals(OwnerSession, task.OwnerSession, StringComparison.Ordinal)
-        && string.Equals(LeaseUntil, task.LeaseUntil, StringComparison.Ordinal)
-        && Attempts == task.Attempts;
+        && string.Equals(OwnerSession, ownerSession, StringComparison.Ordinal)
+        && string.Equals(LeaseUntil, leaseUntil, StringComparison.Ordinal)
+        && Attempts == attempts;
 }
 
 /// <summary>One liveness reading for a worker session.</summary>
@@ -160,9 +165,18 @@ public static class OwnerLivenessReport
         status with
         {
             InFlight = status.InFlight
-                .Select(task => Annotate(task, liveness.Read(task.Id)))
+                .Select(task => Annotate(task, ReadingFor(task, liveness)))
                 .ToArray(),
         };
+
+    /// <summary>
+    /// The reading for <paramref name="task"/>, or unknown when it was taken
+    /// against a different claim (the task was reassigned or renewed since).
+    /// </summary>
+    private static SessionLiveness ReadingFor(InFlightTask task, ISessionLiveness liveness) =>
+        liveness.Read(task.Id) is { Claim: { } claim } reading && claim.Matches(task)
+            ? reading
+            : SessionLiveness.Unknown;
 
     private static InFlightTask Annotate(InFlightTask task, SessionLiveness reading) =>
         task with

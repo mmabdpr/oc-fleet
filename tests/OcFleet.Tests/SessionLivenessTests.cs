@@ -109,7 +109,7 @@ public sealed class SessionLivenessReadingTests
     }
 
     [Fact]
-    public void AnnotateStampsLivenessOntoInFlightTasks()
+    public void AnnotateShowsOnlyReadingsBoundToTheDisplayedClaim()
     {
         var since = Now.AddMinutes(-3);
         var status = new BoardStatus
@@ -120,13 +120,15 @@ public sealed class SessionLivenessReadingTests
             GeneratedAt = "2026-01-01T00:00:00Z",
             InFlight =
             [
-                new InFlightTask { Id = "T-1", Title = "a", Size = TaskSize.Xs },
+                new InFlightTask { Id = "T-1", Title = "a", Size = TaskSize.Xs, OwnerSession = "s1", LeaseUntil = "L", Attempts = 1 },
                 new InFlightTask { Id = "T-2", Title = "b", Size = TaskSize.Xs },
+                new InFlightTask { Id = "T-3", Title = "c", Size = TaskSize.Xs, OwnerSession = "s3", LeaseUntil = "L", Attempts = 1 },
             ],
         };
         var map = new SessionLivenessMap(new Dictionary<string, SessionLiveness>
         {
-            ["T-1"] = SessionLiveness.IdleFor(since),
+            ["T-1"] = SessionLiveness.IdleFor(since) with { Claim = new ObservedClaim("s1", "L", 1) },
+            ["T-3"] = SessionLiveness.Missing with { Claim = new ObservedClaim("previous-worker", "L", 1) },
         });
 
         var annotated = OwnerLivenessReport.Annotate(status, map);
@@ -135,6 +137,7 @@ public sealed class SessionLivenessReadingTests
         Assert.Equal(FleetTime.Format(since), annotated.InFlight[0].OwnerIdleSince);
         Assert.Equal("unknown", annotated.InFlight[1].OwnerLiveness);
         Assert.Null(annotated.InFlight[1].OwnerIdleSince);
+        Assert.Equal("unknown", annotated.InFlight[2].OwnerLiveness);
     }
 }
 
@@ -308,6 +311,22 @@ public sealed class DeadOwnerRecoveryTests
         using var repo = new BoardRepo();
         var task = repo.AddDoing("no claim");
         var liveness = new FakeLiveness { [task] = SessionLiveness.Missing };
+
+        // Act
+        var recovered = repo.Board.RecoverDeadOwners(liveness);
+
+        // Assert
+        Assert.Empty(recovered);
+    }
+
+    [Fact]
+    public void ReadingBoundToANullOwnerNeverReleasesATask()
+    {
+        // Arrange
+        using var repo = new BoardRepo();
+        var task = repo.AddDoing("null owner claim");
+        var reading = SessionLiveness.Missing with { Claim = new ObservedClaim(null, null, 1) };
+        var liveness = new FakeLiveness { [task] = reading };
 
         // Act
         var recovered = repo.Board.RecoverDeadOwners(liveness);

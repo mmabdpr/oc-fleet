@@ -4,7 +4,7 @@
 // rows, as the real board does.
 import assert from "node:assert/strict"
 import test from "node:test"
-import { flush, harness, sessionInfo } from "./support/server-boundary.ts"
+import { ROOT, flush, harness, sessionInfo } from "./support/server-boundary.ts"
 
 type Harness = Awaited<ReturnType<typeof harness>>
 type Row = { id: string; owner_session: string | null; lease_until: string; attempts: number }
@@ -208,26 +208,28 @@ test("fleet_recover emits the same task-correlated event as the tick", async () 
     }
 })
 
-test("fleet_recover tolerates a reply that is not a list of tasks", async () => {
-    // Arrange
-    const h = await harness()
-    try {
-        installOwners(h)
-        h.setEngine("tool", () => ({ content: "not json" }))
+for (const [shape, reply] of [
+    ["text", "not json"],
+    ["object", '{"not":"a list"}'],
+] as const) {
+    test(`fleet_recover returns a ${shape} reply that is not a list of tasks unchanged`, async () => {
+        // Arrange
+        const h = await harness()
+        try {
+            installOwners(h)
+            h.setEngine("tool", () => ({ content: reply }))
 
-        // Act
-        const result = await h.tool("fleet_recover").execute({}, { sessionID: "ses_root" })
-        h.setEngine("tool", () => ({ content: JSON.stringify({ not: "a list" }) }))
-        const object = await h.tool("fleet_recover").execute({}, { sessionID: "ses_root" })
+            // Act
+            const result = await h.tool("fleet_recover").execute({}, { sessionID: "ses_root" })
 
-        // Assert
-        assert.equal(result.content, "not json")
-        assert.equal(object.content, '{"not":"a list"}')
-    } finally {
-        h.runCleanup()
-        await flush()
-    }
-})
+            // Assert
+            assert.equal(result.content, reply)
+        } finally {
+            h.runCleanup()
+            await flush()
+        }
+    })
+}
 
 test("fleet_recover carries owner readings to the engine tool call", async () => {
     // Arrange
@@ -402,6 +404,221 @@ test("fleet_recover tolerates an engine reply without content", async () => {
 
         // Assert
         assert.equal(result.content, "")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick admission reconciles owners before deciding, with one in-progress task and nothing else actionable", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [{ id: "T-1", owner_session: "ses_gone", lease_until: LEASE, attempts: 1 }])
+
+        // Act
+        await h.handlers().tick({ root: ROOT })
+
+        // Assert
+        const methods = h.engineCalls.map((call) => call.method)
+        assert.ok(methods.indexOf("recover") >= 0)
+        assert.ok(methods.indexOf("recover") < methods.indexOf("loop_decision"))
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("the next fleet_tick report keeps a task released at tick admission", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [{ id: "T-1", owner_session: "ses_gone", lease_until: LEASE, attempts: 1 }])
+        await h.handlers().tick({ root: ROOT })
+
+        // Act
+        const body = await tickBody(h)
+
+        // Assert
+        assert.deepEqual(body.dead_owner_requeued, ["T-1"])
+        assert.deepEqual(
+            body.owners.map((owner) => [owner.id, owner.disposition]),
+            [["T-1", "requeued"]],
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("a tick report merges admission releases with fresh readings and does not repeat them", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        const board = installOwners(h, [
+            { id: "T-1", owner_session: "ses_gone", lease_until: LEASE, attempts: 1 },
+            { id: "T-2", owner_session: "ses_busy", lease_until: LEASE, attempts: 1 },
+        ])
+        await h.handlers().tick({ root: ROOT })
+        assert.equal(board.rows.length, 1)
+
+        // Act
+        const body = await tickBody(h)
+
+        // Assert
+        assert.deepEqual(body.dead_owner_requeued, ["T-1"])
+        assert.deepEqual(
+            body.owners.map((owner) => [owner.id, owner.disposition]),
+            [
+                ["T-2", "alive"],
+                ["T-1", "requeued"],
+            ],
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("a tick report keeps an admission release when the later reconciliation fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [
+            { id: "T-1", owner_session: "ses_gone", lease_until: LEASE, attempts: 1 },
+            { id: "T-2", owner_session: "ses_busy", lease_until: LEASE, attempts: 1 },
+        ])
+        await h.handlers().tick({ root: ROOT })
+        h.setEngine("recover", () => {
+            throw new Error("engine offline")
+        })
+
+        // Act
+        const body = await tickBody(h)
+
+        // Assert
+        assert.deepEqual(body.dead_owner_requeued, ["T-1"])
+        assert.deepEqual(
+            body.owners.map((owner) => owner.id),
+            ["T-1", "T-2"],
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("an idle owner that resumed after the first lookup is sent as alive", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [{ id: "T-3", owner_session: "ses_idle", lease_until: LEASE, attempts: 1 }])
+        let lookups = 0
+        h.behavior.get = async (sessionID: string) => {
+            if (sessionID !== "ses_idle") return sessionInfo(sessionID)
+            lookups += 1
+            return lookups === 1
+                ? sessionInfo(sessionID, { time: { idle: IDLE_AT } })
+                : sessionInfo(sessionID, { time: { busy: IDLE_AT + 1 } })
+        }
+
+        // Act
+        await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        const recover = h.engineCalls.find((call) => call.method === "recover")
+        const readings = recover?.params.owner_liveness as Record<string, Reading>
+        assert.equal(readings["T-3"]?.state, "alive")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("an idle owner that is still idle since the same moment stays idle", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [{ id: "T-3", owner_session: "ses_idle", lease_until: LEASE, attempts: 1 }])
+
+        // Act
+        await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        const recover = h.engineCalls.find((call) => call.method === "recover")
+        const readings = recover?.params.owner_liveness as Record<string, Reading>
+        assert.equal(readings["T-3"]?.state, "idle")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("an owner that vanished between the two lookups is sent as missing", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [{ id: "T-3", owner_session: "ses_idle", lease_until: LEASE, attempts: 1 }])
+        let lookups = 0
+        h.behavior.get = async (sessionID: string) => {
+            if (sessionID !== "ses_idle") return sessionInfo(sessionID)
+            lookups += 1
+            if (lookups > 1) throw { _tag: "SessionNotFoundError", sessionID }
+            return sessionInfo(sessionID, { time: { idle: IDLE_AT } })
+        }
+
+        // Act
+        await h.tool("fleet_tick").execute({}, { sessionID: "ses_root" })
+
+        // Assert
+        const recover = h.engineCalls.find((call) => call.method === "recover")
+        const readings = recover?.params.owner_liveness as Record<string, Reading>
+        assert.deepEqual(readings["T-3"], {
+            state: "missing",
+            owner_session: "ses_idle",
+            lease_until: LEASE,
+            attempts: 1,
+        })
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("the requeued list leaves out tasks the engine blocked", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h, [
+            { id: "T-1", owner_session: "ses_gone", lease_until: LEASE, attempts: 1 },
+            { id: "T-7", owner_session: "ses_gone", lease_until: LEASE, attempts: 2 },
+        ])
+
+        // Act
+        const body = await tickBody(h)
+
+        // Assert
+        assert.deepEqual(body.dead_owner_requeued, ["T-1"])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick admission proceeds and keeps no report when reconciliation fails", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        installOwners(h)
+        h.setEngine("recover", () => {
+            throw new Error("engine offline")
+        })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
     } finally {
         h.runCleanup()
         await flush()

@@ -5356,9 +5356,9 @@ public sealed class EngineTests
         var harness = new EngineHarness();
         harness.Board.Status = MakeStatus() with
         {
-            InFlight = [new InFlightTask { Id = "T-1", Title = "a", Size = TaskSize.Xs }],
+            InFlight = [new InFlightTask { Id = "T-1", Title = "a", Size = TaskSize.Xs, OwnerSession = "s1", LeaseUntil = "L", Attempts = 1 }],
         };
-        var parameters = Parse("""{ "owner_liveness": { "T-1": { "state": "alive" } } }""");
+        var parameters = Parse("""{ "owner_liveness": { "T-1": { "state": "alive", "owner_session": "s1", "lease_until": "L", "attempts": 1 } } }""");
 
         // Act
         var result = Json(harness.Dispatch("status", parameters));

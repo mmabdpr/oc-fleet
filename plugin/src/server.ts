@@ -50,6 +50,7 @@ import {
     serializeAppliedModel,
 } from "./loop-session.ts"
 import {
+    confirmIdle,
     readOwners,
     reportOwners,
     type OwnedTask,
@@ -635,7 +636,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         try {
             const status = await enginePort(projectRoot).call<{ in_flight?: OwnedTask[] }>("status", {}, projectRoot)
             const readings = await readOwners(session, status.in_flight ?? [])
-            return Object.keys(readings).length > 0 ? readings : undefined
+            return Object.keys(readings).length > 0 ? await confirmIdle(session, readings) : undefined
         } catch (error) {
             deps.console.warn(`[oc-fleet] could not read owner sessions: ${message(error)}`)
             return undefined
@@ -657,7 +658,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 { task: task.id },
             ),
         )
-        return released.map((task) => task.id)
+        return released.filter((task) => task.status !== "blocked").map((task) => task.id)
     }
 
     /**
@@ -686,6 +687,29 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             deps.console.warn(`[oc-fleet] owner reconciliation failed: ${message(error)}`)
             return {}
         })
+
+    /** Reconciliation results taken at tick admission, handed to the next fleet_tick report. */
+    const admissionOwnersByRoot = new Map<string, JsonObject>()
+
+    /**
+     * Merge the admission-time reconciliation into the fresh one so tasks the
+     * engine released at admission stay in the tick report.
+     */
+    const mergeAdmissionOwners = (projectRoot: string, fresh: JsonObject): JsonObject => {
+        const earlier = admissionOwnersByRoot.get(projectRoot)
+        admissionOwnersByRoot.delete(projectRoot)
+        if (!earlier) {
+            return fresh
+        }
+        const owners = [...((fresh.owners as JsonObject[] | undefined) ?? [])]
+        const known = new Set(owners.map((owner) => owner.id))
+        owners.push(...(earlier.owners as JsonObject[]).filter((owner) => !known.has(owner.id)))
+        const requeued = new Set([
+            ...(earlier.dead_owner_requeued as string[]),
+            ...((fresh.dead_owner_requeued as string[] | undefined) ?? []),
+        ])
+        return { ...fresh, owners, dead_owner_requeued: [...requeued] }
+    }
 
     const compactLoopSession = async (
         sessionID: string,
@@ -997,6 +1021,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 deps.console.warn(`[oc-fleet] paused context maintenance failed: ${message(error)}`)
             }
             return fail(pausedMessage(preflight.paused_reason))
+        }
+
+        // Reconcile owners before admission so a dead owner is released even
+        // when it is the only task in flight and nothing else is actionable.
+        admissionOwnersByRoot.delete(projectRoot)
+        const admissionOwners = await reconcileOwnersSafely(projectRoot)
+        if (((admissionOwners.dead_owner_requeued as string[] | undefined) ?? []).length > 0) {
+            admissionOwnersByRoot.set(projectRoot, admissionOwners)
         }
 
         let sessionID: string
@@ -1521,7 +1553,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 }
                 const paused = preflight?.paused === true
                 const proceed = forced || !paused
-                const owners = proceed ? await reconcileOwnersSafely(projectRoot) : {}
+                const owners = proceed
+                    ? mergeAdmissionOwners(projectRoot, await reconcileOwnersSafely(projectRoot))
+                    : {}
                 const content = JSON.stringify({
                     action: proceed ? "proceed" : "paused",
                     paused,
