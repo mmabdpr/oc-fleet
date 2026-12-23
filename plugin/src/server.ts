@@ -1,3 +1,4 @@
+import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { Plugin } from "@opencode/plugin"
 import { captureAttachment } from "./attachment-capture.ts"
@@ -31,6 +32,7 @@ import {
     LOOP_TITLE,
     FORCE_TICK_PROMPT,
     TICK_PROMPT,
+    FLEET_CONFIG_PATH,
     applyAgentModels,
     describeLoopModel,
     ensureLoopSession,
@@ -60,6 +62,8 @@ import {
     type OwnerReport,
     type RecoveredOwner,
 } from "./session-liveness.ts"
+import { detectOverrides, readOpenCodeOverrides } from "./opencode-overrides.ts"
+import type { OverrideScan } from "./opencode-overrides.ts"
 import { FleetRpc } from "./rpc.ts"
 import type {
     AgentModelEditor,
@@ -187,6 +191,8 @@ export type FleetServerDeps = {
     engine(projectRoot: string): FleetEnginePort
     /** Raw `.fleet/config.json` text, or undefined when the file does not exist. */
     config(projectRoot: string): string | undefined
+    /** OpenCode user and project agent model pins that could compete with the fleet config. */
+    overrides(projectRoot: string): OverrideScan
     maintenanceLease: MaintenanceLease
     ids: PluginIds
     clock: EngineClock
@@ -327,6 +333,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         await ctx.agent.transform((editor) => {
             applyAgentModels(editor, routing)
         })
+        for (const conflict of detectOverrides(routing, deps.overrides(root)).conflicts) {
+            deps.console.warn(
+                `[oc-fleet] ${conflict.source_path} conflicts with ${FLEET_CONFIG_PATH} agent_models` +
+                    `${conflict.role ? ` for ${conflict.role}` : ""}: ` +
+                    `${conflict.error ?? conflict.model}; the fleet configuration wins, remove the override.`,
+            )
+        }
         const fingerprint = routingFingerprint(routing)
         appliedRoutingByRoot.set(routingRootKey(root), fingerprint)
         // Loop creation looks the applied routing up by the root it creates
@@ -1022,6 +1035,30 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const loopModelStatusFor = (projectRoot: string) => describeLoopModel(projectRoot, loopModelStatusDeps)
 
+    // Query only: attach the effective model per role and every competing
+    // OpenCode pin (with its source file) to the status. Fleet config always
+    // wins; a conflict makes the status not ok so it is never hidden.
+    const withOverrideReport = (projectRoot: string, status: JsonObject | object): object => {
+        let routing: AgentModelRouting
+        try {
+            routing = resolveRouting(projectRoot)
+        } catch {
+            return status
+        }
+        const report = detectOverrides(routing, deps.overrides(projectRoot))
+        return report.clean
+            ? { ...status, roles: report.roles, conflicts: [] }
+            : {
+                  ...status,
+                  ok: false,
+                  roles: report.roles,
+                  conflicts: report.conflicts,
+                  next_step:
+                      `Remove the conflicting agent model override from ${report.conflicts[0].source_path}; ` +
+                      ".fleet/config.json agent_models is the only model source for fleet agents.",
+              }
+    }
+
     const ensureLoopSessionFor = (projectRoot: string, parentSessionID?: string): Promise<string> =>
         ensureLoopSession(projectRoot, parentSessionID, loopSessionDeps)
 
@@ -1617,7 +1654,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             if (name === "fleet_models") {
                 const status = await loopModelStatusFor(projectRoot)
-                const content = JSON.stringify(status)
+                const content = JSON.stringify(withOverrideReport(projectRoot, status))
                 return { content }
             }
             if (name === "fleet_model_recover") {
@@ -2481,10 +2518,12 @@ const nodePluginLog = new PluginLog({
     },
 })
 
-const serverDeps: FleetServerDeps = {
+export const serverDeps: FleetServerDeps = {
     engine: (projectRoot) => engineFor(projectRoot, { ports: nodeEnginePorts, pluginLog: nodePluginLog }),
     pluginLog: nodePluginLog,
     config: (projectRoot) => readProjectConfig(nodeEnginePorts.filesystem, projectRoot),
+    overrides: (projectRoot) =>
+        readOpenCodeOverrides(nodeEnginePorts.filesystem, projectRoot, { env: process.env, home: homedir() }),
     maintenanceLease: createFileMaintenanceLease(nodeEnginePorts.filesystem, nodeClock, (line) => console.warn(line)),
     ids: nodeIds,
     clock: nodeClock,

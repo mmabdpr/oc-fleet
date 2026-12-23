@@ -543,7 +543,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 _backupPorts is null ? CreateBackupPort(root, _fileSystem) : _backupPorts(root),
                 _importPorts is null ? CreateImportPort(root, _fileSystem) : _importPorts(root),
                 new AnyEffortVariantSupport(),
-                new EngineEffortDecisionLog(_fileSystem, _clock)));
+                new EngineEffortDecisionLog(_fileSystem, _clock),
+                new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable)));
     }
 
     internal static IEngineBackupPort CreateBackupPort(string root, IFleetFileSystem? fileSystem = null)
@@ -615,7 +616,8 @@ internal sealed record EnginePorts(
     IEngineBackupPort? Backup = null,
     IEngineImportPort? Import = null,
     IEffortVariantSupport? EffortSupport = null,
-    IEffortDecisionLog? EffortLog = null);
+    IEffortDecisionLog? EffortLog = null,
+    IOpenCodeOverrideReader? Overrides = null);
 
 internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 {
@@ -1887,6 +1889,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             _root,
             ParamBool(parameters, "refresh") ?? false,
             ParamInt(parameters, "max_age"));
+        plan = WithOverrideConflicts(plan);
         if (ParamInt(parameters, "for_review") is not { } count)
         {
             return plan;
@@ -1926,6 +1929,47 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         return result;
     }
 
+    private QuotaPlan WithOverrideConflicts(QuotaPlan plan)
+    {
+        var report = OverrideReportOrNull(out _);
+        if (report is null || report.Clean)
+        {
+            return plan;
+        }
+
+        var errors = report.Conflicts.Select(DescribeConflict).ToList();
+        return plan with
+        {
+            ConfigErrors = plan.ConfigErrors.Concat(errors).ToList(),
+            Degraded = true,
+        };
+    }
+
+    private static string DescribeConflict(ModelOverrideConflict conflict) =>
+        conflict.Error is null
+            ? $"{conflict.SourcePath} pins {conflict.Role} to {conflict.Model}; fleet config wins"
+            : $"{conflict.SourcePath} is unreadable: {conflict.Error}";
+
+    /// <summary>Null when no override reader is wired or the fleet config cannot be trusted.</summary>
+    private OverrideReport? OverrideReportOrNull(out string? configError)
+    {
+        configError = null;
+        if (ports.Overrides is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return OpenCodeOverrideDetector.Detect(ports.Configs.Load(_root).AgentModels, ports.Overrides.Read(_root));
+        }
+        catch (FleetException exception)
+        {
+            configError = exception.Message;
+            return null;
+        }
+    }
+
     private DoctorResult Doctor()
     {
         var checks = new List<DoctorCheck>
@@ -1961,6 +2005,21 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             });
         }
 
+        var overrides = OverrideReportOrNull(out var configError);
+        if (ports.Overrides is not null)
+        {
+            checks.Add(new DoctorCheck
+            {
+                Check = "agent_model_overrides",
+                Ok = overrides is { Clean: true },
+                Detail = configError is not null
+                    ? $"invalid fleet config: {configError}"
+                    : overrides!.Clean
+                        ? "fleet config agent_models are the effective models"
+                        : string.Join("; ", overrides.Conflicts.Select(DescribeConflict)),
+            });
+        }
+
         var services = OpenCodeServices();
         checks.Add(new DoctorCheck
         {
@@ -1975,6 +2034,8 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         {
             Ok = checks.All(static check => check.Ok),
             Checks = checks,
+            Roles = overrides?.Roles ?? [],
+            Conflicts = overrides?.Conflicts ?? [],
         };
     }
 
