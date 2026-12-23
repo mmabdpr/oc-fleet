@@ -3501,7 +3501,7 @@ internal sealed class FleetSyncPort : IEngineSyncPort
 
     // Enable, status and disable never read tasks, so they get a source that
     // throws; plan and now receive the lifecycle-bound board per call.
-    private static readonly IBoardSource NoBoards = new UnboundBoardSource();
+    private static readonly UnboundBoardSource NoBoards = new();
 
     public FleetSyncPort(
         string root,

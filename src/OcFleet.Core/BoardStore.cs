@@ -1708,23 +1708,29 @@ public sealed class SqliteBoardTaskProbe(IFleetFileSystem files, IClock clock) :
             {
                 DataSource = path,
                 Mode = SqliteOpenMode.ReadOnly,
+                // Unpooled so a later replace import is never masked by a
+                // cached handle on the previous file.
+                Pooling = false,
             }.ToString();
-            using var connection = new SqliteConnection(connectionString);
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = "SELECT id FROM tasks";
-            using var reader = command.ExecuteReader();
+            var ids = ReadTaskIds(connectionString);
             var archived = new FleetArchives(root, clock, files).Ids();
-            while (reader.Read())
-            {
-                if (!archived.Contains(reader.GetString(0))) return true;
-            }
-
-            return false;
+            return ids.Any(id => !archived.Contains(id));
         }
-        catch
+        catch (SqliteException)
         {
             return false;
         }
+    }
+
+    private static List<string> ReadTaskIds(string connectionString)
+    {
+        using var connection = new SqliteConnection(connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT id FROM tasks";
+        using var reader = command.ExecuteReader();
+        var ids = new List<string>();
+        while (reader.Read()) ids.Add(reader.GetString(0));
+        return ids;
     }
 }

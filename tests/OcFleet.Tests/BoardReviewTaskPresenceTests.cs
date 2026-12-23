@@ -89,6 +89,56 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
     }
 
     [Fact]
+    public void ProbeSurfacesCorruptArchiveMetadata()
+    {
+        // Arrange
+        _ = AddTask();
+        File.WriteAllText(FleetRoot.ArchivesPath(_root), "{ not json");
+
+        // Act
+        var error = Record.Exception(() => Probe().HasTasks(_root));
+
+        // Assert
+        Assert.Equal("invalid_archives", Assert.IsType<FleetException>(error).Code);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ProbeReflectsAReplacedBoardInsteadOfACachedHandle(bool replacementHasTasks)
+    {
+        // Arrange
+        var probe = Probe();
+        var otherRoot = Path.Combine(Path.GetTempPath(), "oc-fleet-presence-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(otherRoot);
+        try
+        {
+            GitRunner.Ensure(otherRoot, "init", "-q", "--initial-branch=main");
+            _ = FleetInitializer.Initialize(otherRoot, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
+            _ = FleetInitializer.Initialize(_root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
+            _ = TestBoards.Open(replacementHasTasks ? otherRoot : _root)
+                .AddTask(new AddTaskRequest { Title = "other", Acceptance = "done", Size = TaskSize.Xs, Ready = true });
+            var before = probe.HasTasks(_root);
+            SqliteConnection.ClearAllPools();
+            var replacement = FleetRoot.BoardPath(otherRoot);
+            File.Copy(replacement, replacement + ".next");
+            File.Move(replacement + ".next", FleetRoot.BoardPath(_root), overwrite: true);
+
+            // Act
+            var after = probe.HasTasks(_root);
+
+            // Assert
+            Assert.Equal(!replacementHasTasks, before);
+            Assert.Equal(replacementHasTasks, after);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(otherRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ProbeReportsNoTasksOnAnInitializedEmptyBoard()
     {
         // Arrange
@@ -208,21 +258,46 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
     [InlineData(typeof(FleetSyncPort))]
     public void EngineRoutePortsHoldNoRawBoardSourceOrProbe(Type port)
     {
+        // Arrange / Act
+        var held = HeldBoardAccess(port);
+
+        // Assert
+        Assert.Empty(held);
+    }
+
+    [Fact]
+    public void GuardFlagsAPlainBoardSourceField()
+    {
         // Arrange
+        var port = typeof(HoldsPlainSource);
+
+        // Act
+        var held = HeldBoardAccess(port);
+
+        // Assert
+        Assert.Equal([typeof(IBoardSource)], held);
+    }
+
+    // Only the concrete throwing sentinel may be held; any other board source
+    // or probe type, including a plain IBoardSource field, is reported.
+    private static List<Type> HeldBoardAccess(Type port)
+    {
         const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance
             | System.Reflection.BindingFlags.Static
             | System.Reflection.BindingFlags.Public
             | System.Reflection.BindingFlags.NonPublic;
-
-        // Act
-        var held = port.GetFields(all)
+        return port.GetFields(all)
             .Select(field => field.FieldType)
             .Where(type => typeof(IBoardSource).IsAssignableFrom(type) || typeof(IBoardProbe).IsAssignableFrom(type))
-            .Where(type => type != typeof(IBoardSource) || port != typeof(FleetSyncPort))
+            .Where(type => type != typeof(UnboundBoardSource))
             .ToList();
+    }
 
-        // Assert
-        Assert.Empty(held);
+    private sealed class HoldsPlainSource
+    {
+#pragma warning disable CS0169
+        private IBoardSource? _source;
+#pragma warning restore CS0169
     }
 
     [Fact]
