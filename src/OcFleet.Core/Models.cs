@@ -616,4 +616,6 @@ public sealed record DoctorResult
 {
     public bool Ok { get; init; }
     public IReadOnlyList<DoctorCheck> Checks { get; init; } = [];
+    public IReadOnlyList<RoleModelStatus> Roles { get; init; } = [];
+    public IReadOnlyList<ModelOverrideConflict> Conflicts { get; init; } = [];
 }
