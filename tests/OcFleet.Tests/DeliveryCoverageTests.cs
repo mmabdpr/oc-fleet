@@ -364,12 +364,17 @@ public sealed class DeliveryCoverageTests
     }
 
     [Fact]
-    public void MergeDeliveryRejectsAMissingExplanationBeforeAnyProviderCall()
+    public void MergeDeliveryRejectsAMissingExplanationBeforeAnyProviderWrite()
     {
         // Arrange
         using var harness = new Harness(enforceBody: true);
         var id = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
         _ = harness.Store.Save(Delivery(id, head: "parent-head", review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED")));
 
         // Act
         var exception = Xunit.Record.Exception(() => harness.Board.MergeDelivery(id));
@@ -377,7 +382,9 @@ public sealed class DeliveryCoverageTests
         // Assert
         var error = Assert.IsType<FleetException>(exception);
         Assert.Equal("delivery_body_rejected", error.Code);
-        Assert.Empty(harness.Process.ProviderCalls);
+        Assert.All(
+            harness.Process.ProviderCalls,
+            call => Assert.Contains("pr view", call, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -406,6 +413,109 @@ public sealed class DeliveryCoverageTests
             harness.Process.ProviderCalls,
             call => call.Contains("pr merge", StringComparison.Ordinal)
                     && call.Contains(Explanation, StringComparison.Ordinal));
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    // A legacy or already-merged delivery must never be stranded by the gate.
+    [Fact]
+    public void MergeDeliveryFinishesAnAlreadyMergedRequestWithoutStoredProse()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null);
+        _ = harness.Store.Save(Delivery(id, merged: true));
+        Script(harness.Process, Ok(GithubView(state: "MERGED")));
+
+        // Act
+        var task = harness.Board.MergeDelivery(id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, task.Status);
+    }
+
+    [Fact]
+    public void MergeDeliveryFallsBackToAnExplanatoryRequestBodyForALegacyDelivery()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
+        _ = harness.Store.Save(Delivery(id, head: "parent-head", review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                body: Explanation)),
+            Ok(),
+            Ok(),
+            Ok(GithubView(state: "MERGED")));
+
+        // Act
+        var finished = harness.Board.MergeDelivery(id);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        Assert.Contains(
+            harness.Process.ProviderCalls,
+            call => call.Contains("pr merge", StringComparison.Ordinal)
+                    && call.Contains(Explanation, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MergeDeliveryRejectsALegacyDeliveryWhoseRequestBodyIsAFileList()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var id = harness.NewTask(harness.Worktree, headSha: null, title: "parent");
+        _ = harness.Store.Save(Delivery(id, head: "parent-head", review: "fleet_approved"));
+        Script(
+            harness.Process,
+            Ok(GithubView(
+                statusCheckRollup: new object[] { Check("SUCCESS") },
+                reviewDecision: "APPROVED",
+                body: "## Changes\n\n- src/a.cs\n- src/b.cs")));
+
+        // Act
+        var exception = Xunit.Record.Exception(() => harness.Board.MergeDelivery(id));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_body_rejected", error.Code);
+        Assert.Contains("fleet_deliver", error.Message, StringComparison.Ordinal);
+        Assert.Contains("delivery_body", error.Message, StringComparison.Ordinal);
+        var call = Assert.Single(harness.Process.ProviderCalls);
+        Assert.Contains("pr view", call, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration through the owned delivery process port.
+    // A retarget without a valid stored explanation keeps the published body.
+    [Fact]
+    public void RefreshDeliveryRetargetKeepsTheExistingBodyWhenNoExplanationWasStored()
+    {
+        // Arrange
+        using var harness = new Harness(enforceBody: true);
+        var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Doing, title: "parent");
+        _ = harness.Store.Save(Delivery(parent, head: "parent-head", merged: true));
+        var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
+        _ = harness.Store.Save(StackedDelivery(child, parent));
+        const string title = "fix(delivery): keep the published body";
+        const string body = "## Changes\n\n- src/a.cs\n- src/b.cs";
+        Script(
+            harness.Process,
+            Ok(GithubView(state: "MERGED", headRefOid: "parent-head")),
+            Ok(GithubView(title: title, body: body)),
+            Ok(),
+            Ok(GithubView(title: title, body: body)));
+
+        // Act
+        _ = harness.Board.RefreshDelivery(child);
+
+        // Assert
+        var edit = Assert.Single(
+            harness.Process.ProviderCalls,
+            call => call.Contains("gh pr edit 9", StringComparison.Ordinal));
+        Assert.Contains("--base main", edit, StringComparison.Ordinal);
+        Assert.DoesNotContain("--body", edit, StringComparison.Ordinal);
     }
 
     // ------------------------------------------------------------- deliver

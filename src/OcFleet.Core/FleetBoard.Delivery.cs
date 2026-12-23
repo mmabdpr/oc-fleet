@@ -160,9 +160,21 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         return verdict.Ok
             ? prose
             : throw new FleetException(
-                $"{verdict.Reason} Pass the explanation as the delivery body.",
+                $"{verdict.Reason} Re-run fleet_deliver with delivery_body set to a why/what/limits explanation.",
                 "delivery_body_rejected");
     }
+
+    /// <summary>
+    /// Pick the explanation a merge publishes: the stored one when it passes the
+    /// body policy, otherwise the already-published request body when that
+    /// passes, otherwise fail closed with the actionable reason.
+    /// </summary>
+    private string? RequireMergeExplanation(string? stored, string? requestBody) =>
+        DeliveryBodyPolicy.Validate(stored, _config.DeliveryBody).Ok
+            ? stored
+            : DeliveryBodyPolicy.Validate(requestBody, _config.DeliveryBody).Ok
+                ? requestBody
+                : RequireExplanation(stored);
 
     /// <summary>
     /// A retargeted stacked child always rewrites its branch, so it keeps the
@@ -352,7 +364,16 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         }
 
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText(), previous.Prose);
-        var retargeted = ReconcileExistingDelivery(previous.Provider, previous, publicText, plan.BaseBranch).Record;
+
+        // A child delivered without a valid explanation keeps its published
+        // body: composing again would publish the generated file list.
+        var keepBody = !DeliveryBodyPolicy.Validate(previous.Prose, _config.DeliveryBody).Ok;
+        var retargeted = ReconcileExistingDelivery(
+            previous.Provider,
+            previous,
+            publicText,
+            plan.BaseBranch,
+            enforceBodyPolicy: !keepBody).Record;
         PersistRetargetedState(task.Id, plan, head, actor);
         return retargeted with
         {
@@ -444,10 +465,6 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     {
         var task = GetTask(taskId);
 
-        // Reject a missing or file-list-only explanation before any provider
-        // read or write, so the orchestrator can rewrite it from the diff.
-        var prose = RequireExplanation(DeliveryQueries.Status(taskId).Delivery?.Prose);
-
         // Confirm the refreshed request is still live before rewriting or
         // merging it. An already-merged request stays idempotent and is
         // finished below; a closed request fails closed before any write.
@@ -460,6 +477,12 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             RetargetStackedDependents(taskId, actor);
             return alreadyMerged;
         }
+
+        // Reject a missing or file-list-only explanation before any merge
+        // write, so the orchestrator can rewrite it from the diff. A legacy
+        // delivery without stored prose falls back to its existing request
+        // body when that body is itself a real explanation.
+        var prose = RequireMergeExplanation(DeliveryQueries.Status(taskId).Delivery?.Prose, record.RequestBody);
 
         // A delivered stacked child must not merge after its parent became
         // unusable: the merge would land the child commits on a closed or
@@ -969,7 +992,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         string provider,
         DeliveryRecord existing,
         PublicDeliveryText publicText,
-        string? targetBase = null)
+        string? targetBase = null,
+        bool enforceBodyPolicy = true)
     {
         if (existing.PullRequestNumber is not { } number)
         {
@@ -981,7 +1005,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         var sensitive = PublicDelivery.SensitiveValues(_config, DeliveryConfigText());
         var rewriteTitle = !PublicDelivery.IsCleanPublicText(existing.RequestTitle, sensitive);
         var rewriteBody = !PublicDelivery.IsCleanPublicText(existing.RequestBody, sensitive)
-            || !DeliveryBodyPolicy.Validate(existing.RequestBody, _config.DeliveryBody).Ok;
+            || (enforceBodyPolicy && !DeliveryBodyPolicy.Validate(existing.RequestBody, _config.DeliveryBody).Ok);
         var published = new PublicDeliveryText(
             rewriteTitle ? publicText.Title : existing.RequestTitle!,
             rewriteBody ? publicText.Body : existing.RequestBody!);
