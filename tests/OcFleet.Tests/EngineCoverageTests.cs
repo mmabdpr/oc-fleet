@@ -78,6 +78,84 @@ public sealed class EngineCoverageTests
         Assert.Equal(JsonValueKind.Null, result.GetProperty("paused_reason").ValueKind);
     }
 
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("ses_a", "ses_a", "needs_session", "ses_a")]
+    [InlineData("ses_a", null, "needs_session", "ses_a")]
+    [InlineData("ses_a", "  ", "needs_session", "ses_a")]
+    [InlineData(" ses_b ", "ses_a", "already_replaced", "ses_b")]
+    [InlineData(null, "ses_a", "no_session", null)]
+    [InlineData("  ", null, "no_session", null)]
+    public void LoopRestartArbiterDecidesByCompareAndSwap(
+        string? current,
+        string? expected,
+        string action,
+        string? session)
+    {
+        // Act
+        var plan = LoopRestartArbiter.Decide(current, expected, paused: false);
+
+        // Assert
+        Assert.Equal((action, session, false), (plan.Action, plan.Session, plan.Paused));
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void LoopRestartArbiterPassesThePauseStateThrough()
+    {
+        // Act
+        var plan = LoopRestartArbiter.Decide("ses_a", "ses_a", paused: true);
+
+        // Assert
+        Assert.Equal(LoopRestartOutcome.NeedsSession, plan.Outcome);
+        Assert.True(plan.Paused);
+    }
+
+    // Test kind: collaboration test with the real loop and filesystem adapters.
+    [Fact]
+    public void LoopRestartPlanReportsThePausedMarkerWithoutClearingIt()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Loop.Pause("maintenance");
+
+        // Act
+        var result = Json(harness.Dispatch("loop_restart_plan", """{"current":"ses_a","expected":"ses_a"}"""));
+
+        // Assert
+        Assert.Equal("needs_session", result.GetProperty("action").GetString());
+        Assert.Equal("ses_a", result.GetProperty("session").GetString());
+        Assert.True(result.GetProperty("paused").GetBoolean());
+        Assert.True(Json(harness.Dispatch("loop_preflight")).GetProperty("paused").GetBoolean());
+    }
+
+    // Test kind: collaboration test with the real loop and filesystem adapters.
+    [Fact]
+    public void LoopRestartPlanReportsNoSessionWhenNothingIsTracked()
+    {
+        // Arrange
+        using var harness = new Harness();
+
+        // Act
+        var result = Json(harness.Dispatch("loop_restart_plan"));
+
+        // Assert
+        Assert.Equal("no_session", result.GetProperty("action").GetString());
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("session").ValueKind);
+        Assert.False(result.GetProperty("paused").GetBoolean());
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void LoopRestartPlanClassifiesAsAQuery()
+    {
+        // Act
+        var kind = EngineMethods.Classify("loop_restart_plan");
+
+        // Assert
+        Assert.Equal(EngineDispatchKind.Query, kind);
+    }
+
     [Fact]
     public void LoopPauseRecordsAReason()
     {
