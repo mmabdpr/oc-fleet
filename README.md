@@ -37,9 +37,14 @@ the application. Roslyn analyzers (including Roslynator) run on every build.
 
 `main` is the stable/release branch and `dev` is the integration branch;
 short-lived branches merge into `dev` through pull requests. Commits and pull
-request titles use Conventional Commits, and releases are cut from
-`v<version>` tags that match `plugin/package.json`. See
-[`CONTRIBUTING.md`](CONTRIBUTING.md) for the full conventions.
+request titles use [Conventional Commits](https://www.conventionalcommits.org/).
+Write subjects that describe the product change; ordinary product words such as
+board, fleet, worktree, and kanban are allowed when they describe the change;
+never replace descriptive words with placeholders such as `[redacted]`. Keep
+internal metadata such as task IDs, `fleet/` branch names, and `.fleet` paths
+out of commits and pull request text. Releases are cut from `v<version>` tags
+that match `plugin/package.json`. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for
+the full conventions.
 
 ## Requirements
 
