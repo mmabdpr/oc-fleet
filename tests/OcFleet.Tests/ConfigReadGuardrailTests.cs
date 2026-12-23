@@ -44,6 +44,10 @@ public sealed class ConfigReadGuardrailTests
         // Raw live text read (fail-closed exception to the pinned snapshot) so every configured model value is sanitized from delivery output.
         ["OcFleet.Core/FleetBoard.Delivery.cs"] = 1,
 
+        // Peak-hour pause evaluation reads the live file for tick admission; it
+        // only derives the pause state and never routes models or board policy.
+        ["OcFleet.Core/FleetLoop.cs"] = 2,
+
         // Backup archive copies the config file bytes verbatim.
         ["OcFleet.Core/FleetBackupArchive.cs"] = 1,
 

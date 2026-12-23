@@ -78,20 +78,26 @@ public sealed class QuotaPlanFileCache(IFleetFileSystem files) : IQuotaPlanCache
     public QuotaPlan? Read(string root, string settingsKey)
     {
         var path = CachePath(root);
-        if (!files.FileExists(path))
+        string text;
+        try
         {
+            text = files.ReadAllText(path);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // Only a genuinely absent cache is a miss; access and other I/O
+            // failures surface to the caller instead of hiding as a miss.
             return null;
         }
 
         try
         {
-            var text = files.ReadAllText(path);
             return JsonNode.Parse(text) is JsonObject entry
                    && entry[SettingsKeyProperty]?.GetValue<string>() == settingsKey
                 ? entry.Deserialize<QuotaPlan>(FleetJson.Options)
                 : null;
         }
-        catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException or FormatException)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException)
         {
             return null;
         }

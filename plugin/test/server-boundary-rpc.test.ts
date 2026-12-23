@@ -3273,6 +3273,51 @@ test("an edit the engine rejects keeps the last good routing even though its mod
     }
 })
 
+test("an edit whose model carries an escaped lone surrogate keeps the last good routing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(`{"agent_models": {"fleet-loop": "provider-loop/edited\\ud800"}}`)
+
+        // Act
+        const result = await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(
+            (JSON.parse(result.content) as { configured_model: unknown }).configured_model,
+            CONFIGURED_LOOP_MODEL,
+        )
+        assert.deepEqual(
+            h.logs.warn.filter((line) => line.includes("config_reload_rejected")),
+            ["[oc-fleet] config_reload_rejected: keeping the last good agent models (reason=invalid_config)"],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test: a loop started after a live config edit is created with
+// the edited loop model read from the file, not the model routed at startup.
+test("tick started after a live agent_models edit creates the loop with the edited model", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setConfig(editedConfig({ "fleet-loop": "provider-loop/edited-loop-model" }))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(
+            { started: result.started, model: h.sessionCalls.create[0]?.model },
+            { started: true, model: { providerID: "provider-loop", id: "edited-loop-model" } },
+        )
+    } finally {
+        h.runCleanup()
+        await h.flush()
+    }
+})
+
 test("an edit with trailing commas that the engine accepts is adopted", async () => {
     // Arrange
     const h = await loopModelHarness()

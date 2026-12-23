@@ -35,6 +35,8 @@ const INT_MIN = -2147483648n
 const INT_MAX = 2147483647n
 const INTEGER_TOKEN = /^-?(0|[1-9][0-9]*)$/
 const NUMBER_TOKEN = /-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/y
+/** A UTF-16 high surrogate without a following low one, or a low surrogate without a preceding high one. */
+const UNPAIRED_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
 /** Characters .NET `char.IsWhiteSpace` accepts (differs from JavaScript: U+0085 yes, U+FEFF no). */
 export const NET_WHITESPACE = /[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/
 
@@ -297,17 +299,28 @@ function fits(node: JsonNode, shape: Shape): boolean {
         case "bool":
             return node.type === "bool"
         case "string":
-            return node.type === "null" || node.type === "string"
+            return node.type === "null" || (node.type === "string" && !UNPAIRED_SURROGATE.test(node.value))
         default:
             return (
                 node.type === "null" ||
-                (node.type === "array" && node.items.every((item) => item.type === "null" || item.type === "string"))
+                (node.type === "array" &&
+                    node.items.every(
+                        (item) =>
+                            item.type === "null" || (item.type === "string" && !UNPAIRED_SURROGATE.test(item.value)),
+                    ))
             )
     }
 }
 
+/**
+ * Member names and bound strings are transcoded by the engine, which rejects an
+ * unpaired surrogate; values the binder skips are never transcoded and stay accepted.
+ */
 function sectionFits(members: Member[], shapes: { [key: string]: Shape }): boolean {
-    return Object.keys(shapes).every((name) => occurrences(members, name).every((node) => fits(node, shapes[name])))
+    return (
+        members.every((member) => !UNPAIRED_SURROGATE.test(member.name)) &&
+        Object.keys(shapes).every((name) => occurrences(members, name).every((node) => fits(node, shapes[name])))
+    )
 }
 
 const text = (node: JsonNode | undefined): string | null => (node?.type === "string" ? node.value : null)
