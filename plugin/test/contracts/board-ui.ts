@@ -412,6 +412,11 @@ const controls: readonly ControlCase[] = [
         handler: "refresh",
         model: boardModelFor({ loaded: true, error: "connection refused", notice: "retrying" }),
     },
+    {
+        key: "fleet-missing-check",
+        handler: "refresh",
+        model: boardModelFor({ fleetMissing: true, phase: "ready", loaded: false, tasks: [], status: null }),
+    },
 ]
 
 const cases: ContractCase<BoardUiSubject>[] = [
@@ -735,6 +740,11 @@ const cases: ContractCase<BoardUiSubject>[] = [
             // Assert
             assert.equal(findUiNode(rendered.node, "fleet-missing-title")?.text, "No Fleet board in this workspace")
             assert.equal(findUiNode(rendered.node, "fleet-missing-workspace")?.text, "Workspace: /repo")
+            assert.equal(
+                findUiNode(rendered.node, "fleet-missing-detail")?.text,
+                "Fleet is not initialized in this workspace. Create a board with the fleet_init tool, then choose Check again.",
+            )
+            assert.ok(findUiNode(rendered.node, "fleet-missing-check"))
             assert.equal(findUiNode(rendered.node, "fleet-columns"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-loading"), undefined)
         },

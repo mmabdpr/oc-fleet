@@ -1,11 +1,17 @@
+// State-based unit tests for the engine process adapter. The process, clock,
+// and environment fakes implement the owned ports; cases assert request
+// framing, bounded deadlines, restart state, and stdout handling.
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { join } from "node:path"
 import test from "node:test"
 import {
+    ENGINE_LONG_TIMEOUT_MS,
     ENGINE_PROTOCOL,
+    ENGINE_READ_TIMEOUT_MS,
     ENGINE_VERSION,
     EngineClient,
+    EngineTimeoutError,
     engineBuildId,
     engineFor,
     isUnknownMethod,
@@ -166,6 +172,8 @@ type MakeClientOptions = {
     engine?: EngineCommand | null
     statMtime?: EngineStat
     requestTimeoutMs?: number
+    readTimeoutMs?: number
+    longTimeoutMs?: number
     idleStopMs?: number
     ports?: Partial<EnginePorts>
 }
@@ -183,7 +191,9 @@ function makeClient(options: MakeClientOptions = {}) {
         ports,
         engineCommand: () => (options.engine === undefined ? FAKE_ENGINE : options.engine),
         statMtime: options.statMtime,
-        requestTimeoutMs: options.requestTimeoutMs ?? 600_000,
+        requestTimeoutMs: options.requestTimeoutMs,
+        readTimeoutMs: options.readTimeoutMs,
+        longTimeoutMs: options.longTimeoutMs,
         idleStopMs: options.idleStopMs ?? 600_000,
     })
     return { client, children, spawner, root, environment, ports }
@@ -580,19 +590,282 @@ test("isUnknownMethod classifies codes, messages, and non-objects", () => {
     assert.equal(isUnknownMethod({}), false)
 })
 
-test("call times out and ignores a late write callback", async (t) => {
+test("call times out, restarts a stuck engine, and ignores a late write callback", async (t) => {
+    // Arrange
     t.mock.timers.enable({ apis: ["setTimeout"] })
     const child = new FakeChild({ writeMode: "defer" })
     const { client } = makeClient({ children: [child], requestTimeoutMs: 25, idleStopMs: 1_000_000 })
-
     const result = client.call("slow")
     await waitFor(() => child.writes.length === 1, "request write")
-    t.mock.timers.tick(25)
-    await assert.rejects(result, /oc-fleet engine timed out on slow/)
 
+    // Act
+    t.mock.timers.tick(25)
+    const rejection = await result.then(
+        () => undefined,
+        (error: unknown) => error,
+    )
+
+    const killSignalsAtTimeout = [...child.killSignals]
     child.deliverWriteError(new Error("late failure"))
-    assert.deepEqual(child.killSignals, [])
+
+    // Assert
+    assert.match((rejection as Error).message, /oc-fleet engine timed out on slow/)
+    assert.deepEqual(killSignalsAtTimeout, ["SIGTERM"])
+    assert.deepEqual(child.killSignals, ["SIGTERM"])
     client.stop()
+})
+
+test("call applies the short read deadline to ordinary methods", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const first = new FakeChild()
+    const { client } = makeClient({
+        children: [first],
+        readTimeoutMs: 2_000,
+        idleStopMs: 1_000_000,
+    })
+    const stalled = client.call("board_tasks")
+    await waitFor(() => first.writes.length === 1, "board request write")
+
+    // Act
+    t.mock.timers.tick(2_000)
+
+    // Assert
+    await assert.rejects(stalled, (error: unknown) => {
+        assert.ok(error instanceof EngineTimeoutError)
+        assert.equal(error.code, "engine_timeout")
+        assert.equal(error.method, "board_tasks")
+        assert.equal(error.timeoutMs, 2_000)
+        assert.match(error.message, /oc-fleet engine timed out on board_tasks after 2s/)
+        return true
+    })
+    assert.deepEqual(first.killSignals, ["SIGTERM"])
+    client.stop()
+})
+
+test("a timed-out read respawns the engine on the next call", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const first = new FakeChild()
+    const second = new FakeChild()
+    const { client, spawner } = makeClient({
+        children: [first, second],
+        readTimeoutMs: 2_000,
+        idleStopMs: 1_000_000,
+    })
+    const stalled = client.call("board_tasks")
+    await waitFor(() => first.writes.length === 1, "board request write")
+    t.mock.timers.tick(2_000)
+    const firstFailure = await stalled.then(
+        () => undefined,
+        (error: unknown) => error,
+    )
+
+    // Act
+    const retried = client.call("status")
+    await waitFor(() => second.writes.length === 1, "retry request write")
+    respond(second, { id: "req-2", result: { ok: true } })
+
+    // Assert
+    assert.ok(firstFailure instanceof Error)
+    assert.match(firstFailure.message, /oc-fleet engine timed out on board_tasks/)
+    assert.deepEqual(await retried, { ok: true })
+    assert.equal(spawner.calls.length, 2)
+    client.stop()
+})
+
+test("call gives long-running methods their own bounded deadline", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 50,
+        longTimeoutMs: 500,
+        idleStopMs: 1_000_000,
+    })
+    const long = client.call("quota")
+    await waitFor(() => child.writes.length === 1, "quota request write")
+
+    // Act
+    t.mock.timers.tick(500)
+
+    // Assert
+    await assert.rejects(long, /oc-fleet engine timed out on quota after 500ms/)
+    assert.deepEqual(child.killSignals, ["SIGTERM"])
+    client.stop()
+})
+
+test("file-backed mutations use the long deadline instead of the read deadline", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 50,
+        longTimeoutMs: 500,
+        idleStopMs: 1_000_000,
+    })
+    const write = client.call("attach_file")
+    await waitFor(() => child.writes.length === 1, "attach_file request write")
+
+    // Act
+    t.mock.timers.tick(500)
+
+    // Assert
+    await assert.rejects(write, /oc-fleet engine timed out on attach_file after 500ms/)
+    assert.deepEqual(child.killSignals, ["SIGTERM"])
+    client.stop()
+})
+
+test("open_attachment uses the long deadline for large file content", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 50,
+        longTimeoutMs: 500,
+        idleStopMs: 1_000_000,
+    })
+    const read = client.call("open_attachment")
+    await waitFor(() => child.writes.length === 1, "open_attachment request write")
+
+    // Act
+    t.mock.timers.tick(500)
+
+    // Assert
+    await assert.rejects(read, /oc-fleet engine timed out on open_attachment after 500ms/)
+    assert.deepEqual(child.killSignals, ["SIGTERM"])
+    client.stop()
+})
+
+test("a timed-out read keeps a pending file write alive instead of killing it", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 50,
+        longTimeoutMs: 5_000,
+        idleStopMs: 1_000_000,
+    })
+    const write = client.call("attach_file")
+    const read = client.call("board_tasks")
+    await waitFor(() => child.writes.length === 2, "file write and read writes")
+
+    // Act
+    t.mock.timers.tick(50)
+    const rejection = await read.then(
+        () => undefined,
+        (error: unknown) => error,
+    )
+    const killSignalsAtTimeout = [...child.killSignals]
+    respond(child, { id: "req-1", result: { attached: true } })
+    const settled = await write
+
+    // Assert
+    assert.match((rejection as Error).message, /oc-fleet engine timed out on board_tasks/)
+    assert.deepEqual(killSignalsAtTimeout, [])
+    assert.deepEqual(settled, { attached: true })
+    client.stop()
+})
+
+test("a timed-out read keeps a long request in flight instead of killing it", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 50,
+        longTimeoutMs: 5_000,
+        idleStopMs: 1_000_000,
+    })
+    const long = client.call("integrate")
+    const read = client.call("board_tasks")
+    await waitFor(() => child.writes.length === 2, "long and read writes")
+
+    // Act
+    t.mock.timers.tick(50)
+    const rejection = await read.then(
+        () => undefined,
+        (error: unknown) => error,
+    )
+    const killSignalsAtTimeout = [...child.killSignals]
+    respond(child, { id: "req-1", result: { integrated: true } })
+    const settled = await long
+
+    // Assert
+    assert.match((rejection as Error).message, /oc-fleet engine timed out on board_tasks/)
+    assert.deepEqual(killSignalsAtTimeout, [])
+    assert.deepEqual(settled, { integrated: true })
+    client.stop()
+})
+
+test("ensure does not stop an engine that is busy with a long request", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 100,
+        longTimeoutMs: 5_000,
+        idleStopMs: 1_000_000,
+    })
+    const long = client.call("integrate")
+    await waitFor(() => child.writes.length === 1, "long request write")
+    const ensured = client.ensure()
+    await waitFor(() => child.writes.length === 2, "ensure ping write")
+
+    // Act
+    t.mock.timers.tick(100)
+    const failure = await ensured.catch((error: unknown) => error)
+    const killSignalsAtFailure = [...child.killSignals]
+    respond(child, { id: "req-1", result: { integrated: true } })
+    const settled = await long
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /busy with a long request/)
+    assert.deepEqual(killSignalsAtFailure, [])
+    assert.deepEqual(settled, { integrated: true })
+    client.stop()
+})
+
+test("ensure defers a version restart while a long request is in flight", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child], readTimeoutMs: 100, longTimeoutMs: 5_000 })
+    const long = client.call("integrate")
+    await waitFor(() => child.writes.length === 1, "long request write")
+    const ensured = client.ensure()
+    await waitFor(() => child.writes.length === 2, "ensure ping write")
+
+    // Act
+    respond(child, { id: "req-2", result: pingInfo({ version: "0.7.0" }) })
+    const failure = await ensured.catch((error: unknown) => error)
+    const killSignalsAtFailure = [...child.killSignals]
+    respond(child, { id: "req-1", result: { integrated: true } })
+    const settled = await long
+
+    // Assert
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /busy with a long request/)
+    assert.deepEqual(killSignalsAtFailure, [])
+    assert.deepEqual(settled, { integrated: true })
+    client.stop()
+})
+
+test("read and long engine deadlines stay ordered", () => {
+    // Arrange
+    const readTimeoutMs = ENGINE_READ_TIMEOUT_MS
+    const longTimeoutMs = ENGINE_LONG_TIMEOUT_MS
+
+    // Act
+    const ordered = readTimeoutMs < longTimeoutMs
+
+    // Assert
+    assert.ok(ordered)
 })
 
 test("call rejects when the request write fails", async () => {

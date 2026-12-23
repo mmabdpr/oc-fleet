@@ -14,6 +14,7 @@
     globalThis.addEventListener("unhandledrejection", (event) => recordError(event.reason))
     const params = new URLSearchParams(globalThis.location.search)
     const mode = params.get("mode") || "side"
+    const routedDirectory = params.get("directory") || "/workspace"
     const panelWidth = Number(params.get("width")) > 0 ? Number(params.get("width")) : 623
     const panelHeight = Number(params.get("height")) > 0 ? Number(params.get("height")) : 800
     const promptAnswer = params.get("prompt") || ""
@@ -29,7 +30,7 @@
         panelOpen: false,
         panelPlacement: placementParam,
         panelSessionId: "",
-        panelDirectory: "/workspace",
+        panelDirectory: routedDirectory,
         dialog: null,
         select: null,
         prompt: null,
@@ -38,7 +39,7 @@
         toast: null,
         narrow: mode === "popup",
         tabs: mode === "popup" || mode === "inbox" ? [] : [{ sessionId: "ses_main" }],
-        routedSession: mode === "no-session" ? null : { id: "ses_main", directory: "/workspace" },
+        routedSession: mode === "no-session" ? null : { id: "ses_main", directory: routedDirectory },
         routedChanged: null,
     }
     let version = 0
@@ -47,6 +48,15 @@
     const commands = []
     const disposingListeners = []
     const scheduledDelays = []
+
+    // Report only timers that are still scheduled. Completed request deadlines
+    // clear themselves, so the panel keeps exactly its recurring background
+    // delay instead of leaking one deadline per RPC call.
+    const activeDelays = () =>
+        scheduledDelays
+            .filter((record) => record.active)
+            .map((record) => record.seconds)
+            .join(",")
 
     function applyLayoutProps(el, props) {
         if (!props) return
@@ -94,7 +104,14 @@
             if (p.scrollX) s.overflowX = "auto"
             if (p.wrap) s.flexWrap = "wrap"
             if (typeof p.align === "string") {
-                s.alignItems = p.align === "center" ? "center" : p.align === "start" ? "flex-start" : p.align === "end" ? "flex-end" : p.align
+                s.alignItems =
+                    p.align === "center"
+                        ? "center"
+                        : p.align === "start"
+                          ? "flex-start"
+                          : p.align === "end"
+                            ? "flex-end"
+                            : p.align
             }
         }
         if (kind === "text") {
@@ -273,20 +290,21 @@
 
     const task = {
         spawn(callback) {
-            Promise.resolve()
-                .then(callback)
-                .catch(recordError)
+            Promise.resolve().then(callback).catch(recordError)
             return { cancel() {} }
         },
         delay(seconds, callback) {
-            scheduledDelays.push(seconds)
+            const record = { seconds, active: true }
+            scheduledDelays.push(record)
             let cancelled = false
             const id = globalThis.setTimeout(() => {
+                record.active = false
                 if (!cancelled) callback()
             }, seconds * 1000)
             return {
                 cancel() {
                     cancelled = true
+                    record.active = false
                     globalThis.clearTimeout(id)
                 },
             }
@@ -392,7 +410,7 @@
                 const inlineDetail = dialogSpec.render(view, { data: state.dialog.data || {} })
                 if (inlineDetail) hostPanel.appendChild(inlineDetail)
             }
-            hostPanel.dataset.delays = scheduledDelays.join(",")
+            hostPanel.dataset.delays = activeDelays()
             shell.appendChild(hostPanel)
         }
         if (state.dialog && dialogSpec && !inlineTaskDetail) {
@@ -421,7 +439,7 @@
                 frame.style.boxSizing = "border-box"
                 const node = dialogSpec.render(view, { data: state.dialog.data || {} })
                 if (node) frame.appendChild(node)
-                frame.dataset.delays = scheduledDelays.join(",")
+                frame.dataset.delays = activeDelays()
                 overlay.appendChild(frame)
                 shell.appendChild(overlay)
             } else {
@@ -433,7 +451,7 @@
                 hostDialog.style.border = "0"
                 const node = dialogSpec.render(view, { data: state.dialog.data || {} })
                 if (node) hostDialog.appendChild(node)
-                hostDialog.dataset.delays = scheduledDelays.join(",")
+                hostDialog.dataset.delays = activeDelays()
                 shell.appendChild(hostDialog)
             }
         }
@@ -660,16 +678,40 @@
 
     const services = {
         Server: {
-            async RpcAsync(rpcId, method, input) {
+            async RpcAsync(rpcId, method, input, options) {
                 if (fixtureState === "loading") return new Promise(() => {})
                 if (fixtureState === "error") {
                     return { ok: false, status: 503, json: { error: "board unavailable" }, text: "", error: "" }
                 }
-                const res = await fetch(`/api/rpc/${encodeURIComponent(rpcId)}/${encodeURIComponent(method)}`, {
-                    method: "POST",
-                    headers: { "content-type": "application/json" },
-                    body: JSON.stringify({ input }),
-                })
+                if (fixtureState === "timeout") {
+                    // The real host reports its request deadline as a bare
+                    // "timeout"; the panel must translate it into next steps.
+                    return { ok: false, status: 500, json: { error: "timeout" }, text: "", error: "" }
+                }
+                const output = (value) => ({ ok: true, status: 200, json: { output: value }, text: "", error: "" })
+                if (fixtureState === "missing") {
+                    if (method === "ensure") {
+                        return output({
+                            ok: true,
+                            root: routedDirectory,
+                            initialized: Boolean(globalThis.__fleetMissingReady),
+                            version: "0.8.23",
+                            protocol: 12,
+                            restarted: false,
+                        })
+                    }
+                    if (method === "loop") return output({ paused: false, running: false, ticks: 0 })
+                }
+                const directory = options && typeof options.directory === "string" ? options.directory : ""
+                const query = directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : ""
+                const res = await fetch(
+                    `/api/rpc/${encodeURIComponent(rpcId)}/${encodeURIComponent(method)}${query}`,
+                    {
+                        method: "POST",
+                        headers: { "content-type": "application/json" },
+                        body: JSON.stringify({ input }),
+                    },
+                )
                 const text = await res.text()
                 const json = (() => {
                     try {
