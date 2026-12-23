@@ -550,7 +550,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             })
         } catch (error) {
             throw new Error(
-                `Fleet loop session ${loopSession.id} cannot use agent ${LOOP_AGENT}: ${message(error)}. ` +
+                `Fleet loop session cannot use agent ${LOOP_AGENT}: ${message(error)}. ` +
                     "Install agents/fleet-loop.md and reload OpenCode.",
                 { cause: error },
             )

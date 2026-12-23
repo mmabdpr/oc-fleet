@@ -760,6 +760,7 @@ test("tick reports loop migration failures with agent guidance", async () => {
         assert.equal(result.started, false)
         assert.match(String(result.reason), /cannot use agent fleet-loop: agent not installed/)
         assert.match(String(result.reason), /Install agents\/fleet-loop\.md/)
+        assert.doesNotMatch(String(result.reason), /ses_stale/)
 
         h.behavior.switchAgent = async () => undefined
         h.behavior.update = async () => {
@@ -2308,4 +2309,13 @@ test("paused maintenance clears the failure backoff after a successful compactio
         h.runCleanup()
         await flush()
     }
+})
+
+test("console lines never interpolate raw session ids", () => {
+    const source = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8")
+    const offenders = source
+        .split("\n")
+        .filter((line) => /console\.(error|warn|info|log)\(/.test(line))
+        .filter((line) => /\$\{[^}]*(\.id|sessionID|SessionID)\b[^}]*\}/.test(line))
+    assert.deepEqual(offenders, [])
 })
