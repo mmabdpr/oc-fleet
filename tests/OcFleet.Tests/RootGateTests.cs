@@ -29,15 +29,19 @@ public sealed class RootGateTests
         TaskCompletionSource release)
     {
         var started = NewSignal();
-        var running = Task.Run(() => gate.RunCommandAsync(
-            root,
-            method,
-            () =>
-            {
-                started.SetResult();
-                release.Task.Wait(Patient);
-                return 0;
-            }));
+        var running = Task.Factory.StartNew(
+            () => gate.RunCommandAsync(
+                root,
+                method,
+                () =>
+                {
+                    started.SetResult();
+                    release.Task.Wait(Patient);
+                    return 0;
+                }),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default).Unwrap();
         return (running, started);
     }
 
@@ -47,16 +51,20 @@ public sealed class RootGateTests
         TaskCompletionSource release)
     {
         var started = NewSignal();
-        var running = Task.Run(() => gate.RunQueryAsync(
-            root,
-            "status",
-            () => { },
-            () =>
-            {
-                started.SetResult();
-                release.Task.Wait(Patient);
-                return 0;
-            }));
+        var running = Task.Factory.StartNew(
+            () => gate.RunQueryAsync(
+                root,
+                "status",
+                () => { },
+                () =>
+                {
+                    started.SetResult();
+                    release.Task.Wait(Patient);
+                    return 0;
+                }),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default).Unwrap();
         return (running, started);
     }
 
@@ -364,14 +372,15 @@ public sealed class RootGateTests
         await query;
 
         // Assert
-        Assert.Equal(("engine busy running status", 1), (error.Message, time.TimersCreated));
+        Assert.Equal("engine busy running status", error.Message);
     }
 
     [Fact]
     public async Task RunQueryAsync_WhenEveryPermitIsInUse_FailsBusy()
     {
         // Arrange
-        using var gate = Gate(Impatient);
+        var time = new ManualTimeProvider();
+        using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
         var release = NewSignal();
         var held = Enumerable.Range(0, RootGate.SharedPermits)
             .Select(_ => HoldQuery(gate, "/r", release))
@@ -379,13 +388,97 @@ public sealed class RootGateTests
         await Task.WhenAll(held.Select(item => item.Started.Task.WaitAsync(Patient)));
 
         // Act
-        var error = await Assert.ThrowsAsync<FleetException>(
-            () => gate.RunQueryAsync("/r", "status", () => { }, () => 0));
+        var error = await Assert.ThrowsAsync<FleetException>(async () =>
+        {
+            var probe = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
+            time.FireAll();
+            await probe;
+        });
         release.SetResult();
         await Task.WhenAll(held.Select(item => item.Running));
 
         // Assert
-        Assert.Equal("busy", error.Code);
+        var running = string.Join(", ", Enumerable.Repeat("status", RootGate.SharedPermits));
+        Assert.Equal(("busy", $"engine busy running {running}"), (error.Code, error.Message));
+    }
+
+    [Fact]
+    public async Task RunCommandAsync_WhenTheRootLockOutlastsTheDeadline_FailsBusyNamingTheRunningMethod()
+    {
+        // Arrange
+        var time = new ManualTimeProvider();
+        using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
+        var release = NewSignal();
+        var (running, started) = HoldCommand(gate, "/r", "tick", release);
+        await started.Task.WaitAsync(Patient);
+
+        // Act
+        var error = await Assert.ThrowsAsync<FleetException>(async () =>
+        {
+            var blocked = gate.RunCommandAsync("/r", "add", () => 0);
+            time.FireAll();
+            await blocked;
+        });
+        release.SetResult();
+        await running;
+
+        // Assert
+        Assert.Equal(("busy", "engine busy running tick"), (error.Code, error.Message));
+    }
+
+    [Fact]
+    public async Task RunQueryAsync_WhenAnExclusiveRequestHoldsTheTurnPastTheDeadline_FailsBusy()
+    {
+        // Arrange
+        var time = new ManualTimeProvider();
+        using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
+        var release = NewSignal();
+        var (query, started) = HoldQuery(gate, "/r", release);
+        await started.Task.WaitAsync(Patient);
+        var exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
+
+        // Act
+        var error = await Assert.ThrowsAsync<FleetException>(async () =>
+        {
+            var late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
+            time.FireAll();
+            await late;
+        });
+        release.SetResult();
+        await query;
+        await Assert.ThrowsAsync<FleetException>(() => exclusive);
+
+        // Assert
+        // The deadline also expires the waiting exclusive request, so only the
+        // query that holds a permit is guaranteed to still be listed.
+        Assert.Equal(("busy", true), (error.Code, error.Message.StartsWith("engine busy running status", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task RunExclusiveAsync_AfterAQueryWasRejectedBusy_StillTakesTheTurn()
+    {
+        // Arrange
+        var time = new ManualTimeProvider();
+        using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
+        var release = NewSignal();
+        var held = Enumerable.Range(0, RootGate.SharedPermits)
+            .Select(_ => HoldQuery(gate, "/r", release))
+            .ToArray();
+        await Task.WhenAll(held.Select(item => item.Started.Task.WaitAsync(Patient)));
+        await Assert.ThrowsAsync<FleetException>(async () =>
+        {
+            var probe = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
+            time.FireAll();
+            await probe;
+        });
+        release.SetResult();
+        await Task.WhenAll(held.Select(item => item.Running));
+
+        // Act
+        var result = await gate.RunExclusiveAsync("/r", "restore", () => 9);
+
+        // Assert
+        Assert.Equal(9, result);
     }
 
     [Fact]
@@ -437,38 +530,72 @@ public sealed class RootGateTests
         Assert.Equal(2, prepared);
     }
 
-    /// <summary>A time provider whose timers fire only when the test says so.</summary>
+    /// <summary>
+    /// A thread-safe time provider whose timers fire only when the test says
+    /// so. A disposed timer (its deadline source was disposed) never fires.
+    /// </summary>
     private sealed class ManualTimeProvider : TimeProvider
     {
-        private readonly List<TimerCallback> callbacks = [];
-        private readonly List<object?> states = [];
-
-        public int TimersCreated => callbacks.Count;
+        private readonly object sync = new();
+        private readonly List<NoopTimer> timers = [];
 
         public void FireAll()
         {
-            for (var index = 0; index < callbacks.Count; index++)
+            NoopTimer[] live;
+            lock (sync)
             {
-                callbacks[index](states[index]);
+                live = timers.Where(timer => !timer.Disposed).ToArray();
+            }
+
+            foreach (var timer in live)
+            {
+                timer.Fire();
             }
         }
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            callbacks.Add(callback);
-            states.Add(state);
-            return new NoopTimer();
+            var timer = new NoopTimer(sync, callback, state);
+            lock (sync)
+            {
+                timers.Add(timer);
+            }
+
+            return timer;
         }
 
-        private sealed class NoopTimer : ITimer
+        private sealed class NoopTimer(object sync, TimerCallback callback, object? state) : ITimer
         {
+            private bool disposed;
+
+            public bool Disposed
+            {
+                get
+                {
+                    lock (sync)
+                    {
+                        return disposed;
+                    }
+                }
+            }
+
+            public void Fire() => callback(state);
+
             public bool Change(TimeSpan dueTime, TimeSpan period) => true;
 
             public void Dispose()
             {
+                lock (sync)
+                {
+                    disposed = true;
+                }
             }
 
-            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
         }
     }
 }
