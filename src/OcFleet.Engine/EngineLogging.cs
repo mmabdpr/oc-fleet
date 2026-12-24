@@ -35,6 +35,7 @@ internal static class EngineMethods
         "loop_decision",
         "loop_restart_plan",
         "loop_lease_status",
+        "loop_candidate_read",
         "loop_status",
         "sync_plan",
         "sync_status",
