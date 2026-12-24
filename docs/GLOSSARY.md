@@ -42,7 +42,119 @@ Writes go only through these commands:
 
 ## How agents use it
 
-The coordinator loads the applicable terms for a task and includes them under a
+The orchestrator loads the applicable terms for a task and includes them under a
 `GLOSSARY:` heading in the architect, worker, reviewer, and verifier briefs.
 Workers use the canonical terms in code, tests, commit messages, and docs.
 Reviewers report a banned alias or an undefined domain term as an S2 finding.
+
+## Seeded vocabulary
+
+The glossary ships with the terms below, so reviews and follow-up renames have
+one reference. Aliases are words to avoid in prose, comments, and documentation
+in favor of the canonical term. Public names that already exist (tool names,
+configuration keys, stored values, error codes, command ids) are exempt from the
+alias rule and are kept for compatibility; see the decisions that follow.
+
+| Canonical term | Meaning | Aliases to avoid |
+| --- | --- | --- |
+| board | Local task store of a workspace and the source of truth for task progress | kanban file, task list |
+| orchestrator | Role that plans, routes, and integrates work and never implements tasks | coordinator, manager, team lead |
+| Fleet loop | Background orchestrator session that runs ticks | background loop, fleet loop session, fleet session, fleet chat |
+| workspace | Directory a fleet is initialized in (wire and log field: `root`) | working directory |
+| repository | The git repository a workspace sits in | |
+| in progress | Status of a claimed task being worked on (stored value: `doing`) | in-progress |
+| base branch | Branch task branches start from and merge into | base ref, integration base |
+| change request | Provider-neutral pull request or merge request | PR, MR |
+| rule kind | Category of a rule: requirement, policy, convention, prevention | forbidden |
+| role | A job in the fleet (orchestrator, architect, worker, reviewer, verifier, scout) | |
+| agent | Prompt file that implements a role | |
+| worker | Role that implements one task in one worktree | |
+| scout | Read-only investigation role | |
+| verifier | Role that re-runs acceptance checks and records PASS or FAIL | |
+| reviewer role | Ranked reviewer tier: primary, secondary, fallback | |
+| architect decision | Design recorded on a task before implementation | |
+| touches | Paths a task is expected to change | |
+| tick | One orchestrator pass over the board | |
+| lease | Time-limited ownership of a claimed task | |
+| claim | Taking a ready task and starting its lease | |
+| checkpoint | Progress note with the next exact step | |
+| handoff | Returning a task to ready so another worker resumes | |
+| assumption | Reversible choice recorded with its reason | |
+| postmortem | Record of a major bug and its prevention | |
+| prevention | Durable rule, test, or gate that stops a bug returning | |
+| quota wait | Task parked because model quota is exhausted | |
+| stage | Step in a task's life, such as ready or review | |
+| effort | Reasoning level for a role's run | |
+| foreign work | Uncommitted changes the fleet did not make | |
+| thin vertical slice | Smallest end-to-end change that fits one task | |
+| severity | Seriousness of a review finding (S1, S2) | |
+| owner liveness | Whether a claimed task's owner session is alive | |
+| disposition | Recorded outcome for a finding or blocked task | |
+| integrate | Merge reviewed branches into the local base branch | |
+| deliver | Push a branch and open its change request | |
+| delivery | State of a task's change request | |
+
+## Convention decisions
+
+Each decision names the canonical term, the reason, and the compatibility note.
+Renaming any public name listed here is a separate change that must add a
+deprecated alias first; these decisions only fix the vocabulary.
+
+### Status term
+
+- **Decision:** the canonical term is **in progress**. Prose, labels, and
+  prompts say "in progress", not "in-progress" or "doing".
+- **Reason:** one word was in use for one state across the stored value, an
+  error code, UI labels, and docs.
+- **Compatibility:** the stored status value and configuration key `doing`, and
+  the `not_in_progress` error code, are kept. Any change must emit both names
+  for at least one release.
+
+### Base branch versus base reference
+
+- **Decision:** the canonical term is **base branch**. `base_ref` names the same
+  concept and is a deprecated alias.
+- **Reason:** two keys described the integration base; one term removes the
+  ambiguity.
+- **Compatibility:** both configuration keys remain accepted. A later change
+  may make `base_ref` an alias on load; it must not remove it silently.
+
+### Pull request versus merge request
+
+- **Decision:** the canonical provider-neutral term is **change request**. Say
+  "pull request" or "merge request" only when naming GitHub or GitLab.
+- **Reason:** both providers are supported, and a provider word in neutral text
+  misleads users of the other.
+- **Compatibility:** tool names containing `pr`, such as `fleet_merge_pr`, are
+  kept permanently, because agents call them by name.
+
+### Rule kind "forbidden"
+
+- **Decision:** `forbidden` is not a rule kind. The kinds are requirement,
+  policy, convention, and prevention; a prohibition is a policy, or a prevention
+  when it comes from a bug.
+- **Reason:** the UI offered a value the engine does not accept.
+- **Compatibility:** a stored or previously submitted `forbidden` value should be
+  mapped to policy on read for one release. The UI option is removed in a
+  separate change that also updates its label.
+
+### Orchestrator versus coordinator
+
+- **Decision:** the canonical term is **orchestrator**; "coordinator" is an alias
+  to avoid.
+- **Reason:** project rules, the README, and most agent prompts already say
+  orchestrator.
+- **Compatibility:** the key-binding command id and port name containing
+  "coordinator" are user-visible and may be bound in user keymaps; they are kept
+  as aliases when the internal names and labels change.
+
+### Subagent
+
+- **Decision:** "subagent" is not a separate glossary term. It names a host
+  mechanism (an agent mode and a tool that starts a child session), not a fleet
+  role. Describe work by its role (worker, reviewer, architect, verifier, scout)
+  and use "subagent" only for that mechanism.
+- **Reason:** the word appeared as a synonym for several roles, which hid which
+  role was meant.
+- **Compatibility:** agent mode values and the `subagent` tool name belong to
+  the host and are unchanged.
