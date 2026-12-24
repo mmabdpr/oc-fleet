@@ -173,7 +173,11 @@ lane. Triage runs before dispatch and again after it, because dispatch can
 block a task (for example at the retry limit); work released by the second pass
 is dispatched in the same tick while slots are free, and the
 triage and dispatch loop continues until no eligible work or free slot remains.
-Retries of an unchanged task are bounded, not the number of rounds. While the
+Retries of an unchanged task are bounded, not the number of rounds. A block reason is a claim, not a fact: each tick
+re-verifies it against current evidence (board state, git HEAD and origin, the
+installed plugin version, and dependency status) before keeping or re-applying
+it, never blocks a freshly unblocked task from old checkpoint text, and every
+block cites evidence gathered that tick, which the tick report names. While the
 loop is paused no triage runs, because a paused tick does no board work. The board shows which tasks are blocked and why.
 
 ## Pausing
