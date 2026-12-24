@@ -247,9 +247,9 @@ test("the plugin registers one panel, one dialog, and palette commands for every
 
     // Assert
     assert.equal(fixture.panels.length, 1)
-    assert.equal(fixture.dialogs.length, 2)
+    assert.equal(fixture.dialogs.length, 3)
     assert.equal(commands.length, 7)
-    assert.equal(fixture.contributions.length, 10)
+    assert.equal(fixture.contributions.length, 11)
     assert.equal(fixture.routedListeners.length, 1)
     assert.equal(task.queue.length, 0)
     assert.equal(panel.id, "fleet")
@@ -2095,4 +2095,39 @@ test("the host adapter maps an RPC response with json and error fields", () => {
         text: "unavailable",
         error: "server offline",
     })
+})
+
+test("the text dialog renders its page and closing or dismissing it with nothing pending is harmless", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    startPlugin(fixture)
+    const textDialog = fixture.dialogs.find((entry) => entry.id === "text")
+    if (!textDialog) throw new Error("plugin did not register the text dialog")
+
+    // Act
+    const node = textDialog.render(createFakeView().view, { data: { title: "Context", body: "one\ntwo" } })
+    const close = node ? findUiNode(node, "fleet-text-close")?.props.onPress : undefined
+    if (typeof close !== "function") throw new Error("missing close handler")
+    close()
+    textDialog.onDismiss?.()
+
+    // Assert
+    assert.equal(textDialog.title, "Fleet details")
+    assert.equal(textDialog.size, "x-large")
+    assert.ok(node && findUiNode(node, "fleet-text-line-1"))
+    assert.equal(hostModule.TEXT_DIALOG_ID, "text")
+})
+
+test("the text dialog renders an empty page when it opens without data", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    startPlugin(fixture)
+    const textDialog = fixture.dialogs.find((entry) => entry.id === "text")
+    if (!textDialog) throw new Error("plugin did not register the text dialog")
+
+    // Act
+    const node = textDialog.render(createFakeView().view, {})
+
+    // Assert
+    assert.ok(node && findUiNode(node, "fleet-text-header"))
 })

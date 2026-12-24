@@ -612,6 +612,7 @@ export type HostModule = {
     COMMAND_ID: string
     DIALOG_ID: string
     TASK_DIALOG_ID: string
+    TEXT_DIALOG_ID: string
     PANEL_ID: string
     mapResponse(response: {
         ok: boolean
@@ -779,7 +780,7 @@ export type RpcCallRecord = {
     options?: { directory?: string }
 }
 
-export type PsychoscriptDialogData = { sessionId?: string; directory?: string }
+export type PsychoscriptDialogData = { sessionId?: string; directory?: string; title?: string; body?: string }
 
 export type PsychoscriptDialogProps = {
     data?: PsychoscriptDialogData

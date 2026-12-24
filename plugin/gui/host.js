@@ -1,12 +1,23 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Psychoscript modules are zero-build CommonJS */
 /* global module, require */
 
-const { renderBoard, renderTaskDetail } = require("./view")
+const { renderBoard, renderTaskDetail, renderTextDialog } = require("./view")
 
 const PANEL_ID = "fleet"
 const COMMAND_ID = "open"
 const DIALOG_ID = "board"
 const TASK_DIALOG_ID = "task"
+const TEXT_DIALOG_ID = "text"
+
+// Host alerts cannot scroll their body, so text longer than this is shown in
+// the plugin-owned text page instead.
+const LONG_TEXT_LINES = 6
+const LONG_TEXT_CHARS = 400
+
+function isLongText(body) {
+    if (typeof body !== "string") return false
+    return body.length > LONG_TEXT_CHARS || body.split("\n").length > LONG_TEXT_LINES
+}
 
 function mapResponse(response) {
     return {
@@ -32,6 +43,45 @@ function createPsychoscriptHost(ctx, ui, task) {
         for (const timer of [...activeTimers]) timer.clear()
     })
 
+    // The plugin-owned dialog that is open (board popup or task detail), so a text
+    // page that replaces it can restore it when the page closes.
+    let current = null
+    let pendingText = null
+
+    function openDialog(id, data) {
+        current = { id, data }
+        Dialog.Open(id, data)
+    }
+
+    function closeDialog() {
+        current = null
+        Dialog.Close()
+    }
+
+    function restore(pending) {
+        if (pending.previous) Dialog.Open(pending.previous.id, pending.previous.data)
+        else Dialog.Close()
+    }
+
+    const textDialog = {
+        // The page closed from its Close action: restore what it replaced.
+        close() {
+            const pending = pendingText
+            if (!pending) return
+            pendingText = null
+            restore(pending)
+            pending.resolve()
+        },
+        // The host already closed the page (Escape or backdrop): only restore.
+        dismiss() {
+            const pending = pendingText
+            if (!pending) return
+            pendingText = null
+            if (pending.previous) Dialog.Open(pending.previous.id, pending.previous.data)
+            pending.resolve()
+        },
+    }
+
     const dialogs = {
         prompt(options) {
             return Dialog.PromptAsync({
@@ -56,7 +106,14 @@ function createPsychoscriptHost(ctx, ui, task) {
             })
         },
         alert(options) {
-            return Dialog.AlertAsync({ title: options.title, body: options.body })
+            if (!isLongText(options.body)) return Dialog.AlertAsync({ title: options.title, body: options.body })
+            return new Promise((resolve) => {
+                const replaced = pendingText
+                pendingText = null
+                if (replaced) replaced.resolve()
+                pendingText = { resolve, previous: replaced ? replaced.previous : current }
+                Dialog.Open(TEXT_DIALOG_ID, { title: options.title, body: options.body })
+            })
         },
     }
 
@@ -153,19 +210,20 @@ function createPsychoscriptHost(ctx, ui, task) {
         },
         openPopup(data) {
             panelShown = false
-            Dialog.Open(DIALOG_ID, { sessionId: data.sessionId, directory: data.directory })
+            openDialog(DIALOG_ID, { sessionId: data.sessionId, directory: data.directory })
         },
         closePopup() {
-            Dialog.Close()
+            closeDialog()
         },
         taskDialog: {
             open(data) {
-                Dialog.Open(TASK_DIALOG_ID, { sessionId: data.sessionId, directory: data.directory })
+                openDialog(TASK_DIALOG_ID, { sessionId: data.sessionId, directory: data.directory })
             },
             close() {
-                Dialog.Close()
+                closeDialog()
             },
         },
+        textDialog,
         availability(sessionId) {
             const tabs = Tabs.List()
             const hasShellTab = Boolean(sessionId) && tabs.some((tab) => tab.sessionId === sessionId)
@@ -192,7 +250,18 @@ function createPsychoscriptHost(ctx, ui, task) {
         renderTaskDetail(view, model, handlers) {
             return renderTaskDetail(ui, view, model, handlers)
         },
+        renderTextDialog(view, data, handlers) {
+            return renderTextDialog(ui, view, data, handlers)
+        },
     }
 }
 
-module.exports = { COMMAND_ID, DIALOG_ID, TASK_DIALOG_ID, PANEL_ID, createPsychoscriptHost, mapResponse }
+module.exports = {
+    COMMAND_ID,
+    DIALOG_ID,
+    TASK_DIALOG_ID,
+    TEXT_DIALOG_ID,
+    PANEL_ID,
+    createPsychoscriptHost,
+    mapResponse,
+}

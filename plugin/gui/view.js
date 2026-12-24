@@ -62,14 +62,27 @@ function btn(ui, view, key, label, variant, disabled, loading, onPress) {
 // dialogs scroll by construction.
 function dialogBody(ui, props, children, pinned) {
     const frame = { w: "full", h: "full", minW: 0, minH: 0, shrink: true, clip: true }
-    if (!pinned) return ui.col({ ...frame, scrollY: true, ...props }, children)
+    // The scroller takes keyboard focus so the arrows, Page Up/Down, Home and End
+    // scroll it without a pointer.
+    if (!pinned) return ui.col({ ...frame, scrollY: true, focusable: true, ...props }, children)
     // Pinned children (title, actions) stay outside the scroller so they remain
     // visible while the page content scrolls underneath.
     const { gap, key, ...outer } = props
     return ui.col({ ...frame, ...outer, key, gap }, [
         ...pinned,
         ui.col(
-            { key: `${key}-body`, w: "full", grow: 1, minH: 0, minW: 0, shrink: true, clip: true, scrollY: true, gap },
+            {
+                key: `${key}-body`,
+                w: "full",
+                grow: 1,
+                minH: 0,
+                minW: 0,
+                shrink: true,
+                clip: true,
+                scrollY: true,
+                focusable: true,
+                gap,
+            },
             children,
         ),
     ])
@@ -671,4 +684,22 @@ function renderTaskDetail(ui, view, model, handlers) {
     return view.Memo("fleet-task-detail", model.version, () => detailNode(ui, view, model.detail, handlers))
 }
 
-module.exports = { renderBoard, renderTaskDetail }
+// Long plain text (repository context, rules, sync plan, postmortems) shown in
+// a plugin-owned page because host alerts cannot scroll their body. The title
+// and Close action stay pinned above the one scrolling body.
+function renderTextDialog(ui, view, data, handlers) {
+    const title = typeof data.title === "string" ? data.title : ""
+    const lines = (typeof data.body === "string" ? data.body : "").split("\n")
+    const pinned = [
+        ui.row({ key: "fleet-text-header", w: "full", minW: 0, gap: 6, align: "center" }, [
+            txt(ui, "fleet-text-title", title, 14, "text-base", { weight: 600, grow: 1 }),
+            btn(ui, view, "fleet-text-close", "Close", "neutral", false, false, handlers.close),
+        ]),
+    ]
+    const children = lines.map((line, index) =>
+        blockTxt(ui, `fleet-text-line-${index}`, line === "" ? " " : line, 12, "text-base"),
+    )
+    return dialogBody(ui, { key: "fleet-text", gap: 6, pad: 10 }, children, pinned)
+}
+
+module.exports = { renderBoard, renderTaskDetail, renderTextDialog }

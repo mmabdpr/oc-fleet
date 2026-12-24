@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
@@ -324,4 +325,295 @@ test("regression: host adapter renders task detail through the view adapter", ()
 
     // Assert
     assert.ok(findUiNode(detail, "fleet-detail"))
+})
+
+// Dialog scrolling: every dialog page is built through the shared dialog body,
+// a single focusable vertical scroller. Collaboration tests over the owned
+// view adapter with a recording ui fake.
+
+type UiNodeLike = ReturnType<typeof createFakeUi>["col"] extends (...args: never[]) => infer R ? R : never
+type TextDialogView = {
+    renderTextDialog(
+        ui: ReturnType<typeof createFakeUi>,
+        view: ReturnType<typeof createFakeView>["view"],
+        data: { title?: string; body?: string },
+        handlers: { close: () => void },
+    ): UiNodeLike | null
+}
+const textView = viewModule as unknown as TextDialogView
+
+function scrollers(node: UiNodeLike | null | undefined): UiNodeLike[] {
+    if (!node) return []
+    const own = node.props.scrollY === true ? [node] : []
+    return [...own, ...(node.children ?? []).flatMap((child) => scrollers(child))]
+}
+
+function descendantScrollers(node: UiNodeLike): UiNodeLike[] {
+    return (node.children ?? []).flatMap((child) => scrollers(child))
+}
+
+test("dialog scrolling: the shared body is focusable so the keyboard scrolls it", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const state = boardState({ detail: { id: "T-0001", task: richTask, history: [], loading: false, error: "" } })
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const detail = viewModule.renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
+    const board = viewModule.renderBoard(
+        ui,
+        fixture.view,
+        regressionModel.boardModel(boardState(), 3),
+        {} as BoardViewHandlers,
+    )
+
+    // Assert
+    assert.equal(findUiNode(detail, "fleet-detail-body")?.props.focusable, true)
+    assert.equal(findUiNode(board, "fleet-panel")?.props.focusable, true)
+})
+
+test("dialog scrolling: a long text page keeps its title and close action outside one scroller", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const body = Array.from({ length: 120 }, (_, index) => `line ${index}`).join("\n")
+
+    // Act
+    const page = textView.renderTextDialog(ui, fixture.view, { title: "Sync plan", body }, { close: () => {} })
+
+    // Assert
+    assert.ok(page)
+    const pageScrollers = scrollers(page)
+    assert.equal(pageScrollers.length, 1)
+    assert.equal(pageScrollers[0]?.props.clip, true)
+    assert.equal(pageScrollers[0]?.props.focusable, true)
+    assert.equal(descendantScrollers(pageScrollers[0]).length, 0)
+    assert.equal(findUiNode(pageScrollers[0], "fleet-text-title"), undefined)
+    assert.equal(findUiNode(pageScrollers[0], "fleet-text-close"), undefined)
+    assert.ok(findUiNode(page, "fleet-text-title"))
+    assert.ok(findUiNode(page, "fleet-text-close"))
+    assert.ok(findUiNode(pageScrollers[0], "fleet-text-line-119"))
+})
+
+test("dialog scrolling: closing a text page runs the close handler", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    let closed = 0
+    const page = textView.renderTextDialog(ui, fixture.view, { title: "T", body: "b" }, { close: () => (closed += 1) })
+    const close = findUiNode(page, "fleet-text-close")
+
+    // Act
+    ;(close?.props.onPress as (() => void) | undefined)?.()
+
+    // Assert
+    assert.equal(closed, 1)
+})
+
+test("dialog scrolling: a text page without a title or body still renders", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+
+    // Act
+    const page = textView.renderTextDialog(ui, fixture.view, {}, { close: () => {} })
+
+    // Assert
+    assert.equal(scrollers(page).length, 1)
+})
+
+test("dialog scrolling guardrail: every exported page renderer is built through the shared body", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const detailState = boardState({ detail: { id: "T-0001", task: richTask, history: [], loading: false, error: "" } })
+    const pages: Record<string, () => UiNodeLike | null> = {
+        renderBoard: () =>
+            viewModule.renderBoard(
+                ui,
+                fixture.view,
+                regressionModel.boardModel(boardState(), 3),
+                {} as BoardViewHandlers,
+            ),
+        renderTaskDetail: () =>
+            viewModule.renderTaskDetail(
+                ui,
+                fixture.view,
+                regressionModel.boardModel(detailState, 3),
+                {} as BoardViewHandlers,
+            ),
+        renderTextDialog: () =>
+            textView.renderTextDialog(ui, fixture.view, { title: "T", body: "b" }, { close: () => {} }),
+    }
+
+    // Act
+    const exported = Object.keys(viewModule).sort()
+
+    // Assert
+    assert.deepEqual(exported, Object.keys(pages).sort())
+    for (const name of exported) {
+        const roots = scrollers(pages[name]?.())
+        assert.ok(
+            roots.some((node) => node.props.clip === true && node.props.focusable === true),
+            `${name} must render a clipped, focusable scroller`,
+        )
+    }
+})
+
+test("dialog scrolling: a long alert opens the plugin text page and restores the previous dialog on close", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    host.taskDialog.open({ sessionId: "ses_child", directory: "/repo" })
+    fixture.dialogCalls.length = 0
+    const body = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n")
+
+    // Act
+    const pending = (host.dialogs as { alert(o: { title: string; body: string }): Promise<void> }).alert({
+        title: "Sync plan",
+        body,
+    })
+    ;(host as unknown as { textDialog: { close(): void } }).textDialog.close()
+    await pending
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [
+        { kind: "open", id: "text", data: { title: "Sync plan", body } },
+        { kind: "open", id: "task", data: { sessionId: "ses_child", directory: "/repo" } },
+    ])
+})
+
+test("dialog scrolling: a long alert with no dialog open closes the text page and resolves", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const body = "x".repeat(2000)
+
+    // Act
+    const pending = host.dialogs.alert({ title: "Context", body })
+    ;(host as unknown as { textDialog: { close(): void } }).textDialog.close()
+    await pending
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) => call.kind),
+        ["open", "close"],
+    )
+})
+
+test("dialog scrolling: a host dismissal of the text page resolves the alert without closing again", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const pending = host.dialogs.alert({ title: "Context", body: "x".repeat(2000) })
+
+    // Act
+    ;(host as unknown as { textDialog: { dismiss(): void } }).textDialog.dismiss()
+    await pending
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) => call.kind),
+        ["open"],
+    )
+})
+
+test("dialog scrolling: a second long alert settles the first before it opens", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const first = host.dialogs.alert({ title: "First", body: "x".repeat(2000) })
+
+    // Act
+    const second = host.dialogs.alert({ title: "Second", body: "y".repeat(2000) })
+    await first
+    ;(host as unknown as { textDialog: { close(): void } }).textDialog.close()
+    await second
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) =>
+            call.kind === "open" ? `open:${(call.data as { title: string }).title}` : call.kind,
+        ),
+        ["open:First", "open:Second", "close"],
+    )
+})
+
+test("dialog scrolling: closing or dismissing with no text page open does nothing", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const text = (host as unknown as { textDialog: { close(): void; dismiss(): void } }).textDialog
+
+    // Act
+    text.close()
+    text.dismiss()
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [])
+})
+
+test("dialog scrolling: a short alert still uses the host alert", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+
+    // Act
+    await host.dialogs.alert({ title: "Not due", body: "Not due" })
+    await host.dialogs.alert({ title: "No body" })
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) => call.kind),
+        ["alert", "alert"],
+    )
+})
+
+// Documentation contract: the public scrolling audit must list every dialog
+// page kind the plugin opens, so a new page cannot ship undocumented.
+test("the dialog scrolling audit table lists every dialog page", () => {
+    // Arrange
+    const docPath = new URL("../../docs/dialog-scrolling.md", import.meta.url)
+    const pages = [
+        "Board (side panel)",
+        "Board popup",
+        "Board in the Inbox",
+        "Task detail",
+        "Text page",
+        "Prompt",
+        "Select",
+        "Confirm",
+        "Alert (short text)",
+    ]
+
+    // Act
+    const rows = readFileSync(docPath, "utf8")
+        .split("\n")
+        .filter((line) => line.startsWith("| "))
+
+    // Assert
+    for (const page of pages) {
+        const row = rows.find((line) => line.startsWith(`| ${page}`))
+        assert.ok(row, `audit table is missing the ${page} page`)
+        assert.equal(row.split("|").length - 2, 4, `${page} needs owner, wheel result and key result`)
+    }
+})
+
+test("dialog scrolling: a host dismissal of the text page reopens the dialog it replaced", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    host.taskDialog.open({ sessionId: "ses_main", directory: "/repo" })
+    const pending = host.dialogs.alert({ title: "Context", body: "x".repeat(2000) })
+
+    // Act
+    ;(host as unknown as { textDialog: { dismiss(): void } }).textDialog.dismiss()
+    await pending
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) => `${call.kind}:${call.id}`),
+        ["open:task", "open:text", "open:task"],
+    )
 })
