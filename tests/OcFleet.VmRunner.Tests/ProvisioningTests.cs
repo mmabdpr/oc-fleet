@@ -4,7 +4,7 @@ namespace OcFleet.VmRunner.Tests;
 
 public sealed class ProvisioningTests
 {
-    private static readonly string[] StepIds = ["privileged-user", "git", "node", "browser"];
+    private static readonly string[] StepIds = ["privileged-user", "git", "node", "dotnet", "browser"];
 
     private sealed class Fixture
     {
@@ -33,6 +33,11 @@ public sealed class ProvisioningTests
             if (command.AsRoot || text.Contains("sudoers", StringComparison.Ordinal))
             {
                 return "privileged-user";
+            }
+
+            if (text.Contains("--list-sdks", StringComparison.Ordinal) || text.Contains("builds.dotnet.microsoft.com", StringComparison.Ordinal))
+            {
+                return "dotnet";
             }
 
             if (text.Contains("nodejs", StringComparison.Ordinal) || text.Contains("process.versions", StringComparison.Ordinal))
@@ -71,7 +76,7 @@ public sealed class ProvisioningTests
         Assert.Empty(fixture.Driver.RootExecutes);
         Assert.Equal(StepIds, ProvisionCatalog.Steps.Select(step => step.Id));
         Assert.Equal(StepIds.Select(id => id + ":planned"), fixture.Audit.Records.Select(record => record.Action));
-        Assert.Contains("4 step(s) would run", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("5 step(s) would run", fixture.Output.ToString(), StringComparison.Ordinal);
         Assert.Contains("[plan] node: missing", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
@@ -384,12 +389,108 @@ public sealed class ProvisioningTests
         Assert.DoesNotContain("apt-get install -y --no-install-recommends nodejs", script, StringComparison.Ordinal);
     }
 
+    // Test kind: state-based unit test over the dotnet action text.
+    [Fact]
+    public void DotnetActionVerifiesAPinnedChecksumBeforeExtractingAndInstallsAtomically()
+    {
+        // Arrange
+        var step = ProvisionCatalog.Steps.Single(item => item.Id == "dotnet");
+
+        // Act
+        var script = step.Action("tester").Arguments[2];
+
+        // Assert
+        Assert.Contains("https://builds.dotnet.microsoft.com/dotnet/Sdk/$v/", script, StringComparison.Ordinal);
+        Assert.Contains("v=11.0.101;", script, StringComparison.Ordinal);
+        Assert.Contains("295c0ef8402bc44557afca3ec502aae5cff0fd3b0311e3aa617b15b04d5346bec039012c109fc27f116ab4db2b96f3af0846d72b38dfc5fd7d1aa2c0fc2d6c06", script, StringComparison.Ordinal);
+        Assert.Contains("cb8d2352cd729ecfdbf77df0f4fcd35304913bf4a6ad446c07a83b88190a51ec95a643372deca51e5d5ae24a7e539f347daefb7f8b3a20daf7c84d7d6847de7e", script, StringComparison.Ordinal);
+        var verify = script.IndexOf("sha512sum -c", StringComparison.Ordinal);
+        var extract = script.IndexOf("tar -xzf", StringComparison.Ordinal);
+        var move = script.IndexOf("mv \"$st\" /opt/oc-fleet/dotnet", StringComparison.Ordinal);
+        Assert.InRange(verify, 0, extract - 1);
+        Assert.InRange(move, extract + 1, script.Length);
+        Assert.Contains("ln -sfn /opt/oc-fleet/dotnet/dotnet /usr/local/bin/dotnet", script, StringComparison.Ordinal);
+        Assert.Contains("trap ", script, StringComparison.Ordinal);
+        Assert.Contains("libicu-dev", script, StringComparison.Ordinal);
+        Assert.Contains("unsupported architecture", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("dotnet-install", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("| sh", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("| bash", script, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test over the dotnet probe and the catalog guardrail.
+    [Fact]
+    public void EveryProbeIsReadOnlyAndNoActionRunsAsRootThroughTheCommandFlag()
+    {
+        // Arrange
+        var steps = ProvisionCatalog.Steps;
+
+        // Act
+        var probes = steps.Select(step => step.Probe).ToArray();
+
+        // Assert
+        Assert.All(probes, probe => Assert.True(probe.ReadOnlyProbe));
+        Assert.DoesNotContain("apt-get", ProvisionCatalog.Steps.Single(step => step.Id == "dotnet").Probe.Arguments[2], StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test running the dotnet probe through a real shell with a stand-in dotnet
+    // (system boundary: POSIX sh and awk semantics; the runner targets macOS and Linux hosts only).
+    [Theory]
+    [InlineData("10.0.405 [/x]", 1)]
+    [InlineData("11.0.100-preview.1.1 [/x]", 1)]
+    [InlineData("11.0.099 [/x]", 1)]
+    [InlineData("11.0.100 [/x]", 0)]
+    [InlineData("11.0.101 [/x]", 0)]
+    [InlineData("10.0.405 [/x]\n11.0.200 [/x]", 0)]
+    [InlineData("11.1.001 [/x]", 0)]
+    [InlineData("12.0.100 [/x]", 0)]
+    [InlineData("", 1)]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void DotnetProbeAcceptsOnlyAStableSdkAtOrAboveTheRequiredFeatureBand(string sdks, int expectedExit)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var dir = Directory.CreateTempSubdirectory("oc-fleet-dotnet-").FullName;
+        try
+        {
+            var bin = Path.Combine(dir, "bin");
+            Directory.CreateDirectory(bin);
+            var list = Path.Combine(dir, "sdks.txt");
+            File.WriteAllText(list, sdks);
+            File.WriteAllText(Path.Combine(bin, "dotnet"), $"#!/bin/sh\ncat '{list}'\n");
+            File.SetUnixFileMode(Path.Combine(bin, "dotnet"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var probe = ProvisionCatalog.Steps.Single(step => step.Id == "dotnet").Probe.Arguments[2];
+            var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add(probe);
+            start.Environment["PATH"] = bin + ":/usr/bin:/bin";
+
+            // Act
+            using var process = System.Diagnostics.Process.Start(start)
+                ?? throw new InvalidOperationException("The probe shell process did not start.");
+            process.StandardOutput.ReadToEnd();
+            process.StandardError.ReadToEnd();
+            process.WaitForExit();
+
+            // Assert
+            Assert.Equal(expectedExit, process.ExitCode == 0 ? 0 : 1);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
     // Test kind: state-based unit test over the catalog version.
     [Fact]
     public void CatalogVersionReflectsTheRevisedPrerequisites()
     {
         // Arrange
-        var expected = 3;
+        var expected = 4;
 
         // Act
         var version = ProvisionCatalog.Version;
