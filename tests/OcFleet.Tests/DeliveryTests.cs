@@ -717,6 +717,7 @@ public sealed class DeliveryTests
             GitRunner.Ensure(Root, "add", "README.md");
             GitRunner.Ensure(Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
             _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
+            TddGateSwitch.Off(Root);
         }
 
         public string Root { get; }
