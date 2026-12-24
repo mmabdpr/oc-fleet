@@ -212,6 +212,12 @@ Read the actual diff and the files it touches. Check:
   logic in the composition root are S1. A declared boundary test or guardrail
   that is missing, skipped, or excluded is S1 unless the task records why no
   automated check is practical;
+- red evidence: the submission must name the red test, the failing command, and
+  the observed failure reason, and the red test must assert the user-observed
+  behavior from the acceptance criteria. Missing red evidence is S1, and so is a
+  red test that only asserts internals or a mock call. A task whose brief states
+  a red exemption (documentation-only, mechanical, or no testable behavior) needs
+  no red evidence;
 - security, data integrity, and failure handling;
 - concurrency and resource ownership;
 - compatibility and maintainability;

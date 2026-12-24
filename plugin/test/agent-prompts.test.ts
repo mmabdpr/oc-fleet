@@ -412,3 +412,77 @@ for (const file of ["fleet-architect.md", ...promptFiles]) {
         assert.equal(found, true, `missing: ${touchesInstruction}`)
     })
 }
+
+// Contract kind: the red/green phase wording is shared by the C# prompt tests.
+const redGreenRoles = [
+    "fleet.md",
+    "fleet-loop.md",
+    "fleet-architect.md",
+    "fleet-reviewer.md",
+    "fleet-verifier.md",
+] as const
+
+const redGreenPhrases: ReadonlyArray<string> = [
+    "red evidence",
+    "user-observed",
+    "documentation-only, mechanical, or no testable behavior",
+]
+
+for (const file of redGreenRoles) {
+    test(`${file} requires red evidence of user-observed behavior`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+
+        // Act
+        const missing = redGreenPhrases.filter((phrase) => !prompt.includes(phrase))
+
+        // Assert
+        assert.deepEqual(missing, [])
+    })
+}
+
+for (const file of ["fleet.md", "fleet-loop.md", "fleet-reviewer.md"] as const) {
+    test(`${file} blocks missing red evidence as S1`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+
+        // Act
+        const found = /[Mm]issing red evidence is S1/.test(prompt)
+
+        // Assert
+        assert.equal(found, true)
+    })
+}
+
+test("fleet and fleet-loop share an identical red/green block", () => {
+    // Arrange
+    const block = (prompt: string): string => {
+        const start = prompt.indexOf("<!-- red-green:start -->")
+        const end = prompt.indexOf("<!-- red-green:end -->")
+        return start === -1 || end <= start ? "" : prompt.slice(start, end).replace(/\s+/g, " ")
+    }
+
+    // Act
+    const loopBlock = block(readPrompt("fleet-loop.md"))
+    const foregroundBlock = block(readPrompt("fleet.md"))
+
+    // Assert
+    assert.notEqual(loopBlock, "")
+    assert.equal(loopBlock, foregroundBlock)
+})
+
+test("the testing guide documents the red/green phase without private identifiers", () => {
+    // Arrange
+    const guide = readFileSync(fileURLToPath(new URL("../../docs/TESTING.md", import.meta.url)), "utf8").replace(
+        /\s+/g,
+        " ",
+    )
+
+    // Act
+    const hasSection = guide.includes("## Red/green phase") && guide.includes("blocks the change request as S1")
+    const leaks = /T-\d{4}|fleet\/|\/Users\/|\.fleet|coordinator/.test(guide)
+
+    // Assert
+    assert.equal(hasSection, true)
+    assert.equal(leaks, false)
+})

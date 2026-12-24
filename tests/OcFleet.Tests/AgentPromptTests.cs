@@ -19,6 +19,8 @@ public sealed class AgentPromptTests
     private const string BoundaryEnd = "<!-- root-agent-boundary:end -->";
     private const string ArchitectDispatchStart = "<!-- architect-dispatch:start -->";
     private const string ArchitectDispatchEnd = "<!-- architect-dispatch:end -->";
+    private const string RedGreenStart = "<!-- red-green:start -->";
+    private const string RedGreenEnd = "<!-- red-green:end -->";
     private static readonly string[] RootAgentPromptPaths = ["agents/fleet.md", "agents/fleet-loop.md"];
     private static readonly string[] ArchitectBoundPromptPaths =
         ["agents/fleet-architect.md", "agents/fleet.md", "agents/fleet-loop.md"];
@@ -923,6 +925,103 @@ public sealed class AgentPromptTests
         Assert.Contains("A `NO_DESIGN_NEEDED` decision still binds the implementation", prompt, StringComparison.Ordinal);
         Assert.Contains("Check the diff against the architect decision too", prompt, StringComparison.Ordinal);
         Assert.Contains("missing or stale decision", prompt, StringComparison.Ordinal);
+    }
+
+    // Contract kind: the red/green phase wording is a published prompt contract
+    // that the orchestrator, reviewer, verifier, and architect roles rely on.
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    [InlineData("agents/fleet-architect.md")]
+    [InlineData("agents/fleet-reviewer.md")]
+    [InlineData("agents/fleet-verifier.md")]
+    public void RolePromptsRequireRedEvidenceOfUserObservedBehavior(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("red evidence", prompt, StringComparison.Ordinal);
+        Assert.Contains("user-observed", prompt, StringComparison.Ordinal);
+        Assert.Contains("documentation-only, mechanical, or no testable behavior", prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    [InlineData("agents/fleet-reviewer.md")]
+    public void ReviewerChecksBlockMissingRedEvidenceAsS1(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Matches(@"[Mm]issing red evidence is S1", prompt);
+        Assert.Contains("only asserts internals or a mock call", prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OrchestratorWorkerBriefsRequireRedPhaseAndRejectHandoffWithoutIt()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+
+        // Act
+        var blocks = RootAgentPromptPaths
+            .Select(relativePath => NormalizeWhitespace(
+                ExtractMarkedBlock(
+                    File.ReadAllText(Path.Combine(root, relativePath)),
+                    RedGreenStart,
+                    RedGreenEnd,
+                    "red-green")))
+            .ToArray();
+
+        // Assert
+        Assert.Equal(2, blocks.Length);
+        Assert.Contains("Red phase first", blocks[0], StringComparison.Ordinal);
+        Assert.Contains("the test name, the exact failing command, and the observed failure reason", blocks[0], StringComparison.Ordinal);
+        Assert.Contains("the same test now passes", blocks[0], StringComparison.Ordinal);
+        Assert.Contains("rejects a handoff without red evidence", blocks[0], StringComparison.Ordinal);
+        Assert.Equal(blocks[0], blocks[1]);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void WorkerBriefDeclaresRedExemptionField(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = File.ReadAllText(path);
+
+        // Assert
+        Assert.Contains("RED EXEMPTION: <\"none\", or the reason", prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TestingGuideDocumentsRedGreenPhasePublicly()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs/TESTING.md");
+
+        // Act
+        var guide = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("## Red/green phase", guide, StringComparison.Ordinal);
+        Assert.Contains("red evidence", guide, StringComparison.Ordinal);
+        Assert.Contains("user-observed behavior", guide, StringComparison.Ordinal);
+        Assert.Contains("blocks the change request as S1", guide, StringComparison.Ordinal);
+        Assert.Contains("Exemptions apply to documentation-only changes, mechanical changes", guide, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"T-\d{4}|fleet/|/Users/|\.fleet|coordinator", guide);
     }
 
     [Fact]

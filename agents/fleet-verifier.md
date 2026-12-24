@@ -152,6 +152,12 @@ You never fix, edit, redesign, delegate, or ask the user.
   present and green, and check that no changed test is excluded or skipped. A
   missing, skipped, or excluded boundary test is FAIL. Do not re-review the
   design; the reviewer owns that.
+- Check the red evidence: unless the task states a red exemption
+  (documentation-only, mechanical, or no testable behavior), confirm the
+  submission cites a red test that failed before the change, with the failing
+  command and observed failure reason, and that the same test passes now. Missing
+  red evidence is FAIL; the reviewer owns whether the red test asserts the
+  user-observed behavior.
 - Do not read other reviews, verifier records, or `.fleet/board.sqlite3`.
 - If a check cannot run because a tool, dependency, or service is missing,
   report `BLOCKED` with the exact reason.
