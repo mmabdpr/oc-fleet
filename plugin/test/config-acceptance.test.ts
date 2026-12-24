@@ -63,6 +63,46 @@ for (const vector of vectors.filter((entry) => entry.routing !== undefined)) {
     })
 }
 
+const REFRESH_KEYS = ["loop_refresh_age_minutes", "loop_refresh_max_tokens", "loop_refresh_max_deferral_minutes"]
+
+for (const key of REFRESH_KEYS) {
+    test(`an integer ${key} is accepted`, () => {
+        // Arrange
+        const text = JSON.stringify({ [key]: 5 })
+
+        // Act
+        const decision = evaluateConfig(text)
+
+        // Assert
+        assert.equal(decision.accepted, true)
+    })
+
+    test(`a non-integer ${key} is rejected`, () => {
+        // Arrange
+        const text = JSON.stringify({ [key]: "5" })
+
+        // Act
+        const decision = evaluateConfig(text)
+
+        // Assert
+        assert.equal(decision.accepted, false)
+    })
+}
+
+test("the example config documents the refresh keys with the engine defaults", () => {
+    // Arrange
+    const text = readFileSync(fileURLToPath(new URL("../../config/fleet.example.json", import.meta.url)), "utf8")
+
+    // Act
+    const example = JSON.parse(text) as Record<string, unknown>
+
+    // Assert
+    assert.deepEqual(
+        REFRESH_KEYS.map((key) => example[key]),
+        [240, 150000, 60],
+    )
+})
+
 test("a lone unpaired surrogate escape does not break the reader", () => {
     // Arrange
     const text = '{"extra": "\\ud800"}'

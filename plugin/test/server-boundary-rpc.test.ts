@@ -3374,6 +3374,52 @@ test("the poll replaces a stalled loop once, interrupts its turn, and records th
     }
 })
 
+test("the poll asks the engine about a refresh with the context age from the injected clock", async () => {
+    // Arrange: the shared clock reads 1234, so a session created at 1000 is 234 ms old.
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        const base = h.behavior.get
+        h.behavior.get = async (sessionID) => {
+            const info = await base(sessionID)
+            return sessionID === "ses_live" ? { ...info, time: { created: 1000 } as never } : info
+        }
+        stallVerdict(h, { restart: false, state: "watching" })
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        const refresh = h.engineCalls.find((call) => call.method === "loop_refresh_observe")
+        assert.equal(refresh?.params.session, "ses_live")
+        assert.equal(refresh?.params.context_age_ms, 234)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the poll replaces a loop through the shared restart path when the engine asks for a refresh", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        stallVerdict(h, { restart: false, state: "watching" })
+        h.setEngine("loop_refresh_observe", () => ({ restart: true, session: "ses_live" }))
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_restart_plan").length, 1)
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live"])
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("the poll leaves a healthy loop alone", async () => {
     // Arrange
     const h = await loopModelHarness()
