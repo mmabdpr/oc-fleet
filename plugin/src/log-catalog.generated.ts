@@ -6,6 +6,7 @@ export const LOG_CATALOG_SCHEMA_VERSION = 1 as const
 export const LOG_EVENT_CODES = [
     "logging.pipeline.start",
     "logging.pipeline.stop",
+    "logging.probe",
     "logging.pipeline.flush",
     "logging.pipeline.dropped",
     "logging.pipeline.filtered",
@@ -93,6 +94,20 @@ export const LOG_EVENTS: Readonly<Record<LogEventCode, LogEventSchema>> = {
     },
     "logging.pipeline.stop": {
         code: "logging.pipeline.stop",
+        defaultLevel: "info",
+        subsystem: "logging",
+        allowedErrors: [],
+        outcomes: [],
+        fields: [
+            {
+                name: "process",
+                kind: "text",
+                allowedValues: ["plugin", "engine", "cli", "daemon", "tui", "gui", "collector"],
+            },
+        ],
+    },
+    "logging.probe": {
+        code: "logging.probe",
         defaultLevel: "info",
         subsystem: "logging",
         allowedErrors: [],

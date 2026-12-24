@@ -374,6 +374,11 @@ public sealed class LogCatalog
                 LogSubsystem.Logging,
                 [LogFieldDefinition.Text("process", "plugin", "engine", "cli", "daemon", "tui", "gui", "collector")]),
             new LogEventDefinition(
+                "logging.probe",
+                LogLevel.Info,
+                LogSubsystem.Logging,
+                [LogFieldDefinition.Text("process", "plugin", "engine", "cli", "daemon", "tui", "gui", "collector")]),
+            new LogEventDefinition(
                 "logging.pipeline.flush",
                 LogLevel.Debug,
                 LogSubsystem.Logging,
