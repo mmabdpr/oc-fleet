@@ -827,6 +827,7 @@ public sealed partial class FleetBoard
         }
 
         var leaseNow = _clock.UtcNow;
+        var tddByTask = ReadTddPhaseByTask(database, doing.Select(static row => row.Id).ToArray());
         return new BoardStatus
         {
             Root = Root,
@@ -857,6 +858,7 @@ public sealed partial class FleetBoard
                 LeaseExpired = FleetTime.Parse(row.LeaseUntil) is { } lease && lease < leaseNow,
                 Worktree = row.Worktree,
                 Attempts = row.Attempts,
+                TddPhase = tddByTask.GetValueOrDefault(row.Id, TddRules.NoPhase),
             }).ToArray(),
             ReviewsPending = reviewsPending.ToArray(),
             QuotaWaiting = quotaWaiting,

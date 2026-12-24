@@ -408,14 +408,10 @@ public sealed partial class FleetBoard
             throw new FleetException($"invalid test-first record: {problem}", "invalid_tdd_record");
         }
 
+        // Read first for the unknown-task error; the status check runs inside the transaction below.
         var task = GetTask(taskId);
-        if (task.Status != TaskStatus.Doing)
-        {
-            throw new FleetException(
-                $"cannot record test-first state for {taskId} in status {task.Status.ToDb()}",
-                "invalid_state");
-        }
 
+        // A missing head stays stored as null here; the submit gate owns whether a null head is acceptable.
         string? head = null;
         if (task.Worktree is not null && _fileSystem.DirectoryExists(task.Worktree))
         {
@@ -427,7 +423,14 @@ public sealed partial class FleetBoard
         {
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            _ = RequireTask(database, taskId);
+            var entity = RequireTask(database, taskId);
+            if (entity.Status != TaskStatus.Doing)
+            {
+                throw new FleetException(
+                    $"cannot record test-first state for {taskId} in status {entity.Status.ToDb()}",
+                    "invalid_state");
+            }
+
             database.LogEvent(
                 _clock,
                 taskId,
