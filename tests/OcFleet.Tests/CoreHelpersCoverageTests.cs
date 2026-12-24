@@ -376,7 +376,7 @@ public sealed class FleetConfigCoverageTests
 
         var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
-        Assert.Equal(6, config.QuotaProbe.Count);
+        Assert.Equal([FleetConfig.BuiltInQuotaProbe], config.QuotaProbe);
     }
 
     [Fact]
@@ -386,7 +386,7 @@ public sealed class FleetConfigCoverageTests
 
         var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
-        Assert.Equal(6, config.QuotaProbe.Count);
+        Assert.Equal([FleetConfig.BuiltInQuotaProbe], config.QuotaProbe);
     }
 
     [Fact]
