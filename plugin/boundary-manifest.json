@@ -8,6 +8,7 @@
     "src/gui-controller.ts",
     "src/loop-policy.ts",
     "src/loop-restart.ts",
+    "src/loop-stall.ts",
     "src/loop-session.ts",
     "src/resume-notice.ts",
     "src/log-catalog.generated.ts",

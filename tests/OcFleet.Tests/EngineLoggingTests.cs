@@ -83,6 +83,32 @@ public sealed class EngineLoggingTests
         Assert.Equal(expectedWindow is not null, spec.Fields.Values.ContainsKey("window"));
     }
 
+    // Test kind: state-based unit test. A stall record carries the decision
+    // fields, and the session and outcome only when present.
+    [Theory]
+    [InlineData("ses-1", "restarted", true, true)]
+    [InlineData(null, null, false, false)]
+    public void LoopStallEmitsTheDecisionFieldsAndOptionalSessionAndOutcome(
+        string? session,
+        string? outcome,
+        bool hasSession,
+        bool hasOutcome)
+    {
+        // Arrange
+        var write = new RecordingLogWrite();
+        var log = new EngineLog(write);
+
+        // Act
+        log.LoopStall(log.NewOperation(), new LoopStallLogEntry("outcome", "stalled", session, 10, 700.9, outcome));
+
+        // Assert
+        var spec = Assert.Single(write.Specs);
+        Assert.Equal("engine.loop.stall", spec.EventCode);
+        Assert.Equal("stalled", spec.Fields.Values["state"].Text);
+        Assert.Equal(hasSession, spec.Fields.Values.ContainsKey("loop_session"));
+        Assert.Equal(hasOutcome, spec.Fields.Values.ContainsKey("outcome"));
+    }
+
     // Test kind: state-based unit test. A lifecycle event retries a transient
     // admission rejection once and then succeeds.
     [Fact]
@@ -964,6 +990,7 @@ public sealed class EngineLoggingTests
     [InlineData("user-action")]
     [InlineData("rejected")]
     [InlineData("peak-hours")]
+    [InlineData("loop-stall")]
     [InlineData("config-reloaded")]
     [InlineData("config-rejected")]
     [InlineData("fallback")]
@@ -995,6 +1022,9 @@ public sealed class EngineLoggingTests
                 break;
             case "peak-hours":
                 log.PeakHourDecision(operation, true, "01:00-04:00");
+                break;
+            case "loop-stall":
+                log.LoopStall(operation, new LoopStallLogEntry("restart", "stalled", "ses-1", 10, 700, null));
                 break;
             case "fallback":
                 log.LoggingFallback("store_busy");

@@ -335,6 +335,10 @@ public sealed record BoardStatus
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? StallReason { get; init; }
 
+    /// <summary>Read-only loop stall watchdog view; null when the engine did not attach one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LoopStallSnapshot? LoopStall { get; init; }
+
     public IReadOnlyList<string> Reasons { get; init; } = [];
     public IReadOnlyList<InFlightTask> InFlight { get; init; } = [];
     public IReadOnlyList<ReviewPendingTask> ReviewsPending { get; init; } = [];

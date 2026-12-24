@@ -18,6 +18,12 @@ public sealed class FleetConfig
     /// treated as abandoned and requeued.
     /// </summary>
     public int OwnerIdleGraceMinutes { get; set; } = 10;
+
+    /// <summary>
+    /// Minutes a busy loop session may show no tool activity while work waits and
+    /// nothing runs before the engine asks the plugin to restart it. 0 or less disables.
+    /// </summary>
+    public int LoopStallMinutes { get; set; } = 10;
     public int PollSeconds { get; set; } = 30;
     public int TickMinutes { get; set; } = 5;
     public int MaxTickMinutes { get; set; } = 30;

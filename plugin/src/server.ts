@@ -15,6 +15,7 @@ import {
     requestsLoopCompaction,
 } from "./loop-policy.ts"
 import type { LoopDecision } from "./loop-policy.ts"
+import { readLoopActivity, watchLoopStall, type LoopStallDeps, type LoopStallVerdict } from "./loop-stall.ts"
 import { createSessionAttachmentSource, createSessionClient, nodeClock, nodeEnginePorts, nodeIds } from "./ports.ts"
 import type {
     EngineClock,
@@ -36,6 +37,7 @@ import {
     applyAgentModels,
     describeLoopModel,
     ensureLoopSession,
+    findLoopSession,
     isLoopParentEligible,
     loopModelMarkerKey,
     loopParentKey,
@@ -1123,6 +1125,19 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     enginePort(projectRoot).call<LoopRestartPlan>("loop_restart_plan", input, projectRoot),
             }),
         )
+
+    const loopStallDeps: LoopStallDeps = {
+        findLoop: async (projectRoot) => (await findLoopSession(projectRoot, loopSessionDeps))?.id,
+        activity: (sessionID) => readLoopActivity(session, sessionID),
+        observe: (projectRoot, input) =>
+            enginePort(projectRoot).call<LoopStallVerdict>("loop_stall_observe", input, projectRoot),
+        restart: (projectRoot, expectedSession) => restartLoopFor(projectRoot, undefined, expectedSession),
+        interrupt: (sessionID) => interruptLoop(sessionID),
+        recordOutcome: async (projectRoot, sessionID, outcome) => {
+            await enginePort(projectRoot).call("loop_stall_outcome", { session: sessionID, outcome }, projectRoot)
+        },
+        warn: (line) => deps.console.warn(line),
+    }
 
     const loopModelStatusFor = (projectRoot: string) => describeLoopModel(projectRoot, loopModelStatusDeps)
 
@@ -2690,6 +2705,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         for (const projectRoot of tickRoots) {
             void claimTicker(projectRoot).then((claimed) => {
                 if (claimed) {
+                    // The stall poll runs before and independent of the tick, so a
+                    // wedged turn that blocks every new tick is still recovered.
+                    void watchLoopStall(projectRoot, loopStallDeps).catch((error: unknown) => {
+                        deps.console.error(`[oc-fleet] loop stall watch: ${message(error)}`)
+                    })
                     void runTick(projectRoot).catch((error: unknown) => {
                         deps.console.error(`[oc-fleet] tick loop: ${message(error)}`)
                     })
