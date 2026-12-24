@@ -470,6 +470,7 @@ public static class PublicDelivery
             values.Add(config.AgentModels.Reviewer);
             values.Add(config.AgentModels.Verifier);
             values.Add(config.AgentModels.Scout);
+            values.Add(config.AgentModels.Architect);
         }
 
         values.AddRange(ConfigValues(configJson));

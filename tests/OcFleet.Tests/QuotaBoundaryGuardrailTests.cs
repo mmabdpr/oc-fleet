@@ -537,5 +537,9 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         public List<QuotaProbeDiagnostics> Entries { get; } = [];
 
         public void Record(string root, QuotaProbeDiagnostics diagnostics) => Entries.Add(diagnostics);
+
+        public void RecordSelections(string root, QuotaSelectionDiagnostics diagnostics)
+        {
+        }
     }
 }
