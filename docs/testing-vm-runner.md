@@ -188,7 +188,7 @@ probes as the guest test user, runs its action as root through the driver's
 root port (an exec against the pinned UUID as the root account, never `sudo`),
 then probes again; satisfied steps are skipped, so the command is safe to
 re-run after a partial failure. Packages come from the guest distribution's
-package manager, except Node.js and the .NET SDK, which come from official release archives;
+package installer, except Node.js and the .NET SDK, which come from official release archives;
 a version that is too old, or a build without TypeScript support, fails the re-probe. Every step
 is written to the run audit log under `.fleet/vm-audit/` with its outcome,
 exit code, duration, and redacted output. No credential is read or printed.
