@@ -139,6 +139,8 @@ internal sealed class FakeVmDriver : IVmDriver
 
     public Action? StartCallback { get; set; }
 
+    public Action? ResumeCallback { get; set; }
+
     public VmPowerState State { get; set; } = VmPowerState.Stopped;
 
     public Exception? QueryStateError { get; set; }
@@ -196,6 +198,7 @@ internal sealed class FakeVmDriver : IVmDriver
     public void Resume()
     {
         Operations.Add("resume");
+        ResumeCallback?.Invoke();
         if (ResumeError is not null)
         {
             throw ResumeError;

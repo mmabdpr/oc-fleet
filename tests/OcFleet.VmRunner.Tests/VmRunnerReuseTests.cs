@@ -107,6 +107,122 @@ public sealed class VmRunnerReuseTests
         Assert.DoesNotContain("stop", fixture.Driver.Operations);
     }
 
+    // Test kind: collaboration test that a VM found running after a failed start is reused and never stopped.
+    [Theory]
+    [InlineData("Stopped", "start")]
+    [InlineData("Suspended", "resume")]
+    public void RunReusesTheVmWhenAFailedPowerCommandFindsItRunning(string initialState, string power)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = Enum.Parse<VmPowerState>(initialState);
+        fixture.Driver.StartCallback = () => fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.StartError = new DriverUnavailableException("not stopped");
+        fixture.Driver.ResumeError = new DriverUnavailableException("not stopped");
+        fixture.Driver.ResumeCallback = () => fixture.Driver.State = VmPowerState.Running;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Single(fixture.Driver.Operations, operation => operation == power);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("copy-in", fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test that the recovery is visible in the run log.
+    [Fact]
+    public void RunLogsTheReuseMarkerWhenAFailedStartFindsTheVmRunning()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.StartCallback = () => fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.StartError = new DriverUnavailableException("not stopped");
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("start_recovered=reused_running_vm", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("start_dispatched=true", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that a failed start surfaces unchanged unless the VM is running now.
+    [Theory]
+    [InlineData("Stopped")]
+    [InlineData("Unknown")]
+    [InlineData("Suspended")]
+    [InlineData("Paused")]
+    public void RunSurfacesTheOriginalStartFailureWhenTheVmIsNotRunningAfterwards(string afterState)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.StartCallback = () => fixture.Driver.State = Enum.Parse<VmPowerState>(afterState);
+        fixture.Driver.StartError = new DriverUnavailableException("start failed");
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("start failed", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Single(fixture.Driver.Operations, operation => operation == "start");
+        Assert.DoesNotContain("resume", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+    }
+
+    // Test kind: collaboration test that a failing re-query keeps the original start failure.
+    [Fact]
+    public void RunSurfacesTheOriginalStartFailureWhenTheRequeryFails()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.StartCallback = () => fixture.Driver.QueryStateError = new DriverUnavailableException("state unreadable");
+        fixture.Driver.StartError = new DriverUnavailableException("start failed");
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("start failed", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("state unreadable", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that a dispatched-then-failed start is never re-queried or reused.
+    [Fact]
+    public void RunDoesNotRecoverWhenTheStartWasDispatchedBeforeTheAuditFailed()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        fixture.Driver.StartCallback = () => fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.StartError = new AuditFailedException("audit sink down", dispatched: true);
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Single(fixture.Driver.Operations, operation => operation == "query-state");
+        Assert.Contains("stop", fixture.Driver.Operations);
+    }
+
     // Test kind: collaboration test that a held lock fails before any driver use.
     [Fact]
     public void RunFailsClearlyWhenAnotherRunHoldsTheLock()
