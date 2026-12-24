@@ -80,6 +80,12 @@ internal interface IRunLease : IDisposable
     /// </summary>
     void MarkAgentInUse(string reason);
 
+    /// <summary>
+    /// Read-only: the reason recorded when the agent was marked in use, or null when no record
+    /// exists. A record that exists but cannot be read throws instead of reading as absent.
+    /// </summary>
+    string? AgentInUseReason { get; }
+
     /// <summary>Removes the record after the agent exit is verified; throws if it cannot be removed.</summary>
     void ClearAgentInUse();
 }
@@ -87,6 +93,13 @@ internal interface IRunLease : IDisposable
 internal interface IRunLock
 {
     IRunLease Acquire(string vmId);
+
+    /// <summary>
+    /// Takes the same exclusive lock as <see cref="Acquire"/> but does not refuse when an in-use
+    /// record exists, so a recovery can inspect and, once the guest is verified, clear it. It
+    /// throws when another run holds the lock.
+    /// </summary>
+    IRunLease Recover(string vmId);
 }
 
 internal interface IChannelFacts

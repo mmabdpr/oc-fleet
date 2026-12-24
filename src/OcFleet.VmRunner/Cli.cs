@@ -42,7 +42,7 @@ internal sealed class CliApplication(
             RejectForbiddenOptions(args);
             if (args.Length == 0)
             {
-                throw new UsageException("expected a command: check, run, exec, provision, guard, coverage, trx-count, or board");
+                throw new UsageException("expected a command: check, run, recover, exec, provision, guard, coverage, trx-count, or board");
             }
 
             return Dispatch(args, environment, currentDirectory);
@@ -63,6 +63,7 @@ internal sealed class CliApplication(
         {
             "check" => RunCheck(args.Skip(1).ToArray(), currentDirectory),
             "run" => RunVm(args.Skip(1).ToArray(), currentDirectory),
+            "recover" => RunRecover(args.Skip(1).ToArray(), currentDirectory),
             "exec" => RunExec(args.Skip(1).ToArray(), currentDirectory),
             "provision" => RunProvision(args.Skip(1).ToArray(), currentDirectory),
             "guard" => RunGuard(args.Skip(1).ToArray(), environment, currentDirectory),
@@ -81,6 +82,16 @@ internal sealed class CliApplication(
         }
 
         return VmService().Check(ResolveRoot(currentDirectory));
+    }
+
+    private int RunRecover(string[] args, string currentDirectory)
+    {
+        foreach (var flag in args)
+        {
+            throw new UsageException($"unknown recover option '{flag}'");
+        }
+
+        return VmService().Recover(ResolveRoot(currentDirectory));
     }
 
     private int RunVm(string[] args, string currentDirectory)

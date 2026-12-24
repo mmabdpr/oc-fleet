@@ -54,6 +54,13 @@ internal sealed class VmRunnerService(
     private const string ChannelDirectory = "/var/run/oc-fleet-ui-isolation";
     private const string ChannelSocket = ChannelDirectory + "/attest.sock";
     private const int ErrorTailCharacters = 600;
+    private const int MaxLaunchAttempts = 3;
+
+    private static readonly string[] TransientLaunchMessages =
+    [
+        "PrlJob_GetResult: Invalid argument",
+        "PrlJob_GetRetCode: Invalid argument",
+    ];
     private const string ChannelReady = ChannelDirectory + "/ready";
     private const string AgentRelativePath = "plugin/test/e2e/harness/isolation-agent.ts";
     private const string BaselinesRelativePath = "plugin/test/e2e/visual/baselines";
@@ -109,6 +116,83 @@ internal sealed class VmRunnerService(
         output.Write(result.StdOut);
         error.Write(result.StdErr);
         return result.ExitCode;
+    }
+
+    /// <summary>
+    /// Clears the unsafe in-use record left by a run that could not verify its guest agent
+    /// stopped, but only when the guest is proven to hold no live agent. The check is read-only;
+    /// the single mutation is clearing the record through the lease, after the verdict is
+    /// written to the audit log. Any failure, live agent, unverifiable probe, or driver error
+    /// keeps the record. Runs under the run lock, so it cannot race a live run.
+    /// </summary>
+    public int Recover(string root)
+    {
+        var policy = policyGuard.Require(root);
+        using var lease = runLock.Recover(policy.SelectedId);
+        var reason = lease.AgentInUseReason;
+        if (reason is null)
+        {
+            output.WriteLine("ui-vm: no unsafe in-use record exists for the selected VM; nothing to recover");
+            return 0;
+        }
+
+        if (reason.Length == 0 || !Regex.IsMatch(reason, "^[A-Za-z0-9_-]+$", RegexOptions.CultureInvariant))
+        {
+            return KeepRecord("the in-use record does not name a valid run");
+        }
+
+        var runId = runIds.Next();
+        var audit = auditFactory(Path.Combine(root, ".fleet", "vm-audit", runId + ".jsonl"));
+        var driver = driverFactory(policy, runId, audit);
+        driver.Check();
+        driver.VerifyIsolation();
+        var state = driver.QueryState();
+        string verdict;
+        switch (state)
+        {
+            case VmPowerState.Stopped:
+                verdict = $"verified: the VM is stopped, so no agent for run {reason} can be alive";
+                break;
+            case VmPowerState.Running:
+                var result = driver.Execute(new ExecCommand(
+                    ["sh", "-c", AgentScripts.Verify(AgentScripts.PidPath(ChannelDirectory, reason), reason)],
+                    "/",
+                    AsRoot: true,
+                    TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+                    AuditAction: RecoveryActions.AgentVerify,
+                    ReadOnlyProbe: true));
+                if (!result.Succeeded)
+                {
+                    var detail = result.TimedOut ? "the check timed out" : result.StdErr.Trim();
+                    return KeepRecord($"the guest check did not prove that no agent is alive (exit {result.ExitCode}): {detail}");
+                }
+
+                verdict = $"verified: no agent for run {reason} is alive";
+                break;
+            default:
+                return KeepRecord($"the VM power state is {state}, so the guest cannot be verified");
+        }
+
+        audit.Append(new AuditRecord(
+            DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+            runId,
+            policy.Selected,
+            "recovery",
+            RecoveryActions.AgentVerify,
+            $"clear in-use record for run {reason}",
+            0,
+            null,
+            verdict,
+            null));
+        lease.ClearAgentInUse();
+        output.WriteLine($"ui-vm: {verdict}; the in-use record was cleared");
+        return 0;
+    }
+
+    private int KeepRecord(string problem)
+    {
+        error.WriteLine($"ui-vm: {problem}; the marker is kept");
+        return 1;
     }
 
     public int Provision(VmProvisionRequest request)
@@ -383,6 +467,28 @@ internal sealed class VmRunnerService(
         throw new DriverUnavailableException("the selected VM did not become ready");
     }
 
+    /// <summary>
+    /// The launch is retried only for the observed transient guest-exec job-result failure (exit 255,
+    /// not timed out) and only after a read-only check proves that this run has no agent and no
+    /// pid record, so a retry can never start a second agent.
+    /// </summary>
+    private static bool IsTransientLaunchFailure(ProcessResult launch) =>
+        launch.ExitCode == 255
+        && !launch.TimedOut
+        && TransientLaunchMessages.Any(message => launch.StdErr.Contains(message, StringComparison.Ordinal));
+
+    private bool NoAgentAlive(IVmDriver driver, string runId)
+    {
+        waiter.Sleep(TimeSpan.FromSeconds(1));
+        return driver.Execute(new ExecCommand(
+            ["sh", "-c", AgentScripts.Verify(AgentScripts.PidPath(ChannelDirectory, runId), runId)],
+            "/",
+            AsRoot: true,
+            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+            AuditAction: RecoveryActions.AgentVerify,
+            ReadOnlyProbe: true)).Succeeded;
+    }
+
     private static void StopChannelAgent(IVmDriver driver, string runId, bool launchProvedNoAgent)
     {
         var script = AgentScripts.Stop(ChannelSocket, ChannelReady, AgentScripts.PidPath(ChannelDirectory, runId), runId, launchProvedNoAgent);
@@ -453,6 +559,13 @@ internal sealed class VmRunnerService(
                 ]);
             agentLaunching();
             var launch = driver.Execute(new ExecCommand(["sh", "-c", launchScript], repo, AsRoot: true));
+            for (var attempt = 1;
+                attempt < MaxLaunchAttempts && IsTransientLaunchFailure(launch) && NoAgentAlive(driver, runId);
+                attempt++)
+            {
+                launch = driver.Execute(new ExecCommand(["sh", "-c", launchScript], repo, AsRoot: true));
+            }
+
             if (!launch.Succeeded)
             {
                 if (!launch.TimedOut && launch.StdErr.Contains(AgentScripts.RegistrationFailedMessage, StringComparison.Ordinal))

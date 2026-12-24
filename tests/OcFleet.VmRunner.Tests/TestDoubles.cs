@@ -463,6 +463,22 @@ internal sealed class FakeRunLock : IRunLock
 
     public bool FailClear { get; set; }
 
+    public string Reason { get; set; } = "run-previous";
+
+    public int Cleared { get; private set; }
+
+    public IRunLease Recover(string vmId)
+    {
+        VmIds.Add(vmId);
+        if (Held)
+        {
+            throw new RunLockHeldException("another VM run holds the run lock");
+        }
+
+        Acquired++;
+        return new Lease(this);
+    }
+
     public IRunLease Acquire(string vmId)
     {
         VmIds.Add(vmId);
@@ -490,10 +506,14 @@ internal sealed class FakeRunLock : IRunLock
             }
 
             owner.InUse = true;
+            owner.Reason = reason;
         }
+
+        public string? AgentInUseReason => owner.InUse ? owner.Reason : null;
 
         public void ClearAgentInUse()
         {
+            owner.Cleared++;
             if (owner.FailClear)
             {
                 throw new RunLockUnavailableException("cannot clear the guest agent in-use record");

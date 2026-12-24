@@ -37,6 +37,7 @@ internal static class RecoveryActions
 {
     public const string Stop = "stop";
     public const string AgentStop = "agent-stop";
+    public const string AgentVerify = "agent-verify";
 }
 
 internal sealed class RecoveryAuditLog(IAuditLog primary, IAuditLog recovery) : IAuditLog
