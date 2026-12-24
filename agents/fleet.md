@@ -714,8 +714,8 @@ fleet_quota({ "for_review": <reviewer count>, "task": "<id>", "diff_lines": <cha
 Launch each reviewer and verifier on the `role_selections` model for its role
 (`reviewer` or `verifier`); the fallback is launched only when it is that
 selection, which means the smart models are proven unavailable. Never use the
-host default. Use `selected` exactly; do not substitute a different model from the same
-role. If a selected model is missing, out of quota, or its launch fails,
+host default. Use `selected` exactly; do not substitute a different model from
+the same role. If a selected model is missing, out of quota, or its launch fails,
 immediately try the next selected model, then the configured fallback role.
 Never wait on an unavailable role, and never block, idle, or pause the board
 because a reviewer model is out of quota or unavailable. For a two-review task,

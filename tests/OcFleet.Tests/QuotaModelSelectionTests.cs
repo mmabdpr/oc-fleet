@@ -301,6 +301,25 @@ public sealed class QuotaModelSelectionTests
 
     // Test kind: state-based unit test of the query with a fake clock and cache reader.
     [Fact]
+    public void UnparseableGeneratedAtIsTreatedAsStaleCache()
+    {
+        // Arrange
+        var cached = Plan(
+            smart: [Choice("primary", "primary-model", "ok", 0)],
+            cached: true,
+            generatedAt: "bad");
+        var query = CachedQuery(cached, Now);
+
+        // Act
+        var plan = query.Execute(Root);
+
+        // Assert
+        Assert.Equal([("primary", "stale_cache")], plan.ExcludedModels.Select(item => (item.Family, item.Reason)));
+        Assert.Empty(plan.Smart);
+    }
+
+    // Test kind: state-based unit test of the query with a fake clock and cache reader.
+    [Fact]
     public void FreshCachedSmartEntriesStayUnchangedAndPrimaryFirst()
     {
         // Arrange
