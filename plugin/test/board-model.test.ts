@@ -2818,6 +2818,18 @@ test("detailModel gives an invisible-only risk the neutral tone", () => {
     assert.equal((actual as unknown as { riskTone: string }).riskTone, "text-weak")
 })
 
+test("detailModel colors a risk wrapped in invisible characters like its visible value", () => {
+    // Arrange
+    const invisibleRisk = task("T-0001", { risk: "\u200brisky\u200d" })
+    const detail = { id: "T-0001", task: invisibleRisk, history: [], loading: false, error: "" }
+
+    // Act
+    const actual = model.detailModel(detail, [invisibleRisk])
+
+    // Assert
+    assert.equal((actual as unknown as { riskColor: string }).riskColor, "var(--text-danger, #e06c75)")
+})
+
 test("detailModel projects attachment controls and counts", () => {
     // Arrange
     const detail = {

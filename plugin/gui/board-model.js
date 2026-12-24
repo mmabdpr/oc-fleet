@@ -456,8 +456,8 @@ function detailMetaGroups(task, currentId) {
             title: "Task",
             rows: [
                 row("priority", "Priority", `P${task.priority}`),
-                row("size", "Size", task.size || "—"),
-                row("risk", "Risk", task.risk || "—"),
+                row("size", "Size", visibleText(task.size) || "—"),
+                row("risk", "Risk", visibleText(task.risk) || "—"),
                 row("parent", "Parent", task.parent_id || "—"),
                 row("owner", "Owner", task.owner || "—"),
                 row("lease", "Lease", task.lease_until ? formatWhen(task.lease_until) : "—"),
@@ -668,9 +668,11 @@ function detailModel(detail, tasks) {
         loading: detail.loading,
         error: detail.error,
         title: task ? task.title : detail.id,
-        statusLine: task ? `${task.status} · P${task.priority} · ${task.size || "?"}/${task.risk || "?"}` : "",
+        statusLine: task
+            ? `${task.status} · P${task.priority} · ${visibleText(task.size) || "?"}/${visibleText(task.risk) || "?"}`
+            : "",
         reviewSummary: task ? detailReviewSummary(task) : "",
-        riskColor: task ? riskColor(task.risk) : "text-base",
+        riskColor: task ? riskColor(visibleText(task.risk)) : "text-base",
         riskTone: task ? riskTone(visibleText(task.risk)) : "text-base",
         statusColor: task ? statusTone(task.status) : "text-base",
         metaGroups,
