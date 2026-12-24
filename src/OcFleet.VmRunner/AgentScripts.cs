@@ -46,25 +46,31 @@ internal static class AgentScripts
     }
 
     /// <summary>
-    /// Stops the agent recorded for this run only if the recorded process still carries the run
-    /// marker in its command line, escalates to a forced kill, and fails unless the process is
-    /// gone. A missing pid file means the launch never began; an empty or non-numeric one means
-    /// the agent state is unknown and is a failure.
+    /// Stops the agent recorded for this run. Each probe of the recorded process id has three
+    /// outcomes: confirmed absent, confirmed alive (owned when its command line carries the run
+    /// marker, otherwise the id was reused by an unrelated process), or an unverifiable probe
+    /// error. Only confirmed absence or a confirmed reused id removes the record; a probe error,
+    /// a surviving agent, or an empty or non-numeric record fails and keeps the record. Ownership
+    /// is probed again right before every signal, including the forced kill. A missing record
+    /// means the launch never began.
     /// </summary>
     public static string Stop(string socketPath, string readyPath, string pidPath, string marker)
     {
         var pidFile = ShellQuote.Quote(pidPath);
         return $"marker={ShellQuote.Quote(marker)}; "
+            + "probe() { out=\"$(ps -p \"$pid\" -o args= 2>/dev/null)\"; rc=$?; "
+            + "if [ \"$rc\" -eq 0 ] && [ -n \"$out\" ]; then case \"$out\" in *\"$marker\"*) return 0;; *) return 3;; esac; "
+            + "elif [ \"$rc\" -eq 1 ] && [ -z \"$out\" ]; then return 1; fi; return 2; }; "
             + $"if [ -e {pidFile} ]; then "
-            + $"pid=\"$(cat {pidFile})\"; "
+            + $"pid=\"$(cat {pidFile})\" || {{ echo \"cannot read the agent pid record\" >&2; exit 1; }}; "
             + "case \"$pid\" in ''|*[!0-9]*) echo \"agent pid record is empty or invalid\" >&2; exit 1;; esac; "
-            + "if kill -0 \"$pid\" 2>/dev/null; then "
-            + "case \"$(ps -p \"$pid\" -o args= 2>/dev/null)\" in *\"$marker\"*) "
+            + "probe; state=$?; "
+            + "if [ \"$state\" -eq 0 ]; then "
             + "kill \"$pid\" 2>/dev/null || true; "
-            + $"i=0; while kill -0 \"$pid\" 2>/dev/null && [ \"$i\" -lt {StopGraceSeconds} ]; do sleep 1; i=$((i+1)); done; "
-            + "if kill -0 \"$pid\" 2>/dev/null; then kill -9 \"$pid\" 2>/dev/null || true; sleep 1; fi; "
-            + "if kill -0 \"$pid\" 2>/dev/null; then echo \"agent $pid is still running\" >&2; exit 1; fi;; "
-            + "esac; fi; "
+            + $"i=0; while [ \"$state\" -eq 0 ] && [ \"$i\" -lt {StopGraceSeconds} ]; do sleep 1; probe; state=$?; i=$((i+1)); done; "
+            + "if [ \"$state\" -eq 0 ]; then kill -9 \"$pid\" 2>/dev/null || true; sleep 1; probe; state=$?; fi; "
+            + "fi; "
+            + "case \"$state\" in 1|3) ;; *) echo \"agent $pid exit could not be verified\" >&2; exit 1;; esac; "
             + "fi; "
             + $"rm -f {pidFile} {ShellQuote.Quote(socketPath)} {ShellQuote.Quote(readyPath)}";
     }

@@ -239,9 +239,9 @@ public sealed class VmRunnerReuseTests
         Assert.Contains("run-001", teardown.Arguments[2], StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration test that an unverified agent exit keeps the next run out.
+    // Test kind: collaboration test that a teardown blocked by an audit failure leaves the VM marked in use.
     [Fact]
-    public void RunQuarantinesTheVmWhenAgentTeardownIsBlockedByAnAuditFailure()
+    public void RunLeavesTheInUseRecordWhenAgentTeardownIsBlockedByAnAuditFailure()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -252,23 +252,36 @@ public sealed class VmRunnerReuseTests
                 ? throw new AuditFailedException("every audit sink is down")
                 : inner(command);
         using var workspace = new TestWorkspace();
-        var first = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var firstExit = fixture.Build().Run(first);
-        fixture.Driver.Operations.Clear();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
-        var next = Assert.Throws<RunLockUnavailableException>(() => fixture.Build().Run(fixture.Request(skipSetup: true)));
+        var exit = fixture.Build().Run(request);
 
         // Assert
-        Assert.Equal(1, firstExit);
-        Assert.Single(fixture.RunLock.Quarantined);
-        Assert.Contains("could not verify", next.Message, StringComparison.Ordinal);
+        Assert.Equal(1, exit);
+        Assert.True(fixture.RunLock.InUse);
+    }
+
+    // Test kind: collaboration test that a VM left in use refuses the next run before any driver call.
+    [Fact]
+    public void RunRefusesAVmThatIsStillMarkedInUse()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.RunLock.InUse = true;
+        var request = fixture.Request(skipSetup: true);
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => fixture.Build().Run(request));
+
+        // Assert
+        Assert.Contains("could not verify", error.Message, StringComparison.Ordinal);
         Assert.Empty(fixture.Driver.Operations);
     }
 
-    // Test kind: collaboration test that a failed teardown exit also quarantines the VM.
+    // Test kind: collaboration test that an unverified agent exit keeps the VM marked in use.
     [Fact]
-    public void RunQuarantinesTheVmWhenTheAgentExitIsUnverified()
+    public void RunLeavesTheInUseRecordWhenTheAgentExitIsUnverified()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -283,12 +296,55 @@ public sealed class VmRunnerReuseTests
         fixture.Build().Run(request);
 
         // Assert
-        Assert.Single(fixture.RunLock.Quarantined);
+        Assert.True(fixture.RunLock.InUse);
     }
 
-    // Test kind: collaboration test that a clean teardown does not quarantine the VM.
+    // Test kind: collaboration test that a raw process error during agent stop still leaves the VM blocked.
     [Fact]
-    public void RunDoesNotQuarantineAfterACleanAgentTeardown()
+    public void RunLeavesTheInUseRecordWhenAgentStopRaisesAnIoError()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.AuditAction == RecoveryActions.AgentStop
+                ? throw new IOException("pipe closed")
+                : inner(command);
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.True(fixture.RunLock.InUse);
+        Assert.Contains("pipe closed", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that agent teardown still runs when artifact collection fails unexpectedly.
+    [Fact]
+    public void RunStopsTheAgentWhenArtifactCollectionRaisesAnUnexpectedError()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.PathExistsError = new InvalidOperationException("unexpected");
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        Assert.Throws<InvalidOperationException>(() => fixture.Build().Run(request));
+
+        // Assert
+        Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.False(fixture.RunLock.InUse);
+    }
+
+    // Test kind: collaboration test that a clean teardown clears the in-use record.
+    [Fact]
+    public void RunClearsTheInUseRecordAfterACleanAgentTeardown()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -300,6 +356,75 @@ public sealed class VmRunnerReuseTests
         fixture.Build().Run(request);
 
         // Assert
-        Assert.Empty(fixture.RunLock.Quarantined);
+        Assert.False(fixture.RunLock.InUse);
+    }
+
+    // Test kind: collaboration test that the in-use record is persisted before the agent launches.
+    [Fact]
+    public void RunPersistsTheInUseRecordBeforeLaunchingTheAgent()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        var recordedAtLaunch = false;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.Arguments.Count == 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal))
+            {
+                recordedAtLaunch = fixture.RunLock.InUse;
+            }
+
+            return inner(command);
+        };
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        Assert.True(recordedAtLaunch);
+    }
+
+    // Test kind: collaboration test that the agent never launches when the record cannot be persisted.
+    [Fact]
+    public void RunDoesNotLaunchTheAgentWhenTheInUseRecordCannotBePersisted()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.FailMark = true;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.DoesNotContain(fixture.Driver.Executes, command =>
+            command.Arguments.Count == 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal));
+        Assert.Contains("cannot record", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that a record that cannot be cleared is reported and keeps the VM blocked.
+    [Fact]
+    public void RunReportsAnInUseRecordThatCannotBeCleared()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunLock.FailClear = true;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.True(fixture.RunLock.InUse);
+        Assert.Contains("cannot clear", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 }

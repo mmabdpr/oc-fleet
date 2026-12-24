@@ -366,16 +366,17 @@ public sealed class PowerStateTests
         }
     }
 
-    // Test kind: true external-boundary test that a quarantined VM refuses the next acquisition.
+    // Test kind: true external-boundary test that a persisted in-use record refuses the next acquisition.
     [Fact]
-    public void FileRunLockRefusesTheNextRunAfterQuarantine()
+    public void FileRunLockRefusesTheNextRunWhileTheInUseRecordExists()
     {
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        var first = gate.Acquire(SelectedId);
-        first.Quarantine("agent unverified");
-        first.Dispose();
+        using (var first = gate.Acquire(SelectedId))
+        {
+            first.MarkAgentInUse("agent launching");
+        }
 
         // Act
         var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId));
@@ -384,24 +385,110 @@ public sealed class PowerStateTests
         Assert.Contains("could not verify", error.Message, StringComparison.Ordinal);
     }
 
-    // Test kind: true external-boundary test that a failed marker write keeps the lock held.
+    // Test kind: true external-boundary test that clearing the record lets the next run in.
     [Fact]
-    public void FileRunLockStaysHeldWhenTheQuarantineMarkerCannotBeWritten()
+    public void FileRunLockAdmitsTheNextRunAfterTheInUseRecordIsCleared()
     {
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        var lease = gate.Acquire(SelectedId);
-        Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}.unsafe"));
-        lease.Quarantine("agent unverified");
-        lease.Dispose();
+        using (var first = gate.Acquire(SelectedId))
+        {
+            first.MarkAgentInUse("agent launching");
+            first.ClearAgentInUse();
+        }
 
         // Act
-        var error = Assert.Throws<RunLockHeldException>(() => gate.Acquire(SelectedId));
+        var second = gate.Acquire(SelectedId);
 
         // Assert
-        Assert.Equal("run_lock_held", error.Code);
+        Assert.NotNull(second);
+        second.Dispose();
     }
+
+    // Test kind: true external-boundary test that clearing a record that is already gone is harmless.
+    [Fact]
+    public void FileRunLockClearIsIdempotent()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        using var lease = new FileRunLock(state.Root).Acquire(SelectedId);
+
+        // Act
+        var clear = Record.Exception(lease.ClearAgentInUse);
+
+        // Assert
+        Assert.Null(clear);
+    }
+
+    // Test kind: true external-boundary test that a failed record write is an unavailable error.
+    [Fact]
+    public void FileRunLockRefusesToMarkWhenTheRecordCannotBeWritten()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        using var lease = new FileRunLock(state.Root).Acquire(SelectedId);
+        Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}.unsafe"));
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => lease.MarkAgentInUse("agent launching"));
+
+        // Assert
+        Assert.Contains("will not be launched", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary test that a record that cannot be removed is an unavailable error.
+    [Fact]
+    public void FileRunLockReportsARecordThatCannotBeCleared()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        using var lease = new FileRunLock(state.Root).Acquire(SelectedId);
+        var marker = state.PathFor($"vm-{SelectedId}.unsafe");
+        Directory.CreateDirectory(marker);
+        File.WriteAllText(Path.Combine(marker, "child"), "x");
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(lease.ClearAgentInUse);
+
+        // Assert
+        Assert.Contains("stay blocked", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary test that a marker access error makes the VM unavailable.
+    [Fact]
+    public void FileRunLockTreatsAnUnreadableMarkerAsUnavailable()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}.unsafe"));
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId));
+
+        // Assert
+        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary test that a failed marker probe releases the lock.
+    [Fact]
+    public void FileRunLockReleasesTheLockWhenTheMarkerIsUnreadable()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}.unsafe"));
+
+        // Act
+        var refused = Record.Exception(() => gate.Acquire(SelectedId));
+
+        // Assert
+        Assert.IsType<RunLockUnavailableException>(refused);
+        using var reopened = new FileStream(state.PathFor($"vm-{SelectedId}.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.True(reopened.CanWrite);
+    }
+
 
     // Test kind: state-based unit test for lock-file name sanitizing.
     [Fact]

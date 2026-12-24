@@ -240,15 +240,21 @@ released when the run ends or its process exits, so a crashed run leaves no stal
 lock. The CLI receives the lock as an injected port; tests use an isolated lock.
 The agent is launched after synchronous guest setup; it starts only after its own
 process id is durably recorded in a run-specific file, and the launch fails if
-registration does not complete. Before releasing the lock the run stops that
-agent only if the recorded process still carries the run identifier in its
-command line, escalates to a forced kill if needed, and fails unless the process
-is gone. A missing record means the launch never began; an empty or invalid
-record is a failure. The teardown is audited under its own action, with the same
-recovery-log fallback as VM stop. If the agent exit cannot be verified, the runner
-writes a quarantine marker beside the lock file and later runs refuse to start
-until an operator checks the guest and removes the marker named in the error. Lock
-errors other than contention (permission denial, directory creation) are reported
+registration does not complete. Before the agent is launched, the run persists an in-use marker beside the lock
+file while holding the lock; if the marker cannot be written the agent is not
+launched, and an unreadable marker makes the VM unavailable. Agent teardown runs
+in its own cleanup step even when artifact collection fails unexpectedly: it
+stops the recorded process only if its command line still carries the run
+identifier (re-probed before every signal, including the forced kill), and the
+marker is removed only after the exit is verified. A confirmed absent process or
+a process id reused by an unrelated process counts as stopped; a failed process
+probe, a surviving agent, or an empty or invalid record is a failure that keeps
+the record and the marker. A missing record means the launch never began. The
+teardown is audited under its own action, with the same recovery-log fallback as
+VM stop. Because the marker is persisted, a crash, a failed teardown, or an
+audit failure keeps later runs out even after the lock is released: they refuse
+to start until an operator checks the guest and removes the marker named in the
+error. Lock errors other than contention (permission denial, directory creation) are reported
 as an unavailable lock. An unsupported VM status is reported
 with its sanitized text, and malformed hypervisor output is reported separately.
 

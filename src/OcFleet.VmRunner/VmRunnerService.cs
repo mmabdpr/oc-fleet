@@ -192,7 +192,16 @@ internal sealed class VmRunnerService(
             started = true;
             WaitForReady(driver);
             driver.CopyIn(workspace, repo, CopyExcludes);
-            StartChannel(driver, repo, runId, guestEnvironment, () => agentLaunched = true);
+            StartChannel(
+                driver,
+                repo,
+                runId,
+                guestEnvironment,
+                () =>
+                {
+                    lease.MarkAgentInUse(runId);
+                    agentLaunched = true;
+                });
             primaryError = RunSuites(driver, request, repo, guestEnvironment, commandsDirectory, logLines);
             if (primaryError is null && request.UpdateBaselines)
             {
@@ -229,36 +238,44 @@ internal sealed class VmRunnerService(
                         collectError = exception.Message;
                     }
                 }
-
-                if (agentLaunched)
-                {
-                    try
-                    {
-                        StopChannelAgent(driver, runId);
-                    }
-                    catch (VmRunnerException exception)
-                    {
-                        teardownError = exception.Message;
-                        lease.Quarantine(exception.Message);
-                    }
-                }
             }
             finally
             {
-                if (startDispatched && !request.Keep)
+                try
                 {
-                    logLines.Add("cleanup=stop");
-                    try
+                    if (agentLaunched)
                     {
-                        driver.Stop();
+                        // The in-use record stays in place unless the agent exit is verified, so any
+                        // failure here (including an unexpected exception) keeps the VM blocked.
+                        StopChannelAgent(driver, runId);
+                        lease.ClearAgentInUse();
                     }
-                    catch (VmRunnerException exception)
+                }
+                catch (VmRunnerException exception)
+                {
+                    teardownError = exception.Message;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    teardownError = exception.Message;
+                }
+                finally
+                {
+                    if (startDispatched && !request.Keep)
                     {
-                        teardownError = exception.Message;
-                    }
-                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                    {
-                        teardownError = exception.Message;
+                        logLines.Add("cleanup=stop");
+                        try
+                        {
+                            driver.Stop();
+                        }
+                        catch (VmRunnerException exception)
+                        {
+                            teardownError = exception.Message;
+                        }
+                        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                        {
+                            teardownError = exception.Message;
+                        }
                     }
                 }
             }

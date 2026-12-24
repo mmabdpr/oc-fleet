@@ -74,8 +74,14 @@ internal interface IVmDriver
 
 internal interface IRunLease : IDisposable
 {
-    /// <summary>Keeps later runs out until an operator clears the unsafe state.</summary>
-    void Quarantine(string reason);
+    /// <summary>
+    /// Durably records, under the held lock, that a guest agent may be running. Throws when the
+    /// record cannot be persisted so the caller never launches the agent.
+    /// </summary>
+    void MarkAgentInUse(string reason);
+
+    /// <summary>Removes the record after the agent exit is verified; throws if it cannot be removed.</summary>
+    void ClearAgentInUse();
 }
 
 internal interface IRunLock

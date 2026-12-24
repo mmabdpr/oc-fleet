@@ -27,9 +27,9 @@ internal enum LockPlatform
 
 /// <summary>
 /// Host-local run lock keyed by the selected VM identity, so two checkouts that allowlist the
-/// same VM can never use it at the same time. The lock files live outside any project root. A
-/// quarantine marker beside the lock file keeps later runs out after a run could not verify that
-/// its guest agent stopped.
+/// same VM can never use it at the same time. The lock files live outside any project root. An
+/// in-use marker beside the lock file is persisted before the guest agent launches and removed
+/// only after its exit is verified, so a crash or failure keeps later runs out.
 /// </summary>
 internal sealed class FileRunLock(string directory, LockPlatform? platform = null) : IRunLock
 {
@@ -83,7 +83,18 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
             throw Unavailable(error);
         }
 
-        if (File.Exists(marker))
+        bool inUse;
+        try
+        {
+            inUse = MarkerPresent(marker);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            stream.Dispose();
+            throw Unavailable(error);
+        }
+
+        if (inUse)
         {
             stream.Dispose();
             throw new RunLockUnavailableException(
@@ -93,14 +104,29 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
         return new Lease(stream, marker);
     }
 
+    /// <summary>
+    /// Opens the marker instead of testing for it first, so a concurrent removal reads as absence
+    /// while permission and other storage errors propagate and make the VM unavailable.
+    /// </summary>
+    private static bool MarkerPresent(string marker)
+    {
+        try
+        {
+            using var probe = new FileStream(marker, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return true;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
     private static RunLockUnavailableException Unavailable(Exception error) =>
         new($"cannot open the run lock for the selected VM because of a storage error: {error.Message}");
 
     private sealed class Lease(FileStream stream, string marker) : IRunLease
     {
-        private bool _retain;
-
-        public void Quarantine(string reason)
+        public void MarkAgentInUse(string reason)
         {
             try
             {
@@ -108,16 +134,24 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                _retain = true;
+                throw new RunLockUnavailableException(
+                    $"cannot record that the guest agent is in use, so it will not be launched: {error.Message}");
             }
         }
 
-        public void Dispose()
+        public void ClearAgentInUse()
         {
-            if (!_retain)
+            try
             {
-                stream.Dispose();
+                File.Delete(marker);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                throw new RunLockUnavailableException(
+                    $"cannot clear the guest agent in-use record; later runs stay blocked until it is removed: {error.Message}");
             }
         }
+
+        public void Dispose() => stream.Dispose();
     }
 }

@@ -256,6 +256,132 @@ public sealed class AgentScriptsTests
         }
     }
 
+    // Test kind: true external-boundary test that a failed process probe keeps the record and fails.
+    [Fact]
+    public void StopFailsAndKeepsTheRecordWhenTheProcessProbeErrors()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        using var agent = StartIdleProcess();
+        File.WriteAllText(paths.Pid, Pid(agent));
+        try
+        {
+            // Act
+            var exit = RunShell("ps() { return 7; }; " + Stop(paths));
+
+            // Assert
+            Assert.NotEqual(0, exit);
+            Assert.True(File.Exists(paths.Pid));
+            Assert.False(agent.HasExited);
+        }
+        finally
+        {
+            agent.Kill();
+            agent.WaitForExit();
+        }
+    }
+
+    // Test kind: true external-boundary test that a confirmed absent process clears the record.
+    [Fact]
+    public void StopRemovesTheRecordWhenTheProcessIsConfirmedAbsent()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        File.WriteAllText(paths.Pid, "4242");
+
+        // Act
+        var exit = RunShell("ps() { return 1; }; " + Stop(paths));
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.False(File.Exists(paths.Pid));
+    }
+
+    // Test kind: true external-boundary test that ownership is re-probed before the forced kill.
+    [Fact]
+    public void StopDoesNotForceKillAProcessThatStoppedCarryingTheRunMarker()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        using var stubborn = StartIdleProcess("trap '' TERM; ");
+        File.WriteAllText(paths.Pid, Pid(stubborn));
+        var counter = state.PathFor("probe-count");
+        var fakeProbe = $"ps() {{ n=$(cat '{counter}' 2>/dev/null || echo 0); echo $((n+1)) > '{counter}'; "
+            + $"if [ \"$n\" -lt 1 ]; then echo \"agent {Marker}\"; else echo unrelated; fi; }}; ";
+        try
+        {
+            // Act
+            var exit = RunShell(fakeProbe + Stop(paths));
+
+            // Assert
+            Assert.Equal(0, exit);
+            Assert.False(stubborn.HasExited);
+            Assert.False(File.Exists(paths.Pid));
+        }
+        finally
+        {
+            stubborn.Kill();
+            stubborn.WaitForExit();
+        }
+    }
+
+    // Test kind: true external-boundary test that a probe error after the signal is not treated as exit.
+    [Fact]
+    public void StopFailsWhenTheProbeErrorsAfterTheSignal()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        using var agent = StartIdleProcess("trap '' TERM; ");
+        File.WriteAllText(paths.Pid, Pid(agent));
+        var counter = state.PathFor("probe-count");
+        var fakeProbe = $"ps() {{ n=$(cat '{counter}' 2>/dev/null || echo 0); echo $((n+1)) > '{counter}'; "
+            + $"if [ \"$n\" -lt 1 ]; then echo \"agent {Marker}\"; else return 7; fi; }}; ";
+        try
+        {
+            // Act
+            var exit = RunShell(fakeProbe + Stop(paths));
+
+            // Assert
+            Assert.NotEqual(0, exit);
+            Assert.True(File.Exists(paths.Pid));
+        }
+        finally
+        {
+            agent.Kill();
+            agent.WaitForExit();
+        }
+    }
+
+    private static Process StartIdleProcess(string prefix = "") =>
+        Process.Start(new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", prefix + "while :; do sleep 1; done" } })!;
+
+    private static string Pid(Process process) =>
+        process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
     private static string Launch(ScriptPaths paths, string agentBody) =>
         AgentScripts.Launch(
             paths.Directory,

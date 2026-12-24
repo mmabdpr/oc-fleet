@@ -454,7 +454,11 @@ internal sealed class FakeRunLock : IRunLock
 
     public List<string> VmIds { get; } = [];
 
-    public List<string> Quarantined { get; } = [];
+    public bool InUse { get; set; }
+
+    public bool FailMark { get; set; }
+
+    public bool FailClear { get; set; }
 
     public IRunLease Acquire(string vmId)
     {
@@ -464,7 +468,7 @@ internal sealed class FakeRunLock : IRunLock
             throw new RunLockHeldException("another VM run holds the run lock");
         }
 
-        if (Quarantined.Count > 0)
+        if (InUse)
         {
             throw new RunLockUnavailableException("a previous run could not verify that its guest agent stopped");
         }
@@ -475,7 +479,25 @@ internal sealed class FakeRunLock : IRunLock
 
     private sealed class Lease(FakeRunLock owner) : IRunLease
     {
-        public void Quarantine(string reason) => owner.Quarantined.Add(reason);
+        public void MarkAgentInUse(string reason)
+        {
+            if (owner.FailMark)
+            {
+                throw new RunLockUnavailableException("cannot record that the guest agent is in use");
+            }
+
+            owner.InUse = true;
+        }
+
+        public void ClearAgentInUse()
+        {
+            if (owner.FailClear)
+            {
+                throw new RunLockUnavailableException("cannot clear the guest agent in-use record");
+            }
+
+            owner.InUse = false;
+        }
 
         public void Dispose() => owner.Released++;
     }
