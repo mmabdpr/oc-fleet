@@ -36,6 +36,14 @@ internal static class ArchitectReplyValidator
     private static readonly string[] Tokens =
         ["DESIGN", "NO_DESIGN_NEEDED", "SPLIT", "NEEDS_DECISION"];
 
+    /// <summary>Extensionless TOUCHES entries that are real files or prose, not directories.</summary>
+    private static readonly string[] ExtensionlessEntries =
+        ["Makefile", "Dockerfile", "LICENSE", "README", "none", "n/a"];
+
+    /// <summary>A lowercase file extension; "OcFleet.Core" is a directory name, "a.cs" a file.</summary>
+    private static readonly Regex FileExtension =
+        new(@"\.[a-z0-9]{1,8}$", RegexOptions.CultureInvariant);
+
     private static readonly Regex SectionHeader =
         new(@"^[A-Z][A-Z_/-]*:", RegexOptions.CultureInvariant);
 
@@ -76,6 +84,11 @@ internal static class ArchitectReplyValidator
         if (token == "DESIGN")
         {
             CheckDesignSections(lines, errors);
+        }
+
+        if (token is "DESIGN" or "NO_DESIGN_NEEDED")
+        {
+            CheckTouches(lines, errors);
         }
 
         CheckRemnants(lines, errors);
@@ -155,6 +168,40 @@ internal static class ArchitectReplyValidator
                     $"a DESIGN decision needs a CQRS: section with a non-empty '{kind}:' line (use 'not applicable — <reason>' when there is none)");
             }
         }
+    }
+
+    private static void CheckTouches(string[] lines, List<string> errors)
+    {
+        var entries = Section(lines, "TOUCHES").Split(
+            [',', ';', '\n'],
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var raw in entries)
+        {
+            var entry = raw.TrimStart('-', '*', ' ').Trim('`').TrimEnd('.');
+            if (IsBareDirectory(entry))
+            {
+                errors.Add(
+                    $"TOUCHES entry '{entry}' is a bare directory; list the exact files (for example '{entry.TrimEnd('/')}/<file>.cs') so unrelated tasks do not look overlapping");
+            }
+        }
+    }
+
+    private static bool IsBareDirectory(string entry)
+    {
+        if (entry.Length == 0 || entry.Any(char.IsWhiteSpace) || entry.Contains('*', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (entry.EndsWith('/'))
+        {
+            return true;
+        }
+
+        var name = entry[(entry.LastIndexOf('/') + 1)..];
+        return !FileExtension.IsMatch(name)
+            && Array.IndexOf(ExtensionlessEntries, name) < 0
+            && Array.IndexOf(ExtensionlessEntries, entry) < 0;
     }
 
     private static void CheckRemnants(string[] lines, List<string> errors)
