@@ -11,6 +11,7 @@ import {
     lstatSync,
     mkdirSync,
     mkdtempSync,
+    readdirSync,
     readFileSync,
     rmSync,
     symlinkSync,
@@ -192,7 +193,7 @@ test("tick archives a created parentless session before failing", async () => {
             h.sessionCalls.update.filter((entry) => entry.archived === true),
             [{ sessionID: "ses_top", archived: true }],
         )
-        assert.ok(h.logs.error.some((line) => line.includes("without a parent")))
+        assert.ok(h.logs.error.some((line) => line.includes("without a parent") && !line.includes("ses_top")))
     } finally {
         h.runCleanup()
     }
@@ -511,6 +512,25 @@ test("tick reports a context read failure before observation", async () => {
         assert.equal(decision?.params.context_tokens, null)
         assert.deepEqual(decision?.params.session, { exists: false })
         assert.ok(h.logs.warn.some((line) => line.includes("could not inspect loop session")))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick logs the loop session inspection failure without the raw session id", async () => {
+    const h = await harness()
+    try {
+        const requested: string[] = []
+        h.behavior.get = async (sessionID) => {
+            requested.push(sessionID)
+            throw new Error(`unknown session: ${sessionID}`)
+        }
+        h.setEngine("loop_decision", () => ({ action: "wait", reason: "degraded" }))
+        await h.handlers().tick({ root: ROOT })
+        const logged = [...h.logs.warn, ...h.logs.error].join("\n")
+        assert.ok(requested.length > 0)
+        assert.match(logged, /could not inspect loop session: unknown session: [0-9a-f]{12}/)
+        assert.ok(requested.every((id) => !logged.includes(id)))
     } finally {
         h.runCleanup()
     }
@@ -2311,11 +2331,68 @@ test("paused maintenance clears the failure backoff after a successful compactio
     }
 })
 
-test("console lines never interpolate raw session ids", () => {
-    const source = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8")
-    const offenders = source
-        .split("\n")
-        .filter((line) => /console\.(error|warn|info|log)\(/.test(line))
-        .filter((line) => /\$\{[^}]*(\.id|sessionID|SessionID)\b[^}]*\}/.test(line))
+const LOG_CALL = /(?:console\.(?:error|warn|info|log|debug)|logError)\(\s*/.source
+const RAW_ID_TEMPLATE =
+    /`[^`]*\$\{(?!\s*(?:sessionRef|logText|logMessage|redactSessionIds)\()[^}]*\b(?:id|\w*[sS]ession(?:ID|Id)?)\b[^}]*\}/
+        .source
+const RAW_ID_ARGUMENT = /(?:[^`;()]*,\s*)?(?:\w+\.)*(?:id|\w*[sS]ession(?:ID|Id)?)\s*[,)]/.source
+const RAW_ID_IN_LOG_TEXT = new RegExp(`${LOG_CALL}(?:${RAW_ID_TEMPLATE}|${RAW_ID_ARGUMENT})`, "g")
+
+test("console and logError text under src never interpolates raw session ids", () => {
+    // Arrange
+    const srcDir = new URL("../src/", import.meta.url)
+    const files = readdirSync(srcDir, { recursive: true, encoding: "utf8" }).filter((name) => /\.tsx?$/.test(name))
+
+    // Act
+    const offenders = files.flatMap((name) => {
+        const source = readFileSync(new URL(name, srcDir), "utf8")
+        return [...source.matchAll(RAW_ID_IN_LOG_TEXT)].map((match) => `${name}: ${match[0]}`)
+    })
+
+    // Assert
+    assert.ok(files.some((name) => name.endsWith(".tsx")))
     assert.deepEqual(offenders, [])
+})
+
+test("the raw session id scan flags multi-line log calls and accepts hashed references", () => {
+    // Arrange
+    const unsafe = "deps.logError(\n    `[oc-fleet] failed ${found.id}: ${reason}`,\n)"
+    const safe = "deps.logError(`[oc-fleet] failed ${sessionRef(found.id)}`)"
+
+    // Act
+    const flagged = [unsafe.match(RAW_ID_IN_LOG_TEXT), safe.match(RAW_ID_IN_LOG_TEXT)]
+
+    // Assert
+    assert.equal(flagged[0]?.length, 1)
+    assert.equal(flagged[1], null)
+})
+
+test("the raw session id scan flags a bare id and accepts redacted exception text", () => {
+    // Arrange
+    const bare = "console.error(`[oc-fleet] failed ${id}`)"
+    const redacted = "deps.logError(`[oc-fleet] failed ${logText(error, found.id)}`)"
+
+    // Act
+    const flagged = [bare.match(RAW_ID_IN_LOG_TEXT), redacted.match(RAW_ID_IN_LOG_TEXT)]
+
+    // Assert
+    assert.equal(flagged[0]?.length, 1)
+    assert.equal(flagged[1], null)
+})
+
+test("the raw session id scan flags ids passed directly as arguments", () => {
+    // Arrange
+    const samples = [
+        "console.error('failed', sessionID)",
+        "ports.logError(sessionID)",
+        "deps.logError(\n    result.session,\n)",
+        "console.warn(error, found.id)",
+    ]
+    const safe = "console.error('failed', sessionRef(sessionID))"
+
+    // Act
+    const flagged = [...samples, safe].map((sample) => sample.match(RAW_ID_IN_LOG_TEXT)?.length ?? 0)
+
+    // Assert
+    assert.deepEqual(flagged, [1, 1, 1, 1, 0])
 })

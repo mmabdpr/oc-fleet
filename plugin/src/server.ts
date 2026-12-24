@@ -43,6 +43,7 @@ import {
     loopParentKey,
     loopRoutingMarkerKey,
     loopSessionArchiveFailure,
+    redactSessionIds,
     type LoopRestartPlan,
     type LoopRestartResult,
     loopSessionKey,
@@ -666,7 +667,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             const tokens = last.tokens
             return (tokens.input ?? 0) + (tokens.cache?.read ?? 0) + (tokens.output ?? 0) + (tokens.reasoning ?? 0)
         } catch (error) {
-            deps.console.warn(`[oc-fleet] could not read loop context usage: ${message(error)}`)
+            deps.console.warn(`[oc-fleet] could not read loop context usage: ${logMessage(error, sessionID)}`)
             return null
         }
     }
@@ -678,7 +679,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             try {
                 forms = await session.forms(sessionID)
             } catch (error) {
-                deps.console.warn(`[oc-fleet] could not read loop forms: ${message(error)}`)
+                deps.console.warn(`[oc-fleet] could not read loop forms: ${logMessage(error, sessionID)}`)
             }
             let lastType: string | null = null
             let lastText: string | null = null
@@ -693,7 +694,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         }
                     }
                 } catch (error) {
-                    deps.console.warn(`[oc-fleet] could not read loop messages: ${message(error)}`)
+                    deps.console.warn(`[oc-fleet] could not read loop messages: ${logMessage(error, sessionID)}`)
                 }
             }
             return {
@@ -706,7 +707,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 last_message_text: lastText,
             }
         } catch (error) {
-            deps.console.warn(`[oc-fleet] could not inspect loop session: ${message(error)}`)
+            deps.console.warn(`[oc-fleet] could not inspect loop session: ${logMessage(error, sessionID)}`)
             return { exists: false }
         }
     }
@@ -851,7 +852,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             if (onFailure) {
                 onFailure(error)
             } else {
-                deps.console.error(`[oc-fleet] loop compaction failed: ${message(error)}`)
+                deps.console.error(`[oc-fleet] loop compaction failed: ${logMessage(error, sessionID)}`)
             }
             return false
         }
@@ -942,7 +943,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     projectRoot,
                 )
             } catch (error) {
-                deps.console.warn(`[oc-fleet] could not evaluate paused loop context: ${message(error)}`)
+                deps.console.warn(`[oc-fleet] could not evaluate paused loop context: ${logMessage(error, sessionID)}`)
                 return
             }
             if (!requestsLoopCompaction(decision)) {
@@ -967,7 +968,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 maintenanceFailures.delete(projectRoot)
                 return
             }
-            const text = message(compactionError)
+            const text = logMessage(compactionError, sessionID)
             const failures = (previousFailure?.failures ?? 0) + 1
             maintenanceFailures.set(projectRoot, {
                 failures,
@@ -1352,7 +1353,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             .then(() => true)
             .catch(async (error: unknown) => {
                 tickRunningByRoot.set(projectRoot, false)
-                deps.console.error(`[oc-fleet] tick admission failed: ${message(error)}`)
+                deps.console.error(`[oc-fleet] tick admission failed: ${logMessage(error, sessionID)}`)
                 await tickEngine
                     .call(
                         "loop_tick",
@@ -1363,7 +1364,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         projectRoot,
                     )
                     .catch((failure: unknown) => {
-                        deps.console.error(`[oc-fleet] cannot record tick failure: ${message(failure)}`)
+                        deps.console.error(`[oc-fleet] cannot record tick failure: ${logMessage(failure, sessionID)}`)
                     })
                 return false
             })
@@ -1386,11 +1387,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         projectRoot,
                     )
                     .catch((error: unknown) => {
-                        deps.console.error(`[oc-fleet] cannot record tick result: ${message(error)}`)
+                        deps.console.error(`[oc-fleet] cannot record tick result: ${logMessage(error, sessionID)}`)
                     })
             })
             .catch(async (error: unknown) => {
-                deps.console.error(`[oc-fleet] tick failed: ${message(error)}`)
+                deps.console.error(`[oc-fleet] tick failed: ${logMessage(error, sessionID)}`)
                 await tickEngine
                     .call(
                         "loop_tick",
@@ -1401,7 +1402,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         projectRoot,
                     )
                     .catch((failure: unknown) => {
-                        deps.console.error(`[oc-fleet] cannot record tick failure: ${message(failure)}`)
+                        deps.console.error(`[oc-fleet] cannot record tick failure: ${logMessage(failure, sessionID)}`)
                     })
             })
             .finally(() => {
@@ -1530,7 +1531,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const interruptLoop = async (sessionID: string) => {
         await session.interrupt(sessionID).catch((error: unknown) => {
-            deps.console.error(`[oc-fleet] pause interrupt failed: ${message(error)}`)
+            deps.console.error(`[oc-fleet] pause interrupt failed: ${logMessage(error, sessionID)}`)
         })
     }
 
@@ -2965,4 +2966,9 @@ function message(error: unknown): string {
     }
 
     return String(error)
+}
+
+/** Error text for log lines with any echoed raw session id replaced by its reference. */
+function logMessage(error: unknown, ...ids: readonly string[]): string {
+    return redactSessionIds(message(error), ...ids)
 }

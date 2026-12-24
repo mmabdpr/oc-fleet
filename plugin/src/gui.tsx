@@ -2,6 +2,7 @@ import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid
 import { Schema } from "effect"
 import { Command, MenuItem, Panel, Plugin, TitlebarItem, type Context } from "@opencode/plugin/gui"
 import { FleetGui, callServer, clearInbox } from "./gui-ipc"
+import { redactSessionIds } from "./loop-session"
 import { versionLabel } from "./version-label"
 import { uiActionRecord, uiErrorRecord, uiViewRecord, withUiActionLogging, type UiLogRecord } from "./tui-types"
 import {
@@ -175,9 +176,12 @@ export default Plugin.define({
                 const result = (await callServer(ctx, input.root, "pause", {})) as {
                     session?: string
                 }
-                if (result.session) {
-                    await clearInbox(ctx, result.session).catch((error: unknown) => {
-                        console.error(`[oc-fleet] cannot clear paused loop inbox: ${message(error)}`)
+                const session = result.session
+                if (session) {
+                    await clearInbox(ctx, session).catch((error: unknown) => {
+                        console.error(
+                            `[oc-fleet] cannot clear paused loop inbox: ${redactSessionIds(message(error), session)}`,
+                        )
                     })
                 }
                 return result
