@@ -25,13 +25,13 @@ public sealed class QuotaModelSelectionTests
         bool cached = false,
         string generatedAt = Now,
         bool fallback = true) => new()
-    {
-        GeneratedAt = generatedAt,
-        Smart = smart ?? [],
-        ExcludedModels = excluded ?? [],
-        Cached = cached,
-        Fallback = fallback ? Choice("fallback", "fallback-model", "fallback", 0) : null,
-    };
+        {
+            GeneratedAt = generatedAt,
+            Smart = smart ?? [],
+            ExcludedModels = excluded ?? [],
+            Cached = cached,
+            Fallback = fallback ? Choice("fallback", "fallback-model", "fallback", 0) : null,
+        };
 
     private static DateTimeOffset At(string value) => DateTimeOffset.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
 
