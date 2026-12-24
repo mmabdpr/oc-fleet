@@ -27,6 +27,7 @@ function createPsychoscriptHost(ctx, ui, task) {
     const Toast = ctx.GetService("Toast")
     const changed = ctx.CreateSignal()
     const activeTimers = new Set()
+    let panelShown = false
     ctx.Disposing.Connect(() => {
         for (const timer of [...activeTimers]) timer.clear()
     })
@@ -133,12 +134,25 @@ function createPsychoscriptHost(ctx, ui, task) {
             return routed && routed.directory ? { id: routed.id, directory: routed.directory } : null
         },
         togglePanel() {
+            panelShown = !panelShown
             Layout.TogglePanel(PANEL_ID, { transition: "default" })
         },
         openSide(data) {
+            panelShown = true
             Layout.OpenPanel(PANEL_ID, { sessionId: data.sessionId, transition: "default" })
         },
+        // Query: whether the side panel is the surface the user last saw. The
+        // host exposes no panel-visibility read, so it is tracked from the
+        // panel being opened, toggled, or rendered, and cleared when the board
+        // popup takes over.
+        panelOpen() {
+            return panelShown
+        },
+        panelShown() {
+            panelShown = true
+        },
         openPopup(data) {
+            panelShown = false
             Dialog.Open(DIALOG_ID, { sessionId: data.sessionId, directory: data.directory })
         },
         closePopup() {

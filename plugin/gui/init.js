@@ -40,6 +40,7 @@ module.exports = plugin.defineWindow((ctx) => {
             openSide: host.openSide,
             openPopup: host.openPopup,
             closePopup: host.closePopup,
+            panelOpen: host.panelOpen,
         },
         taskDialog: host.taskDialog,
         surface: {
@@ -236,7 +237,10 @@ module.exports = plugin.defineWindow((ctx) => {
         icon: "window-analytics",
         order: 40,
         mobile: { title: "Fleet", order: 40, kind: "drawer", icon: "window-analytics" },
-        render: (view, props) => render(view, props, props.placement, props.width),
+        render: (view, props) => {
+            host.panelShown()
+            return render(view, props, props.placement, props.width)
+        },
         onFocus: (props) => {
             startBackgroundRefresh()
             const session = sessionFrom(props)
