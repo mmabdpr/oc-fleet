@@ -538,7 +538,9 @@ test("no agent prompt uses a glossary alias in prose", () => {
     const violations = readdirSync(agentsDirectory)
         .filter((name) => name.endsWith(".md"))
         .sort()
-        .flatMap((name) => findAliasViolations(readPrompt(name), aliases).map(([line, alias]) => `${name}:${line}:${alias}`))
+        .flatMap((name) =>
+            findAliasViolations(readPrompt(name), aliases).map(([line, alias]) => `${name}:${line}:${alias}`),
+        )
 
     // Assert
     assert.ok(aliases.includes("coordinator"))
