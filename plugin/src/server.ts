@@ -1001,13 +1001,41 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             // Renew while the holder runs so a slow host call never lets the lease
             // lapse under a live holder; re-acquiring with the same owner token
             // extends the engine lease. Only a holder that stops renewing lapses.
+            // At most one renewal is in flight; a tick that finds one pending is skipped.
+            // A renewal never rejects: a held reply or a failed call only warns, because
+            // a denied renewal is diagnostic and must not cancel the running operation.
+            let closed = false
+            let renewal: Promise<void> | undefined
+            const renew = async (): Promise<void> => {
+                try {
+                    const renewed = await port.call<{ action: string }>("loop_lease_acquire", { owner }, projectRoot)
+                    if (renewed.action !== "granted") {
+                        deps.console.warn(`[oc-fleet] loop lease renewal was not granted: ${renewed.action}`)
+                    }
+                } catch (error) {
+                    deps.console.warn(`[oc-fleet] loop lease renewal failed: ${message(error)}`)
+                }
+            }
             const timer = deps.setInterval(() => {
-                port.call("loop_lease_acquire", { owner }, projectRoot).catch(() => undefined)
+                if (closed || renewal) return
+                renewal = renew().finally(() => {
+                    renewal = undefined
+                })
             }, LOOP_LEASE_RENEW_MS)
             return {
                 release: async () => {
+                    // Stop renewing first, then let a pending renewal settle so it cannot
+                    // re-grant the lease after the release.
+                    closed = true
                     deps.clearInterval(timer)
-                    await port.call("loop_lease_release", { owner }, projectRoot)
+                    await renewal
+                    try {
+                        await port.call("loop_lease_release", { owner }, projectRoot)
+                    } catch (error) {
+                        // A failed release lapses with the lease lifetime and must not
+                        // replace the operation's own result or error.
+                        deps.console.warn(`[oc-fleet] cannot release the loop lease: ${message(error)}`)
+                    }
                 },
             }
         },

@@ -3586,3 +3586,208 @@ test("a slow restart renews the engine lease with the same owner while it runs",
         h.runCleanup()
     }
 })
+
+// Test kind: collaboration. The loop lease adapter is driven through the recording
+// engine port and the injected renewal timer; only the lease RPC sequence is asserted.
+function slowRestart(h: LoopModelHarness) {
+    liveLoop(h)
+    planByCompareAndSwap(h, true)
+    let open: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+        open = resolve
+    })
+    const create = h.behavior.create
+    h.behavior.create = async (input) => {
+        await gate
+        return await create(input)
+    }
+    return { open, pending: restart(h) }
+}
+
+function leaseMethods(h: LoopModelHarness): string[] {
+    return h.engineCalls.map((call) => call.method).filter((method) => method.startsWith("loop_lease_"))
+}
+
+test("a renewal the engine does not grant is logged as a warning without the owner token", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        const run = slowRestart(h)
+        await flush()
+        h.setEngine("loop_lease_acquire", () => ({ action: "held" }))
+
+        // Act
+        h.renewLease()
+        await flush()
+
+        // Assert
+        run.open()
+        await run.pending
+        assert.ok(h.logs.warn.some((line) => line.includes("renewal was not granted: held")))
+        assert.ok(!h.logs.warn.some((line) => line.includes("ticker-owner")))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a renewal whose engine call is rejected is logged as a warning", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        const run = slowRestart(h)
+        await flush()
+        h.setEngine("loop_lease_acquire", () => {
+            throw new Error("engine unreachable")
+        })
+
+        // Act
+        h.renewLease()
+        await flush()
+
+        // Assert
+        run.open()
+        await run.pending
+        assert.ok(h.logs.warn.some((line) => line.includes("renewal failed: engine unreachable")))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a granted renewal logs no warning", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        const run = slowRestart(h)
+        await flush()
+
+        // Act
+        h.renewLease()
+        await flush()
+
+        // Assert
+        run.open()
+        await run.pending
+        assert.deepEqual(
+            h.logs.warn.filter((line) => line.includes("loop lease")),
+            [],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("an overlapping renewal tick is skipped while one is still pending", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        const run = slowRestart(h)
+        await flush()
+        let settle: () => void = () => undefined
+        h.setEngine("loop_lease_acquire", () => new Promise((resolve) => (settle = () => resolve({ action: "granted" }))))
+        h.renewLease()
+        await flush()
+
+        // Act
+        h.renewLease()
+        await flush()
+
+        // Assert
+        settle()
+        run.open()
+        await run.pending
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_lease_acquire").length, 2)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the lease release waits for a pending renewal so the renewal cannot re-grant it", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        const run = slowRestart(h)
+        await flush()
+        let settle: () => void = () => undefined
+        h.setEngine("loop_lease_acquire", () => new Promise((resolve) => (settle = () => resolve({ action: "granted" }))))
+        h.renewLease()
+        await flush()
+        run.open()
+        await flush()
+        const releasedBeforeSettle = leaseMethods(h).includes("loop_lease_release")
+
+        // Act
+        settle()
+        await run.pending
+
+        // Assert
+        assert.equal(releasedBeforeSettle, false)
+        assert.deepEqual(leaseMethods(h), ["loop_lease_acquire", "loop_lease_acquire", "loop_lease_release"])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a renewal callback that fires after the lease is released sends nothing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h, true)
+        await restart(h)
+        const before = leaseMethods(h)
+
+        // Act
+        h.renewLease()
+        await flush()
+
+        // Assert
+        assert.deepEqual(leaseMethods(h), before)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a rejected lease release keeps a successful restart result", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h, true)
+        h.setEngine("loop_lease_release", () => {
+            throw new Error("release refused")
+        })
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.retirement_failed, undefined)
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.ok(h.logs.warn.some((line) => line.includes("cannot release the loop lease: release refused")))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a rejected lease release keeps the original operation error", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h, true)
+        h.behavior.create = async () => {
+            throw new Error("create exploded")
+        }
+        h.setEngine("loop_lease_release", () => {
+            throw new Error("release refused")
+        })
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.error, "create exploded")
+    } finally {
+        h.runCleanup()
+    }
+})
