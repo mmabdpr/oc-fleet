@@ -28,6 +28,7 @@ import {
     sameModel,
     selectLoopParent,
     serializeAppliedModel,
+    sessionRef,
 } from "../src/loop-session.ts"
 import type {
     AgentModelRouting,
@@ -2019,7 +2020,7 @@ test("recovery reports marker_failed on the no-op path like the retarget path", 
             (call) =>
                 call.startsWith("error:") &&
                 call.includes(
-                    "loop session ses_loop already used the configured model but the applied model could not be recorded",
+                    `loop session ${sessionRef("ses_loop")} already used the configured model but the applied model could not be recorded`,
                 ),
         ),
     )
@@ -2175,7 +2176,9 @@ test("recovery reports a retirement and preparation failure together", async () 
     assert.match(result.next_step, /retire the previous session/)
     assert.ok(
         fixture.calls.some(
-            (call) => call.startsWith("error:") && call.includes("could not prepare replacement session ses_new"),
+            (call) =>
+                call.startsWith("error:") &&
+                call.includes(`could not prepare replacement session ${sessionRef("ses_new")}:`),
         ),
     )
 })
@@ -2203,7 +2206,9 @@ test("recovery catches an in-place retarget marker failure and reports it", asyn
         fixture.calls.some(
             (call) =>
                 call.startsWith("error:") &&
-                call.includes("was retargeted but the applied model could not be recorded"),
+                call.includes(
+                    `loop session ${sessionRef("ses_loop")} was retargeted but the applied model could not be recorded`,
+                ),
         ),
     )
 })
@@ -2396,7 +2401,9 @@ test("recovery adopts a replacement with a prepare failure when archiving fails"
     assert.match(result.error ?? "", /Preparing the replacement session failed/)
     assert.ok(
         fixture.calls.some(
-            (call) => call.startsWith("error:") && call.includes("could not prepare replacement session ses_new"),
+            (call) =>
+                call.startsWith("error:") &&
+                call.includes(`could not prepare replacement session ${sessionRef("ses_new")}:`),
         ),
     )
 })
@@ -2424,7 +2431,9 @@ test("recovery reports a preparation failure after a successful replacement", as
     assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
     assert.ok(
         fixture.calls.some(
-            (call) => call.startsWith("error:") && call.includes("could not prepare replacement session ses_new"),
+            (call) =>
+                call.startsWith("error:") &&
+                call.includes(`could not prepare replacement session ${sessionRef("ses_new")}:`),
         ),
     )
 })
@@ -2504,4 +2513,36 @@ test("session model contract [host refusal]: propagates the model change failure
 
     // Assert
     await assert.rejects(attempt, /host denied the model change/)
+})
+
+test("recovery logs the retarget failure with a session reference, not the raw id", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        retargetSupported: () => true,
+        retargetModel: async () => {
+            throw new Error("host refused the model change")
+        },
+    })
+
+    // Act
+    await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    const line = fixture.calls.find((call) => call.startsWith("error:") && call.includes("could not retarget"))
+    assert.ok(line?.includes(`loop session ${sessionRef("ses_loop")}:`))
+    assert.ok(!line?.includes("ses_loop"))
+})
+
+test("sessionRef is a deterministic 12-character hex reference that hides the id", () => {
+    // Arrange
+    const id = "ses_example"
+
+    // Act
+    const ref = sessionRef(id)
+
+    // Assert
+    assert.match(ref, /^[0-9a-f]{12}$/)
+    assert.equal(ref, sessionRef(id))
+    assert.ok(!ref.includes(id))
+    assert.notEqual(ref, sessionRef("ses_other"))
 })

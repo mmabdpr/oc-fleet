@@ -11,6 +11,7 @@ import {
     lstatSync,
     mkdirSync,
     mkdtempSync,
+    readdirSync,
     readFileSync,
     rmSync,
     symlinkSync,
@@ -2311,11 +2312,34 @@ test("paused maintenance clears the failure backoff after a successful compactio
     }
 })
 
-test("console lines never interpolate raw session ids", () => {
-    const source = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8")
-    const offenders = source
-        .split("\n")
-        .filter((line) => /console\.(error|warn|info|log)\(/.test(line))
-        .filter((line) => /\$\{[^}]*(\.id|sessionID|SessionID)\b[^}]*\}/.test(line))
+const RAW_ID_IN_LOG_TEXT =
+    /(?:console\.(?:error|warn|info|log|debug)|logError)\(\s*`[^`]*\$\{(?!\s*sessionRef\()[^}]*(?:\.id|sessionID|SessionID|sessionId)\b[^}]*\}/g
+
+test("console and logError text under src never interpolates raw session ids", () => {
+    // Arrange
+    const srcDir = new URL("../src/", import.meta.url)
+    const files = readdirSync(srcDir, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".ts"))
+
+    // Act
+    const offenders = files.flatMap((name) => {
+        const source = readFileSync(new URL(name, srcDir), "utf8")
+        return [...source.matchAll(RAW_ID_IN_LOG_TEXT)].map((match) => `${name}: ${match[0]}`)
+    })
+
+    // Assert
+    assert.ok(files.length > 0)
     assert.deepEqual(offenders, [])
+})
+
+test("the raw session id scan flags multi-line log calls and accepts hashed references", () => {
+    // Arrange
+    const unsafe = "deps.logError(\n    `[oc-fleet] failed ${found.id}: ${reason}`,\n)"
+    const safe = "deps.logError(`[oc-fleet] failed ${sessionRef(found.id)}`)"
+
+    // Act
+    const flagged = [unsafe.match(RAW_ID_IN_LOG_TEXT), safe.match(RAW_ID_IN_LOG_TEXT)]
+
+    // Assert
+    assert.equal(flagged[0]?.length, 1)
+    assert.equal(flagged[1], null)
 })
