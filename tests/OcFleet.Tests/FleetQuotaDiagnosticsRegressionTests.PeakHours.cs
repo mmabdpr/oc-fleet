@@ -320,6 +320,107 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.Contains(expected, json, StringComparison.Ordinal);
     }
 
+    private static readonly JsonSerializerOptions HolderOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private sealed class PeakHolder
+    {
+        [System.Text.Json.Serialization.JsonConverter(typeof(PeakHourPauseConfigConverter))]
+        public PeakHourPauseConfig Value { get; set; } = new();
+    }
+
+    // Test kind: unit test of the converter; a malformed value is written back
+    // verbatim, never as the enabled shorthand.
+    [Theory]
+    [InlineData("7")]
+    [InlineData("\"yes\"")]
+    [InlineData("[1,2]")]
+    [InlineData("""{"enabled":true,"days":"mon"}""")]
+    public void ConverterWritesAMalformedValueVerbatim(string raw)
+    {
+        // Arrange
+        var holder = JsonSerializer.Deserialize<PeakHolder>($$"""{"value":{{raw}}}""", HolderOptions)!;
+
+        // Act
+        var json = JsonSerializer.Serialize(holder, HolderOptions);
+
+        // Assert
+        Assert.Equal($$"""{"value":{{raw}}}""", json);
+    }
+
+    // Test kind: unit test of the converter; with no original text the value is
+    // written as null so it can never read back as enabled.
+    [Fact]
+    public void ConverterWritesNullForAShapeErrorWithoutRawJson()
+    {
+        // Arrange
+        var holder = new PeakHolder { Value = new PeakHourPauseConfig { Enabled = true, ShapeError = "bad" } };
+
+        // Act
+        var json = JsonSerializer.Serialize(holder, HolderOptions);
+
+        // Assert
+        Assert.Equal("""{"value":null}""", json);
+    }
+
+    // Test kind: collaboration test with the real config file; Load, Save, Load
+    // keeps the malformed setting rejected and unchanged.
+    [Theory]
+    [InlineData("7")]
+    [InlineData("""{"enabled":true,"days":"mon"}""")]
+    [InlineData("[1,]")]
+    public void SavingAMalformedSettingKeepsItRejected(string raw)
+    {
+        // Arrange
+        using var repo = new PeakHourRepo();
+        repo.WriteConfig($$"""{"peak_hour_auto_pause":{{raw}}}""");
+        var loaded = FleetConfig.Load(repo.Root, TestFiles.FileSystem);
+
+        // Act
+        loaded.Save(repo.Root, TestFiles.FileSystem);
+
+        // Assert
+        var reloaded = FleetConfig.Load(repo.Root, TestFiles.FileSystem);
+        var saved = File.ReadAllText(Path.Combine(repo.Root, FleetRoot.FleetDir, FleetRoot.ConfigName));
+        Assert.Contains(raw, saved, StringComparison.Ordinal);
+        Assert.Throws<FleetException>(() => reloaded.PeakHours("config"));
+    }
+
+    // Test kind: unit test of the converter; the preserved text is parser-owned,
+    // so a raw_json property in the config file is ignored and never emitted.
+    [Fact]
+    public void ConverterIgnoresARawJsonPropertyInTheConfigText()
+    {
+        // Arrange
+        var holder = JsonSerializer.Deserialize<PeakHolder>(
+            """{"value":{"enabled":false,"raw_json":"7","shape_error":"x"}}""",
+            HolderOptions)!;
+
+        // Act
+        var json = JsonSerializer.Serialize(holder, HolderOptions);
+
+        // Assert
+        Assert.Equal("""{"value":false}""", json);
+    }
+
+    // Test kind: unit test of the converter; a days-only schedule is written as
+    // an object so the custom days survive a save.
+    [Fact]
+    public void ConverterWritesAnObjectForADaysOnlySchedule()
+    {
+        // Arrange
+        var holder = new PeakHolder { Value = new PeakHourPauseConfig { Enabled = true, Days = ["mon"] } };
+
+        // Act
+        var json = JsonSerializer.Serialize(holder, HolderOptions);
+
+        // Assert
+        Assert.Contains("\"days\":[\"mon\"]", json, StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration test of the loop with the clock and file ports.
     [Fact]
     public void LoopReportsADerivedPeakPauseWithoutWritingTheMarker()
