@@ -300,6 +300,40 @@ with empty `touches` receives them from its design decision when it is claimed,
 so it is not treated as overlapping everything. "Nothing needs action" is only
 reported after a claim attempt returned no task.
 
+### Claim violation
+
+Each admitted tick records how many claims it was required to attempt
+(`required_claims`: the lesser of the claimable ready tasks and the free
+slots). An unforced paused tick requires none. The engine's `claim` and
+`claim_next` commands record a claim attempt before they run, whatever the
+result: a task claimed, no eligible task, or an error. Any attempt satisfies the
+requirement.
+
+When the tick is recorded (`loop_tick`) with required claims and no attempt, the
+loop state keeps a violation and `loop_status` reports it as additive, nullable
+fields:
+
+```json
+{
+  "claim_violation": "claim_not_attempted",
+  "claim_violation_at": "2026-01-02T03:04:05Z"
+}
+```
+
+Both fields are `null` otherwise, and loop state files written by older
+releases load with no violation. A claim attempt recorded afterwards clears the
+violation, and the next admitted tick resets the attempt flag, so an attempt
+from an earlier tick never satisfies a later one. Status, decision-wait, and
+stall queries only read this state; the attempt, tick, and reset commands write
+it under the loop state lock.
+
+When the loop session looks stalled (busy, silent for `loop_stall_minutes`) and
+a violation is recorded, the first due `loop_stall_observe` reply carries
+`"nudge": true` with `"restart": false`, asking the host to re-prompt the loop.
+The next due observation, after another full threshold of silence, returns
+`"restart": true` as usual. One nudge is sent per stall episode; without a
+violation the reply never nudges and behaves as before.
+
 ## Owner liveness on every tick
 
 When the tick proceeds, `fleet_tick` also reconciles in-progress tasks with the

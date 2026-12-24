@@ -33,6 +33,47 @@ public sealed partial class EngineCoverageTests
         Assert.Equal(1, tick.GetProperty("status").GetProperty("required_claims").GetInt32());
     }
 
+    // Test kind: contract test over the engine loop methods; the claim hook sits on the claim handlers.
+    [Fact]
+    public void LoopStatusReportsAClaimViolationUntilAClaimThatThrowsIsAttempted()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var board = TestBoards.Open(harness.Root);
+        _ = board.AddTask(new AddTaskRequest { Title = "ready", Acceptance = "done", Ready = true });
+        _ = harness.Dispatch("loop_decision", "{}");
+        _ = harness.Dispatch("loop_tick", """{"success":true}""");
+        var flagged = Json(harness.Dispatch("loop_status", "{}"));
+        _ = harness.Dispatch("loop_decision", "{\"force\":true}");
+
+        // Act
+        _ = Assert.ThrowsAny<Exception>(() => harness.Dispatch("claim", """{"id":"T-9999"}"""));
+        _ = harness.Dispatch("loop_tick", """{"success":true}""");
+        var cleared = Json(harness.Dispatch("loop_status", "{}"));
+
+        // Assert
+        Assert.Equal("claim_not_attempted", flagged.GetProperty("claim_violation").GetString());
+        Assert.False(cleared.TryGetProperty("claim_violation", out var violation) && violation.ValueKind != JsonValueKind.Null);
+    }
+
+    // Test kind: contract test over the engine claim_next handler.
+    [Fact]
+    public void ClaimNextCountsAsAClaimAttempt()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = TestBoards.Open(harness.Root).AddTask(new AddTaskRequest { Title = "ready", Acceptance = "done", Ready = true });
+        _ = harness.Dispatch("loop_decision", "{\"force\":true}");
+
+        // Act
+        _ = harness.Dispatch("claim_next", """{"owner":"w"}""");
+        _ = harness.Dispatch("loop_tick", """{"success":true}""");
+        var status = Json(harness.Dispatch("loop_status", "{}"));
+
+        // Assert
+        Assert.False(status.TryGetProperty("claim_violation", out var violation) && violation.ValueKind != JsonValueKind.Null);
+    }
+
     [Fact]
     public void PausedStatusRequiresNoClaimsButKeepsTheClaimableList()
     {
