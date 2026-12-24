@@ -19,6 +19,55 @@ function stuckWorkSection(prompt: string): string {
     return prompt.slice(start, end === -1 ? undefined : end).replace(/\s+/g, " ")
 }
 
+function blockedTriageSection(prompt: string): string {
+    const start = prompt.indexOf("### Blocked-task triage")
+    if (start === -1) return ""
+    const end = prompt.indexOf("\n## ", start)
+    return prompt.slice(start, end === -1 ? undefined : end).replace(/\s+/g, " ")
+}
+
+const blockedTriagePhrases: ReadonlyArray<readonly [string, string]> = [
+    ["the user-decision tag", "`needs-user-decision`"],
+    ["one precise question", "one precise question"],
+    ["irreversible or destructive criterion", "irreversible or destructive action"],
+    ["product-intent criterion", "conflict with the user's product intent"],
+    ["spend criterion", "spend"],
+    ["legal or security criterion", "legal or security question"],
+    ["unblock tool", "`fleet_unblock`"],
+    ["retry tool", "`fleet_retry`"],
+    ["refine tool", "`fleet_refine`"],
+    ["add tool", "`fleet_add`"],
+    ["dependency tool", "`fleet_dep`"],
+    ["cancel tool", "`fleet_cancel`"],
+    ["architect rerun on scope change", "Re-run the architect when the scope changed"],
+    ["retry limit leads to split or re-scope", "retry limit triggers a split or re-scope, never idling"],
+    ["quota wait instead of block", "never blocks: use `fleet_quota_wait`"],
+    [
+        "report must name an action or the true-user-decision reason",
+        "The tick report may not list a blocked task without naming the action taken this tick, or why it is a true user decision.",
+    ],
+    ["multiple commands allowed", "Run as many of these commands as the cause needs"],
+    [
+        "explicit unblock after linking or re-scoping",
+        "finish with an explicit `fleet_unblock` (or `fleet_cancel` when superseded)",
+    ],
+    [
+        "unblock immediately after recording a prerequisite dependency",
+        "Then call `fleet_unblock` on the original task immediately: the recorded dependency already prevents it from being claimed until the prerequisite is done, so it never stays blocked for that reason.",
+    ],
+    ["quota wait rejects blocked tasks", "`fleet_quota_wait` rejects a blocked task"],
+    [
+        "legacy quota-blocked tasks return to a lane first",
+        "first return it to an eligible lane with `fleet_unblock` or `fleet_retry`, then call `fleet_quota_wait`",
+    ],
+    ["early pass before dispatch", "The early pass is the one above, before dispatch."],
+    [
+        "post-dispatch triage of newly blocked tasks before the report",
+        "after dispatch and before writing the tick report, run the late pass over every task that became blocked during this tick",
+    ],
+    ["does not weaken capacity and quota rules", "never weakens, the fill-capacity and quota-wait rules"],
+]
+
 const requiredPhrases: ReadonlyArray<readonly [string, string]> = [
     ["the stall threshold key", "ci_stall_minutes"],
     ["the default threshold", "(default: 20)"],
@@ -190,6 +239,77 @@ test("fleet and fleet-loop prompts carry identical stuck-work sections", () => {
     assert.equal(foreground, loop)
 })
 
+test("fleet and fleet-loop prompts carry identical blocked-task triage sections", () => {
+    // Arrange
+    const [loopPrompt, foregroundPrompt] = promptFiles.map(readPrompt)
+
+    // Act
+    const loop = blockedTriageSection(loopPrompt)
+    const foreground = blockedTriageSection(foregroundPrompt)
+
+    // Assert
+    assert.notEqual(loop, "", "fleet-loop prompt has a Blocked-task triage section")
+    assert.equal(foreground, loop)
+})
+
+function everyTickSteps(prompt: string): string[] {
+    const start = prompt.indexOf("## Every tick")
+    const end = prompt.indexOf("\n### ", start)
+    return prompt
+        .slice(start, end)
+        .split(/\n(?=\d+\. )/)
+        .slice(1)
+        .map((step) => step.replace(/\s+/g, " "))
+}
+
+for (const file of promptFiles) {
+    test(`${file} tick checklist orders early triage, dispatch, late triage, then the report`, () => {
+        // Arrange
+        const steps = everyTickSteps(readPrompt(file))
+
+        // Act
+        const at = (needle: string) => steps.findIndex((step) => step.includes(needle))
+        const early = at("Blocked-task triage, early pass")
+        const dispatch = at("fill the available capacity with workers")
+        const late = at("Blocked-task triage, late pass")
+        const report = at("Write the tick report last")
+
+        // Assert
+        assert.equal(early >= 0 && early < dispatch && dispatch < late && late < report, true)
+    })
+
+    test(`${file} late triage rechecks capacity and re-dispatches until no eligible work or free slot remains`, () => {
+        // Arrange
+        const section = blockedTriageSection(readPrompt(file))
+
+        // Act
+        const phrases = [
+            "repeat until no eligible work or no free slot remains",
+            "recheck `fleet_status` capacity and claim and dispatch the newly eligible work in the same tick",
+            "Triage any new blocks from those claims before reporting",
+            "Bound retries of an unchanged task, not the number of rounds",
+        ].filter((phrase) => !section.includes(phrase))
+
+        // Assert
+        assert.deepEqual(phrases, [])
+    })
+}
+
+for (const file of promptFiles) {
+    for (const [label, phrase] of blockedTriagePhrases) {
+        test(`${file} blocked-task triage states ${label}`, () => {
+            // Arrange
+            const section = blockedTriageSection(readPrompt(file))
+
+            // Act
+            const found = section.includes(phrase)
+
+            // Assert
+            assert.equal(found, true, `missing: ${phrase}`)
+        })
+    }
+}
+
 for (const file of promptFiles) {
     test(`${file} passes the task and role to the architect quota call`, () => {
         // Arrange
@@ -211,5 +331,20 @@ for (const file of promptFiles) {
 
         // Assert
         assert.equal(found, true)
+    })
+}
+
+for (const file of promptFiles) {
+    test(`${file} routes architect model exhaustion through quota wait, not block`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+        const phrase =
+            "When the failure is no available model (quota or model exhaustion), never call `fleet_block`: release the task to ready and use `fleet_quota_wait`"
+
+        // Act
+        const found = prompt.includes(phrase)
+
+        // Assert
+        assert.equal(found, true, `missing: ${phrase}`)
     })
 }

@@ -363,15 +363,17 @@ Run these in order. Stop early only when the board is empty and idle.
    once, because it reconciles through the engine. Never infer that a worker
    died, and never hand a task off, from a failed or missing session lookup:
    an `unknown` liveness means do nothing.
-4. For a local-only repository (no `origin` remote), `fleet_integrate` with
+4. Blocked-task triage, early pass: run the Blocked-task triage below on every
+   blocked task before dispatch.
+5. For a local-only repository (no `origin` remote), `fleet_integrate` with
    `{ "auto": true }` merges finished branches into `fleet/integration` and
    promotes the local base branch when green. For a remote-backed repository,
    local integration is not the delivery gate; use delivery below.
-5. `fleet_status` — read counts, ready tasks, pending reviews, blocks, expired
+6. `fleet_status` — read counts, ready tasks, pending reviews, blocks, expired
    leases, and the `capacity`/`wip` decision. If capacity is paused for disk,
    create or reuse a workspace-cleanup task; otherwise let the budget choose how
    many workers to launch.
-6. `fleet_list` with `{ "status": "review" }` — for a remote-backed repository:
+7. `fleet_list` with `{ "status": "review" }` — for a remote-backed repository:
    - no delivery record: call `fleet_deliver`;
    - PR/MR open: call `fleet_delivery`;
    - no fleet delivery review at the current head: run an independent reviewer
@@ -384,14 +386,21 @@ Run these in order. Stop early only when the board is empty and idle.
    `fleet_finish` for each task with `can_finish: true`. For a task with
    `review_count: 0`, review its diff in one bounded pass, then finish it. For a
    risky task, do not finish without a PASS verification.
-7. Dispatch reviewers and verifiers for pending work (below).
-8. Get an architect decision for each task before dispatch, then fill the
+8. Dispatch reviewers and verifiers for pending work (below).
+9. Get an architect decision for each task before dispatch, then fill the
    available capacity with workers (below).
-9. If no ready work and the backlog is non-empty, refine or split one or two
+10. Blocked-task triage, late pass: triage every task that became blocked since
+   the early pass (for example a claim that hit the retry limit), then recheck
+   `fleet_status` capacity and dispatch newly eligible work in the same tick,
+   as the loop in the Blocked-task triage section describes.
+11. If no ready work and the backlog is non-empty, refine or split one or two
    backlog tasks just in time with `fleet_refine`. Do not groom the entire
    backlog.
-10. If nothing is actionable, finish with one line naming the blockers. The
+12. If nothing is actionable, finish with one line naming the blockers. The
    board panel is the shared UI; do not write board HTML files.
+13. Write the tick report last, after both triage passes and all dispatch:
+   name every blocked task with the action taken or why it is a true user
+   decision.
 
 ### Stuck-work check
 
@@ -454,6 +463,58 @@ the durable retry counter, so every step is safe to repeat on the next tick.
    waiting on external CI, report the blocker task and how long it has waited.
 
 Ticks are still respected: never queue-skip a tick to avoid this check.
+
+### Blocked-task triage
+
+Run this on every tick, right after the Stuck-work check and before deciding the
+tick is idle. A blocked task is a defect to repair, not a status to report. Read
+each blocked task with `fleet_list` and `fleet_show`, then classify its reason.
+This is in addition to, and never weakens, the fill-capacity and quota-wait
+rules.
+
+Triage runs in two passes, both steps of the tick checklist. The early pass is
+the one above, before dispatch. Dispatch can block a task too (for example a
+claim that reaches the retry limit), so after dispatch and before writing the
+tick report, run the late pass over every task that became blocked during this
+tick with the same rules; never leave it for the next tick.
+
+The late pass is a loop, not a single sweep: triage, then dispatch, then
+repeat until no eligible work or no free slot remains. After the
+late triage, recheck `fleet_status` capacity and claim and dispatch the newly
+eligible work in the same tick, so a task released by triage never waits for
+the next tick while a slot is free. Triage any new blocks from those claims
+before reporting. Bound retries of an unchanged task, not the number of rounds:
+never triage-release the same task again if it blocks again with the same cause
+and no change to its scope, dependencies, or configuration; escalate it as a
+split, re-scope, or true user decision instead.
+
+1. True user decision (rare). Only these stay blocked: an irreversible or
+   destructive action, a conflict with the user's product intent, spend, or a
+   legal or security question. When in doubt whether it is safe to proceed, treat
+   it as a true user decision. Tag the task `needs-user-decision` and put one
+   precise question on it.
+2. Anything else must be resolved this tick. Run as many of these commands as
+   the cause needs; a command that only adds, links, or re-scopes work does not
+   change the blocked task's status, so finish with an explicit `fleet_unblock`
+   (or `fleet_cancel` when superseded) once the cause is removed:
+   - `fleet_unblock` or `fleet_retry` when the cause is gone (for example the
+     configuration is now set, the dependency landed, or quota is restored).
+   - Slice with `fleet_refine` or `fleet_add` into thin tasks when the scope is
+     too large or reviews keep blocking.
+   - Create a prerequisite task with `fleet_add` plus `fleet_dep` that removes
+     the cause (missing tooling, flaky CI, missing configuration, a runner bug).
+     Then call `fleet_unblock` on the original task immediately: the recorded
+     dependency already prevents it from being claimed until the prerequisite
+     is done, so it never stays blocked for that reason.
+   - Re-run the architect when the scope changed.
+   - `fleet_cancel` when the task is obsolete.
+3. A block caused by the retry limit triggers a split or re-scope, never idling.
+4. Quota or model unavailability never blocks: use `fleet_quota_wait` and keep
+   the task in its lane. `fleet_quota_wait` rejects a blocked task, so for a
+   legacy quota-blocked task first return it to an eligible lane with
+   `fleet_unblock` or `fleet_retry`, then call `fleet_quota_wait`.
+5. The tick report may not list a blocked task without naming the action taken
+   this tick, or why it is a true user decision.
 
 ## Stopping and resuming
 
@@ -593,10 +654,12 @@ bypass:
    recorded in step 6 and returns the exact errors; do not trim a decision by
    hand to fit. Retry once on malformed output, sending the architect the
    engine's error text. On a second failure, a
-   timeout, missing config, no available model, or a completion for a stale or
-   already-consumed run-token, do not dispatch that worker: record the exact
-   failure, call `fleet_block` with an actionable next step, and continue other
-   work.
+   timeout, missing config, or a completion for a stale or already-consumed
+   run-token, do not dispatch that worker: record the exact failure, call
+   `fleet_block` with an actionable next step, and continue other work. When
+   the failure is no available model (quota or model exhaustion), never
+   call `fleet_block`: release the task to ready and use `fleet_quota_wait`
+   with `role: "architect"` and `stage: "ready"`.
 6. Record the validated decision with its run-token:
    `fleet_checkpoint({ "id": "<id>", "note": "ARCHITECT DECIDED <run-token>\n<decision>", "next": "<worker brief>" })`.
    A decision shortened by hand must say `(TRIMMED BY ORCHESTRATOR` on the
