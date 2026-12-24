@@ -452,6 +452,34 @@ the durable retry counter, so every step is safe to repeat on the next tick.
 
 Ticks are still respected: never queue-skip a tick to avoid this check.
 
+### Blocked-task triage
+
+Run this on every tick, right after the Stuck-work check and before deciding the
+tick is idle. A blocked task is a defect to repair, not a status to report. Read
+each blocked task with `fleet_list` and `fleet_show`, then classify its reason.
+This is in addition to, and never weakens, the fill-capacity and quota-wait
+rules.
+
+1. True user decision (rare). Only these stay blocked: an irreversible or
+   destructive action, a conflict with the user's product intent, spend, or a
+   legal or security question. When in doubt whether it is safe to proceed, treat
+   it as a true user decision. Tag the task `needs-user-decision` and put one
+   precise question on it.
+2. Anything else must be resolved this tick with exactly one of these actions:
+   - `fleet_unblock` or `fleet_retry` when the cause is gone (for example the
+     configuration is now set, the dependency landed, or quota is restored).
+   - Slice with `fleet_refine` or `fleet_add` into thin tasks when the scope is
+     too large or reviews keep blocking.
+   - Create a prerequisite task with `fleet_add` plus `fleet_dep` that removes
+     the cause (missing tooling, flaky CI, missing configuration, a runner bug).
+   - Re-run the architect when the scope changed.
+   - `fleet_cancel` when the task is obsolete.
+3. A block caused by the retry limit triggers a split or re-scope, never idling.
+4. Quota or model unavailability never blocks: use `fleet_quota_wait` and keep
+   the task in its lane.
+5. The tick report may not list a blocked task without naming the action taken
+   this tick, or why it is a true user decision.
+
 ## Pausing and resuming
 
 When the user asks to stop automatic work, use the engine pause marker instead

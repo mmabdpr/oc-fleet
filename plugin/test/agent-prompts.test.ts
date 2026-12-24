@@ -19,6 +19,33 @@ function stuckWorkSection(prompt: string): string {
     return prompt.slice(start, end === -1 ? undefined : end).replace(/\s+/g, " ")
 }
 
+function blockedTriageSection(prompt: string): string {
+    const start = prompt.indexOf("### Blocked-task triage")
+    if (start === -1) return ""
+    const end = prompt.indexOf("\n## ", start)
+    return prompt.slice(start, end === -1 ? undefined : end).replace(/\s+/g, " ")
+}
+
+const blockedTriagePhrases: ReadonlyArray<readonly [string, string]> = [
+    ["the user-decision tag", "`needs-user-decision`"],
+    ["one precise question", "one precise question"],
+    ["irreversible or destructive criterion", "irreversible or destructive action"],
+    ["product-intent criterion", "conflict with the user's product intent"],
+    ["spend criterion", "spend"],
+    ["legal or security criterion", "legal or security question"],
+    ["unblock tool", "`fleet_unblock`"],
+    ["retry tool", "`fleet_retry`"],
+    ["refine tool", "`fleet_refine`"],
+    ["add tool", "`fleet_add`"],
+    ["dependency tool", "`fleet_dep`"],
+    ["cancel tool", "`fleet_cancel`"],
+    ["architect rerun on scope change", "Re-run the architect when the scope changed"],
+    ["retry limit leads to split or re-scope", "retry limit triggers a split or re-scope, never idling"],
+    ["quota wait instead of block", "never blocks: use `fleet_quota_wait`"],
+    ["report must name an action", "may not list a blocked task without naming the action taken this tick"],
+    ["does not weaken capacity and quota rules", "never weakens, the fill-capacity and quota-wait rules"],
+]
+
 const requiredPhrases: ReadonlyArray<readonly [string, string]> = [
     ["the stall threshold key", "ci_stall_minutes"],
     ["the default threshold", "(default: 20)"],
@@ -189,6 +216,34 @@ test("fleet and fleet-loop prompts carry identical stuck-work sections", () => {
     assert.notEqual(foreground, "", "fleet prompt has a Stuck-work check section")
     assert.equal(foreground, loop)
 })
+
+test("fleet and fleet-loop prompts carry identical blocked-task triage sections", () => {
+    // Arrange
+    const [loopPrompt, foregroundPrompt] = promptFiles.map(readPrompt)
+
+    // Act
+    const loop = blockedTriageSection(loopPrompt)
+    const foreground = blockedTriageSection(foregroundPrompt)
+
+    // Assert
+    assert.notEqual(loop, "", "fleet-loop prompt has a Blocked-task triage section")
+    assert.equal(foreground, loop)
+})
+
+for (const file of promptFiles) {
+    for (const [label, phrase] of blockedTriagePhrases) {
+        test(`${file} blocked-task triage states ${label}`, () => {
+            // Arrange
+            const section = blockedTriageSection(readPrompt(file))
+
+            // Act
+            const found = section.includes(phrase)
+
+            // Assert
+            assert.equal(found, true, `missing: ${phrase}`)
+        })
+    }
+}
 
 for (const file of promptFiles) {
     test(`${file} passes the task and role to the architect quota call`, () => {
