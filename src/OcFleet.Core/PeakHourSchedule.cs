@@ -93,12 +93,14 @@ public sealed class PeakHourPauseConfigConverter : JsonConverter<PeakHourPauseCo
     {
         if (value.ShapeError is not null)
         {
-            // A rejected setting is preserved, never rewritten as enabled. Without
+            // A rejected setting is preserved, never rewritten as enabled. The text
+            // came from the loader, which accepts syntax strict JSON rejects (for
+            // example trailing commas), so it is emitted without revalidation. Without
             // the original text, null is written: it reads back as disabled
             // and is never mistaken for the enabled default schedule.
             if (value.RawJson is { } raw)
             {
-                writer.WriteRawValue(raw);
+                writer.WriteRawValue(raw, skipInputValidation: true);
             }
             else
             {

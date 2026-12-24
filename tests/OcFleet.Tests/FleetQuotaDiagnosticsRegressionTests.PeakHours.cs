@@ -371,6 +371,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     [Theory]
     [InlineData("7")]
     [InlineData("""{"enabled":true,"days":"mon"}""")]
+    [InlineData("[1,]")]
     public void SavingAMalformedSettingKeepsItRejected(string raw)
     {
         // Arrange
