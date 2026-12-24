@@ -1502,9 +1502,11 @@ public sealed class LoggingPipelineTests
         var pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
+        var disposing = pipeline.DisposeAsync().AsTask();
+        await sink.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
-        await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
 
         var flushCalls = sink.FlushCalls;
         var sinkFailures = pipeline.Stats().SinkFailures;
@@ -1512,6 +1514,44 @@ public sealed class LoggingPipelineTests
 
         // Assert
         Assert.Equal(1, flushCalls);
+        Assert.Equal(1, sinkFailures);
+    }
+
+    // Test kind: collaboration. Pins the ordering contract behind the stalled
+    // flush test: when the drain deadline fires while the pump is still held
+    // before the final flush, the sink-call gate closes first, so the sink never
+    // sees a flush call and the cutoff is counted exactly once.
+    [Fact]
+    public async Task DisposeCutoffBeforeThePumpReachesTheFinalFlushNeverCallsTheSink()
+    {
+        // Arrange
+        var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sink = new TestLogSink
+        {
+            AppendGate = appendGate,
+            IgnoreCancellation = true,
+        };
+        var drainClock = new ManualDrainTimeProvider();
+        var pipeline = CreatePipeline(
+            sink,
+            options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)) with
+            {
+                DrainTimeProvider = drainClock,
+            });
+        pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var disposing = pipeline.DisposeAsync().AsTask();
+
+        // Act
+        drainClock.FireAll();
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var flushCalls = sink.FlushCalls;
+        var sinkFailures = pipeline.Stats().SinkFailures;
+        appendGate.TrySetResult();
+
+        // Assert
+        Assert.Equal(0, flushCalls);
         Assert.Equal(1, sinkFailures);
     }
 
@@ -1849,6 +1889,35 @@ public sealed class LoggingPipelineTests
             time.Delays);
         Assert.Equal(2, sink.AppendCalls);
         Assert.Equal(1, pipeline.Stats().Drops.Dropped(LogDropReason.SinkTimeout));
+    }
+
+    // Test kind: collaboration. With a time source whose elapsed time stays
+    // below the retry budget, exhausting the attempt cap must classify the
+    // drop as a sink failure and never as a budget timeout, whatever the host
+    // load. The budget-exceeded variant above keeps the other classification.
+    [Fact]
+    public async Task ExhaustedAttemptsBelowTheBudgetDropAsSinkFailure()
+    {
+        // Arrange
+        var time = new ManualLogTimeSource();
+        var sink = new TestLogSink { FailAppends = 10 };
+        await using var pipeline = CreatePipeline(
+            sink,
+            options: Options(
+                attempts: 2,
+                retryDelay: TimeSpan.FromMilliseconds(1),
+                retryBudget: TimeSpan.FromSeconds(1)),
+            timeSource: time);
+        pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+
+        // Act
+        await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        var stats = pipeline.Stats();
+
+        // Assert
+        Assert.Equal(2, sink.AppendCalls);
+        Assert.Equal(1, stats.Drops.Dropped(LogDropReason.SinkFailure));
+        Assert.Equal(0, stats.Drops.Dropped(LogDropReason.SinkTimeout));
     }
 
     [Fact]
