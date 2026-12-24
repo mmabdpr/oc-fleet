@@ -49,6 +49,7 @@ type HarnessOptions = {
     resumeGate?: Promise<void>
     tickResult?: { started: boolean; session?: string; reason?: string }
     availability?: { narrow: boolean; hasShellTab: boolean }
+    panelOpen?: boolean
     prompts?: Array<string | null | undefined>
     selects?: Array<string | null | undefined>
     confirms?: boolean[]
@@ -110,6 +111,7 @@ function createBoardHarness(options: HarnessOptions = {}) {
         resumeGate: options.resumeGate,
         tickResult: options.tickResult ?? { started: true, session: "ses_tick" },
         availability: options.availability ?? { narrow: false, hasShellTab: true },
+        panelOpen: options.panelOpen ?? false,
         showResult: options.showResult ?? ((id: string) => tasks.find((task) => task.id === id) ?? null),
     }
     const promptQueue = [...(options.prompts ?? [])]
@@ -257,6 +259,9 @@ function createBoardHarness(options: HarnessOptions = {}) {
             },
             closePopup() {
                 calls.closePopup += 1
+            },
+            panelOpen() {
+                return config.panelOpen
             },
         },
         taskDialog: {
@@ -1838,6 +1843,88 @@ test("dismissDetail in popup mode clears detail and reopens the board popup", as
     assert.equal(state.detail.id, "")
     assert.equal(harness.calls.taskDialogClose, 0)
     assert.deepEqual(harness.calls.openPopup, [{ sessionId: "ses_child", directory: "/repo" }])
+})
+
+test("dismissDetail with the side panel open never reopens the board popup even in a stale popup mode", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+        panelOpen: true,
+    })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    const state = harness.controller.dismissDetail()
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.deepEqual(harness.calls.openPopup, [])
+})
+
+test("closeDetail with the side panel open closes the task dialog without reopening the board popup", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+        panelOpen: true,
+    })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    const state = harness.controller.closeDetail()
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.equal(harness.calls.taskDialogClose, 1)
+    assert.deepEqual(harness.calls.openPopup, [])
+})
+
+test("openRules with the side panel open does not reopen the board popup over the panel", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+        panelOpen: true,
+        rules: [{ id: "R-0001", title: "Rule one" }],
+    })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    await harness.controller.openRules()
+
+    // Assert
+    assert.deepEqual(harness.calls.openPopup, [])
+})
+
+test("dismissing the task dialog twice restores the board popup only once", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+    })
+    await harness.controller.openTask("T-0001")
+    harness.controller.dismissDetail()
+
+    // Act
+    harness.controller.dismissDetail()
+
+    // Assert
+    assert.equal(harness.calls.openPopup.length, 1)
+})
+
+test("a refresh after dismissing the task dialog does not reopen any dialog", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "side" },
+        panelOpen: true,
+    })
+    await harness.controller.openTask("T-0001")
+    harness.controller.dismissDetail()
+
+    // Act
+    await harness.controller.refreshDetail()
+    await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(harness.calls.taskDialogOpen.length, 1)
+    assert.deepEqual(harness.calls.openPopup, [])
 })
 
 test("dismissDetail without an open task leaves popup dialogs alone", async () => {

@@ -412,10 +412,16 @@ function createBoardController(ports) {
         return snapshot()
     }
 
+    // The board popup returns after the task dialog only in popup mode, and
+    // never over a side panel that is already showing the board.
+    function shouldRestorePopup() {
+        return board.viewMode === "popup" && !ports.view.panelOpen()
+    }
+
     function openRules() {
         detailSeq += 1
         const hadDetail = Boolean(board.detail.id)
-        const restorePopup = hadDetail && board.viewMode === "popup"
+        const restorePopup = hadDetail && shouldRestorePopup()
         const data = { sessionId: board.sessionId, directory: shell.state().directory }
         board = {
             ...board,
@@ -629,7 +635,7 @@ function createBoardController(ports) {
     function closeDetail() {
         detailSeq += 1
         const hadDetail = Boolean(board.detail.id)
-        const restorePopup = hadDetail && board.viewMode === "popup"
+        const restorePopup = hadDetail && shouldRestorePopup()
         const data = { sessionId: board.sessionId, directory: shell.state().directory }
         board = { ...board, detail: { ...EMPTY_DETAIL, history: [] } }
         publish()
@@ -641,7 +647,7 @@ function createBoardController(ports) {
         const hadDetail = Boolean(board.detail.id)
         if (!hadDetail) return snapshot()
         detailSeq += 1
-        const restorePopup = board.viewMode === "popup"
+        const restorePopup = shouldRestorePopup()
         const data = { sessionId: board.sessionId, directory: shell.state().directory }
         board = { ...board, detail: { ...EMPTY_DETAIL, history: [] } }
         publish()
