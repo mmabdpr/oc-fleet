@@ -45,10 +45,12 @@ internal sealed class RootGate : IRootGate, IDisposable
     private readonly SemaphoreSlim exclusiveTurn = new(1, 1);
     private readonly SemaphoreSlim shared = new(SharedPermits, SharedPermits);
     private readonly TimeSpan busyWait;
+    private readonly TimeProvider time;
     private long sequence;
 
-    internal RootGate(StringComparer comparer, TimeSpan busyWait)
+    internal RootGate(StringComparer comparer, TimeSpan busyWait, TimeProvider? time = null)
     {
+        this.time = time ?? TimeProvider.System;
         roots = new ConcurrentDictionary<string, RootState>(comparer);
         this.busyWait = busyWait;
     }
@@ -105,7 +107,10 @@ internal sealed class RootGate : IRootGate, IDisposable
 
     public async Task<T> RunExclusiveAsync<T>(string root, string method, Func<T> work)
     {
-        if (!await exclusiveTurn.WaitAsync(busyWait).ConfigureAwait(false))
+        // One deadline covers the turn and every permit, so admission is bounded
+        // by the busy wait overall, not once per permit.
+        using var deadline = new CancellationTokenSource(busyWait, time);
+        if (!await TryWaitAsync(exclusiveTurn, deadline.Token).ConfigureAwait(false))
         {
             throw Busy(string.Join(", ", active.Values));
         }
@@ -116,7 +121,7 @@ internal sealed class RootGate : IRootGate, IDisposable
         {
             while (held < SharedPermits)
             {
-                if (!await shared.WaitAsync(busyWait).ConfigureAwait(false))
+                if (!await TryWaitAsync(shared, deadline.Token).ConfigureAwait(false))
                 {
                     throw Busy(string.Join(", ", active.Where(pair => pair.Key != ticket).Select(pair => pair.Value)));
                 }
@@ -124,7 +129,19 @@ internal sealed class RootGate : IRootGate, IDisposable
                 held++;
             }
 
-            return work();
+            try
+            {
+                return work();
+            }
+            finally
+            {
+                // Restore or import may have replaced a board, so every root
+                // prepares again before its next read.
+                foreach (var state in roots.Values)
+                {
+                    Volatile.Write(ref state.Prepared, false);
+                }
+            }
         }
         finally
         {
@@ -147,6 +164,19 @@ internal sealed class RootGate : IRootGate, IDisposable
 
         exclusiveTurn.Dispose();
         shared.Dispose();
+    }
+
+    private static async Task<bool> TryWaitAsync(SemaphoreSlim semaphore, CancellationToken token)
+    {
+        try
+        {
+            await semaphore.WaitAsync(token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     private async Task EnterSharedAsync()

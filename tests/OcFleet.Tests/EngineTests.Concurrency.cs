@@ -16,14 +16,8 @@ public sealed partial class EngineTests
 {
     private static readonly TimeSpan ConcurrencyBudget = TimeSpan.FromSeconds(10);
 
-    private static readonly string[] QueryMethodCatalog =
-    [
-        "ping", "status", "board_tasks", "context", "needs_tick", "loop_preflight", "loop_decision",
-        "loop_restart_plan", "loop_status", "sync_plan", "sync_status", "board", "list", "show",
-        "attachments", "open_attachment", "rules", "rule_show", "postmortems", "postmortem_show",
-        "rules_review_status", "board_review_status", "delivery_status", "delivery_list", "stats",
-        "doctor",
-    ];
+    // Every classified query method, so a query added to the catalog is routed and checked.
+    private static readonly string[] QueryMethodCatalog = [.. EngineMethods.QueryMethodNames.Order(StringComparer.Ordinal)];
 
     public static TheoryData<string, string> GateRouting()
     {
@@ -144,8 +138,9 @@ public sealed partial class EngineTests
 
             return new { method };
         };
-        // The first read of a root prepares its board through the root lock, so
-        // a plain request warms the root before the slow command starts.
+        // The first read of a root prepares its board through the root lock, which the
+        // slow command would hold. A plain (not opted-in) request is a barrier: it is
+        // served alone and first, so the root is prepared before the slow command starts.
         harness.Console.Enqueue("{\"id\":\"warm\",\"method\":\"status\"}");
         harness.Console.Enqueue("{\"id\":\"slow\",\"method\":\"tick\",\"concurrent\":true}");
         for (var index = 0; index < Queries; index++)
@@ -210,6 +205,7 @@ public sealed partial class EngineTests
         await started.Task.WaitAsync(ConcurrencyBudget);
         Assert.True(SpinWait.SpinUntil(() => harness.Console.ReadCount >= 2, ConcurrencyBudget));
         var callsWhileWaiting = harness.Factory.EngineFor("/cwd").Calls.Count;
+        var answeredWhileWaiting = harness.Console.Responses().Length;
 
         // Act
         release.SetResult();
@@ -217,6 +213,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(1, callsWhileWaiting);
+        Assert.Equal(0, answeredWhileWaiting);
         Assert.Equal(
             ["slow", "plain"],
             harness.Console.Responses().Select(item => item.GetProperty("id").GetString()));

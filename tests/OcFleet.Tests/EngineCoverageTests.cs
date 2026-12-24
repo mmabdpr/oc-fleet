@@ -652,6 +652,13 @@ public sealed partial class EngineCoverageTests
             Func<string, IEngineImportPort>? importPorts = null,
             Func<IBoardSource, IBoardSource>? wrapBoards = null,
             IProcessRunner? processes = null)
+            => CreateFactory(backupPorts, importPorts, wrapBoards, processes).Create(Root);
+
+        public static FleetEngineFactory CreateFactory(
+            Func<string, IEngineBackupPort>? backupPorts = null,
+            Func<string, IEngineImportPort>? importPorts = null,
+            Func<IBoardSource, IBoardSource>? wrapBoards = null,
+            IProcessRunner? processes = null)
         {
             var git = new SystemGitProbe();
             var runner = processes ?? TestProcesses.Runner();
@@ -678,7 +685,7 @@ public sealed partial class EngineCoverageTests
                 TestFiles.FileSystem,
                 backupPorts,
                 importPorts);
-            return factory.Create(Root);
+            return factory;
         }
 
         public string Root { get; }

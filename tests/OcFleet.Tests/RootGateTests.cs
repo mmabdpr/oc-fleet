@@ -309,7 +309,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunExclusiveAsync_WhenAQueryOutlastsTheWait_FailsBusyNamingTheQueryAndReleasesTheTurn()
+    public async Task RunExclusiveAsync_WhenAQueryOutlastsTheWait_FailsBusyNamingTheQuery()
     {
         // Arrange
         using var gate = Gate(Impatient);
@@ -322,10 +322,49 @@ public sealed class RootGateTests
             () => gate.RunExclusiveAsync("/r", "restore", () => 0));
         release.SetResult();
         await query;
+
+        // Assert
+        Assert.Equal("engine busy running status", error.Message);
+    }
+
+    [Fact]
+    public async Task RunExclusiveAsync_AfterAnAdmissionFailure_RunsOnceTheQueryFinishes()
+    {
+        // Arrange
+        using var gate = Gate(Impatient);
+        var release = NewSignal();
+        var (query, started) = HoldQuery(gate, "/r", release);
+        await started.Task.WaitAsync(Patient);
+        await Assert.ThrowsAsync<FleetException>(() => gate.RunExclusiveAsync("/r", "restore", () => 0));
+        release.SetResult();
+        await query;
+
+        // Act
         var afterwards = await gate.RunExclusiveAsync("/r", "restore", () => 3);
 
         // Assert
-        Assert.Equal(("engine busy running status", 3), (error.Message, afterwards));
+        Assert.Equal(3, afterwards);
+    }
+
+    [Fact]
+    public async Task RunExclusiveAsync_WhenTheDeadlineFiresAfterTheTurnAndPermitsWereTaken_FailsBusy()
+    {
+        // Arrange
+        var time = new ManualTimeProvider();
+        using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
+        var release = NewSignal();
+        var (query, started) = HoldQuery(gate, "/r", release);
+        await started.Task.WaitAsync(Patient);
+        var exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
+
+        // Act
+        time.FireAll();
+        var error = await Assert.ThrowsAsync<FleetException>(() => exclusive);
+        release.SetResult();
+        await query;
+
+        // Assert
+        Assert.Equal(("engine busy running status", 1), (error.Message, time.TimersCreated));
     }
 
     [Fact]
@@ -373,12 +412,63 @@ public sealed class RootGateTests
         // Arrange
         using var gate = Gate(Patient);
         var roots = new ConcurrentQueue<string>();
+        await gate.RunQueryAsync("/one", "status", () => roots.Enqueue("/one"), () => 0);
 
         // Act
-        await gate.RunQueryAsync("/one", "status", () => roots.Enqueue("/one"), () => 0);
         await gate.RunQueryAsync("/two", "status", () => roots.Enqueue("/two"), () => 0);
 
         // Assert
         Assert.Equal(["/one", "/two"], roots);
+    }
+
+    [Fact]
+    public async Task RunQueryAsync_AfterAnExclusiveRequest_PreparesTheRootAgain()
+    {
+        // Arrange
+        using var gate = Gate(Patient);
+        var prepared = 0;
+        await gate.RunQueryAsync("/r", "status", () => prepared++, () => 0);
+        await gate.RunExclusiveAsync("/r", "restore", () => 0);
+
+        // Act
+        await gate.RunQueryAsync("/r", "status", () => prepared++, () => 0);
+
+        // Assert
+        Assert.Equal(2, prepared);
+    }
+
+    /// <summary>A time provider whose timers fire only when the test says so.</summary>
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private readonly List<TimerCallback> callbacks = [];
+        private readonly List<object?> states = [];
+
+        public int TimersCreated => callbacks.Count;
+
+        public void FireAll()
+        {
+            for (var index = 0; index < callbacks.Count; index++)
+            {
+                callbacks[index](states[index]);
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            callbacks.Add(callback);
+            states.Add(state);
+            return new NoopTimer();
+        }
+
+        private sealed class NoopTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+            public void Dispose()
+            {
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 }

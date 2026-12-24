@@ -147,6 +147,48 @@ public sealed partial class EngineCoverageTests
         Assert.Null(after);
     }
 
+    // Test kind: collaboration test; a read-only engine serves the stall the command engine recorded.
+    [Fact]
+    public void StatusOnAQueryEngineReportsTheStallRecordedByTheCommandEngine()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var factory = Harness.CreateFactory();
+        var commands = factory.Create(harness.Root);
+        using var task = JsonDocument.Parse(AddReadyTask);
+        _ = commands.Dispatch("add", task.RootElement);
+        using var observation = JsonDocument.Parse(StallObservation("ses-1", LongAgoMs()));
+        _ = commands.Dispatch("loop_stall_observe", observation.RootElement);
+
+        // Act
+        var status = Json(factory.CreateQuery(harness.Root).Dispatch("status", default));
+
+        // Assert
+        Assert.Equal("watching", status.GetProperty("loop_stall").GetProperty("state").GetString());
+    }
+
+    // Test kind: collaboration test; doctor on a read-only engine sees the same shared stall state.
+    [Fact]
+    public void DoctorOnAQueryEngineReportsTheStallRecordedByTheCommandEngine()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var factory = Harness.CreateFactory();
+        var commands = factory.Create(harness.Root);
+        using var task = JsonDocument.Parse(AddReadyTask);
+        _ = commands.Dispatch("add", task.RootElement);
+        using var observation = JsonDocument.Parse(StallObservation("ses-1", LongAgoMs()));
+        _ = commands.Dispatch("loop_stall_observe", observation.RootElement);
+
+        // Act
+        var doctor = Json(factory.CreateQuery(harness.Root).Dispatch("doctor", default));
+
+        // Assert
+        var check = doctor.GetProperty("checks").EnumerateArray()
+            .Single(c => c.GetProperty("check").GetString() == "loop_stall");
+        Assert.Contains("watching", check.GetProperty("detail").GetString());
+    }
+
     // Test kind: collaboration test; doctor names a stall before any restart outcome exists.
     [Fact]
     public void DoctorReportsAStallWithNoRestartOutcomeYet()

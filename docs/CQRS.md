@@ -262,10 +262,16 @@ follows the command/query boundary described above.
   opened without a schema upgrade, so a query never takes a write lock; the
   first query for a root waits once, through the command lock, for the command
   engine to initialize the board.
+  A restore or import may replace the board, so every root prepares again before
+  its next query. The loop stall watchdog is the one piece of in-memory state
+  that queries read: it is thread-safe and shared per root between the command
+  engine and the query engines, so `status` and `doctor` report the stall the
+  command engine recorded.
 - **Commands are serialized.** Commands and unknown methods hold a per-root
   lock (`RootGate`) and share one cached engine per root. `restore` and
   `import` run exclusively: they wait for in-flight queries and commands and
-  block new ones until they finish. A command that cannot get the lock within
+  block new ones until they finish. Admission to run exclusively is bounded by one overall deadline, not one per
+  permit. A command that cannot get the lock within
   the bounded wait fails with a `busy` error that names the method currently
   running.
 - **One writer for output.** A `ResponseWriter` serializes stdout, so each

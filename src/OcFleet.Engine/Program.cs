@@ -657,6 +657,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly Func<string, IEngineBackupPort>? _backupPorts;
     private readonly Func<string, IEngineImportPort>? _importPorts;
     private readonly IEngineLoggingHealth? _loggingHealth;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopStallWatchdog> _stalls;
 
     public FleetEngineFactory(
         IEnginePaths paths,
@@ -709,6 +710,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IEngineLoggingHealth? loggingHealth = null)
     {
         _loggingHealth = loggingHealth;
+        _stalls = new(EngineHost.RootComparer(environment));
         _paths = paths;
         _git = git;
         _processes = processes;
@@ -770,7 +772,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new AnyEffortVariantSupport(),
                 new EngineEffortDecisionLog(_fileSystem, _clock),
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable),
-                _loggingHealth));
+                _loggingHealth),
+            _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)));
         return engine;
     }
 
@@ -868,7 +871,7 @@ internal enum BoardLifecycle
     Exempt,
 }
 
-internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
+internal sealed class FleetEngine(string root, EnginePorts ports, LoopStallWatchdog? sharedStall = null) : IEngine
 {
     internal const string EngineVersion = "0.8.1";
     internal const int EngineProtocol = 12;
@@ -892,7 +895,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         return observed;
     }
     private int _boardRevision;
-    private readonly LoopStallWatchdog _stall = new(ports.Clock);
+    private readonly LoopStallWatchdog _stall = sharedStall ?? new(ports.Clock);
     private LoopStallLogEntry? _stallEntry;
 
     public LoopStallLogEntry? ObserveLoopStall()
