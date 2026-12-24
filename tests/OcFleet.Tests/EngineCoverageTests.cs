@@ -340,6 +340,24 @@ public sealed partial class EngineCoverageTests
         Assert.Equal(targetRoot, TestBoards.Open(targetRoot).StatusSummary().Root);
     }
 
+    // Test kind: true external-boundary integration test at the engine composition root.
+    [Fact]
+    public void CompositionQueryEngineReadsAnInitializedBoardAfterPreparingIt()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var factory = Composition.CreateHost().Factory;
+        factory.Create(harness.Root).PrepareBoard();
+        var queryEngine = factory.CreateQuery(harness.Root);
+        using var parameters = JsonDocument.Parse("{}");
+
+        // Act
+        var result = Json(queryEngine.Dispatch("status", parameters.RootElement));
+
+        // Assert
+        Assert.Equal(harness.Root, result.GetProperty("root").GetString());
+    }
+
     // Test kind: collaboration test.
     [Fact]
     public void ImportDispatchesArchiveToImportPort()
@@ -634,6 +652,13 @@ public sealed partial class EngineCoverageTests
             Func<string, IEngineImportPort>? importPorts = null,
             Func<IBoardSource, IBoardSource>? wrapBoards = null,
             IProcessRunner? processes = null)
+            => CreateFactory(backupPorts, importPorts, wrapBoards, processes).Create(Root);
+
+        public static FleetEngineFactory CreateFactory(
+            Func<string, IEngineBackupPort>? backupPorts = null,
+            Func<string, IEngineImportPort>? importPorts = null,
+            Func<IBoardSource, IBoardSource>? wrapBoards = null,
+            IProcessRunner? processes = null)
         {
             var git = new SystemGitProbe();
             var runner = processes ?? TestProcesses.Runner();
@@ -660,7 +685,7 @@ public sealed partial class EngineCoverageTests
                 TestFiles.FileSystem,
                 backupPorts,
                 importPorts);
-            return factory.Create(Root);
+            return factory;
         }
 
         public string Root { get; }

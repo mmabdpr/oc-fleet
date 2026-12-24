@@ -284,7 +284,7 @@ public sealed class EngineLoggingProcessTests
             Assert.Equal(0, exitCode);
             Assert.DoesNotContain("structured logging disabled", error, StringComparison.Ordinal);
             Assert.Equal(
-                ["log_ingest", "task_tags"],
+                ["log_ingest", "task_tags", "concurrent_requests"],
                 ping.GetProperty("capabilities").EnumerateArray()
                     .Select(item => item.GetString()!)
                     .ToArray());
