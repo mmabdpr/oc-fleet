@@ -163,6 +163,25 @@ public sealed partial class EngineCoverageTests
         Assert.Equal(JsonValueKind.Null, refresh.GetProperty("last_deferral_reason").ValueKind);
     }
 
+    // Test kind: collaboration test; a task blocked after the context began makes the context stale even when young.
+    [Fact]
+    public void RefreshObserveRefreshesAYoungContextWhenTheBlockedSetChanged()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", ThreeHoursMs));
+        var created = Json(harness.Dispatch("add", AddReadyTask));
+        _ = harness.Dispatch("block", $$"""{"id":"{{created.GetProperty("id").GetString()}}","reason":"needs input"}""");
+        var port = new RecordingRestartPort();
+
+        // Act
+        var verdict = Json(harness.Dispatch("loop_refresh_observe", RefreshObservation("ses-1", ThreeHoursMs)));
+        port.Carry(verdict);
+
+        // Assert
+        Assert.Equal((1, "block_disagreement"), (port.Requests.Count, verdict.GetProperty("reason").GetString()));
+    }
+
     // Test kind: collaboration test; with no session there is nothing to restart.
     [Fact]
     public void RefreshObserveWithoutASessionDefersAsUnknown()
