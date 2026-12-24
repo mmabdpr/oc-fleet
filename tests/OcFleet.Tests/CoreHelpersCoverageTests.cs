@@ -334,7 +334,6 @@ public sealed class FleetConfigCoverageTests
     public void LoadTreatsMissingFilesAsDefaultsWithoutAnExistenceProbe(bool directoryMissing)
     {
         // Arrange
-        using var temp = new TempDirectory();
         var files = new RecordingFileSystem
         {
             BeforeReadAllText = path => throw (directoryMissing
@@ -343,7 +342,7 @@ public sealed class FleetConfigCoverageTests
         };
 
         // Act
-        var config = FleetConfig.Load(temp.Root, files);
+        var config = FleetConfig.Load(FakeRoot, files);
 
         // Assert
         Assert.Equal([FleetConfig.BuiltInQuotaProbe], config.QuotaProbe);
@@ -356,14 +355,13 @@ public sealed class FleetConfigCoverageTests
     public void LoadRejectsPermissionFailuresInsteadOfTreatingThemAsAbsence()
     {
         // Arrange
-        using var temp = new TempDirectory();
         var files = new RecordingFileSystem
         {
             BeforeReadAllText = _ => throw new UnauthorizedAccessException("denied"),
         };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root, files));
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(FakeRoot, files));
 
         // Assert
         Assert.Equal("invalid_config", error.Code);
