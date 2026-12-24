@@ -613,13 +613,13 @@ for (const name of COMMAND_TOOLS) {
                 assert.equal(restart.action, "no_session")
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    ["loop_restart_plan"],
+                    ["loop_lease_acquire", "loop_restart_plan", "loop_lease_release"],
                 )
             } else if (name === "fleet_model_recover") {
                 const recovery = JSON.parse(result.content) as Record<string, unknown>
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    ["status"],
+                    ["loop_lease_acquire", "loop_lease_release", "status"],
                 )
                 assert.equal(recovery.action, "no-live-session")
                 assert.equal(recovery.agents_applied, true)

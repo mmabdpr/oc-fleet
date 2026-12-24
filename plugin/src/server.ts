@@ -37,6 +37,7 @@ import {
     applyAgentModels,
     describeLoopModel,
     ensureLoopSession,
+    rotateLoopSession,
     findLoopSession,
     isLoopParentEligible,
     loopModelMarkerKey,
@@ -80,6 +81,7 @@ import type {
     LoopModelRecoveryDeps,
     LoopModelRecoveryResult,
     LoopModelStatusDeps,
+    LoopLeasePort,
     LoopSessionDeps,
 } from "./loop-session.ts"
 import { loadPluginVersion, withPluginVersion } from "./version.ts"
@@ -185,6 +187,9 @@ export type FleetEnginePort = {
 export type FleetPluginLog = {
     enqueue(origin: PluginLogOrigin, record: unknown, root: string): boolean
 }
+
+/** How often a loop lease holder renews while it runs; well under the engine lease lifetime. */
+const LOOP_LEASE_RENEW_MS = 30_000
 
 type FleetInterval = ReturnType<typeof setInterval>
 
@@ -985,7 +990,31 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
+    // The engine owns the single loop lease. Each acquisition uses a fresh owner
+    // token, so a holder that crashes lapses on its own and a stale release is a no-op.
+    const loopLease: LoopLeasePort = {
+        acquire: async (projectRoot) => {
+            const owner = deps.ids.uuid()
+            const port = enginePort(projectRoot)
+            const reply = await port.call<{ action: string }>("loop_lease_acquire", { owner }, projectRoot)
+            if (reply.action !== "granted") return undefined
+            // Renew while the holder runs so a slow host call never lets the lease
+            // lapse under a live holder; re-acquiring with the same owner token
+            // extends the engine lease. Only a holder that stops renewing lapses.
+            const timer = deps.setInterval(() => {
+                port.call("loop_lease_acquire", { owner }, projectRoot).catch(() => undefined)
+            }, LOOP_LEASE_RENEW_MS)
+            return {
+                release: async () => {
+                    deps.clearInterval(timer)
+                    await port.call("loop_lease_release", { owner }, projectRoot)
+                },
+            }
+        },
+    }
+
     const loopSessionDeps: LoopSessionDeps = {
+        lease: loopLease,
         resolveParent: resolveLoopParent,
         liveSession: (projectRoot) => loopSessions.get(projectRoot),
         forgetSession: (projectRoot) => {
@@ -1028,6 +1057,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const loopModelRecoveryDeps: LoopModelRecoveryDeps = {
         ...loopModelStatusDeps,
+        lease: loopLease,
         retargetModel: (sessionID, model) => session.retargetModel!(sessionID, model),
         applyAgentModels: applyRouting,
         resolveParent: resolveLoopParent,
@@ -1316,9 +1346,17 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
             if (step.kind === "rotate") {
                 deps.console.info(`[oc-fleet] engine requested loop rotation: ${step.reason}`)
-                await retireSession(projectRoot, sessionID)
+                const exhausted = sessionID
                 try {
-                    sessionID = await ensureLoopSessionFor(projectRoot, parentSessionID)
+                    // Retire and recreate under one lease hold so no other caller
+                    // can create a loop between the two steps.
+                    resolveRouting(projectRoot)
+                    sessionID = await rotateLoopSession(
+                        projectRoot,
+                        parentSessionID,
+                        () => retireSession(projectRoot, exhausted),
+                        loopSessionDeps,
+                    )
                 } catch (error) {
                     return fail(message(error))
                 }

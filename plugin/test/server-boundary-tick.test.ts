@@ -2396,3 +2396,34 @@ test("the raw session id scan flags ids passed directly as arguments", () => {
     // Assert
     assert.deepEqual(flagged, [1, 1, 1, 1, 0])
 })
+
+test("tick rotation retires the exhausted loop inside the lease before the next one is created", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        const order: string[] = []
+        h.setEngine("loop_lease_acquire", () => (order.push("acquire"), { action: "granted" }))
+        h.setEngine("loop_lease_release", () => (order.push("release"), { action: "released" }))
+        const remove = h.behavior.remove
+        h.behavior.remove = async (sessionID) => {
+            order.push(`remove:${sessionID}`)
+            return await remove(sessionID)
+        }
+        const create = h.behavior.create
+        h.behavior.create = async (input) => {
+            order.push("create")
+            return await create(input)
+        }
+        h.setEngine("loop_decision", decisionSequence([{ action: "rotate" }, { action: "tick" }]))
+
+        // Act
+        await h.handlers().tick({ root: ROOT })
+
+        // Assert
+        const rotation = order.slice(order.indexOf("remove:ses_created") - 1)
+        assert.deepEqual(rotation, ["acquire", "remove:ses_created", "create", "release"])
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
