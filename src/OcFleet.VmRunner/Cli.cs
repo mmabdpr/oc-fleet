@@ -451,6 +451,7 @@ internal sealed class CliApplication(
                     new AuditingProcessPort(process, audit, clock, runId, policy.Selected))
                 : (policy, _, _) => driverFactory(policy),
             path => new JsonlAuditLog(path),
+            new FileRunLock(),
             runIds,
             waiter,
             output,

@@ -67,6 +67,15 @@ internal sealed record AuditResult(
     string? Output,
     string? Failure);
 
+internal enum VmPowerState
+{
+    Unknown,
+    Running,
+    Stopped,
+    Suspended,
+    Paused,
+}
+
 internal abstract class VmRunnerException(string code, string message) : Exception(message)
 {
     public string Code { get; } = code;
@@ -74,6 +83,9 @@ internal abstract class VmRunnerException(string code, string message) : Excepti
 
 internal sealed class PolicyDeniedException(string message)
     : VmRunnerException("policy_denied", message);
+
+internal sealed class RunLockHeldException(string message)
+    : VmRunnerException("run_lock_held", message);
 
 internal sealed class DriverUnavailableException(string message)
     : VmRunnerException("driver_unavailable", message);

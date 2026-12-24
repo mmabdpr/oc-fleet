@@ -43,6 +43,7 @@ internal sealed class VmRunnerService(
     PolicyGuard policyGuard,
     Func<VmPolicy, string, IAuditLog, IVmDriver> driverFactory,
     Func<string, IAuditLog> auditFactory,
+    IRunLock runLock,
     IRunIdSource runIds,
     IWaiter waiter,
     TextWriter output,
@@ -123,6 +124,7 @@ internal sealed class VmRunnerService(
     public int Run(VmRunRequest request)
     {
         var policy = policyGuard.Require(request.Root);
+        using var lease = runLock.Acquire(request.Root);
         var runId = runIds.Next();
         var runDirectory = Path.Combine(request.ArtifactsRoot, runId);
         if (Directory.Exists(runDirectory))
@@ -170,19 +172,22 @@ internal sealed class VmRunnerService(
                 null,
                 null));
             logLines.Add("recovery=reserved");
-            try
+            var state = driver.QueryState();
+            logLines.Add($"vm_state={state}");
+            switch (state)
             {
-                driver.Start();
-            }
-            catch (AuditFailedException exception) when (exception.Dispatched)
-            {
-                startDispatched = true;
-                logLines.Add("start_dispatched=true");
-                throw;
+                case VmPowerState.Running:
+                    break;
+                case VmPowerState.Stopped:
+                    Dispatch(driver.Start, logLines, ref startDispatched);
+                    break;
+                case VmPowerState.Suspended or VmPowerState.Paused:
+                    Dispatch(driver.Resume, logLines, ref startDispatched);
+                    break;
+                default:
+                    throw new DriverUnavailableException($"the selected VM is in an unsupported power state: {state}");
             }
 
-            startDispatched = true;
-            logLines.Add("start_dispatched=true");
             started = true;
             WaitForReady(driver);
             driver.CopyIn(workspace, repo, CopyExcludes);
@@ -275,6 +280,23 @@ internal sealed class VmRunnerService(
 
         output.WriteLine($"ui-vm: run {runId} completed; evidence is in {runDirectory}");
         return 0;
+    }
+
+    private static void Dispatch(Action power, List<string> logLines, ref bool dispatched)
+    {
+        try
+        {
+            power();
+        }
+        catch (AuditFailedException exception) when (exception.Dispatched)
+        {
+            dispatched = true;
+            logLines.Add("start_dispatched=true");
+            throw;
+        }
+
+        dispatched = true;
+        logLines.Add("start_dispatched=true");
     }
 
     private IVmDriver Prepare(string root, VmPolicy policy, string? runId = null)

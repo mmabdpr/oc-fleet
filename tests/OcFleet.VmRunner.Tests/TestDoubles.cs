@@ -139,6 +139,12 @@ internal sealed class FakeVmDriver : IVmDriver
 
     public Action? StartCallback { get; set; }
 
+    public VmPowerState State { get; set; } = VmPowerState.Stopped;
+
+    public Exception? QueryStateError { get; set; }
+
+    public Exception? ResumeError { get; set; }
+
     public Func<ExecCommand, ProcessResult> ExecuteHandler { get; set; } =
         _ => new ProcessResult(0, [], []);
 
@@ -173,6 +179,26 @@ internal sealed class FakeVmDriver : IVmDriver
         if (VerifyIsolationError is not null)
         {
             throw VerifyIsolationError;
+        }
+    }
+
+    public VmPowerState QueryState()
+    {
+        Operations.Add("query-state");
+        if (QueryStateError is not null)
+        {
+            throw QueryStateError;
+        }
+
+        return State;
+    }
+
+    public void Resume()
+    {
+        Operations.Add("resume");
+        if (ResumeError is not null)
+        {
+            throw ResumeError;
         }
     }
 
@@ -257,6 +283,10 @@ internal sealed class TestAuditedVmDriver(
 
     public void VerifyIsolation() =>
         Record("isolation", $"prlctl list --info --json {vmName}", inner.VerifyIsolation);
+
+    public VmPowerState QueryState() => inner.QueryState();
+
+    public void Resume() => Record("resume", $"prlctl resume {vmName}", inner.Resume, dispatchedOperation: true);
 
     public void Start() => Record("start", $"prlctl start {vmName}", inner.Start, dispatchedOperation: true);
 
@@ -412,4 +442,29 @@ internal static class TestOutput
     public static (StringWriter Output, StringWriter Error) Writers() => (new StringWriter(), new StringWriter());
 
     public static string ReadAll(byte[] bytes) => Encoding.UTF8.GetString(bytes);
+}
+
+internal sealed class FakeRunLock : IRunLock
+{
+    public bool Held { get; set; }
+
+    public int Acquired { get; private set; }
+
+    public int Released { get; private set; }
+
+    public IDisposable Acquire(string root)
+    {
+        if (Held)
+        {
+            throw new RunLockHeldException("another VM run holds the run lock");
+        }
+
+        Acquired++;
+        return new Lease(this);
+    }
+
+    private sealed class Lease(FakeRunLock owner) : IDisposable
+    {
+        public void Dispose() => owner.Released++;
+    }
 }

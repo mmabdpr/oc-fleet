@@ -221,6 +221,20 @@ migration), dry run, audit trail, guest attestation, and suites are documented i
 [testing-vm-runner.md](testing-vm-runner.md#selected-vm-policy-and-allowlist).
 Hosted CI never runs real UI suites.
 
+### VM reuse and run lock
+
+The VM runner queries the selected VM power state (read-only) before booting:
+
+- A running VM is reused as-is and left running afterwards.
+- A stopped VM is started, and a suspended or paused VM is resumed. The runner
+  stops only a VM it started or resumed itself.
+- Any other or unrecognized state fails closed, naming the state.
+
+Only one run may use the VM at a time. The run takes an exclusive lock on
+`.fleet/vm-run.lock` before touching the VM; a second concurrent run fails
+immediately with a message that the run lock is held. The lock is released when
+the run ends or its process exits, so a crashed run leaves no stale lock.
+
 ## UI test requirements
 
 Each requirement is covered by a documented repository gate; real-host suites run

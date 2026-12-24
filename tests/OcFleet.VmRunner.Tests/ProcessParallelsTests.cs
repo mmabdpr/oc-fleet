@@ -812,7 +812,7 @@ public sealed class ProcessParallelsTests
         Assert.Contains("guest path probe failed", error.Message, StringComparison.Ordinal);
     }
 
-    private static (ParallelsDriver Driver, FakeProcessPort Process) CreateVerifiedDriver(
+    internal static (ParallelsDriver Driver, FakeProcessPort Process) CreateVerifiedDriver(
         Func<ProcessRequest, ProcessResult>? targetHandler = null,
         string? vmUser = null,
         string prlctl = "prlctl",

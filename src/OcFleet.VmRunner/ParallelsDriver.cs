@@ -199,6 +199,39 @@ internal static class ParallelsIsolation
     }
 }
 
+internal static class ParallelsState
+{
+    public static VmPowerState Parse(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Array
+                || root.GetArrayLength() != 1
+                || root[0].ValueKind != JsonValueKind.Object
+                || !root[0].TryGetProperty("Status", out var status)
+                || status.ValueKind != JsonValueKind.String)
+            {
+                return VmPowerState.Unknown;
+            }
+
+            return status.GetString() switch
+            {
+                "running" => VmPowerState.Running,
+                "stopped" => VmPowerState.Stopped,
+                "suspended" => VmPowerState.Suspended,
+                "paused" => VmPowerState.Paused,
+                _ => VmPowerState.Unknown,
+            };
+        }
+        catch (JsonException)
+        {
+            return VmPowerState.Unknown;
+        }
+    }
+}
+
 internal sealed class ParallelsDriver(
     VmPolicy policy,
     IProcessPort process,
@@ -244,9 +277,27 @@ internal sealed class ParallelsDriver(
         _pinnedIdentity = policy.SelectedId;
     }
 
+    public VmPowerState QueryState()
+    {
+        var info = RunChecked(
+            "state",
+            ["list", "--info", "--json", Target()],
+            workingDirectory,
+            ProcessTimeouts.ProbeMilliseconds);
+        var state = ParallelsState.Parse(info.StdOut);
+        return state == VmPowerState.Unknown
+            ? throw new DriverUnavailableException("the selected VM power state is not recognized")
+            : state;
+    }
+
     public void Start()
     {
         RunChecked("start", ["start", Target()], workingDirectory);
+    }
+
+    public void Resume()
+    {
+        RunChecked("resume", ["resume", Target()], workingDirectory);
     }
 
     public void Stop()

@@ -284,6 +284,7 @@ public sealed class ProvisioningTests
             new PolicyGuard(new FakePolicyStore(policy)),
             (_, _, _) => driver,
             _ => audit,
+            new FakeRunLock(),
             new FakeRunIdSource(),
             new FakeWaiter(),
             new StringWriter(),

@@ -53,7 +53,11 @@ internal interface IVmDriver
 
     void VerifyIsolation();
 
+    VmPowerState QueryState();
+
     void Start();
+
+    void Resume();
 
     void Stop();
 
@@ -66,6 +70,11 @@ internal interface IVmDriver
     void CopyOut(string guestDirectory, string hostDirectory, string approvedRoot);
 
     bool PathExists(string guestPath);
+}
+
+internal interface IRunLock
+{
+    IDisposable Acquire(string root);
 }
 
 internal interface IChannelFacts
