@@ -150,6 +150,7 @@ internal sealed class VmRunnerService(
         var startDispatched = false;
         var started = false;
         var agentLaunched = false;
+        var launchProvedNoAgent = false;
         var logLines = new List<string>
         {
             $"run_id={runId}",
@@ -201,7 +202,8 @@ internal sealed class VmRunnerService(
                 {
                     lease.MarkAgentInUse(runId);
                     agentLaunched = true;
-                });
+                },
+                () => launchProvedNoAgent = true);
             primaryError = RunSuites(driver, request, repo, guestEnvironment, commandsDirectory, logLines);
             if (primaryError is null && request.UpdateBaselines)
             {
@@ -247,7 +249,7 @@ internal sealed class VmRunnerService(
                     {
                         // The in-use record stays in place unless the agent exit is verified, so any
                         // failure here (including an unexpected exception) keeps the VM blocked.
-                        StopChannelAgent(driver, runId);
+                        StopChannelAgent(driver, runId, launchProvedNoAgent);
                         lease.ClearAgentInUse();
                     }
                 }
@@ -356,9 +358,9 @@ internal sealed class VmRunnerService(
         throw new DriverUnavailableException("the selected VM did not become ready");
     }
 
-    private static void StopChannelAgent(IVmDriver driver, string runId)
+    private static void StopChannelAgent(IVmDriver driver, string runId, bool launchProvedNoAgent)
     {
-        var script = AgentScripts.Stop(ChannelSocket, ChannelReady, AgentScripts.PidPath(ChannelDirectory, runId), runId);
+        var script = AgentScripts.Stop(ChannelSocket, ChannelReady, AgentScripts.PidPath(ChannelDirectory, runId), runId, launchProvedNoAgent);
         var result = driver.Execute(new ExecCommand(["sh", "-c", script], "/", AsRoot: true, AuditAction: RecoveryActions.AgentStop));
         if (!result.Succeeded)
         {
@@ -371,7 +373,8 @@ internal sealed class VmRunnerService(
         string repo,
         string runId,
         IReadOnlyDictionary<string, string> environment,
-        Action agentLaunching)
+        Action agentLaunching,
+        Action agentNotStarted)
     {
         var rootId = driver.Execute(new ExecCommand(
             ["id", "-u"],
@@ -423,6 +426,11 @@ internal sealed class VmRunnerService(
             var launch = driver.Execute(new ExecCommand(["sh", "-c", launchScript], repo, AsRoot: true));
             if (!launch.Succeeded)
             {
+                if (!launch.TimedOut && launch.StdErr.Contains(AgentScripts.RegistrationFailedMessage, StringComparison.Ordinal))
+                {
+                    agentNotStarted();
+                }
+
                 throw new DriverUnavailableException($"cannot start the guest isolation channel: exit {launch.ExitCode}");
             }
 

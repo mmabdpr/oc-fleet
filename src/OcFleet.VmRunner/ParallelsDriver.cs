@@ -226,7 +226,7 @@ internal static class ParallelsState
                 return new StateReading(VmPowerState.Unknown, null);
             }
 
-            var text = status.GetString()!;
+            var text = status.ToString();
             return text switch
             {
                 "running" => new StateReading(VmPowerState.Running, text),

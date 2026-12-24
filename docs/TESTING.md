@@ -249,7 +249,13 @@ identifier (re-probed before every signal, including the forced kill), and the
 marker is removed only after the exit is verified. A confirmed absent process or
 a process id reused by an unrelated process counts as stopped; a failed process
 probe, a surviving agent, or an empty or invalid record is a failure that keeps
-the record and the marker. A missing record means the launch never began. The
+the record and the marker. A probe that exits 1 counts as absence only when it
+also wrote nothing to stderr; its stderr text is included in the failure. A
+missing record is accepted only when the launch finished and reported that
+registration failed after removing the agent, or when the launch was never
+dispatched (no agent teardown runs and the marker was never written); after a
+timed-out or otherwise ambiguous launch the guest shell may still register an
+agent, so a missing record keeps the marker and the VM blocked. The
 teardown is audited under its own action, with the same recovery-log fallback as
 VM stop. Because the marker is persisted, a crash, a failed teardown, or an
 audit failure keeps later runs out even after the lock is released: they refuse

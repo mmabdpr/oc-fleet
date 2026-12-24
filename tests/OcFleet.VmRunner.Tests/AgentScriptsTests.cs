@@ -160,28 +160,6 @@ public sealed class AgentScriptsTests
         Assert.NotEqual(0, RunShell($"kill -0 {pid}"));
     }
 
-    // Test kind: true external-boundary test that stop is a no-op cleanup when launch never began.
-    [Fact]
-    public void StopSucceedsWhenLaunchNeverBegan()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
-        // Arrange
-        using var state = new TestWorkspace();
-        var paths = new ScriptPaths(state.Root);
-        File.WriteAllText(paths.Socket, string.Empty);
-
-        // Act
-        var exit = RunShell(Stop(paths));
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.False(File.Exists(paths.Socket));
-    }
-
     // Test kind: true external-boundary test that an empty pid record after launch is a failure.
     [Fact]
     public void StopFailsWhenThePidRecordIsEmpty()
@@ -237,7 +215,7 @@ public sealed class AgentScriptsTests
         // Arrange
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
-        using var unrelated = Process.Start(new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", "exec sleep 30" } })!;
+        using var unrelated = StartShell("exec sleep 30");
         File.WriteAllText(paths.Pid, unrelated.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
         try
         {
@@ -376,8 +354,78 @@ public sealed class AgentScriptsTests
         }
     }
 
+    // Test kind: true external-boundary test that a probe error with the absent-process exit status is not absence.
+    [Fact]
+    public void StopFailsAndKeepsTheRecordWhenTheProbeExitsOneWithStderrOutput()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        File.WriteAllText(paths.Pid, "4242");
+
+        // Act
+        var exit = RunShell("ps() { echo \"ps: cannot access process table\" >&2; return 1; }; " + Stop(paths));
+
+        // Assert
+        Assert.NotEqual(0, exit);
+        Assert.True(File.Exists(paths.Pid));
+    }
+
+    // Test kind: true external-boundary test that a missing record fails closed when the launch outcome is unknown.
+    [Fact]
+    public void StopFailsWhenTheRecordIsMissingAndTheLaunchOutcomeIsUnknown()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        File.WriteAllText(paths.Socket, string.Empty);
+
+        // Act
+        var exit = RunShell(Stop(paths));
+
+        // Assert
+        Assert.NotEqual(0, exit);
+        Assert.True(File.Exists(paths.Socket));
+    }
+
+    // Test kind: true external-boundary test that a missing record is accepted once the launch proved no agent started.
+    [Fact]
+    public void StopAcceptsAMissingRecordWhenTheLaunchProvedNoAgentStarted()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        File.WriteAllText(paths.Socket, string.Empty);
+
+        // Act
+        var exit = RunShell(AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, Marker, launchProvedNoAgent: true));
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.False(File.Exists(paths.Socket));
+    }
+
     private static Process StartIdleProcess(string prefix = "") =>
-        Process.Start(new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", prefix + "while :; do sleep 1; done" } })!;
+        StartShell(prefix + "while :; do sleep 1; done");
+
+    private static Process StartShell(string script) =>
+        Process.Start(new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", script } })
+            ?? throw new InvalidOperationException("the shell process did not start");
 
     private static string Pid(Process process) =>
         process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -399,7 +447,8 @@ public sealed class AgentScriptsTests
         var info = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
         info.ArgumentList.Add("-c");
         info.ArgumentList.Add(script);
-        using var process = Process.Start(info)!;
+        using var process = Process.Start(info)
+            ?? throw new InvalidOperationException("the shell process did not start");
         process.StandardOutput.ReadToEnd();
         process.StandardError.ReadToEnd();
         process.WaitForExit();

@@ -8,6 +8,7 @@ internal static class AgentScripts
 {
     private const int StopGraceSeconds = 5;
     private const int RegistrationSeconds = 5;
+    internal const string RegistrationFailedMessage = "agent registration failed";
 
     private const string Wrapper =
         "'echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && shift && exec \"$@\"'";
@@ -42,7 +43,7 @@ internal static class AgentScripts
             + "child=$!; "
             + $"i=0; while [ ! -s {pidFile} ] && [ \"$i\" -lt {RegistrationSeconds * 10} ]; do sleep 0.1; i=$((i+1)); done; "
             + $"if [ ! -s {pidFile} ]; then kill -9 \"$child\" 2>/dev/null || true; wait \"$child\" 2>/dev/null || true; rm -f {pidFile} {staging}; "
-            + "echo \"agent registration failed\" >&2; exit 1; fi";
+            + $"echo \"{RegistrationFailedMessage}\" >&2; exit 1; fi";
     }
 
     /// <summary>
@@ -51,16 +52,24 @@ internal static class AgentScripts
     /// marker, otherwise the id was reused by an unrelated process), or an unverifiable probe
     /// error. Only confirmed absence or a confirmed reused id removes the record; a probe error,
     /// a surviving agent, or an empty or non-numeric record fails and keeps the record. Ownership
-    /// is probed again right before every signal, including the forced kill. A missing record
-    /// means the launch never began.
+    /// is probed again right before every signal, including the forced kill. A missing record is accepted only when the caller proved that no agent was
+    /// started (the launch finished and reported that registration failed after removing the
+    /// agent); otherwise it fails because a launch cancelled midway may still register an agent
+    /// later. A probe that exits 1 is confirmed absence only when it also wrote nothing to stderr.
     /// </summary>
-    public static string Stop(string socketPath, string readyPath, string pidPath, string marker)
+    public static string Stop(
+        string socketPath,
+        string readyPath,
+        string pidPath,
+        string marker,
+        bool launchProvedNoAgent = false)
     {
         var pidFile = ShellQuote.Quote(pidPath);
+        var errFile = ShellQuote.Quote(pidPath + ".err");
         return $"marker={ShellQuote.Quote(marker)}; "
-            + "probe() { out=\"$(ps -p \"$pid\" -o args= 2>/dev/null)\"; rc=$?; "
+            + $"probe() {{ out=\"$(ps -p \"$pid\" -o args= 2>{errFile})\"; rc=$?; err=\"$(cat {errFile} 2>/dev/null)\"; "
             + "if [ \"$rc\" -eq 0 ] && [ -n \"$out\" ]; then case \"$out\" in *\"$marker\"*) return 0;; *) return 3;; esac; "
-            + "elif [ \"$rc\" -eq 1 ] && [ -z \"$out\" ]; then return 1; fi; return 2; }; "
+            + "elif [ \"$rc\" -eq 1 ] && [ -z \"$out\" ] && [ -z \"$err\" ]; then return 1; fi; return 2; }; "
             + $"if [ -e {pidFile} ]; then "
             + $"pid=\"$(cat {pidFile})\" || {{ echo \"cannot read the agent pid record\" >&2; exit 1; }}; "
             + "case \"$pid\" in ''|*[!0-9]*) echo \"agent pid record is empty or invalid\" >&2; exit 1;; esac; "
@@ -70,8 +79,10 @@ internal static class AgentScripts
             + $"i=0; while [ \"$state\" -eq 0 ] && [ \"$i\" -lt {StopGraceSeconds} ]; do sleep 1; probe; state=$?; i=$((i+1)); done; "
             + "if [ \"$state\" -eq 0 ]; then kill -9 \"$pid\" 2>/dev/null || true; sleep 1; probe; state=$?; fi; "
             + "fi; "
-            + "case \"$state\" in 1|3) ;; *) echo \"agent $pid exit could not be verified\" >&2; exit 1;; esac; "
-            + "fi; "
-            + $"rm -f {pidFile} {ShellQuote.Quote(socketPath)} {ShellQuote.Quote(readyPath)}";
+            + "case \"$state\" in 1|3) ;; *) echo \"agent $pid exit could not be verified: $err\" >&2; exit 1;; esac; "
+            + (launchProvedNoAgent
+                ? "else :; fi; "
+                : "else echo \"agent pid record is missing and the launch outcome is unknown\" >&2; exit 1; fi; ")
+            + $"rm -f {pidFile} {errFile} {ShellQuote.Quote(socketPath)} {ShellQuote.Quote(readyPath)}";
     }
 }

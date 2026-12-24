@@ -239,6 +239,75 @@ public sealed class VmRunnerReuseTests
         Assert.Contains("run-001", teardown.Arguments[2], StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test that a launch which reported failed registration lets teardown accept a missing record.
+    [Fact]
+    public void RunTellsTeardownThatNoAgentStartedWhenRegistrationFailed()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal)
+                ? new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes("agent registration failed"))
+                : inner(command);
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.DoesNotContain("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that a timed-out launch keeps the missing-record check fail-closed.
+    [Fact]
+    public void RunKeepsTeardownFailClosedWhenTheLaunchTimedOut()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal)
+                ? new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes("agent registration failed"), TimedOut: true)
+                : inner(command);
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.Contains("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that a launch which fails without the registration report stays fail-closed.
+    [Fact]
+    public void RunKeepsTeardownFailClosedWhenTheLaunchFailsWithoutARegistrationReport()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal)
+                ? new ProcessResult(1, [], [])
+                : inner(command);
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.Contains("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration test that a teardown blocked by an audit failure leaves the VM marked in use.
     [Fact]
     public void RunLeavesTheInUseRecordWhenAgentTeardownIsBlockedByAnAuditFailure()
