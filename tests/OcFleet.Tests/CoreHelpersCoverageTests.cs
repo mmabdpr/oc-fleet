@@ -268,7 +268,7 @@ public sealed class FleetConfigCoverageTests
         Assert.NotNull(config.QuotaStatusKeys);
         Assert.NotNull(config.ReviewModels);
         Assert.NotNull(config.AgentModels);
-        Assert.Equal(6, config.QuotaProbe.Count);
+        Assert.Equal(["builtin"], config.QuotaProbe);
     }
 
     [Fact]
@@ -307,7 +307,7 @@ public sealed class FleetConfigCoverageTests
         var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
         Assert.Equal(2, config.Schema);
-        Assert.Equal(6, config.QuotaProbe.Count);
+        Assert.Equal(["builtin"], config.QuotaProbe);
     }
 
     [Fact]
@@ -369,51 +369,50 @@ public sealed class FleetConfigCoverageTests
         Assert.Contains("simulated read failure", error.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void DefaultQuotaProbeUsesConfiguredPython()
+    [Theory]
+    [InlineData("""{"quota_probe": ["tool", "/x/quota-check.py", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["C:\\scripts\\QUOTA-CHECK.PY"]}""")]
+    public void LoadMigratesLegacyScriptProbesToTheBuiltInProbeInMemory(string json)
     {
-        var home = Path.Combine(Path.GetTempPath(), "fleet-home");
-        var called = false;
+        // Arrange
+        using var temp = new TempDirectory();
+        var path = FleetConfigPath(temp.Root);
+        File.WriteAllText(path, json);
 
-        var probe = FleetConfig.DefaultQuotaProbe(
-            "/custom/python",
-            home,
-            _ =>
-            {
-                called = true;
-                return false;
-            });
+        // Act
+        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
-        Assert.False(called);
-        Assert.Equal("/custom/python", probe[0]);
-        Assert.Equal(
-            Path.Combine(home, ".config", "opencode", "scripts", "quota-check.py"),
-            probe[1]);
-        Assert.Equal(["--gate", "intermediate", "--diagnostic", "--json"], probe.Skip(2));
+        // Assert
+        Assert.Equal(["builtin"], config.QuotaProbe);
+        Assert.Equal(json, File.ReadAllText(path));
     }
 
     [Fact]
-    public void DefaultQuotaProbeUsesKnownPythonWhenPresent()
+    public void LoadKeepsCustomProbeArgvUnchanged()
     {
-        var home = Path.Combine(Path.GetTempPath(), "fleet-home");
-        var known = Path.Combine(home, ".miniforge3", "bin", "python3");
+        // Arrange
+        using var temp = new TempDirectory();
+        File.WriteAllText(FleetConfigPath(temp.Root), """{"quota_probe": ["probe", "--json"]}""");
 
-        var probe = FleetConfig.DefaultQuotaProbe(null, home, path => path == known);
+        // Act
+        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
-        Assert.Equal(known, probe[0]);
+        // Assert
+        Assert.Equal(["probe", "--json"], config.QuotaProbe);
     }
 
     [Fact]
-    public void DefaultQuotaProbeFallsBackToPathPython()
+    public void LoadTreatsAnEmptyProbeListAsDisabled()
     {
-        var home = Path.Combine(Path.GetTempPath(), "fleet-home");
+        // Arrange
+        using var temp = new TempDirectory();
+        File.WriteAllText(FleetConfigPath(temp.Root), """{"quota_probe": []}""");
 
-        var probe = FleetConfig.DefaultQuotaProbe("   ", home, _ => false);
+        // Act
+        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
-        Assert.Equal("python3", probe[0]);
-        Assert.Equal(
-            Path.Combine(home, ".config", "opencode", "scripts", "quota-check.py"),
-            probe[1]);
+        // Assert
+        Assert.Empty(config.QuotaProbe);
     }
 
     private static string FleetConfigPath(string root)

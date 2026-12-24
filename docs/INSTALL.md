@@ -76,6 +76,26 @@ fails the next tick with a clear configuration error instead of falling back to
 the host default. Reviewer and architect effort variants are chosen per task
 from `effort_levels` and `effort_pins`; see [EFFORT.md](EFFORT.md).
 
+#### Reviewer quota probe
+
+When `quota_probe` is omitted or set to `["builtin"]`, the fleet runs one model
+listing through the configured OpenCode executable (`opencode_bin`) in the
+repository root and matches whole trimmed output lines against the configured
+primary and secondary `review_models` IDs. A listed model is eligible; an
+unlisted model is excluded; the fallback role stays the reserve. The listing
+shows that a reviewer model is available to OpenCode, not how much usage
+remains: usage exhaustion is handled by the existing launch-failure fallback.
+`quota_status_keys` is ignored by the built-in probe. A timeout, non-zero exit,
+or launch failure never yields a healthy result.
+
+A custom argv still runs as before and must print the JSON report described by
+`quota_status_keys`. An empty list disables probing. Configurations that still
+name the retired `quota-check.py` script are migrated to the built-in probe in
+memory when loaded; the file on disk is never rewritten and the old command is
+never launched. Plans are cached for `quota_cache_seconds`, so a changed probe
+takes effect when the cache expires or when a refresh is requested. Deploy the
+CLI and the engine together so both use the same probe.
+
 #### Precedence over OpenCode model pins
 
 `.fleet/config.json` `agent_models` always wins. OpenCode user-level

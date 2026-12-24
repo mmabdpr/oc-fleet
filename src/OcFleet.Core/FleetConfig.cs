@@ -29,7 +29,17 @@ public sealed class FleetConfig
     public string WorktreeDir { get; set; } = ".fleet/worktrees";
     public string IntegrationDir { get; set; } = ".fleet/integration";
     public int QuotaCacheSeconds { get; set; } = 300;
-    public List<string> QuotaProbe { get; set; } = [];
+    /// <summary>Reserved selector for the built-in OpenCode model-list probe.</summary>
+    public const string BuiltInQuotaProbe = "builtin";
+
+    /// <summary>Basename of the retired external probe script that is migrated in memory.</summary>
+    private const string LegacyQuotaProbeScript = "quota-check.py";
+
+    /// <summary>
+    /// Quota probe argv. The single reserved element <c>builtin</c> selects the
+    /// built-in probe; an empty list disables probing.
+    /// </summary>
+    public List<string> QuotaProbe { get; set; } = [BuiltInQuotaProbe];
     public QuotaStatusKeys QuotaStatusKeys { get; set; } = new();
     public ReviewModels ReviewModels { get; set; } = new();
     public AgentModels AgentModels { get; set; } = new();
@@ -75,7 +85,7 @@ public sealed class FleetConfig
 
     /// <summary>The config used when no config file exists for a root.</summary>
     public static FleetConfig Defaults(IFleetFileSystem files) =>
-        new() { QuotaProbe = DefaultQuotaProbe(files) };
+        new();
 
     /// <summary>
     /// Parses and validates raw config text. Shared by the file loader and the
@@ -106,11 +116,7 @@ public sealed class FleetConfig
             config.EffortLevels ??= [.. EffortPolicy.DefaultLevels];
             config.EffortPins ??= new EffortPins();
             EffortPolicy.Validate(config.EffortLevels, config.EffortPins, path);
-            config.QuotaProbe ??= [];
-            if (!HasQuotaProbeProperty(json))
-            {
-                config.QuotaProbe = DefaultQuotaProbe(files);
-            }
+            config.QuotaProbe = NormalizeQuotaProbe(config.QuotaProbe, HasQuotaProbeProperty(json));
 
             return config;
         }
@@ -152,24 +158,24 @@ public sealed class FleetConfig
         return false;
     }
 
-    private static List<string> DefaultQuotaProbe(IFleetFileSystem files) =>
-        DefaultQuotaProbe(
-            Environment.GetEnvironmentVariable("FLEET_PYTHON"),
-            files.HomeDirectory,
-            files.FileExists);
-
-    internal static List<string> DefaultQuotaProbe(string? python, string home, Func<string, bool> fileExists)
+    internal static List<string> NormalizeQuotaProbe(List<string>? probe, bool present)
     {
-        if (string.IsNullOrWhiteSpace(python))
+        if (!present)
         {
-            var known = Path.Combine(home, ".miniforge3", "bin", "python3");
-            python = fileExists(known) ? known : "python3";
+            return [BuiltInQuotaProbe];
         }
 
-        var script = Path.Combine(home, ".config", "opencode", "scripts", "quota-check.py");
+        if (probe is null || probe.Count == 0)
+        {
+            return [];
+        }
 
-        List<string> probe = [with(capacity: 8), python, script, "--gate", "intermediate", "--diagnostic", "--json"];
-        return probe;
+        var legacy = probe.Any(static part =>
+            string.Equals(
+                Path.GetFileName(part.Replace('\\', '/')),
+                LegacyQuotaProbeScript,
+                StringComparison.OrdinalIgnoreCase));
+        return legacy ? [BuiltInQuotaProbe] : probe;
     }
 }
 

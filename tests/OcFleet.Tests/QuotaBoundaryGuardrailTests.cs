@@ -455,7 +455,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
 
         public List<int> Timeouts { get; } = [];
 
-        public QuotaProbeExecution Execute(string root, IReadOnlyList<string> command, int timeoutMilliseconds)
+        public QuotaProbeExecution Execute(string root, QuotaProbeRequest request, int timeoutMilliseconds)
         {
             Timeouts.Add(timeoutMilliseconds);
             return _executions.Count > 0 ? _executions.Dequeue() : HealthyExecution();

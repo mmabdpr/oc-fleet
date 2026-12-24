@@ -19,7 +19,7 @@
   "worktree_dir": ".fleet/worktrees",
   "integration_dir": ".fleet/integration",
   "quota_cache_seconds": 300,
-  "quota_probe": [],
+  "quota_probe": ["builtin"],
   "quota_status_keys": {
     "primary": "<probe status key for the primary role>",
     "secondary": "<probe status key for the secondary role>"

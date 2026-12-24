@@ -14,7 +14,24 @@ public sealed record QuotaProbeModelSnapshot(
 /// <summary>Quota probe report snapshot with top-level errors for diagnostics and retry detection.</summary>
 public sealed record QuotaProbeReport(
     IReadOnlyDictionary<string, QuotaProbeModelSnapshot> Models,
-    IReadOnlyList<string> Errors);
+    IReadOnlyList<string> Errors,
+    bool KeyedByModelId = false);
+
+/// <summary>
+/// Settings for one probe attempt: the configured argv for a custom probe, or
+/// the built-in selector together with the OpenCode executable and the
+/// reviewer model IDs whose listing is verified.
+/// </summary>
+public sealed record QuotaProbeRequest(
+    IReadOnlyList<string> Command,
+    string Executable,
+    IReadOnlyList<string> ModelIds)
+{
+    public bool IsBuiltIn =>
+        Command.Count == 1 && string.Equals(Command[0], FleetConfig.BuiltInQuotaProbe, StringComparison.Ordinal);
+
+    public static QuotaProbeRequest Custom(IReadOnlyList<string> command) => new(command, string.Empty, []);
+}
 
 /// <summary>Result of one quota probe attempt.</summary>
 public sealed record QuotaProbeExecution(
@@ -34,7 +51,7 @@ public interface IQuotaConfigReader
 /// <summary>Narrow boundary over the external quota probe process and JSON contract.</summary>
 public interface IQuotaProbeSource
 {
-    QuotaProbeExecution Execute(string root, IReadOnlyList<string> command, int timeoutMilliseconds);
+    QuotaProbeExecution Execute(string root, QuotaProbeRequest request, int timeoutMilliseconds);
 }
 
 /// <summary>Read port for a previously cached quota plan.</summary>
@@ -131,7 +148,54 @@ public sealed class QuotaProbeProcessSource(IProcessRunner processes) : IQuotaPr
         "checker_deadline_exceeded",
     ];
 
-    public QuotaProbeExecution Execute(string root, IReadOnlyList<string> command, int timeoutMilliseconds)
+    public QuotaProbeExecution Execute(string root, QuotaProbeRequest request, int timeoutMilliseconds) =>
+        request.IsBuiltIn
+            ? ExecuteBuiltIn(root, request, timeoutMilliseconds)
+            : ExecuteCustom(root, request.Command, timeoutMilliseconds);
+
+    private QuotaProbeExecution ExecuteBuiltIn(string root, QuotaProbeRequest request, int timeoutMilliseconds)
+    {
+        ProcessResult result;
+        try
+        {
+            result = processes.Run(request.Executable, ["models"], root, timeoutMilliseconds);
+        }
+        catch (FleetException exception)
+        {
+            return new QuotaProbeExecution(null, $"quota probe failed: {exception.Message}", false);
+        }
+
+        if (result.TimedOut)
+        {
+            return new QuotaProbeExecution(null, "quota probe timed out", true);
+        }
+
+        if (result.ExitCode != 0)
+        {
+            return new QuotaProbeExecution(null, $"quota probe exited {result.ExitCode}", false);
+        }
+
+        var listed = result.StdOut
+            .Split('\n')
+            .Select(static line => line.Trim())
+            .Where(static line => line.Length > 0)
+            .ToHashSet(StringComparer.Ordinal);
+        var models = new Dictionary<string, QuotaProbeModelSnapshot>(StringComparer.Ordinal);
+        foreach (var id in request.ModelIds)
+        {
+            models[id] = listed.Contains(id)
+                ? new QuotaProbeModelSnapshot("ok", null, [])
+                : new QuotaProbeModelSnapshot("unlisted", null, []);
+        }
+
+        var report = new QuotaProbeReport(models, [], KeyedByModelId: true);
+        return new QuotaProbeExecution(
+            report,
+            listed.Count == 0 ? "quota probe output has no models" : null,
+            false);
+    }
+
+    private QuotaProbeExecution ExecuteCustom(string root, IReadOnlyList<string> command, int timeoutMilliseconds)
     {
         ProcessResult result;
         try
@@ -331,6 +395,7 @@ public sealed class FleetQuotaProbeCommand(
         }
 
         var command = config.QuotaProbe;
+        var request = new QuotaProbeRequest(command, config.OpencodeBin, ReviewerModelIds(config.ReviewModels));
         var attempts = 0;
         QuotaProbeExecution final;
         if (command.Count == 0)
@@ -341,7 +406,7 @@ public sealed class FleetQuotaProbeCommand(
         {
             attempts = 1;
             var started = clock.UtcNow;
-            var first = probe.Execute(root, command, TotalProbeBudgetMilliseconds);
+            var first = probe.Execute(root, request, TotalProbeBudgetMilliseconds);
             final = first;
             if (first.TransientFailure)
             {
@@ -349,7 +414,7 @@ public sealed class FleetQuotaProbeCommand(
                 if (elapsedMilliseconds < TotalProbeBudgetMilliseconds)
                 {
                     var remaining = (int)Math.Max(1, TotalProbeBudgetMilliseconds - elapsedMilliseconds);
-                    var retry = probe.Execute(root, command, remaining);
+                    var retry = probe.Execute(root, request, remaining);
                     attempts = 2;
                     final = SelectFinalAttempt(first, retry);
                 }
@@ -361,6 +426,13 @@ public sealed class FleetQuotaProbeCommand(
         diagnostics.Record(root, new QuotaProbeDiagnostics(plan, attempts));
         return plan;
     }
+
+    private static string[] ReviewerModelIds(ReviewModels models) =>
+        new[] { models.Primary, models.Secondary }
+            .Where(static id => !string.IsNullOrWhiteSpace(id))
+            .Select(static id => id!)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
 
     private static QuotaProbeExecution SelectFinalAttempt(
         QuotaProbeExecution first,
@@ -445,7 +517,9 @@ internal static class QuotaPlanBuilder
                 }
 
                 var configuredKey = selectStatusKey(config.QuotaStatusKeys);
-                var statusKey = string.IsNullOrWhiteSpace(configuredKey) ? family : configuredKey;
+                var statusKey = report.KeyedByModelId
+                    ? model
+                    : string.IsNullOrWhiteSpace(configuredKey) ? family : configuredKey;
                 string? status;
                 string? modelError = null;
                 IReadOnlyList<string> warnings = [];
@@ -458,7 +532,9 @@ internal static class QuotaPlanBuilder
                 else
                 {
                     configErrors.Add(
-                        $"quota_status_keys.{family} '{statusKey}' is not emitted by the quota probe (emitted models: {availableKeys})");
+                        report.KeyedByModelId
+                            ? $"{family} reviewer model is not reported by the quota probe"
+                            : $"quota_status_keys.{family} '{statusKey}' is not emitted by the quota probe (emitted models: {availableKeys})");
                     status = null;
                 }
 
@@ -546,7 +622,7 @@ internal static class QuotaPlanBuilder
     {
         "ok" or "low" => 0,
         "unknown" or "error" or "stale" or null => 1,
-        "exhausted" => 2,
+        "exhausted" or "unlisted" => 2,
         _ => 1,
     };
 }
