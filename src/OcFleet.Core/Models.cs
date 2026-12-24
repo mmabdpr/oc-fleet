@@ -229,6 +229,9 @@ public sealed record InFlightTask
 
     /// <summary>When an idle owner session went idle, as a UTC timestamp.</summary>
     public string? OwnerIdleSince { get; init; }
+
+    /// <summary>Test-first phase derived from the task's tdd records: none, red, green, or skipped.</summary>
+    public string TddPhase { get; init; } = TddRules.NoPhase;
 }
 
 public sealed record ReviewPendingTask
