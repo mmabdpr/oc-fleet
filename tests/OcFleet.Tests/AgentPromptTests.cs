@@ -127,10 +127,15 @@ public sealed class AgentPromptTests
         // Act
         var lines = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         var start = Array.FindIndex(lines, line => line.StartsWith("Only these are **S1**", StringComparison.Ordinal));
-        var run = lines.Skip(start + 1).TakeWhile(line => line.Length > 0).ToArray();
+        var end = Array.FindIndex(lines, line => line.StartsWith("Everything else is a note.", StringComparison.Ordinal));
+        var run = lines.Skip(start + 1).Take(end - start - 1).ToArray();
+        var list = run.Take(Array.FindLastIndex(run, line => line.Trim().Length > 0) + 1).ToArray();
 
         // Assert
         Assert.True(start >= 0);
+        Assert.True(end > start);
+        Assert.DoesNotContain(list, line => string.IsNullOrWhiteSpace(line));
+        Assert.Contains("code that cannot work", list[^1], StringComparison.Ordinal);
         Assert.Contains(run, line => line.Contains("a visual-bug task (tagged `visual`)", StringComparison.Ordinal));
         Assert.Contains(run, line => line.Contains("wrong behavior or a violated acceptance criterion", StringComparison.Ordinal));
         Assert.Contains(run, line => line.Contains("a violated project `must` rule", StringComparison.Ordinal));
