@@ -8,6 +8,7 @@ namespace OcFleet.Tests;
 /// Test kinds: state-based unit for the review overloads, and external-boundary
 /// integration for the read-only SQLite task probe.
 /// </summary>
+[Collection(BoardConnectionPoolSuite.Name)]
 public sealed class BoardReviewTaskPresenceTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "oc-fleet-presence-" + Guid.NewGuid().ToString("N"));
@@ -310,7 +311,7 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
 
     private sealed class HoldsPlainSource
     {
-public IBoardSource? Source { get; init; }
+        public IBoardSource? Source { get; init; }
     }
 
     [Fact]
