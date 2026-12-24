@@ -241,6 +241,8 @@ public sealed class TddRecordsTests : IDisposable
     public void StatusInFlightEntriesCarryTheTddPhaseOfEachTask()
     {
         // Arrange
+        // Pin a fixed WIP cap so the four claims never depend on host-derived capacity.
+        File.WriteAllText(Path.Combine(_root, ".fleet", "config.json"), """{"wip":{"doing":4}}""");
         var board = TestBoards.Open(_root);
         var red = Claimed(board);
         var green = Claimed(board);
