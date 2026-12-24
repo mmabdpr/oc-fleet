@@ -1244,4 +1244,73 @@ public sealed class VmRunnerServiceTests
 
         return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
     }
+
+    // Test kind: state-based unit test of which suite steps are flagged idempotent.
+    [Fact]
+    public void OnlyTheInstallStepIsMarkedRetryableOnTransientFailure()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(suite: "all") with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        var flagged = fixture.Driver.Executes
+            .Where(command => command.RetryTransient)
+            .Select(command => string.Join(' ', command.Arguments))
+            .ToList();
+        Assert.Equal(["npm ci"], flagged);
+    }
+
+    // Test kind: contract test that a persistent install failure reports the exit code and redacted stderr tail.
+    [Fact]
+    public void PersistentInstallFailureReportsExitCodeAndStderrTail()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var defaults = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments is ["npm", "ci"]
+                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("PrlJob_GetRetCode: Invalid argument.\n"))
+                : defaults(command);
+        var request = fixture.Request(suite: "visual") with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains(
+            "command 'install dependencies' failed with exit 255: PrlJob_GetRetCode: Invalid argument.",
+            fixture.Error.ToString(),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("npm run test:visual", fixture.Executes.Keys);
+    }
+
+    // Test kind: state-based unit test that a long stderr is trimmed to its tail.
+    [Fact]
+    public void LongInstallStderrIsTrimmedToItsTail()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var defaults = fixture.Driver.ExecuteHandler;
+        var stderr = new string('x', 700) + "\nlast";
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments is ["npm", "ci"]
+                ? new ProcessResult(1, [], Encoding.UTF8.GetBytes(stderr))
+                : defaults(command);
+        var request = fixture.Request(suite: "visual") with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        Assert.Contains(": ...", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.EndsWith("| last", fixture.Error.ToString().Trim(), StringComparison.Ordinal);
+    }
 }

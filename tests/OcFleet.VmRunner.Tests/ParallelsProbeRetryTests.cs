@@ -270,4 +270,115 @@ public sealed class ParallelsProbeRetryTests
             .ToList();
         Assert.Equal(["id -u", "id -u", "sh -c command -v node", "/usr/bin/node --version"], flagged);
     }
+
+    // Test kind: collaboration test that an idempotent command is retried on both transient variants.
+    [Theory]
+    [InlineData("PrlJob_GetResult: Invalid argument")]
+    [InlineData("PrlJob_GetRetCode: Invalid argument. An invalid argument was passed.")]
+    public void RetryTransientExecRecoversFromEitherTransientMessage(string message)
+    {
+        // Arrange
+        var fixture = new Fixture();
+        fixture.Script(new ProcessResult(255, [], Encoding.UTF8.GetBytes(message)), Ok());
+
+        // Act
+        var result = fixture.Driver.Execute(new ExecCommand(["npm", "ci"], string.Empty, RetryTransient: true));
+
+        // Assert
+        Assert.True(result.Succeeded);
+        Assert.Equal(2, fixture.Process.Requests.Count);
+        Assert.Equal(fixture.Process.Requests[0], fixture.Process.Requests[1]);
+    }
+
+    // Test kind: collaboration test that the retry cap applies to idempotent commands.
+    [Fact]
+    public void RetryTransientExecIsCappedAtThreeAttempts()
+    {
+        // Arrange
+        var fixture = new Fixture();
+        fixture.Script(Transient(), Transient(), Transient());
+
+        // Act
+        var result = fixture.Driver.Execute(new ExecCommand(["npm", "ci"], string.Empty, RetryTransient: true));
+
+        // Assert
+        Assert.Equal(255, result.ExitCode);
+        Assert.Equal(3, fixture.Process.Requests.Count);
+    }
+
+    // Test kind: collaboration test for the root execution path with the idempotent flag.
+    [Fact]
+    public void RetryTransientRootExecRecoversFromTransientFailure()
+    {
+        // Arrange
+        var fixture = new Fixture();
+        fixture.Script(Transient(), Ok());
+
+        // Act
+        var result = fixture.Driver.ExecuteAsRoot(new ExecCommand(["npm", "ci"], string.Empty, AsRoot: true, RetryTransient: true));
+
+        // Assert
+        Assert.True(result.Succeeded);
+        Assert.Equal(2, fixture.Process.Requests.Count);
+    }
+
+    // Test kind: true external-boundary regression: the real process port runs a POSIX shell fixture
+    // that fails once with the transient message and then succeeds. No VM or hypervisor is contacted.
+    [Fact]
+    public void RetryTransientExecRecoversAcrossARealProcessBoundary()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var counter = Path.Combine(workspace.Root, "count");
+        var script = Path.Combine(workspace.Root, "fake-prlctl.sh");
+        File.WriteAllText(
+            script,
+            "if [ \"$1\" != exec ]; then cat \"$FIXTURE_ISOLATION\"; exit 0; fi\n"
+            + "n=$(cat \"$FIXTURE_COUNT\" 2>/dev/null || echo 0)\n"
+            + "echo $((n + 1)) > \"$FIXTURE_COUNT\"\n"
+            + "if [ \"$n\" -eq 0 ]; then echo 'PrlJob_GetRetCode: Invalid argument.' >&2; exit 255; fi\n"
+            + "echo installed\n");
+        var isolation = Path.Combine(workspace.Root, "isolation.json");
+        File.WriteAllText(isolation, ProcessParallelsTests.ValidIsolationJson("selected-vm"));
+        var environment = new Dictionary<string, string>
+        {
+            ["FIXTURE_COUNT"] = counter,
+            ["FIXTURE_ISOLATION"] = isolation,
+        };
+        var port = new ShellScriptProcessPort(new SystemProcessPort(), script, environment);
+        var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
+        var delays = new List<TimeSpan>();
+        var driver = new ParallelsDriver(policy, port, "prlctl", null, workspace.Root, false, delays.Add);
+        driver.VerifyIsolation();
+
+        // Act
+        var result = driver.Execute(new ExecCommand(["npm", "ci"], string.Empty, RetryTransient: true));
+
+        // Assert
+        Assert.True(result.Succeeded);
+        Assert.Equal("installed\n", result.StdOut);
+        Assert.Equal("2\n", File.ReadAllText(counter));
+        Assert.Single(delays);
+    }
+
+    private sealed class ShellScriptProcessPort(
+        IProcessPort inner,
+        string script,
+        IReadOnlyDictionary<string, string> environment) : IProcessPort
+    {
+        public ProcessResult Run(ProcessRequest request) =>
+            inner.Run(request with
+            {
+                FileName = "/bin/sh",
+                Arguments = [script, .. request.Arguments],
+                Environment = environment,
+            });
+
+        public IProcessHandle Start(ProcessRequest request) => inner.Start(request);
+    }
 }

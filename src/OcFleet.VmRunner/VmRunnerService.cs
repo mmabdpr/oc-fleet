@@ -54,6 +54,7 @@ internal sealed class VmRunnerService(
     private const string ChannelDirectory = "/var/run/oc-fleet-ui-isolation";
     private const string ChannelSocket = ChannelDirectory + "/attest.sock";
     private const int ErrorTailCharacters = 600;
+    private const string InstallDependenciesLabel = "install dependencies";
     private const int MaxLaunchAttempts = 3;
     private const int MaxRootProbeAttempts = 3;
 
@@ -708,6 +709,18 @@ internal sealed class VmRunnerService(
         return singleLine.Length <= ErrorTailCharacters ? singleLine : "..." + singleLine[^ErrorTailCharacters..];
     }
 
+    private static string StderrTail(ProcessResult result)
+    {
+        var text = SecretRedactor.Redact(result.StdErr.Trim());
+        if (text.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var singleLine = string.Join(" | ", text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return ": " + (singleLine.Length <= ErrorTailCharacters ? singleLine : "..." + singleLine[^ErrorTailCharacters..]);
+    }
+
     private static string? RunSuites(
         IVmDriver driver,
         VmRunRequest request,
@@ -719,7 +732,7 @@ internal sealed class VmRunnerService(
         var steps = new List<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)>();
         if (!request.SkipSetup && request.Suite != "board")
         {
-            steps.Add(("install dependencies", "plugin", ["npm", "ci"], null));
+            steps.Add((InstallDependenciesLabel, "plugin", ["npm", "ci"], null));
         }
 
         if (request.UpdateBaselines)
@@ -754,13 +767,18 @@ internal sealed class VmRunnerService(
             var workingDirectory = step.RelativeDirectory == "."
                 ? repo
                 : $"{repo}/{step.RelativeDirectory}";
-            var result = driver.Execute(new ExecCommand(step.Arguments, workingDirectory, stepEnvironment));
+            var result = driver.Execute(new ExecCommand(
+                step.Arguments,
+                workingDirectory,
+                stepEnvironment,
+                RetryTransient: step.Label == InstallDependenciesLabel));
             WriteCommandEvidence(commandsDirectory, index, step.Label, result);
             logLines.Add($"command={step.Label} exit={result.ExitCode} timed_out={result.TimedOut}");
             if (result.ExitCode != 0 || result.TimedOut)
             {
                 return $"command '{step.Label}' failed with exit {result.ExitCode}"
-                    + (result.TimedOut ? " (timed out)" : string.Empty);
+                    + (result.TimedOut ? " (timed out)" : string.Empty)
+                    + StderrTail(result);
             }
         }
 
@@ -830,7 +848,7 @@ internal sealed class VmRunnerService(
         var slug = Regex.Replace(label.ToLowerInvariant(), "[^a-z0-9]+", "-", RegexOptions.CultureInvariant).Trim('-');
         var prefix = Path.Combine(commandsDirectory, $"{index.ToString("D2", CultureInfo.InvariantCulture)}-{slug}");
         File.WriteAllBytes(prefix + ".stdout.txt", result.StandardOutput);
-        File.WriteAllBytes(prefix + ".stderr.txt", result.StandardError);
+        File.WriteAllText(prefix + ".stderr.txt", SecretRedactor.Redact(result.StdErr), new UTF8Encoding(false));
     }
 
     private static void WriteEvidence(List<string> logLines, string runDirectory)

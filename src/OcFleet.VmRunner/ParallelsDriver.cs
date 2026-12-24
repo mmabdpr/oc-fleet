@@ -284,7 +284,11 @@ internal sealed class ParallelsDriver(
     Action<TimeSpan>? delay = null) : IVmDriver
 {
     private const int MaxProbeAttempts = 3;
-    private const string TransientExecMessage = "PrlJob_GetResult: Invalid argument";
+    private static readonly string[] TransientExecMessages =
+    [
+        "PrlJob_GetResult: Invalid argument",
+        "PrlJob_GetRetCode: Invalid argument",
+    ];
     private const int TransientExecExitCode = 255;
     private static readonly TimeSpan ProbeRetryDelay = TimeSpan.FromMilliseconds(500);
 
@@ -359,7 +363,7 @@ internal sealed class ParallelsDriver(
     public ProcessResult Execute(ExecCommand command)
     {
         var line = GuestCommandFormatter.Format(command);
-        return RunGuest(command.AuditAction ?? "exec", line, standardInput: null, command.TimeoutMilliseconds, command.ReadOnlyProbe);
+        return RunGuest(command.AuditAction ?? "exec", line, standardInput: null, command.TimeoutMilliseconds, command.ReadOnlyProbe || command.RetryTransient);
     }
 
     public ProcessResult ExecuteAsRoot(ExecCommand command)
@@ -372,7 +376,7 @@ internal sealed class ParallelsDriver(
                 workingDirectory,
                 command.TimeoutMilliseconds,
                 AuditAction: "exec-root"),
-            command.ReadOnlyProbe);
+            command.ReadOnlyProbe || command.RetryTransient);
     }
 
     public void CopyIn(string hostDirectory, string guestDirectory, IReadOnlyList<string> excludes)
@@ -450,7 +454,7 @@ internal sealed class ParallelsDriver(
         string commandLine,
         byte[]? standardInput,
         int timeoutMilliseconds = ProcessTimeouts.CommandMilliseconds,
-        bool readOnlyProbe = false)
+        bool retryable = false)
     {
         var arguments = new List<string>
         {
@@ -472,16 +476,17 @@ internal sealed class ParallelsDriver(
                 timeoutMilliseconds,
                 StandardInput: standardInput,
                 AuditAction: action),
-            readOnlyProbe);
+            retryable);
     }
 
     // prlctl exec intermittently fails with exit 255 and a transient job-result
-    // error. Only read-only probes are retried, with the identical request, so a
-    // mutating command or the suite run can never execute twice.
-    private ProcessResult RunWithProbeRetry(ProcessRequest request, bool readOnlyProbe)
+    // error. Only read-only probes and commands explicitly marked idempotent
+    // (RetryTransient) are retried, with the identical request, so the suite run
+    // can never execute twice.
+    private ProcessResult RunWithProbeRetry(ProcessRequest request, bool retryable)
     {
         var result = process.Run(request);
-        for (var attempt = 1; readOnlyProbe && attempt < MaxProbeAttempts && IsTransientExecFailure(result); attempt++)
+        for (var attempt = 1; retryable && attempt < MaxProbeAttempts && IsTransientExecFailure(result); attempt++)
         {
             _delay(ProbeRetryDelay);
             result = process.Run(request);
@@ -493,5 +498,5 @@ internal sealed class ParallelsDriver(
     private static bool IsTransientExecFailure(ProcessResult result) =>
         result.ExitCode == TransientExecExitCode
         && !result.TimedOut
-        && result.StdErr.Contains(TransientExecMessage, StringComparison.Ordinal);
+        && TransientExecMessages.Any(message => result.StdErr.Contains(message, StringComparison.Ordinal));
 }
