@@ -2331,8 +2331,12 @@ test("paused maintenance clears the failure backoff after a successful compactio
     }
 })
 
-const RAW_ID_IN_LOG_TEXT =
-    /(?:console\.(?:error|warn|info|log|debug)|logError)\(\s*`[^`]*\$\{(?!\s*(?:sessionRef|logText|logMessage|redactSessionIds)\()[^}]*\b(?:id|\w*[sS]ession(?:ID|Id))\b[^}]*\}/g
+const LOG_CALL = /(?:console\.(?:error|warn|info|log|debug)|logError)\(\s*/.source
+const RAW_ID_TEMPLATE =
+    /`[^`]*\$\{(?!\s*(?:sessionRef|logText|logMessage|redactSessionIds)\()[^}]*\b(?:id|\w*[sS]ession(?:ID|Id)?)\b[^}]*\}/
+        .source
+const RAW_ID_ARGUMENT = /(?:[^`;()]*,\s*)?(?:\w+\.)*(?:id|\w*[sS]ession(?:ID|Id)?)\s*[,)]/.source
+const RAW_ID_IN_LOG_TEXT = new RegExp(`${LOG_CALL}(?:${RAW_ID_TEMPLATE}|${RAW_ID_ARGUMENT})`, "g")
 
 test("console and logError text under src never interpolates raw session ids", () => {
     // Arrange
@@ -2374,4 +2378,21 @@ test("the raw session id scan flags a bare id and accepts redacted exception tex
     // Assert
     assert.equal(flagged[0]?.length, 1)
     assert.equal(flagged[1], null)
+})
+
+test("the raw session id scan flags ids passed directly as arguments", () => {
+    // Arrange
+    const samples = [
+        "console.error('failed', sessionID)",
+        "ports.logError(sessionID)",
+        "deps.logError(\n    result.session,\n)",
+        "console.warn(error, found.id)",
+    ]
+    const safe = "console.error('failed', sessionRef(sessionID))"
+
+    // Act
+    const flagged = [...samples, safe].map((sample) => sample.match(RAW_ID_IN_LOG_TEXT)?.length ?? 0)
+
+    // Assert
+    assert.deepEqual(flagged, [1, 1, 1, 1, 0])
 })
