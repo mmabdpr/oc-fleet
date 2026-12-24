@@ -378,6 +378,46 @@ public sealed class ArchitectReplyValidatorTests
         Assert.Empty(errors);
     }
 
+    [Theory]
+    [InlineData("src/OcFleet.Core/", "src/OcFleet.Core/")]
+    [InlineData("src/OcFleet.Core", "src/OcFleet.Core")]
+    [InlineData("tests", "tests")]
+    public void SharedDetectionReportsBareDirectoriesAndNamesThem(string entry, string offender)
+    {
+        // Arrange
+        string[] entries = ["src/a.cs", entry];
+
+        // Act
+        var found = ArchitectReplyValidator.BareDirectoryTouches(entries);
+
+        // Assert
+        Assert.Equal([offender], found);
+    }
+
+    [Fact]
+    public void SharedDetectionIgnoresFilesGlobsRecognizedExtensionlessFilesAndBlanks()
+    {
+        // Arrange
+        string[] entries = ["a.cs", "Makefile", "src/Dockerfile", "src/*.cs", "", "  ", "two words", "n/a"];
+
+        // Act
+        var found = ArchitectReplyValidator.BareDirectoryTouches(entries);
+
+        // Assert
+        Assert.Empty(found);
+    }
+
+    [Fact]
+    public void SharedAdviceNamesTheEntryAndSuggestsFileLevelPaths()
+    {
+        // Act
+        var advice = ArchitectReplyValidator.BareDirectoryAdvice("src/x/");
+
+        // Assert
+        Assert.Contains("'src/x/' is a bare directory", advice, StringComparison.Ordinal);
+        Assert.Contains("src/x/<file>.cs", advice, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void BulletedMultiLineTouchesAreJudgedPerEntry()
     {

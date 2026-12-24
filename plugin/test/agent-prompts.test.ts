@@ -357,3 +357,18 @@ for (const file of promptFiles) {
         assert.equal(found, true, `missing: ${phrase}`)
     })
 }
+
+const touchesInstruction = "list exact repository-relative file paths, not bare directories"
+
+for (const file of ["fleet-architect.md", ...promptFiles]) {
+    test(`${file} requires file-level touches`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+
+        // Act
+        const found = prompt.includes(touchesInstruction)
+
+        // Assert
+        assert.equal(found, true, `missing: ${touchesInstruction}`)
+    })
+}

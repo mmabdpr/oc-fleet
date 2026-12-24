@@ -1775,7 +1775,28 @@ internal sealed class FleetEngine(
             return new { content = board.Text };
         }
 
-        return new { content = JsonSerializer.Serialize(result, ToolJsonOptions) };
+        return new { content = SerializeToolResult(method, merged, result) };
+    }
+
+    /// <summary>
+    /// Serializes a tool result. For fleet_add and fleet_refine, bare-directory
+    /// touches add an advisory warnings array to the task JSON; the warning is
+    /// response-only and the supplied touches are persisted unchanged.
+    /// </summary>
+    private static string SerializeToolResult(string method, JsonElement input, object result)
+    {
+        var warnings = method is "add" or "refine" && ParamStrings(input, "touches") is { } touches
+            ? ArchitectReplyValidator.BareDirectoryTouches(touches)
+            : [];
+        if (warnings.Count == 0)
+        {
+            return JsonSerializer.Serialize(result, ToolJsonOptions);
+        }
+
+        var node = JsonSerializer.SerializeToNode(result, ToolJsonOptions)!.AsObject();
+        node["warnings"] = new JsonArray(
+            [.. warnings.Select(entry => JsonValue.Create(ArchitectReplyValidator.BareDirectoryAdvice(entry)))]);
+        return node.ToJsonString(ToolJsonOptions);
     }
 
     private static JsonElement MergeToolInput(JsonElement input, string? session)

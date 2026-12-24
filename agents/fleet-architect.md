@@ -231,7 +231,7 @@ CQRS:
 TESTS:
 - <behavior>: <state-based unit | collaboration | contract | true external-boundary integration>; <guardrail>
 RISKS: <concrete failure mode -> smallest mitigation>
-TOUCHES: <files or areas the worker may change; nothing outside the task's touches>
+TOUCHES: <exact repository-relative file paths the worker may change; no bare directories>
 STATUS: DONE
 ```
 
@@ -246,6 +246,10 @@ a reply that still contains the template alternation
 `<...>` placeholder. The engine rejects an invalid reply with an exact error;
 the orchestrator retries once with that error and blocks the task if the retry
 is still invalid.
+
+In `TOUCHES`, list exact repository-relative file paths, not bare directories: a
+directory entry makes unrelated tasks look overlapping, and the engine rejects
+a `DESIGN` or `NO_DESIGN_NEEDED` reply that contains one.
 
 Keep the whole reply to at most 40 lines and 3600 characters. That bound fits
 the full field set with one or two short entries per section; a longer reply is
