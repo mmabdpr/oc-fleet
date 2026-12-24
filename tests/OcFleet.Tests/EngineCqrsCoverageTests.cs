@@ -914,7 +914,11 @@ public sealed class EngineCqrsCoverageTests
 
         public FleetTask TaskValue { get; } = MakeTask();
 
-        public DeliveryRecord Deliver(string taskId, string actor, string? body = null)
+        public DeliveryRecord Deliver(
+            string taskId,
+            string actor,
+            string? body = null,
+            string? baseBranchOverride = null)
         {
             Calls.Add(nameof(Deliver));
             return Delivery;

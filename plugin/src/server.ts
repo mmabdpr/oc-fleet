@@ -2246,8 +2246,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         editor.add({
             name: "fleet_deliver",
             description:
-                "Push a reviewed task branch and open or reuse its GitHub/GitLab pull request. delivery_body is the public explanation (why, what in behavior terms, limits/trade-offs); a file list, placeholder, or empty body is rejected.",
-            input: schema({ id: { type: "string" }, delivery_body: { type: "string" } }, ["id"]),
+                "Push a reviewed task branch and open or reuse its GitHub/GitLab pull request. delivery_body is the public explanation (why, what in behavior terms, limits/trade-offs); a file list, placeholder, or empty body is rejected. base_branch optionally targets the request at that branch instead of the stacked parent or configured base (for example the configured base after the parent was cancelled); it is stored and reused on reruns, and a blank value keeps the stored one.",
+            input: schema(
+                { id: { type: "string" }, delivery_body: { type: "string" }, base_branch: { type: "string" } },
+                ["id"],
+            ),
             execute: runTool("fleet_deliver"),
         })
 
