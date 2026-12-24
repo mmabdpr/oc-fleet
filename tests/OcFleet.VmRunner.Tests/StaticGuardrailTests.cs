@@ -206,12 +206,13 @@ public sealed class StaticGuardrailTests
         // Arrange
         var root = RepositoryRoot();
         var provisioning = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "Provisioning.cs"));
+        var catalogCommands = ProvisionCatalog.Steps.SelectMany(step => new[] { step.Probe, step.Action("tester") }).ToArray();
         var driver = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "ParallelsDriver.cs"));
         var start = driver.IndexOf("public ProcessResult ExecuteAsRoot", StringComparison.Ordinal);
         var rootMethod = driver[start..driver.IndexOf("public void CopyIn", start, StringComparison.Ordinal)];
 
         // Act
-        var sudoWord = ContainsSudoCommand(provisioning);
+        var sudoWord = ScriptsContainSudo(catalogCommands);
 
         // Assert
         Assert.False(sudoWord);
@@ -245,6 +246,37 @@ public sealed class StaticGuardrailTests
         Assert.Equal(expected, detected);
     }
 
+    // Test kind: state-based unit test over the raw-script catalog scan (regression: a script that starts with sudo).
+    [Theory]
+    [InlineData("sudo -n id", true)]
+    [InlineData("id -u && sudo id", true)]
+    [InlineData("visudo -cf f", false)]
+    public void CatalogScanMatchesTheRawScriptArgumentPassedToTheShell(string script, bool expected)
+    {
+        // Arrange
+        var commands = new[] { new ExecCommand(["sh", "-c", script], string.Empty) };
+
+        // Act
+        var detected = ScriptsContainSudo(commands);
+
+        // Assert
+        Assert.Equal(expected, detected);
+    }
+
+    // Test kind: state-based unit test over the raw-script catalog scan for non-shell commands.
+    [Fact]
+    public void CatalogScanIgnoresCommandsThatAreNotShellScripts()
+    {
+        // Arrange
+        var commands = new[] { new ExecCommand(["sudo", "id"], string.Empty) };
+
+        // Act
+        var detected = ScriptsContainSudo(commands);
+
+        // Assert
+        Assert.False(detected);
+    }
+
     // Test kind: contract test over the GUI harness browser discovery source.
     [Fact]
     public void BrowserProbeFollowsTheGuiHarnessDiscoveryOrder()
@@ -272,6 +304,9 @@ public sealed class StaticGuardrailTests
     }
 
     internal static bool ContainsSudoCommand(string text) => SudoCommand.IsMatch(text);
+
+    internal static bool ScriptsContainSudo(IEnumerable<ExecCommand> commands) =>
+        commands.Any(command => command.Arguments is [_, "-c", var script, ..] && ContainsSudoCommand(script));
 
     private static readonly Regex SudoCommand = new(
         @"(^|[;&|(])\s*sudo\b",

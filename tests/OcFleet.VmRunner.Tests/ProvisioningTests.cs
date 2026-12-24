@@ -221,7 +221,7 @@ public sealed class ProvisioningTests
         Assert.False(StaticGuardrailTests.ContainsSudoCommand(text));
         Assert.DoesNotContain("| sh", text, StringComparison.Ordinal);
         Assert.True(steps[0].Probe.AsRoot);
-        Assert.All(steps, step => Assert.False(step.Action("tester").AsRoot));
+        Assert.All(actions, action => Assert.False(action.AsRoot));
     }
 
     // Test kind: state-based unit test over the privileged-user action.
@@ -257,8 +257,48 @@ public sealed class ProvisioningTests
 
         // Assert
         Assert.False(probe.AsRoot);
-        Assert.Contains("[ -x \"$c\" ]", probe.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("[ -f \"$c\" ] && [ -x \"$c\" ]", probe.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("apt-get", probe.Arguments[2], StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test running the probe through an explicit shell (system boundary: POSIX sh test semantics; the runner targets macOS and Linux hosts only).
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("plain-file")]
+    [InlineData("missing")]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void BrowserProbeSkipsAnInvalidOverrideAndSelectsTheNextExecutableFile(string invalid)
+    {
+        // Arrange
+        var dir = Directory.CreateTempSubdirectory("oc-fleet-probe-").FullName;
+        try
+        {
+            var first = Path.Combine(dir, "first");
+            if (invalid == "directory") Directory.CreateDirectory(first);
+            if (invalid == "plain-file") File.WriteAllText(first, "x");
+            var valid = Path.Combine(dir, "valid");
+            File.WriteAllText(valid, "x");
+            File.SetUnixFileMode(valid, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            var probe = ProvisionCatalog.Steps.Single(step => step.Id == "browser").Probe.Arguments[2];
+            var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true };
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add(probe);
+            start.Environment["OPENCODE_GUI_BROWSER"] = first;
+            start.Environment["CHROME_PATH"] = valid;
+
+            // Act
+            using var process = System.Diagnostics.Process.Start(start)!;
+            var output = process.StandardOutput.ReadToEnd().Trim();
+            process.WaitForExit();
+
+            // Assert
+            Assert.Equal(valid, output);
+            Assert.Equal(0, process.ExitCode);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 
     // Test kind: state-based unit test over the catalog version.

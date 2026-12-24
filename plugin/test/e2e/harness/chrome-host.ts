@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process"
-import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { accessSync, constants, mkdtempSync, rmSync, statSync } from "node:fs"
 import { createRequire } from "node:module"
 import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
@@ -88,11 +88,22 @@ const CHROME_CANDIDATES: Record<string, string[]> = {
     ],
 }
 
+/** True when the path is a regular file the current user can execute (directories and non-executable files are rejected). */
+export function isExecutableFile(path: string): boolean {
+    try {
+        if (!statSync(path).isFile()) return false
+        accessSync(path, constants.X_OK)
+        return true
+    } catch {
+        return false
+    }
+}
+
 /** Resolves the real Chromium-family browser executable for the GUI host path. */
 export function findChromeExecutable(
     platform: NodeJS.Platform = process.platform,
     env: Record<string, string | undefined> = process.env,
-    exists: (path: string) => boolean = existsSync,
+    exists: (path: string) => boolean = isExecutableFile,
 ): string | undefined {
     for (const override of [env.OPENCODE_GUI_BROWSER, env.CHROME_PATH]) {
         if (override && exists(override)) return override
@@ -106,7 +117,7 @@ export function findChromeExecutable(
 export function supportsRealDesktopGuiHost(
     platform: NodeJS.Platform = process.platform,
     env: Record<string, string | undefined> = process.env,
-    exists: (path: string) => boolean = existsSync,
+    exists: (path: string) => boolean = isExecutableFile,
 ): boolean {
     return findChromeExecutable(platform, env, exists) !== undefined
 }
