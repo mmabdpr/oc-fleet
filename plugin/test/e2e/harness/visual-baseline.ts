@@ -92,8 +92,12 @@ export function diffGuiBaseline(expected: GuiLayoutBaseline, actual: GuiLayoutBa
             )
         }
     }
-    if (expected.keys.length !== actual.keys.length || expected.keys.some((key, index) => actual.keys[index] !== key)) {
-        differences.push("rendered element keys differ from the reviewed baseline")
+    const missing = expected.keys.filter((key) => !actual.keys.includes(key))
+    const unexpected = actual.keys.filter((key) => !expected.keys.includes(key))
+    if (missing.length > 0 || unexpected.length > 0) {
+        differences.push(
+            `rendered element keys differ: missing [${missing.join(", ")}], unexpected [${unexpected.join(", ")}]`,
+        )
     }
     return differences
 }
