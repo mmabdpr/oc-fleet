@@ -268,6 +268,6 @@ public sealed class ParallelsProbeRetryTests
             .Where(command => command.ReadOnlyProbe)
             .Select(command => string.Join(' ', command.Arguments))
             .ToList();
-        Assert.Equal(["id -u", "id -u", "sh -c command -v node"], flagged);
+        Assert.Equal(["id -u", "id -u", "sh -c command -v node", "/usr/bin/node --version"], flagged);
     }
 }

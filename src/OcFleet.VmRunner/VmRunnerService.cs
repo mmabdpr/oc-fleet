@@ -55,6 +55,7 @@ internal sealed class VmRunnerService(
     private const string ChannelSocket = ChannelDirectory + "/attest.sock";
     private const int ErrorTailCharacters = 600;
     private const int MaxLaunchAttempts = 3;
+    private const int MaxRootProbeAttempts = 3;
 
     private static readonly string[] TransientLaunchMessages =
     [
@@ -277,6 +278,7 @@ internal sealed class VmRunnerService(
 
             started = true;
             WaitForReady(driver);
+            CleanStaleRuns(driver, guestRoot, runId);
             driver.CopyIn(workspace, repo, CopyExcludes);
             StartChannel(
                 driver,
@@ -489,6 +491,19 @@ internal sealed class VmRunnerService(
             ReadOnlyProbe: true)).Succeeded;
     }
 
+    private static void CleanStaleRuns(IVmDriver driver, string guestRoot, string runId)
+    {
+        var result = driver.Execute(new ExecCommand(
+            ["sh", "-c", AgentScripts.CleanStaleRuns(guestRoot, "/tmp", runId)],
+            "/",
+            AsRoot: true));
+        if (!result.Succeeded)
+        {
+            throw new DriverUnavailableException(
+                $"cannot clean stale guest run directories: exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}: {SecretRedactor.Redact(result.StdErr.Trim())}");
+        }
+    }
+
     private static void StopChannelAgent(IVmDriver driver, string runId, bool launchProvedNoAgent)
     {
         var script = AgentScripts.Stop(ChannelSocket, ChannelReady, AgentScripts.PidPath(ChannelDirectory, runId), runId, launchProvedNoAgent);
@@ -508,12 +523,7 @@ internal sealed class VmRunnerService(
         Action agentNotStarted,
         List<string> logLines)
     {
-        var rootId = driver.Execute(new ExecCommand(
-            ["id", "-u"],
-            repo,
-            AsRoot: true,
-            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
-            ReadOnlyProbe: true));
+        var (rootId, rootAttempts) = ProbeRoot(driver, repo);
         if (rootId.Succeeded && rootId.StdOut.Trim() == "0")
         {
             var userId = driver.Execute(new ExecCommand(
@@ -535,6 +545,17 @@ internal sealed class VmRunnerService(
             if (!node.Succeeded || !nodePath.StartsWith('/', StringComparison.Ordinal))
             {
                 throw new DriverUnavailableException("the guest does not provide a node executable");
+            }
+
+            var nodeVersion = driver.Execute(new ExecCommand(
+                [nodePath, "--version"],
+                repo,
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+                ReadOnlyProbe: true));
+            if (!nodeVersion.Succeeded || !ProvisionCatalog.NodeSatisfies(nodeVersion.StdOut))
+            {
+                throw new DriverUnavailableException(
+                    $"guest node {nodeVersion.StdOut.Trim()} is older than required {ProvisionCatalog.RequiredNodeVersion}; run provision");
             }
 
             var logPath = $"/tmp/oc-fleet-ui-attest-{runId}.log";
@@ -622,7 +643,40 @@ internal sealed class VmRunnerService(
             return;
         }
 
-        throw new DriverUnavailableException("the guest runner requires root access for the isolation channel");
+        if (rootId.Succeeded)
+        {
+            throw new DriverUnavailableException("the guest runner requires root access for the isolation channel");
+        }
+
+        throw new DriverUnavailableException(
+            "cannot verify guest root access"
+            + (rootAttempts > 1 ? $" after {rootAttempts.ToString(CultureInfo.InvariantCulture)} attempts" : string.Empty)
+            + $": exit {rootId.ExitCode.ToString(CultureInfo.InvariantCulture)}: {SecretRedactor.Redact(rootId.StdErr.Trim())}");
+    }
+
+    /// <summary>
+    /// Probes root access, retrying only a transport failure (exit 255 or a timeout) so a transient
+    /// guest-exec error is never reported as lost privilege. A definite result is returned at once.
+    /// </summary>
+    private (ProcessResult Result, int Attempts) ProbeRoot(IVmDriver driver, string repo)
+    {
+        var attempt = 1;
+        while (true)
+        {
+            var result = driver.Execute(new ExecCommand(
+                ["id", "-u"],
+                repo,
+                AsRoot: true,
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+                ReadOnlyProbe: true));
+            if (result.Succeeded || !(result.TimedOut || result.ExitCode == 255) || attempt == MaxRootProbeAttempts)
+            {
+                return (result, attempt);
+            }
+
+            attempt++;
+            waiter.Sleep(TimeSpan.FromSeconds(1));
+        }
     }
 
     /// <summary>
