@@ -1827,6 +1827,50 @@ describe("gui board rendering (state-based render tests)", () => {
         }
     })
 
+    it.each([
+        ["missing", undefined],
+        ["NaN", Number.NaN],
+        ["infinite", Number.POSITIVE_INFINITY],
+    ])("renders no priority chip for a %s priority", async (_label, priority) => {
+        // Arrange
+        const harness = boardHarness({
+            tasks: [boardTask({ id: "T-0001", status: "ready", priority: priority as unknown as number })],
+        })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            const idChip = [...mounted.container.querySelectorAll("span")].find((el) => el.textContent === "T-0001")
+            const chips = [...(idChip?.parentElement?.querySelectorAll("span") ?? [])].map((chip) => chip.textContent)
+            expect(chips.some((text) => text?.startsWith("P"))).toBe(false)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it.each([50, 0])("renders the priority chip for a finite priority of %i", async (priority) => {
+        // Arrange
+        const harness = boardHarness({
+            tasks: [boardTask({ id: "T-0001", status: "ready", priority })],
+        })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            const idChip = [...mounted.container.querySelectorAll("span")].find((el) => el.textContent === "T-0001")
+            const chips = [...(idChip?.parentElement?.querySelectorAll("span") ?? [])].map((chip) => chip.textContent)
+            expect(chips).toContain(`P${priority}`)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("renders card lease, integration, and delivery stack fields", async () => {
         // Arrange
         const harness = boardHarness({ tasks: boardLaneTasks() })
