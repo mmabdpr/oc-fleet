@@ -25,6 +25,7 @@ export const LOG_EVENT_CODES = [
     "engine.config.reload_rejected",
     "plugin.rpc.call",
     "plugin.engine.lifecycle",
+    "plugin.engine.rpc_failed",
     "plugin.started",
     "plugin.tick",
     "plugin.port.call",
@@ -472,6 +473,49 @@ export const LOG_EVENTS: Readonly<Record<LogEventCode, LogEventSchema>> = {
             },
         ],
     },
+    "plugin.engine.rpc_failed": {
+        code: "plugin.engine.rpc_failed",
+        defaultLevel: "warn",
+        subsystem: "transport",
+        allowedErrors: [],
+        outcomes: [],
+        fields: [
+            {
+                name: "origin",
+                kind: "text",
+                allowedValues: ["plugin", "gui", "tui"],
+            },
+            {
+                name: "method",
+                kind: "token",
+            },
+            {
+                name: "duration_ms",
+                kind: "number",
+                minimum: 0,
+            },
+            {
+                name: "error_class",
+                kind: "text",
+                allowedValues: ["timeout", "busy", "transport", "engine"],
+            },
+            {
+                name: "attempt",
+                kind: "number",
+                minimum: 1,
+                maximum: 10,
+            },
+            {
+                name: "busy_method",
+                kind: "token",
+            },
+            {
+                name: "busy_age_ms",
+                kind: "number",
+                minimum: 0,
+            },
+        ],
+    },
     "plugin.started": {
         code: "plugin.started",
         defaultLevel: "info",
@@ -738,6 +782,15 @@ export const LOG_ATTR_PROPERTIES: Readonly<Record<string, Record<string, unknown
                 maxLength: 64,
             },
         ],
+    },
+    error_class: {
+        type: "string",
+        enum: ["timeout", "busy", "transport", "engine"],
+    },
+    attempt: {
+        type: "integer",
+        minimum: 1,
+        maximum: 10,
     },
     plugin_version: {
         type: "string",

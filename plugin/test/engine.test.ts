@@ -14,6 +14,9 @@ import {
     EngineTimeoutError,
     engineBuildId,
     engineFor,
+    classifyEngineError,
+    describeEngineFailure,
+    isReadMethod,
     isUnknownMethod,
     resolveEngine,
     type EngineCommand,
@@ -176,6 +179,9 @@ type MakeClientOptions = {
     longTimeoutMs?: number
     idleStopMs?: number
     ports?: Partial<EnginePorts>
+    readRetryDelaysMs?: readonly number[]
+    readRetryBudgetMs?: number
+    sleep?: (ms: number) => Promise<void>
 }
 
 function makeClient(options: MakeClientOptions = {}) {
@@ -195,6 +201,10 @@ function makeClient(options: MakeClientOptions = {}) {
         readTimeoutMs: options.readTimeoutMs,
         longTimeoutMs: options.longTimeoutMs,
         idleStopMs: options.idleStopMs ?? 600_000,
+        // Retries are off unless a case opts in, so deadline cases see one attempt.
+        readRetryDelaysMs: options.readRetryDelaysMs ?? [],
+        readRetryBudgetMs: options.readRetryBudgetMs,
+        sleep: options.sleep,
     })
     return { client, children, spawner, root, environment, ports }
 }
@@ -1325,3 +1335,328 @@ test("ensure keeps the replacement tracked after the superseded child exits", as
 })
 
 defineEnginePortContracts()
+
+// Read retry, concurrent capability gate, and rpc_failed logging. Kind: collaboration
+// tests against the owned spawn, clock, and log-sink ports; no real process or timer.
+function recordingSleep() {
+    const delays: number[] = []
+    return {
+        delays,
+        sleep: async (ms: number) => {
+            delays.push(ms)
+        },
+    }
+}
+
+function requestOf(child: FakeChild, index: number): { id: string; method: string; concurrent?: boolean } {
+    return JSON.parse(child.writes[index] as string)
+}
+
+test("a read that times out is retried after backoff and then succeeds", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const first = new FakeChild()
+    const second = new FakeChild()
+    const pause = recordingSleep()
+    const { client } = makeClient({
+        children: [first, second],
+        readTimeoutMs: 2_000,
+        readRetryDelaysMs: [250, 1_000, 3_000],
+        sleep: pause.sleep,
+    })
+    const result = client.call("board_tasks")
+    await waitFor(() => first.writes.length === 1, "first write")
+
+    // Act
+    t.mock.timers.tick(2_000)
+    await waitFor(() => second.writes.length === 1, "retry write")
+    respond(second, { id: "req-2", result: [{ id: "T-1" }] })
+
+    // Assert
+    assert.deepEqual(await result, [{ id: "T-1" }])
+    assert.deepEqual(pause.delays, [250])
+    client.stop()
+})
+
+test("a read rejected as busy is retried until the engine answers", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const pause = recordingSleep()
+    const { client } = makeClient({ children: [child], readRetryDelaysMs: [250, 1_000, 3_000], sleep: pause.sleep })
+    const result = client.call("status")
+    await waitFor(() => child.writes.length === 1, "first write")
+    respond(child, { id: "req-1", error: { message: "engine busy running deliver", code: "busy" } })
+    await waitFor(() => child.writes.length === 2, "second write")
+
+    // Act
+    respond(child, { id: "req-2", error: { message: "engine busy running deliver", code: "busy" } })
+    await waitFor(() => child.writes.length === 3, "third write")
+    respond(child, { id: "req-3", result: { ok: true } })
+
+    // Assert
+    assert.deepEqual(await result, { ok: true })
+    assert.deepEqual(pause.delays, [250, 1_000])
+    client.stop()
+})
+
+test("a read gives up after the configured retries and surfaces the last error", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const pause = recordingSleep()
+    const { client } = makeClient({ children: [child], readRetryDelaysMs: [10], sleep: pause.sleep })
+    const result = client.call("status").then(
+        () => undefined,
+        (error: unknown) => error,
+    )
+    await waitFor(() => child.writes.length === 1, "first write")
+    respond(child, { id: "req-1", error: { message: "busy", code: "busy" } })
+    await waitFor(() => child.writes.length === 2, "second write")
+
+    // Act
+    respond(child, { id: "req-2", error: { message: "busy again", code: "busy" } })
+
+    // Assert
+    assert.equal(((await result) as Error).message, "busy again")
+    assert.equal(child.writes.length, 2)
+    client.stop()
+})
+
+test("a read stops retrying once the retry budget would be exceeded", async () => {
+    // Arrange
+    const child = new FakeChild()
+    let now = 0
+    const { client } = makeClient({
+        children: [child],
+        readRetryDelaysMs: [250, 1_000],
+        readRetryBudgetMs: 1_000,
+        sleep: async (ms) => {
+            now += ms
+        },
+        ports: { clock: { now: () => now } },
+    })
+    const result = client.call("status").then(
+        () => undefined,
+        (error: unknown) => error,
+    )
+    await waitFor(() => child.writes.length === 1, "first write")
+    respond(child, { id: "req-1", error: { message: "busy", code: "busy" } })
+    await waitFor(() => child.writes.length === 2, "second write")
+
+    // Act
+    respond(child, { id: "req-2", error: { message: "still busy", code: "busy" } })
+
+    // Assert
+    assert.equal(((await result) as Error).message, "still busy")
+    assert.equal(child.writes.length, 2)
+    client.stop()
+})
+
+test("a real engine error is not retried", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const pause = recordingSleep()
+    const { client } = makeClient({ children: [child], readRetryDelaysMs: [250], sleep: pause.sleep })
+    const result = client.call("board_tasks")
+    await waitFor(() => child.writes.length === 1, "first write")
+
+    // Act
+    respond(child, { id: "req-1", error: { message: "fleet board is not initialized", code: "fleet_error" } })
+
+    // Assert
+    await assert.rejects(result, /not initialized/)
+    assert.deepEqual(pause.delays, [])
+    assert.equal(child.writes.length, 1)
+    client.stop()
+})
+
+test("identical reads in flight share one engine request", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    const first = client.call("board_tasks", { a: 1 })
+    const second = client.call("board_tasks", { a: 1 })
+    await waitFor(() => child.writes.length === 1, "single write")
+
+    // Act
+    respond(child, { id: "req-1", result: ["row"] })
+
+    // Assert
+    assert.deepEqual(await Promise.all([first, second]), [["row"], ["row"]])
+    assert.equal(child.writes.length, 1)
+    client.stop()
+})
+
+test("reads send the concurrent flag only after the engine advertises the capability", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    const before = client.call("status")
+    await waitFor(() => child.writes.length === 1, "pre-ping read")
+    respond(child, { id: "req-1", result: {} })
+    await before
+    const ping = client.ping()
+    await waitFor(() => child.writes.length === 2, "ping write")
+    respond(child, { id: "req-2", result: pingInfo({ capabilities: ["concurrent_requests"] }) })
+    await ping
+
+    // Act
+    const after = client.call("status")
+    await waitFor(() => child.writes.length === 3, "post-ping read")
+    respond(child, { id: "req-3", result: {} })
+    await after
+
+    // Assert
+    assert.equal(requestOf(child, 0).concurrent, undefined)
+    assert.equal(requestOf(child, 2).concurrent, true)
+    client.stop()
+})
+
+test("writes and long methods never send the concurrent flag or retry", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const pause = recordingSleep()
+    const { client } = makeClient({ children: [child], readRetryDelaysMs: [250], sleep: pause.sleep })
+    const ping = client.ping()
+    await waitFor(() => child.writes.length === 1, "ping write")
+    respond(child, { id: "req-1", result: pingInfo({ capabilities: ["concurrent_requests"] }) })
+    await ping
+    const methods = ["add", "deliver", "restore", "import", "loop_tick", "sync_now"]
+    const outcomes: unknown[] = []
+
+    // Act
+    for (const [index, method] of methods.entries()) {
+        const call = client.call(method).then(
+            () => "ok",
+            (error: unknown) => (error as Error).message,
+        )
+        await waitFor(() => child.writes.length === index + 2, `${method} write`)
+        respond(child, { id: `req-${index + 2}`, error: { message: "busy", code: "busy" } })
+        outcomes.push(await call)
+    }
+
+    // Assert
+    assert.deepEqual(
+        methods.map((_, index) => requestOf(child, index + 1).concurrent),
+        methods.map(() => undefined),
+    )
+    assert.equal(child.writes.length, methods.length + 1)
+    assert.deepEqual(pause.delays, [])
+    assert.deepEqual(
+        outcomes,
+        methods.map(() => "busy"),
+    )
+    client.stop()
+})
+
+test("a failed read logs plugin.engine.rpc_failed with class, attempt, and holder but no params", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const records: Array<{ origin: string; record: { event: string; attrs: Record<string, unknown> } }> = []
+    const pluginLog: EngineLogSink = {
+        enqueue: (origin, record) => {
+            records.push({ origin, record: record as (typeof records)[number]["record"] })
+            return true
+        },
+    }
+    const { client } = makeClient({ children: [child], logging: true, pluginLog })
+    const result = client.call("show", { id: "T-secret", token: "s3cret" })
+    await waitFor(() => child.writes.length === 1, "write")
+
+    // Act
+    respond(child, { id: "req-1", error: { message: "engine busy running deliver", code: "busy" } })
+    await result.catch(() => undefined)
+
+    // Assert
+    const failed = records.filter((entry) => entry.record.event === "plugin.engine.rpc_failed")
+    assert.deepEqual(failed, [
+        {
+            origin: "plugin",
+            record: {
+                event: "plugin.engine.rpc_failed",
+                attrs: {
+                    method: "show",
+                    duration_ms: 0,
+                    error_class: "busy",
+                    attempt: 1,
+                    busy_method: "deliver",
+                },
+            },
+        },
+    ])
+    assert.doesNotMatch(JSON.stringify(failed), /s3cret|T-secret/)
+    client.stop()
+})
+
+test("a timeout while a long request runs names that request and its age", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    let now = 0
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 2_000,
+        ports: { clock: { now: () => now } },
+    })
+    void client.call("deliver").catch(() => undefined)
+    await waitFor(() => child.writes.length === 1, "long write")
+    now = 42_000
+    const read = client.call("board_tasks")
+    await waitFor(() => child.writes.length === 2, "read write")
+
+    // Act
+    t.mock.timers.tick(2_000)
+
+    // Assert
+    const error = (await read.then(
+        () => undefined,
+        (cause: unknown) => cause,
+    )) as EngineTimeoutError
+    assert.deepEqual(error.busy, { method: "deliver", ageMs: 42_000 })
+    assert.match(error.message, /engine busy with deliver \(42s\)/)
+    assert.deepEqual(classifyEngineError(error), {
+        errorClass: "timeout",
+        busyMethod: "deliver",
+        busyAgeMs: 42_000,
+    })
+    client.stop()
+})
+
+test("classifyEngineError and describeEngineFailure name the real reason", () => {
+    // Arrange
+    const engineError = Object.assign(new Error("bad params"), { engineError: true })
+    const busyText = new Error("engine busy running loop_tick")
+    const busyCode = Object.assign(new Error("later"), { code: "busy" })
+    const slowMinutes = new EngineTimeoutError("status", 10_000, false, { method: "quota", ageMs: 180_000 })
+
+    // Act
+    const results = [engineError, busyText, busyCode, new Error("socket closed"), "boom", null, slowMinutes].map(
+        (error) => classifyEngineError(error),
+    )
+
+    // Assert
+    assert.deepEqual(results, [
+        { errorClass: "engine" },
+        { errorClass: "busy", busyMethod: "loop_tick" },
+        { errorClass: "busy" },
+        { errorClass: "transport" },
+        { errorClass: "transport" },
+        { errorClass: "transport" },
+        { errorClass: "timeout", busyMethod: "quota", busyAgeMs: 180_000 },
+    ])
+    assert.equal(describeEngineFailure(busyText), "engine busy with loop_tick: engine busy running loop_tick")
+    assert.equal(describeEngineFailure(busyCode), "engine busy: later")
+    assert.equal(describeEngineFailure(engineError), "engine error: bad params")
+    assert.equal(describeEngineFailure(new Error("x")), "engine transport: x")
+    assert.match(describeEngineFailure(slowMinutes), /^engine timeout with quota: .*engine busy with quota \(3m\)/)
+})
+
+test("isReadMethod accepts only short read-only methods", () => {
+    // Arrange
+    const methods = ["board_tasks", "status", "add", "deliver", "ping", "open_attachment", "loop_decision"]
+
+    // Act
+    const flags = methods.map((method) => isReadMethod(method))
+
+    // Assert
+    assert.deepEqual(flags, [true, true, false, false, false, false, false])
+})

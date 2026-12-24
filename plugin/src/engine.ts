@@ -12,6 +12,7 @@ type EngineResponse =
 
 type Pending = {
     method: string
+    startedAt: number
     resolve: (value: unknown) => void
     reject: (error: Error) => void
     timer: ReturnType<typeof setTimeout>
@@ -41,6 +42,12 @@ export type EngineClientOptions = {
     readTimeoutMs?: number
     longTimeoutMs?: number
     idleStopMs?: number
+    /** Pause between read retries; defaults to a real timer. */
+    sleep?: (ms: number) => Promise<void>
+    /** Upper bound on the wall time one read may spend across all of its retries. */
+    readRetryBudgetMs?: number
+    /** Pauses between read retries; the number of entries is the retry count. */
+    readRetryDelaysMs?: readonly number[]
 }
 
 export type EngineForOptions = {
@@ -179,21 +186,112 @@ function isLongMethod(method: string): boolean {
     return LONG_METHODS.has(method) || FILE_WRITE_METHODS.has(method)
 }
 
+/**
+ * Read-only methods that are safe to retry and to serve concurrently. This set
+ * mirrors the engine's query catalog minus anything long or file-writing; a
+ * method is never in both this set and the long/write sets.
+ */
+const READ_METHODS = new Set([
+    "attachments",
+    "board",
+    "board_review_status",
+    "context",
+    "delivery_list",
+    "delivery_status",
+    "list",
+    "loop_status",
+    "needs_tick",
+    "postmortem_show",
+    "postmortems",
+    "rule_show",
+    "rules",
+    "rules_review_status",
+    "show",
+    "stats",
+    "status",
+    "sync_status",
+    "board_tasks",
+])
+
+/** Pauses between automatic read retries: at most three retries per read. */
+export const ENGINE_READ_RETRY_DELAYS_MS: readonly number[] = [250, 1_000, 3_000]
+/** Wall-time ceiling for one read including every retry, so a wedged engine fails fast. */
+export const ENGINE_READ_RETRY_BUDGET_MS = 30_000
+
+/** True for a short read-only method that may be retried and served concurrently. */
+export function isReadMethod(method: string): boolean {
+    return READ_METHODS.has(method) && !isLongMethod(method)
+}
+
+/** The long request an engine was busy with when a short request gave up. */
+export type EngineBusyHolder = { method: string; ageMs?: number }
+
 /** A bounded engine request that expired; the child is stopped so a retry respawns it. */
 export class EngineTimeoutError extends Error {
     readonly code = "engine_timeout"
     readonly method: string
     readonly timeoutMs: number
+    readonly busy: EngineBusyHolder | null
 
-    constructor(method: string, timeoutMs: number, restarted: boolean) {
+    constructor(method: string, timeoutMs: number, restarted: boolean, busy: EngineBusyHolder | null = null) {
         const action = restarted
             ? "the engine was stopped and will restart on retry"
-            : "a long request is still running, retry when it finishes"
+            : busy
+              ? `engine busy with ${busy.method} (${formatAge(busy.ageMs ?? 0)}), retry when it finishes`
+              : "a long request is still running, retry when it finishes"
         super(`oc-fleet engine timed out on ${method} after ${formatDeadline(timeoutMs)}; ${action}`)
         this.name = "EngineTimeoutError"
         this.method = method
         this.timeoutMs = timeoutMs
+        this.busy = busy
     }
+}
+
+function formatAge(ageMs: number): string {
+    return ageMs >= 60_000 ? `${Math.round(ageMs / 60_000)}m` : `${Math.round(ageMs / 1_000)}s`
+}
+
+export type EngineErrorClass = "timeout" | "busy" | "transport" | "engine"
+
+export type EngineFailure = {
+    errorClass: EngineErrorClass
+    busyMethod?: string
+    busyAgeMs?: number
+}
+
+const BUSY_MESSAGE = /engine busy running ([A-Za-z0-9_]+)/
+
+/**
+ * Classify an engine failure for logging and user messages. The engine's busy
+ * rejection only carries text, so the holder is parsed defensively and its age
+ * is reported only when the client itself observed it.
+ */
+export function classifyEngineError(error: unknown): EngineFailure {
+    if (error instanceof EngineTimeoutError) {
+        return {
+            errorClass: "timeout",
+            ...(error.busy ? { busyMethod: error.busy.method } : {}),
+            ...(error.busy?.ageMs === undefined ? {} : { busyAgeMs: error.busy.ageMs }),
+        }
+    }
+    const value = typeof error === "object" && error !== null ? (error as { code?: unknown; message?: unknown }) : {}
+    const text = typeof value.message === "string" ? value.message : ""
+    const holder = BUSY_MESSAGE.exec(text)?.[1]
+    if (value.code === "busy" || holder !== undefined) {
+        return { errorClass: "busy", ...(holder === undefined ? {} : { busyMethod: holder }) }
+    }
+    return { errorClass: isEngineError(error) ? "engine" : "transport" }
+}
+
+/** One-line reason naming the real cause of an engine failure, with the holder when known. */
+export function describeEngineFailure(error: unknown): string {
+    const failure = classifyEngineError(error)
+    const text = errorMessage(error)
+    if (failure.errorClass === "busy" || failure.errorClass === "timeout") {
+        const holder = failure.busyMethod ? ` with ${failure.busyMethod}` : ""
+        return `${failure.errorClass === "busy" ? "engine busy" : "engine timeout"}${holder}: ${text}`
+    }
+    return `${failure.errorClass === "engine" ? "engine error" : "engine transport"}: ${text}`
 }
 
 function formatDeadline(timeoutMs: number): string {
@@ -234,6 +332,10 @@ export class EngineClient {
     private readonly readTimeoutMs: number
     private readonly longTimeoutMs: number
     private readonly idleStopMs: number
+    private readonly sleep: (ms: number) => Promise<void>
+    private readonly readRetryBudgetMs: number
+    private readonly readRetryDelaysMs: readonly number[]
+    private readonly inFlightReads = new Map<string, Promise<unknown>>()
     private lastRoot: string
     private child: EngineProcess | null = null
     private spawnedBuildId: string | null = null
@@ -262,6 +364,9 @@ export class EngineClient {
         this.readTimeoutMs = options.readTimeoutMs ?? ENGINE_READ_TIMEOUT_MS
         this.longTimeoutMs = options.longTimeoutMs ?? ENGINE_LONG_TIMEOUT_MS
         this.idleStopMs = options.idleStopMs ?? IDLE_STOP_MS
+        this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
+        this.readRetryBudgetMs = options.readRetryBudgetMs ?? ENGINE_READ_RETRY_BUDGET_MS
+        this.readRetryDelaysMs = options.readRetryDelaysMs ?? ENGINE_READ_RETRY_DELAYS_MS
     }
 
     async call<T = unknown>(
@@ -269,6 +374,55 @@ export class EngineClient {
         params: Record<string, unknown> = {},
         root: string = this.root,
     ): Promise<T> {
+        if (!isReadMethod(method)) {
+            // Writes and long work are never retried: a second attempt could repeat a side effect.
+            return await this.attempt<T>(method, params, root, 1)
+        }
+        // Identical reads in flight share one request so a refresh storm cannot pile up behind a busy engine.
+        const key = `${root}\u0000${method}\u0000${JSON.stringify(params)}`
+        const shared = this.inFlightReads.get(key)
+        if (shared) return (await shared) as T
+        const flight = this.callReadWithRetry<T>(method, params, root).finally(() => {
+            this.inFlightReads.delete(key)
+        })
+        this.inFlightReads.set(key, flight)
+        return await flight
+    }
+
+    private async callReadWithRetry<T>(method: string, params: Record<string, unknown>, root: string): Promise<T> {
+        const started = this.clock.now()
+        for (let attempt = 1; ; attempt += 1) {
+            try {
+                return await this.attempt<T>(method, params, root, attempt)
+            } catch (error) {
+                const delay = this.readRetryDelaysMs[attempt - 1]
+                const failure = classifyEngineError(error)
+                const transient = failure.errorClass === "timeout" || failure.errorClass === "busy"
+                if (!transient || delay === undefined || this.clock.now() - started + delay > this.readRetryBudgetMs) {
+                    throw error
+                }
+                await this.sleep(delay)
+            }
+        }
+    }
+
+    /** One request/response with the hot-reload restart, logging every failure as plugin.engine.rpc_failed. */
+    private async attempt<T>(
+        method: string,
+        params: Record<string, unknown>,
+        root: string,
+        attempt: number,
+    ): Promise<T> {
+        const started = this.clock.now()
+        try {
+            return await this.callWithRestart<T>(method, params, root)
+        } catch (error) {
+            this.logRpcFailed(method, error, attempt, this.clock.now() - started, root)
+            throw error
+        }
+    }
+
+    private async callWithRestart<T>(method: string, params: Record<string, unknown>, root: string): Promise<T> {
         try {
             return await this.callOnce<T>(method, params, root)
         } catch (error) {
@@ -281,6 +435,28 @@ export class EngineClient {
             this.stop("unknown_method")
             return await this.callOnce<T>(method, params, root)
         }
+    }
+
+    private logRpcFailed(method: string, error: unknown, attempt: number, durationMs: number, root: string): void {
+        if (!this.logging || !this.pluginLog) return
+        const failure = classifyEngineError(error)
+        this.pluginLog.enqueue(
+            "plugin",
+            {
+                event: "plugin.engine.rpc_failed",
+                attrs: {
+                    method: logToken(method),
+                    duration_ms: Math.max(0, Math.round(durationMs)),
+                    error_class: failure.errorClass,
+                    attempt: Math.min(attempt, 10),
+                    ...(failure.busyMethod ? { busy_method: logToken(failure.busyMethod) } : {}),
+                    ...(failure.busyAgeMs === undefined
+                        ? {}
+                        : { busy_age_ms: Math.max(0, Math.round(failure.busyAgeMs)) }),
+                },
+            },
+            root,
+        )
     }
 
     attachLogSink(sink: EngineLogSink): void {
@@ -302,25 +478,28 @@ export class EngineClient {
         }
 
         const id = `req-${++this.sequence}`
-        const payload = `${JSON.stringify({ id, method, params: { ...params, root } })}\n`
+        const concurrent = isReadMethod(method) && this.capabilities?.has("concurrent_requests") === true
+        const payload = `${JSON.stringify({ id, method, params: { ...params, root }, ...(concurrent ? { concurrent: true } : {}) })}\n`
         const timeoutMs = this.deadlineFor(method)
         return await new Promise<T>((resolve, reject) => {
             const timer = setTimeout(() => {
                 const item = this.pending.get(id) as Pending
                 // A long request already in flight explains the wait; keep it
                 // alive instead of killing work that may be about to finish.
-                const busyWithLong = this.hasPendingLong(item)
+                const holder = this.pendingLongHolder(item)
+                const busyWithLong = holder !== null
                 this.pending.delete(id)
                 if (!busyWithLong) {
                     // A stuck short request means the child is not making
                     // progress; stop it so the next request spawns a fresh one.
                     this.stop("timeout")
                 }
-                reject(new EngineTimeoutError(method, timeoutMs, !busyWithLong))
+                reject(new EngineTimeoutError(method, timeoutMs, !busyWithLong, holder))
             }, timeoutMs)
 
             this.pending.set(id, {
                 method,
+                startedAt: this.clock.now(),
                 resolve: (value) => resolve(value as T),
                 reject,
                 timer,
@@ -344,6 +523,16 @@ export class EngineClient {
             return this.requestTimeoutMs
         }
         return isLongMethod(method) ? this.longTimeoutMs : this.readTimeoutMs
+    }
+
+    /** The oldest long request in flight, with its age, or null when none is running. */
+    private pendingLongHolder(exclude?: Pending): EngineBusyHolder | null {
+        let oldest: Pending | null = null
+        for (const entry of this.pending.values()) {
+            if (entry === exclude || !isLongMethod(entry.method)) continue
+            if (oldest === null || entry.startedAt < oldest.startedAt) oldest = entry
+        }
+        return oldest ? { method: oldest.method, ageMs: Math.max(0, this.clock.now() - oldest.startedAt) } : null
     }
 
     /** True while a long git, network, tool, or file-write request is in flight. */
@@ -386,7 +575,7 @@ export class EngineClient {
                     reject(new Error("oc-fleet engine timed out on log_ingest"))
                 }, ENGINE_INGEST_TIMEOUT_MS)
 
-                const item = { method: "log_ingest", resolve, reject, timer }
+                const item = { method: "log_ingest", startedAt: this.clock.now(), resolve, reject, timer }
                 this.pending.set(id, item)
                 try {
                     child.stdin.write(payload, (error) => {
@@ -715,6 +904,14 @@ function mismatch(info: EnginePing): string | null {
         return `version mismatch (expected ${ENGINE_VERSION}, got ${info.version ?? "unknown"})`
     }
     return null
+}
+
+function logToken(value: string): string {
+    const token = value
+        .toLowerCase()
+        .replace(/[^a-z0-9_.:-]/g, "_")
+        .slice(0, 64)
+    return /^[a-z0-9]/.test(token) ? token : `m${token}`.slice(0, 64)
 }
 
 function errorMessage(error: unknown): string {
