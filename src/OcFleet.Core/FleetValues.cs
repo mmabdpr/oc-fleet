@@ -161,6 +161,38 @@ public static class FleetValues
     public static bool IsApproving(this ReviewVerdict value) =>
         value is ReviewVerdict.Approve or ReviewVerdict.ApproveWithNotes;
 
+    /// <summary>Tag applied to a blocked task that is waiting on a user decision.</summary>
+    public const string NeedsUserDecisionTag = "needs-user-decision";
+
+    private static readonly string[] UserDecisionPhrases =
+    [
+        "user decision",
+        "decision from the user",
+    ];
+
+    /// <summary>
+    /// True when a block reason asks for a decision from the user. Matching is
+    /// a narrow, case-insensitive phrase list so internal reasons such as
+    /// merge conflicts or retry limits never match.
+    /// </summary>
+    public static bool AsksForUserDecision(string? reason) =>
+        !string.IsNullOrWhiteSpace(reason)
+        && UserDecisionPhrases.Any(phrase => reason.Contains(phrase, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Adds <see cref="NeedsUserDecisionTag"/> once, keeping existing tags. At
+    /// <see cref="MaxTagsPerTask"/> tags the list is returned unchanged rather
+    /// than failing the block.
+    /// </summary>
+    public static IReadOnlyList<string> WithNeedsUserDecisionTag(IReadOnlyList<string> tags) =>
+        tags.Contains(NeedsUserDecisionTag, StringComparer.Ordinal) || tags.Count >= MaxTagsPerTask
+            ? tags
+            : [.. tags, NeedsUserDecisionTag];
+
+    /// <summary>Removes only <see cref="NeedsUserDecisionTag"/>, keeping other tags.</summary>
+    public static IReadOnlyList<string> WithoutNeedsUserDecisionTag(IReadOnlyList<string> tags) =>
+        [.. tags.Where(static tag => !string.Equals(tag, NeedsUserDecisionTag, StringComparison.Ordinal))];
+
     /// <summary>Longest accepted tag, in characters, after trimming.</summary>
     public const int MaxTagLength = 64;
 
