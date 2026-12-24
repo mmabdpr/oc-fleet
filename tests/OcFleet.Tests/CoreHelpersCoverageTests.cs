@@ -259,12 +259,10 @@ public sealed class FleetConfigCoverageTests
     public void LoadTreatsNullDocumentAsDefaults()
     {
         // Arrange
-        using var temp = new TempDirectory();
-        var path = FleetConfigPath(temp.Root);
-        File.WriteAllText(path, "null");
+        var files = InMemoryConfig("null");
 
         // Act
-        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
+        var config = FleetConfig.Load(FakeRoot, files);
 
         // Assert
         Assert.Equal(1, config.Schema);
@@ -307,11 +305,10 @@ public sealed class FleetConfigCoverageTests
     public void LoadAddsTheDefaultQuotaProbeWhenThePropertyIsAbsent()
     {
         // Arrange
-        using var temp = new TempDirectory();
-        File.WriteAllText(FleetConfigPath(temp.Root), """{"schema": 2}""");
+        var files = InMemoryConfig("""{"schema": 2}""");
 
         // Act
-        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
+        var config = FleetConfig.Load(FakeRoot, files);
 
         // Assert
         Assert.Equal(2, config.Schema);

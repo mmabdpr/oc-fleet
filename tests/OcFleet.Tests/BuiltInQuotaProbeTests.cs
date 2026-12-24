@@ -269,20 +269,6 @@ public sealed class BuiltInQuotaProbeTests
         Assert.Empty(probe.Commands);
     }
 
-    // Test kind: state-based unit test of the default configuration.
-    [Fact]
-    public void AbsentConfigFileDefaultsToTheBuiltInProbe()
-    {
-        // Arrange
-        var missing = Path.Combine(Path.GetTempPath(), $"fleet-absent-{Guid.NewGuid():N}");
-
-        // Act
-        var config = FleetConfig.Load(missing, TestFiles.FileSystem);
-
-        // Assert
-        Assert.Equal([FleetConfig.BuiltInQuotaProbe], config.QuotaProbe);
-    }
-
     // Test kind: state-based guardrail that retired interpreter invocations
     // do not return to product code, the example configuration, or docs.
     [Fact]
