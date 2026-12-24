@@ -1129,9 +1129,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const loopStallDeps: LoopStallDeps = {
         findLoop: async (projectRoot) => (await findLoopSession(projectRoot, loopSessionDeps))?.id,
-        activity: (sessionID) => readLoopActivity(session, sessionID),
+        activity: (sessionID) => readLoopActivity(session, sessionID, deps.clock.now()),
         observe: (projectRoot, input) =>
             enginePort(projectRoot).call<LoopStallVerdict>("loop_stall_observe", input, projectRoot),
+        observeRefresh: (projectRoot, input) =>
+            enginePort(projectRoot).call<LoopStallVerdict>("loop_refresh_observe", input, projectRoot),
         restart: (projectRoot, expectedSession) => restartLoopFor(projectRoot, undefined, expectedSession),
         interrupt: (sessionID) => interruptLoop(sessionID),
         recordOutcome: async (projectRoot, sessionID, outcome) => {
