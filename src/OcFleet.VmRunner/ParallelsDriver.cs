@@ -220,13 +220,11 @@ internal static class ParallelsState
             if (root.ValueKind != JsonValueKind.Array
                 || root.GetArrayLength() != 1
                 || root[0].ValueKind != JsonValueKind.Object
-                || !root[0].TryGetProperty("Status", out var status)
-                || status.ValueKind != JsonValueKind.String)
+                || !TryReadStatus(root[0], out var text))
             {
                 return new StateReading(VmPowerState.Unknown, null);
             }
 
-            var text = status.ToString();
             return text switch
             {
                 "running" => new StateReading(VmPowerState.Running, text),
@@ -240,6 +238,33 @@ internal static class ParallelsState
         {
             return new StateReading(VmPowerState.Unknown, null);
         }
+    }
+
+    /// <summary>
+    /// Reads the power-state text from the VM description. Parallels Desktop names the field
+    /// "State"; "Status" is accepted as a fallback. A present "State" that is not a string is
+    /// rejected rather than falling back, so a malformed description never reads as valid.
+    /// </summary>
+    private static bool TryReadStatus(JsonElement vm, out string text)
+    {
+        text = string.Empty;
+        foreach (var key in new[] { "State", "Status" })
+        {
+            if (!vm.TryGetProperty(key, out var value))
+            {
+                continue;
+            }
+
+            if (value.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
+            text = value.ToString();
+            return true;
+        }
+
+        return false;
     }
 
     private static string Sanitize(string text)
