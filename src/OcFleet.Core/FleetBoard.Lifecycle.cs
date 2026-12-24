@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 
 namespace OcFleet.Core;
@@ -495,6 +496,25 @@ public sealed partial class FleetBoard
             using var database = _store.Create();
             using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = RequireTask(database, taskId);
+            if (_config.TddEnabled)
+            {
+                var gitRoot = task.Worktree ?? Root;
+                var evidenceRows = database.Events
+                    .AsNoTracking()
+                    .Where(item => item.TaskId == taskId && item.Kind.StartsWith("tdd_"))
+                    .OrderBy(item => item.Id)
+                    .Select(item => new { item.Kind, item.DataJson })
+                    .ToArray();
+                var code = TddSubmitGate.Evaluate(
+                    [.. evidenceRows.Select(row => TddSubmitGate.Parse(row.Kind, row.DataJson))],
+                    effectiveHead,
+                    (red, tip) => _git.Run(gitRoot, "merge-base", "--is-ancestor", red, tip).ExitCode == 0);
+                if (code is not null)
+                {
+                    throw new FleetException(TddSubmitGate.Message(taskId, code), code);
+                }
+            }
+
             entity.Status = TaskStatus.Review;
             entity.HeadSha = effectiveHead;
             entity.LeaseUntil = null;
@@ -1225,6 +1245,112 @@ public sealed partial class FleetBoard
             throw new FleetException(message, code);
         }
     }
+}
+
+/// <summary>One recorded test-first event, projected for the submit gate.</summary>
+internal sealed record TddEvidence(string Kind, string Command, string[] Tests, string Reason, string? Head);
+
+/// <summary>
+/// Pure decision for the test-first submit gate. A submit passes when a recorded
+/// red whose head is a distinct ancestor of the submitted head is followed by a
+/// green with the same command or failing-test set, or when the latest record is
+/// a skip with a reason. Anything malformed or unprovable does not qualify.
+/// </summary>
+internal static class TddSubmitGate
+{
+    public const string RedRequired = "tdd_red_required";
+    public const string GreenRequired = "tdd_green_required";
+    public const string SkipReasonRequired = "tdd_skip_reason_required";
+
+    public static TddEvidence Parse(string kind, string dataJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(dataJson);
+            var root = document.RootElement;
+            return new TddEvidence(
+                kind,
+                Text(root, "command") ?? string.Empty,
+                Tests(root),
+                Text(root, "reason") ?? string.Empty,
+                Text(root, "head_sha"));
+        }
+        catch (JsonException)
+        {
+            return new TddEvidence(kind, string.Empty, [], string.Empty, null);
+        }
+    }
+
+    /// <summary>Returns the stable error code that rejects the submit, or null to allow it.</summary>
+    public static string? Evaluate(
+        IReadOnlyList<TddEvidence> events,
+        string submitHead,
+        Func<string, string, bool> isAncestor)
+    {
+        var tip = submitHead.Trim();
+        if (events.Count > 0 && events[^1].Kind == "tdd_skip")
+        {
+            return string.IsNullOrWhiteSpace(events[^1].Reason) ? SkipReasonRequired : null;
+        }
+
+        var sawEligibleRed = false;
+        for (var index = 0; index < events.Count; index++)
+        {
+            var red = events[index];
+            var head = red.Head?.Trim();
+            if (red.Kind != "tdd_red"
+                || string.IsNullOrEmpty(head)
+                || string.Equals(head, tip, StringComparison.Ordinal)
+                || !isAncestor(head, tip))
+            {
+                continue;
+            }
+
+            sawEligibleRed = true;
+            if (events.Skip(index + 1).Any(green => green.Kind == "tdd_green" && Matches(red, green)))
+            {
+                return null;
+            }
+        }
+
+        return sawEligibleRed ? GreenRequired : RedRequired;
+    }
+
+    public static string Message(string taskId, string code) => code switch
+    {
+        RedRequired => $"{taskId} needs a recorded red whose commit precedes the submitted head",
+        GreenRequired => $"{taskId} needs a recorded green matching the red command or failing tests",
+        _ => $"{taskId} has a test-first skip without a reason",
+    };
+
+    private static bool Matches(TddEvidence red, TddEvidence green)
+    {
+        var command = red.Command.Trim();
+        if (command.Length > 0 && string.Equals(command, green.Command.Trim(), StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var redTests = Normalize(red.Tests);
+        return redTests.Count > 0 && redTests.SetEquals(Normalize(green.Tests));
+    }
+
+    private static HashSet<string> Normalize(IEnumerable<string> tests) =>
+        [.. tests.Select(static name => name.Trim()).Where(static name => name.Length > 0)];
+
+    private static string? Text(JsonElement root, string name) =>
+        root.ValueKind == JsonValueKind.Object
+        && root.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static string[] Tests(JsonElement root) =>
+        root.ValueKind == JsonValueKind.Object
+        && root.TryGetProperty("tests", out var value)
+        && value.ValueKind == JsonValueKind.Array
+            ? [.. value.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.String).Select(static item => item.GetString()!)]
+            : [];
 }
 
 /// <summary>

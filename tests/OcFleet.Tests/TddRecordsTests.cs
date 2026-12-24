@@ -236,9 +236,10 @@ public sealed class TddRecordsTests : IDisposable
     }
 
     [Fact]
-    public void SubmitIsUnchangedWhenNoRecordExists()
+    public void SubmitIsUnchangedWhenNoRecordExistsAndTheSwitchIsOff()
     {
         // Arrange
+        TddGateSwitch.Off(_root);
         var board = TestBoards.Open(_root);
         var task = Claimed(board);
 
