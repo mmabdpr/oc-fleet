@@ -199,6 +199,56 @@ internal static class ParallelsIsolation
     }
 }
 
+internal readonly record struct StateReading(VmPowerState State, string? Status);
+
+internal static class ParallelsState
+{
+    private const int MaxStatusLength = 40;
+
+    public static VmPowerState Parse(string json) => Read(json).State;
+
+    /// <summary>
+    /// Reads the power state. The sanitized status text is returned only when the output was
+    /// well-formed but the status is not one the runner supports; malformed output has no status.
+    /// </summary>
+    public static StateReading Read(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Array
+                || root.GetArrayLength() != 1
+                || root[0].ValueKind != JsonValueKind.Object
+                || !root[0].TryGetProperty("Status", out var status)
+                || status.ValueKind != JsonValueKind.String)
+            {
+                return new StateReading(VmPowerState.Unknown, null);
+            }
+
+            var text = status.ToString();
+            return text switch
+            {
+                "running" => new StateReading(VmPowerState.Running, text),
+                "stopped" => new StateReading(VmPowerState.Stopped, text),
+                "suspended" => new StateReading(VmPowerState.Suspended, text),
+                "paused" => new StateReading(VmPowerState.Paused, text),
+                _ => new StateReading(VmPowerState.Unknown, Sanitize(text)),
+            };
+        }
+        catch (JsonException)
+        {
+            return new StateReading(VmPowerState.Unknown, null);
+        }
+    }
+
+    private static string Sanitize(string text)
+    {
+        var safe = new string([.. text.Select(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or ' ' or '.' ? character : '?')]);
+        return safe.Length > MaxStatusLength ? safe[..MaxStatusLength] : safe;
+    }
+}
+
 internal sealed class ParallelsDriver(
     VmPolicy policy,
     IProcessPort process,
@@ -244,9 +294,29 @@ internal sealed class ParallelsDriver(
         _pinnedIdentity = policy.SelectedId;
     }
 
+    public VmPowerState QueryState()
+    {
+        var info = RunChecked(
+            "state",
+            ["list", "--info", "--json", Target()],
+            workingDirectory,
+            ProcessTimeouts.ProbeMilliseconds);
+        var reading = ParallelsState.Read(info.StdOut);
+        return reading.State == VmPowerState.Unknown
+            ? throw new DriverUnavailableException(reading.Status is null
+                ? "the selected VM power state output is malformed"
+                : $"the selected VM reports an unsupported status '{reading.Status}'")
+            : reading.State;
+    }
+
     public void Start()
     {
         RunChecked("start", ["start", Target()], workingDirectory);
+    }
+
+    public void Resume()
+    {
+        RunChecked("resume", ["resume", Target()], workingDirectory);
     }
 
     public void Stop()
@@ -257,7 +327,7 @@ internal sealed class ParallelsDriver(
     public ProcessResult Execute(ExecCommand command)
     {
         var line = GuestCommandFormatter.Format(command);
-        return RunGuest("exec", line, standardInput: null, command.TimeoutMilliseconds);
+        return RunGuest(command.AuditAction ?? "exec", line, standardInput: null, command.TimeoutMilliseconds);
     }
 
     public ProcessResult ExecuteAsRoot(ExecCommand command)

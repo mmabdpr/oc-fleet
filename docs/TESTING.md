@@ -221,6 +221,49 @@ migration), dry run, audit trail, guest attestation, and suites are documented i
 [testing-vm-runner.md](testing-vm-runner.md#selected-vm-policy-and-allowlist).
 Hosted CI never runs real UI suites.
 
+### VM reuse and run lock
+
+The VM runner queries the selected VM power state (read-only) before booting:
+
+- A running VM is reused as-is and left running afterwards.
+- A stopped VM is started, and a suspended or paused VM is resumed. The runner
+  stops only a VM it started or resumed itself.
+- Any other or unrecognized state fails closed, naming the state.
+
+Only one run may use the VM at a time, even across separate checkouts that
+allowlist the same VM. The run takes an exclusive host-local lock keyed by the
+selected VM identity (stored under the user state directory, outside any
+project root) before touching the VM; a second concurrent run fails immediately
+with a message that the run lock is held. A storage failure while opening the lock
+file is reported separately as a lock storage error, not as contention. The lock is
+released when the run ends or its process exits, so a crashed run leaves no stale
+lock. The CLI receives the lock as an injected port; tests use an isolated lock.
+The agent is launched after synchronous guest setup; it starts only after its own
+process id is durably recorded in a run-specific file, and the launch fails if
+registration does not complete. Before the agent is launched, the run persists an in-use marker beside the lock
+file while holding the lock; if the marker cannot be written the agent is not
+launched, and an unreadable marker makes the VM unavailable. Agent teardown runs
+in its own cleanup step even when artifact collection fails unexpectedly: it
+stops the recorded process only if its command line still carries the run
+identifier (re-probed before every signal, including the forced kill), and the
+marker is removed only after the exit is verified. A confirmed absent process or
+a process id reused by an unrelated process counts as stopped; a failed process
+probe, a surviving agent, or an empty or invalid record is a failure that keeps
+the record and the marker. A probe that exits 1 counts as absence only when it
+also wrote nothing to stderr; its stderr text is included in the failure. A
+missing record is accepted only when the launch finished and reported that
+registration failed after removing the agent, or when the launch was never
+dispatched (no agent teardown runs and the marker was never written); after a
+timed-out or otherwise ambiguous launch the guest shell may still register an
+agent, so a missing record keeps the marker and the VM blocked. The
+teardown is audited under its own action, with the same recovery-log fallback as
+VM stop. Because the marker is persisted, a crash, a failed teardown, or an
+audit failure keeps later runs out even after the lock is released: they refuse
+to start until an operator checks the guest and removes the marker named in the
+error. Lock errors other than contention (permission denial, directory creation) are reported
+as an unavailable lock. An unsupported VM status is reported
+with its sanitized text, and malformed hypervisor output is reported separately.
+
 ## UI test requirements
 
 Each requirement is covered by a documented repository gate; real-host suites run

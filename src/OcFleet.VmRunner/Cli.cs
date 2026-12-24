@@ -11,6 +11,7 @@ internal sealed class CliApplication(
     IRunIdSource runIds,
     IVmPolicyStore policyStore,
     IWaiter waiter,
+    IRunLock runLock,
     GuestGuard guestGuard,
     Func<VmPolicy, IVmDriver>? driverFactory,
     TextWriter output,
@@ -451,6 +452,7 @@ internal sealed class CliApplication(
                     new AuditingProcessPort(process, audit, clock, runId, policy.Selected))
                 : (policy, _, _) => driverFactory(policy),
             path => new JsonlAuditLog(path),
+            runLock,
             runIds,
             waiter,
             output,

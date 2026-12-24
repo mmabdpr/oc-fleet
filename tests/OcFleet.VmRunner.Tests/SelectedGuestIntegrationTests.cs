@@ -17,6 +17,7 @@ public sealed class SelectedGuestIntegrationTests
             return;
         }
 
+        using var locks = new TestWorkspace();
         var process = new SystemProcessPort();
         var application = new CliApplication(
             process,
@@ -24,6 +25,7 @@ public sealed class SelectedGuestIntegrationTests
             new GuidRunIdSource(),
             new FileVmPolicyStore(),
             new ThreadWaiter(),
+            new FileRunLock(locks.Root),
             new GuestGuard(
                 new SystemChannelFacts(process),
                 new UnixChannelClient(),

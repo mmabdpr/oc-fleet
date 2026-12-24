@@ -81,6 +81,7 @@ public sealed class ArchitectureTests
         "src/OcFleet.Diagnostics/LogStorage/LogStoreLock.cs",
         "src/OcFleet.Diagnostics/LogStorage/LogRefHasher.cs",
         "src/OcFleet.VmRunner/Audit.cs",
+        "src/OcFleet.VmRunner/RunLockFiles.cs",
     ];
 
     private static readonly string[] DirectFilesystemMutationTokens =

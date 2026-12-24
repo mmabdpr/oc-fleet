@@ -53,7 +53,11 @@ internal interface IVmDriver
 
     void VerifyIsolation();
 
+    VmPowerState QueryState();
+
     void Start();
+
+    void Resume();
 
     void Stop();
 
@@ -66,6 +70,23 @@ internal interface IVmDriver
     void CopyOut(string guestDirectory, string hostDirectory, string approvedRoot);
 
     bool PathExists(string guestPath);
+}
+
+internal interface IRunLease : IDisposable
+{
+    /// <summary>
+    /// Durably records, under the held lock, that a guest agent may be running. Throws when the
+    /// record cannot be persisted so the caller never launches the agent.
+    /// </summary>
+    void MarkAgentInUse(string reason);
+
+    /// <summary>Removes the record after the agent exit is verified; throws if it cannot be removed.</summary>
+    void ClearAgentInUse();
+}
+
+internal interface IRunLock
+{
+    IRunLease Acquire(string vmId);
 }
 
 internal interface IChannelFacts

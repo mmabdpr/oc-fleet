@@ -33,6 +33,12 @@ internal sealed class SecretRedactor
     }
 }
 
+internal static class RecoveryActions
+{
+    public const string Stop = "stop";
+    public const string AgentStop = "agent-stop";
+}
+
 internal sealed class RecoveryAuditLog(IAuditLog primary, IAuditLog recovery) : IAuditLog
 {
     public void Append(AuditRecord record)
@@ -41,7 +47,7 @@ internal sealed class RecoveryAuditLog(IAuditLog primary, IAuditLog recovery) : 
         {
             primary.Append(record);
         }
-        catch (AuditFailedException) when (record.Action == "stop")
+        catch (AuditFailedException) when (record.Action is RecoveryActions.Stop or RecoveryActions.AgentStop)
         {
             recovery.Append(record);
         }

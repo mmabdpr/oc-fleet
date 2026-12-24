@@ -671,6 +671,20 @@ public sealed class ProcessParallelsTests
         Assert.Empty(process.Requests);
     }
 
+    // Test kind: contract test that a caller-chosen audit action reaches the process port.
+    [Fact]
+    public void ParallelsDriverAuditsGuestCommandsUnderTheRequestedAction()
+    {
+        // Arrange
+        var (driver, process) = CreateVerifiedDriver();
+
+        // Act
+        _ = driver.Execute(new ExecCommand(["true"], "", AuditAction: RecoveryActions.AgentStop));
+
+        // Assert
+        Assert.Equal("agent-stop", process.Requests[0].AuditAction);
+    }
+
     // Test kind: collaboration test for current-user execution.
     [Fact]
     public void ParallelsDriverExecutesAsCurrentUserByDefault()
@@ -812,7 +826,7 @@ public sealed class ProcessParallelsTests
         Assert.Contains("guest path probe failed", error.Message, StringComparison.Ordinal);
     }
 
-    private static (ParallelsDriver Driver, FakeProcessPort Process) CreateVerifiedDriver(
+    internal static (ParallelsDriver Driver, FakeProcessPort Process) CreateVerifiedDriver(
         Func<ProcessRequest, ProcessResult>? targetHandler = null,
         string? vmUser = null,
         string prlctl = "prlctl",
