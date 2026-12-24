@@ -159,7 +159,7 @@ const describeError = (error: unknown): string => {
 }
 
 /** Replaces every occurrence of the given raw session ids in text with their log reference. */
-const redactSessionIds = (text: string, ...ids: readonly string[]): string =>
+export const redactSessionIds = (text: string, ...ids: readonly string[]): string =>
     ids.reduce((result, id) => (id ? result.split(id).join(sessionRef(id)) : result), text)
 
 /** Error text safe for log lines: any echoed raw session id is replaced by its reference. */

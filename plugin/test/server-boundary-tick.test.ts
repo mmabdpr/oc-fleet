@@ -517,6 +517,25 @@ test("tick reports a context read failure before observation", async () => {
     }
 })
 
+test("tick logs the loop session inspection failure without the raw session id", async () => {
+    const h = await harness()
+    try {
+        const requested: string[] = []
+        h.behavior.get = async (sessionID) => {
+            requested.push(sessionID)
+            throw new Error(`unknown session: ${sessionID}`)
+        }
+        h.setEngine("loop_decision", () => ({ action: "wait", reason: "degraded" }))
+        await h.handlers().tick({ root: ROOT })
+        const logged = [...h.logs.warn, ...h.logs.error].join("\n")
+        assert.ok(requested.length > 0)
+        assert.match(logged, /could not inspect loop session: unknown session: [0-9a-f]{12}/)
+        assert.ok(requested.every((id) => !logged.includes(id)))
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("tick records admission failure and survives a failed failure report", async () => {
     const h = await harness()
     try {
@@ -2313,7 +2332,7 @@ test("paused maintenance clears the failure backoff after a successful compactio
 })
 
 const RAW_ID_IN_LOG_TEXT =
-    /(?:console\.(?:error|warn|info|log|debug)|logError)\(\s*`[^`]*\$\{(?!\s*(?:sessionRef|logText|redactSessionIds)\()[^}]*\b(?:id|\w*[sS]ession(?:ID|Id))\b[^}]*\}/g
+    /(?:console\.(?:error|warn|info|log|debug)|logError)\(\s*`[^`]*\$\{(?!\s*(?:sessionRef|logText|logMessage|redactSessionIds)\()[^}]*\b(?:id|\w*[sS]ession(?:ID|Id))\b[^}]*\}/g
 
 test("console and logError text under src never interpolates raw session ids", () => {
     // Arrange
