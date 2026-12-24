@@ -1,0 +1,257 @@
+using System.Text.Json;
+using OcFleet.Core;
+using TaskStatus = OcFleet.Core.TaskStatus;
+
+namespace OcFleet.Tests;
+
+/// <summary>
+/// State-based unit tests for the pure record validation and phase derivation.
+/// </summary>
+public sealed class TddRulesTests
+{
+    [Theory]
+    [InlineData(TddKind.Red, "dotnet test", new[] { "A.B" }, "", null)]
+    [InlineData(TddKind.Green, "dotnet test", new string[0], "", null)]
+    [InlineData(TddKind.Skip, "", new string[0], "docs only", null)]
+    [InlineData(TddKind.Red, " ", new[] { "A.B" }, "", "command")]
+    [InlineData(TddKind.Green, "", new string[0], "", "command")]
+    [InlineData(TddKind.Red, "dotnet test", new string[0], "", "failing tests")]
+    [InlineData(TddKind.Red, "dotnet test", new[] { " " }, "", "failing tests")]
+    [InlineData(TddKind.Skip, "", new string[0], "  ", "reason")]
+    public void ValidateReportsTheFirstMissingField(TddKind kind, string command, string[] tests, string reason, string? missing)
+    {
+        // Arrange
+        var request = new TddRecordRequest { Kind = kind, Command = command, Tests = tests, Reason = reason };
+
+        // Act
+        var problem = TddRules.Validate(request);
+
+        // Assert
+        Assert.Equal(missing is null, problem is null);
+        if (missing is not null)
+        {
+            Assert.Contains(missing, problem);
+        }
+    }
+
+    [Theory]
+    [InlineData("tdd_red", "red")]
+    [InlineData("tdd_green", "green")]
+    [InlineData("tdd_skip", "skipped")]
+    [InlineData("checkpoint", "none")]
+    public void PhaseOfEventKindMapsRecordKinds(string kind, string phase) =>
+        Assert.Equal(phase, TddRules.PhaseOf(kind));
+
+    [Theory]
+    [InlineData(TddKind.Red, "tdd_red")]
+    [InlineData(TddKind.Green, "tdd_green")]
+    [InlineData(TddKind.Skip, "tdd_skip")]
+    public void EventKindNamesTheRecord(TddKind kind, string name) =>
+        Assert.Equal(name, TddRules.EventKind(kind));
+
+    [Fact]
+    public void EventKindRejectsAnUndefinedKind() =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => TddRules.EventKind((TddKind)99));
+}
+
+/// <summary>
+/// Collaboration tests over a real board and a real git worktree: records are
+/// stored as task events, the phase is derived from them, and submit is
+/// unchanged by their absence.
+/// </summary>
+public sealed class TddRecordsTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "oc-fleet-tdd-" + Guid.NewGuid().ToString("N"));
+
+    public TddRecordsTests()
+    {
+        Directory.CreateDirectory(_root);
+        GitRunner.Ensure(_root, "init", "-q", "--initial-branch=main");
+        GitRunner.Ensure(_root, "config", "user.email", "fleet@example.test");
+        GitRunner.Ensure(_root, "config", "user.name", "Fleet Test");
+        GitRunner.Ensure(_root, "config", "commit.gpgsign", "false");
+        File.WriteAllText(Path.Combine(_root, "README.md"), "test\n");
+        GitRunner.Ensure(_root, "add", "README.md");
+        GitRunner.Ensure(_root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "initial");
+        _ = FleetInitializer.Initialize(_root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+        catch (IOException)
+        {
+            // A leftover temporary repository is harmless.
+        }
+    }
+
+    [Fact]
+    public void ConfigDefaultsTddOnAndInitSeedsIt()
+    {
+        // Arrange
+        var path = Path.Combine(_root, ".fleet", "config.json");
+
+        // Act
+        var json = File.ReadAllText(path);
+
+        // Assert
+        Assert.True(new FleetConfig().TddEnabled);
+        Assert.True(JsonElement.Parse(json).GetProperty("tdd_enabled").GetBoolean());
+    }
+
+    [Fact]
+    public void ConfigSwitchCanBeRelaxed()
+    {
+        // Arrange
+        var config = FleetConfig.Parse("""{"tdd_enabled":false}""", "config.json", TestFiles.FileSystem);
+
+        // Act
+        var enabled = config.TddEnabled;
+
+        // Assert
+        Assert.False(enabled);
+    }
+
+    [Fact]
+    public void NewTaskHasNoPhase()
+    {
+        // Arrange
+        var board = TestBoards.Open(_root);
+
+        // Act
+        var task = Claimed(board);
+
+        // Assert
+        Assert.Equal("none", task.TddPhase);
+    }
+
+    [Fact]
+    public void RedThenGreenAdvancesThePhaseAndRecordsTheHead()
+    {
+        // Arrange
+        var board = TestBoards.Open(_root);
+        var task = Claimed(board);
+        var head = GitRunner.Ensure(task.Worktree!, "rev-parse", "HEAD").StdOut;
+
+        // Act
+        var red = board.RecordTdd(task.Id, new TddRecordRequest
+        {
+            Kind = TddKind.Red,
+            Command = "dotnet test",
+            Tests = ["A.B", " C.D "],
+            Reason = "assertion failed",
+        });
+        var green = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Green, Command = "dotnet test" });
+
+        // Assert
+        Assert.Equal("red", red.TddPhase);
+        Assert.Equal("green", green.TddPhase);
+        var events = board.GetTask(task.Id, includeReviews: true).Events!.Where(e => e.Kind.StartsWith("tdd_", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(["tdd_green", "tdd_red"], events.Select(e => e.Kind));
+        using var data = JsonDocument.Parse(events[1].Data.GetRawText());
+        Assert.Equal(head, data.RootElement.GetProperty("head_sha").GetString());
+        Assert.Equal("dotnet test", data.RootElement.GetProperty("command").GetString());
+        Assert.Equal(["A.B", "C.D"], data.RootElement.GetProperty("tests").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal("assertion failed", data.RootElement.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public void SkipRecordsAReasonAndDerivesSkipped()
+    {
+        // Arrange
+        var board = TestBoards.Open(_root);
+        var task = Claimed(board);
+
+        // Act
+        var skipped = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs only" });
+
+        // Assert
+        Assert.Equal("skipped", skipped.TddPhase);
+        Assert.Equal("skipped", board.ListTasks().Single(t => t.Id == task.Id).TddPhase);
+    }
+
+    [Fact]
+    public void InvalidRecordIsRejectedAndNothingIsStored()
+    {
+        // Arrange
+        var board = TestBoards.Open(_root);
+        var task = Claimed(board);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() =>
+            board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Red, Command = "x" }));
+
+        // Assert
+        Assert.Equal("invalid_tdd_record", error.Code);
+        Assert.Equal("none", board.GetTask(task.Id).TddPhase);
+    }
+
+    [Fact]
+    public void RecordingOnAnUnknownTaskFails()
+    {
+        // Arrange
+        var board = TestBoards.Open(_root);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() =>
+            board.RecordTdd("T-9999", new TddRecordRequest { Kind = TddKind.Skip, Reason = "r" }));
+
+        // Assert
+        Assert.Equal("unknown_task", error.Code);
+    }
+
+    [Fact]
+    public void RecordingOnATaskThatIsNotInProgressFails()
+    {
+        // Arrange
+        var board = TestBoards.Open(_root);
+        var ready = board.AddTask(new AddTaskRequest { Title = "idle", Acceptance = "done", Ready = true });
+
+        // Act
+        var error = Assert.Throws<FleetException>(() =>
+            board.RecordTdd(ready.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "r" }));
+
+        // Assert
+        Assert.Equal("invalid_state", error.Code);
+    }
+
+    [Fact]
+    public void RecordOnATaskWithoutAWorktreeStoresNoHead()
+    {
+        // Arrange
+        var board = TestBoards.Open(_root);
+        var task = Claimed(board);
+        Directory.Delete(task.Worktree!, recursive: true);
+
+        // Act
+        _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
+
+        // Assert
+        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        using var data = JsonDocument.Parse(events.Last(e => e.Kind == "tdd_skip").Data.GetRawText());
+        Assert.Equal(JsonValueKind.Null, data.RootElement.GetProperty("head_sha").ValueKind);
+    }
+
+    [Fact]
+    public void SubmitIsUnchangedWhenNoRecordExists()
+    {
+        // Arrange
+        var board = TestBoards.Open(_root);
+        var task = Claimed(board);
+
+        // Act
+        var submitted = board.Submit(task.Id, "done", evidence: "e");
+
+        // Assert
+        Assert.Equal(TaskStatus.Review, submitted.Status);
+    }
+
+    private static FleetTask Claimed(FleetBoard board)
+    {
+        var added = board.AddTask(new AddTaskRequest { Title = "work", Acceptance = "done", Ready = true });
+        return board.ClaimTask(added.Id);
+    }
+}

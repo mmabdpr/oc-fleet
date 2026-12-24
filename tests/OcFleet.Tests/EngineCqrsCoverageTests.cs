@@ -97,6 +97,7 @@ public sealed class EngineCqrsCoverageTests
     [InlineData("attach-file", "task", "AddAttachment")]
     [InlineData("remove-attachment", "task", "RemoveAttachment")]
     [InlineData("heartbeat", "task", "Heartbeat")]
+    [InlineData("record-tdd", "task", "RecordTdd")]
     [InlineData("checkpoint", "task", "Checkpoint")]
     [InlineData("handoff", "task", "Handoff")]
     [InlineData("review", "task", "RecordReview")]
@@ -430,6 +431,9 @@ public sealed class EngineCqrsCoverageTests
                 break;
             case "heartbeat":
                 _ = board.Heartbeat("T-0001", 10);
+                break;
+            case "record-tdd":
+                _ = board.RecordTdd("T-0001", new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
                 break;
             case "checkpoint":
                 _ = board.Checkpoint("T-0001", "note", "next", "worker", extendLease: true);
@@ -780,6 +784,12 @@ public sealed class EngineCqrsCoverageTests
         public FleetTask Heartbeat(string id, int? minutes)
         {
             Calls.Add(nameof(Heartbeat));
+            return TaskValue;
+        }
+
+        public FleetTask RecordTdd(string id, TddRecordRequest request)
+        {
+            Calls.Add(nameof(RecordTdd));
             return TaskValue;
         }
 

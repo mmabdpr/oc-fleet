@@ -70,6 +70,11 @@ public sealed record FleetTask
     public bool LeaseExpired { get; init; }
     public bool CanFinish { get; init; }
 
+    /// <summary>
+    /// Test-first phase derived from the task's tdd records: none, red, green, or skipped.
+    /// </summary>
+    public string TddPhase { get; init; } = TddRules.NoPhase;
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ReviewRecord>? Reviews { get; init; }
 
