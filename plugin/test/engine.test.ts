@@ -1741,3 +1741,127 @@ test("isReadMethod accepts only short read-only methods", () => {
     // Assert
     assert.deepEqual(flags, [true, true, false, false, false, false, false])
 })
+
+// Per-request deadlines against a pending long command, and the serial fallback.
+// Kind: collaboration tests against the owned spawn and clock ports; no real process or timer.
+async function advertiseConcurrency(child: FakeChild, client: ReturnType<typeof makeClient>["client"]): Promise<void> {
+    const ping = client.ping()
+    await waitFor(() => child.writes.length === 1, "ping write")
+    respond(child, { id: "req-1", result: pingInfo({ capabilities: ["concurrent_requests"] }) })
+    await ping
+}
+
+test("parallel reads each time out at the read deadline while a long command stays pending", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child], readTimeoutMs: 2_000, longTimeoutMs: 600_000 })
+    await advertiseConcurrency(child, client)
+    let longSettled = false
+    void client.call("deliver").then(
+        () => (longSettled = true),
+        () => (longSettled = true),
+    )
+    await waitFor(() => child.writes.length === 2, "long write")
+    const reads = ["board_tasks", "status", "board_tasks", "status"].map((method, index) =>
+        client.call(method, { index }).then(
+            () => undefined,
+            (cause: unknown) => cause as EngineTimeoutError,
+        ),
+    )
+    await waitFor(() => child.writes.length === 6, "read writes")
+
+    // Act
+    t.mock.timers.tick(2_000)
+    const errors = await Promise.all(reads)
+
+    // Assert
+    assert.deepEqual(
+        errors.map((error) => error?.busy?.method),
+        ["deliver", "deliver", "deliver", "deliver"],
+    )
+    assert.ok(
+        errors.every((error) => error instanceof EngineTimeoutError && /engine busy with deliver/.test(error.message)),
+    )
+    assert.deepEqual(
+        [2, 3, 4, 5].map((index) => requestOf(child, index).concurrent),
+        [true, true, true, true],
+    )
+    assert.equal(longSettled, false)
+    assert.equal(child.killed, false)
+    client.stop()
+})
+
+test("the long command still times out at its own deadline after reads gave up", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child], readTimeoutMs: 2_000, longTimeoutMs: 600_000 })
+    await advertiseConcurrency(child, client)
+    const long = client.call("deliver").then(
+        () => undefined,
+        (cause: unknown) => cause as EngineTimeoutError,
+    )
+    await waitFor(() => child.writes.length === 2, "long write")
+
+    // Act
+    t.mock.timers.tick(599_999)
+    const early = child.killed
+    t.mock.timers.tick(1)
+    const error = await long
+
+    // Assert
+    assert.equal(early, false)
+    assert.ok(error instanceof EngineTimeoutError)
+    assert.equal(error.busy, null)
+    assert.equal(child.killed, true)
+})
+
+test("without the capability reads go out serially without the concurrent flag and the busy reply names the holder", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    void client.call("deliver").catch(() => undefined)
+    await waitFor(() => child.writes.length === 1, "long write")
+    const reads = [0, 1, 2].map((index) =>
+        client.call("board_tasks", { index }).then(
+            () => undefined,
+            (cause: unknown) => cause,
+        ),
+    )
+    await waitFor(() => child.writes.length === 4, "read writes")
+
+    // Act
+    for (const index of [1, 2, 3]) {
+        respond(child, { id: `req-${index + 1}`, error: { message: "engine busy running deliver", code: "busy" } })
+    }
+    const errors = await Promise.all(reads)
+
+    // Assert
+    assert.deepEqual(
+        [0, 1, 2, 3].map((index) => requestOf(child, index).concurrent),
+        [undefined, undefined, undefined, undefined],
+    )
+    assert.deepEqual(
+        errors.map((error) => classifyEngineError(error)),
+        [0, 1, 2].map(() => ({ errorClass: "busy", busyMethod: "deliver" })),
+    )
+    assert.equal(describeEngineFailure(errors[0]), "engine busy with deliver: engine busy running deliver")
+    client.stop()
+})
+
+test("without the capability a read resolves once the engine is free", async () => {
+    // Arrange
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    const read = client.call("board_tasks")
+    await waitFor(() => child.writes.length === 1, "read write")
+
+    // Act
+    respond(child, { id: "req-1", result: [{ id: "T-1" }] })
+
+    // Assert
+    assert.deepEqual(await read, [{ id: "T-1" }])
+    assert.equal(requestOf(child, 0).concurrent, undefined)
+    client.stop()
+})
