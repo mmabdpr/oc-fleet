@@ -944,7 +944,7 @@ test("archives a created session that comes back without a parent before surfaci
     assert.match(error.message, /refusing to run a top-level loop/)
     assert.ok(!fixture.calls.includes("remember:ses_new"))
     assert.ok(!fixture.calls.includes("prepare:ses_new:ses_parent"))
-    assert.ok(fixture.calls.some((call) => call.startsWith("error:")))
+    assert.ok(fixture.calls.some((call) => call.startsWith("error:") && !call.includes("ses_new")))
 })
 
 test("reports a session create failure with the loop agent requirement", async () => {
@@ -2127,6 +2127,7 @@ test("recovery archives a parentless replacement and keeps the old loop", async 
     assert.match(result.error ?? "", /without a parent/)
     assert.ok(fixture.calls.includes("archive:ses_new"))
     assert.ok(!fixture.calls.includes("remember:ses_new"))
+    assert.ok(fixture.calls.some((call) => call.startsWith("error:") && !call.includes("ses_new")))
     assert.ok(fixture.calls.some((call) => call.startsWith("error:")))
 })
 
@@ -2520,7 +2521,7 @@ test("recovery logs the retarget failure with a session reference, not the raw i
     const fixture = modelRecoveryFixture({
         retargetSupported: () => true,
         retargetModel: async () => {
-            throw new Error("host refused the model change")
+            throw new Error("host refused the model change for ses_loop")
         },
     })
 
@@ -2538,11 +2539,26 @@ test("sessionRef is a deterministic 12-character hex reference that hides the id
     const id = "ses_example"
 
     // Act
-    const ref = sessionRef(id)
+    const results = [sessionRef(id), sessionRef(id), sessionRef("ses_other")]
 
     // Assert
-    assert.match(ref, /^[0-9a-f]{12}$/)
-    assert.equal(ref, sessionRef(id))
-    assert.ok(!ref.includes(id))
-    assert.notEqual(ref, sessionRef("ses_other"))
+    assert.match(results[0] ?? "", /^[0-9a-f]{12}$/)
+    assert.equal(results[0], results[1])
+    assert.ok(!(results[0] ?? "").includes(id))
+    assert.notEqual(results[0], results[2])
+})
+
+test("a parentless refusal for an empty session id logs the message unchanged", async () => {
+    // Arrange
+    const fixture = loopSessionFixture({}, (input) => ({ id: "", agent: input.agent, title: input.title }))
+
+    // Act
+    const error = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps).then(
+        () => undefined,
+        (reason: unknown) => reason,
+    )
+
+    // Assert
+    assert.ok(error instanceof Error)
+    assert.ok(fixture.calls.includes(`error:[oc-fleet] ${error.message}`))
 })

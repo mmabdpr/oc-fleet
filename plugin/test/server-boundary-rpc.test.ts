@@ -1754,6 +1754,7 @@ test("fleet_model_recover archives a parentless replacement and keeps the live l
         assert.ok(h.sessionCalls.update.some((call) => call.sessionID === "ses_new" && call.archived === true))
         assert.ok(h.sessionCalls.create.every((call) => call.parentID === PARENT))
         assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_live")
+        assert.ok(h.logs.error.some((line) => line.includes("without a parent") && !line.includes("ses_new")))
     } finally {
         h.runCleanup()
     }
@@ -2773,6 +2774,7 @@ test("fleet_loop_restart archives a parentless replacement and keeps the live lo
         assert.match(String(result.error), /without a parent/)
         assert.ok(h.sessionCalls.update.some((call) => call.sessionID === "ses_new" && call.archived === true))
         assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_live")
+        assert.ok(h.logs.error.some((line) => line.includes("without a parent") && !line.includes("ses_new")))
     } finally {
         h.runCleanup()
     }

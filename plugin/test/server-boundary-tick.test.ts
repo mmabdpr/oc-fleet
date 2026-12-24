@@ -193,7 +193,7 @@ test("tick archives a created parentless session before failing", async () => {
             h.sessionCalls.update.filter((entry) => entry.archived === true),
             [{ sessionID: "ses_top", archived: true }],
         )
-        assert.ok(h.logs.error.some((line) => line.includes("without a parent")))
+        assert.ok(h.logs.error.some((line) => line.includes("without a parent") && !line.includes("ses_top")))
     } finally {
         h.runCleanup()
     }
@@ -2313,12 +2313,12 @@ test("paused maintenance clears the failure backoff after a successful compactio
 })
 
 const RAW_ID_IN_LOG_TEXT =
-    /(?:console\.(?:error|warn|info|log|debug)|logError)\(\s*`[^`]*\$\{(?!\s*sessionRef\()[^}]*(?:\.id|sessionID|SessionID|sessionId)\b[^}]*\}/g
+    /(?:console\.(?:error|warn|info|log|debug)|logError)\(\s*`[^`]*\$\{(?!\s*(?:sessionRef|logText|redactSessionIds)\()[^}]*\b(?:id|\w*[sS]ession(?:ID|Id))\b[^}]*\}/g
 
 test("console and logError text under src never interpolates raw session ids", () => {
     // Arrange
     const srcDir = new URL("../src/", import.meta.url)
-    const files = readdirSync(srcDir, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".ts"))
+    const files = readdirSync(srcDir, { recursive: true, encoding: "utf8" }).filter((name) => /\.tsx?$/.test(name))
 
     // Act
     const offenders = files.flatMap((name) => {
@@ -2327,7 +2327,7 @@ test("console and logError text under src never interpolates raw session ids", (
     })
 
     // Assert
-    assert.ok(files.length > 0)
+    assert.ok(files.some((name) => name.endsWith(".tsx")))
     assert.deepEqual(offenders, [])
 })
 
@@ -2338,6 +2338,19 @@ test("the raw session id scan flags multi-line log calls and accepts hashed refe
 
     // Act
     const flagged = [unsafe.match(RAW_ID_IN_LOG_TEXT), safe.match(RAW_ID_IN_LOG_TEXT)]
+
+    // Assert
+    assert.equal(flagged[0]?.length, 1)
+    assert.equal(flagged[1], null)
+})
+
+test("the raw session id scan flags a bare id and accepts redacted exception text", () => {
+    // Arrange
+    const bare = "console.error(`[oc-fleet] failed ${id}`)"
+    const redacted = "deps.logError(`[oc-fleet] failed ${logText(error, found.id)}`)"
+
+    // Act
+    const flagged = [bare.match(RAW_ID_IN_LOG_TEXT), redacted.match(RAW_ID_IN_LOG_TEXT)]
 
     // Assert
     assert.equal(flagged[0]?.length, 1)
