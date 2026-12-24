@@ -46,6 +46,28 @@
       ]
     },
     {
+      "code": "logging.probe",
+      "default_level": "info",
+      "subsystem": "logging",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "process",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "engine",
+            "cli",
+            "daemon",
+            "tui",
+            "gui",
+            "collector"
+          ]
+        }
+      ]
+    },
+    {
       "code": "logging.pipeline.flush",
       "default_level": "debug",
       "subsystem": "logging",

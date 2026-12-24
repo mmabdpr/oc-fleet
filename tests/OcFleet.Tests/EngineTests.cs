@@ -641,6 +641,25 @@ public sealed partial class EngineTests
             harness.Console.Errors);
     }
 
+    // Test kind: collaboration test. A failed startup probe is announced on
+    // stderr so non-persisting logging is never silent.
+    [Fact]
+    public async Task Host_StartupProbeFailure_WritesALoudNoticeToStdErr()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Logging = new RecordingEngineLogging { StartupProbeFailure = "absent from the store" };
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(
+            ["oc-fleet-engine: logging not writing (absent from the store)"],
+            harness.Console.Errors);
+    }
+
     // Test kind: collaboration test. A long-running request loop reports new
     // drop totals after every completed request, not only at shutdown.
     [Fact]
@@ -6866,6 +6885,54 @@ public sealed partial class EngineTests
 
     // -- doctor --
 
+    private sealed class FakeLoggingHealth(LogWriteProbeResult result) : IEngineLoggingHealth
+    {
+        public LogWriteProbeResult Probe() => result;
+    }
+
+    // Test kind: collaboration test. The doctor relays the live logging probe
+    // and fails overall with a loud message when events are not persisted.
+    [Fact]
+    public void Dispatch_Doctor_LoggingProbeFailure_FailsWithLoudMessage()
+    {
+        // Arrange
+        var harness = new EngineHarness
+        {
+            LoggingHealth = new FakeLoggingHealth(
+                new LogWriteProbeResult(LogWriteProbeStatus.NotPersisted, "absent from the store")),
+        };
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        var logging = result.GetProperty("checks").EnumerateArray()
+            .Single(check => check.GetProperty("check").GetString() == "logging");
+        Assert.False(result.GetProperty("ok").GetBoolean());
+        Assert.False(logging.GetProperty("ok").GetBoolean());
+        Assert.Equal("logging not writing: absent from the store", logging.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public void Dispatch_Doctor_LoggingProbeOk_PassesTheCheck()
+    {
+        // Arrange
+        var harness = new EngineHarness
+        {
+            LoggingHealth = new FakeLoggingHealth(
+                new LogWriteProbeResult(LogWriteProbeStatus.Ok, "written and read back")),
+        };
+
+        // Act
+        var result = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        var logging = result.GetProperty("checks").EnumerateArray()
+            .Single(check => check.GetProperty("check").GetString() == "logging");
+        Assert.True(logging.GetProperty("ok").GetBoolean());
+        Assert.Equal("written and read back", logging.GetProperty("detail").GetString());
+    }
+
     [Fact]
     public void Dispatch_Doctor_HealthyBoardIncludesCapacityAndServices()
     {
@@ -8616,9 +8683,12 @@ public sealed partial class EngineTests
                 Quota,
                 EffortSupport: EffortSupport,
                 EffortLog: EffortLog,
-                Overrides: Overrides));
+                Overrides: Overrides,
+                LoggingHealth: LoggingHealth));
 
         public IOpenCodeOverrideReader? Overrides { get; set; }
+
+        public IEngineLoggingHealth? LoggingHealth { get; set; }
 
         public object Dispatch(string method, JsonElement? parameters = null) =>
             CreateEngine().Dispatch(method, parameters ?? default);
@@ -8705,6 +8775,8 @@ public sealed partial class EngineTests
         public List<(int Protocol, TimeSpan Uptime)> Stops { get; } = [];
 
         public string? FallbackReason { get; set; }
+
+        public string? StartupProbeFailure { get; set; }
 
         public int DropReports { get; private set; }
 

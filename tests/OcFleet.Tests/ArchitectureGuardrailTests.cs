@@ -161,6 +161,14 @@ public sealed class ArchitectureGuardrailTests
         typeof(OcFleet.Engine.EngineLogIngress),
     ];
 
+    // The write probe is the one owned type allowed to hold both the write
+    // port and the query port: it writes a marker only through ILogWrite and
+    // reads it back only through ILogQuery.
+    private static readonly Type[] LoggingProbes =
+    [
+        typeof(LogWriteProbe),
+    ];
+
     // Concrete read-only query adapters pinned to the query-adapter allowlist.
     private static readonly Type[] QueryAdapters =
     [
@@ -259,6 +267,28 @@ public sealed class ArchitectureGuardrailTests
         // Act
         var violations = producers
             .SelectMany(LoggingProducerViolations)
+            .ToArray();
+
+        // Assert
+        Assert.Empty(violations);
+    }
+
+    // Test kind: state-based unit test. The write probe may depend only on the
+    // write port and the query port, never on a sink or segment reader.
+    [Fact]
+    public void LoggingProbesDependOnlyOnTheWriteAndQueryPorts()
+    {
+        // Arrange
+        var probes = LoggingProbes;
+
+        // Act
+        var violations = probes
+            .SelectMany(probe => ConstructorDependencies(probe))
+            .Where(dependency => dependency != typeof(ILogWrite)
+                && dependency != typeof(ILogQuery)
+                && dependency != typeof(string)
+                && dependency != typeof(Func<CancellationToken, Task>))
+            .Select(dependency => dependency.Name)
             .ToArray();
 
         // Assert
@@ -586,6 +616,7 @@ public sealed class ArchitectureGuardrailTests
             .Concat(CommandHandlers)
             .Concat(CoordinationConsumers)
             .Concat(LoggingProducers)
+            .Concat(LoggingProbes)
             .Select(type => type.FullName)
             .Order(StringComparer.Ordinal)
             .ToArray();
@@ -835,6 +866,7 @@ public sealed class ArchitectureGuardrailTests
             .Concat(CommandHandlers)
             .Concat(CoordinationConsumers)
             .Concat(LoggingProducers)
+            .Concat(LoggingProbes)
             .Concat(QueryAdapters)
             .ToHashSet();
 
@@ -851,6 +883,7 @@ public sealed class ArchitectureGuardrailTests
     private static bool IsGuardrailRelevant(Type type)
     {
         return LoggingProducers.Contains(type)
+            || LoggingProbes.Contains(type)
             || type.Name.EndsWith("CommandHandler", StringComparison.Ordinal)
             || type.Name.EndsWith("QueryHandler", StringComparison.Ordinal)
             || ConstructorDependencies(type).Any(CatalogPorts.Contains);

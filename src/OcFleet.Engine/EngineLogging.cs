@@ -243,6 +243,12 @@ internal interface IEngineLogging
     IEngineLog Log { get; }
 
     /// <summary>
+    /// Loud startup failure text when the write-and-read-back probe could not
+    /// verify that events are persisted, or <see langword="null"/> when healthy.
+    /// </summary>
+    string? StartupProbeFailure { get; }
+
+    /// <summary>
     /// The closed fallback reason when the persistent store is unavailable,
     /// or <see langword="null"/> when the active pipeline persists records.
     /// </summary>
@@ -260,6 +266,15 @@ internal interface IEngineLogging
     EngineLogIngressResult Ingest(JsonElement parameters, string workspaceRoot);
 
     ValueTask StopAsync(int protocol, TimeSpan uptime);
+}
+
+/// <summary>
+/// Read-only health port for the engine doctor: runs one write-and-read-back
+/// probe against the live logging pipeline.
+/// </summary>
+internal interface IEngineLoggingHealth
+{
+    LogWriteProbeResult Probe();
 }
 
 /// <summary>Counters-only acknowledgment for one ingress batch.</summary>
@@ -700,6 +715,8 @@ internal sealed class NullEngineLogging : IEngineLogging
     public IEngineLog Log => log;
 
     public string? FallbackReason => null;
+
+    public string? StartupProbeFailure => null;
 
     public ValueTask StartAsync(int protocol) => ValueTask.CompletedTask;
 
@@ -1153,6 +1170,12 @@ internal sealed record EngineLoggingBackend(
     public LogCatalog Catalog { get; init; } = LogCatalog.CreateCore();
 
     public ILogSink Sink { get; init; } = new NullLogSink();
+
+    /// <summary>Maintenance port of the persistent store, or null on fallback.</summary>
+    public ILogMaintenance? Maintenance { get; init; }
+
+    /// <summary>Read-only query port of the persistent store, or null on fallback.</summary>
+    public ILogQuery? Query { get; init; }
 }
 
 /// <summary>
@@ -1161,7 +1184,7 @@ internal sealed record EngineLoggingBackend(
 /// engine host does not touch the user log directory, and shutdown is one
 /// bounded pipeline disposal followed by the store disposal.
 /// </summary>
-internal sealed class EngineLoggingRuntime : IEngineLogging
+internal sealed class EngineLoggingRuntime : IEngineLogging, IEngineLoggingHealth
 {
     private readonly ILogStoreLayout layout;
     private readonly Func<ILogStoreLayout, EngineLoggingBackend> open;
@@ -1169,6 +1192,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
     private EngineLog? engineLog;
     private EngineLogIngress? ingress;
     private IDisposable? store;
+    private LogWriteProbe? probe;
 
     internal EngineLoggingRuntime(ILogStoreLayout layout)
         : this(layout, EngineLoggingComposition.Open)
@@ -1191,6 +1215,22 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
     /// records; cleared when the runtime stops.
     /// </summary>
     public string? FallbackReason { get; private set; }
+
+    public string? StartupProbeFailure { get; private set; }
+
+    public LogWriteProbeResult Probe()
+    {
+        if (probe is null || !UsesPersistentStore)
+        {
+            return new LogWriteProbeResult(
+                LogWriteProbeStatus.Dropped,
+                FallbackReason is null
+                    ? "engine logging has not started"
+                    : $"the persistent log store is unavailable ({FallbackReason})");
+        }
+
+        return probe.RunAsync().GetAwaiter().GetResult();
+    }
 
     /// <summary>True when the persistent JSONL store owns the active pipeline.</summary>
     internal bool UsesPersistentStore => store is not null;
@@ -1223,6 +1263,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
         pipeline = backend.Pipeline;
         store = backend.Store;
         FallbackReason = backend.FallbackReason;
+        await SealRecoveredAsync(backend.Maintenance).ConfigureAwait(false);
         engineLog = new EngineLog(pipeline, backend.RefHasher);
         ingress = new EngineLogIngress(pipeline, backend.RefHasher, backend.Catalog, backend.Sink);
         engineLog.PipelineStarted();
@@ -1233,6 +1274,17 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
         {
             engineLog.LoggingFallback(backend.FallbackReason);
             await FlushQuietlyAsync(pipeline).ConfigureAwait(false);
+        }
+
+        if (backend.Query is { } query)
+        {
+            probe = new LogWriteProbe(
+                pipeline,
+                pipeline.FlushAsync,
+                query,
+                "engine");
+            var verified = await probe.RunAsync().ConfigureAwait(false);
+            StartupProbeFailure = verified.Ok ? null : verified.Detail;
         }
     }
 
@@ -1254,6 +1306,24 @@ internal sealed class EngineLoggingRuntime : IEngineLogging
         ingress = null;
         store = null;
         FallbackReason = null;
+        probe = null;
+        StartupProbeFailure = null;
+    }
+
+    /// <summary>
+    /// This engine holds the exclusive writer lease, so every segment left open
+    /// by an earlier engine process is abandoned. Sealing them at start keeps
+    /// the bounded active-identity budget from filling up and rejecting every
+    /// later writer.
+    /// </summary>
+    private static async ValueTask SealRecoveredAsync(ILogMaintenance? maintenance)
+    {
+        if (maintenance is null)
+        {
+            return;
+        }
+
+        await maintenance.RunOnceAsync(CancellationToken.None).ConfigureAwait(false);
     }
 
     private static async ValueTask FlushQuietlyAsync(LogPipeline pipeline)
@@ -1288,10 +1358,16 @@ internal static class EngineLoggingComposition
         ILogSink sink;
         ILogRefHasher refHasher = new MissingLogRefHasher();
         IDisposable? store = null;
+        LogStoreComponents? components = null;
         string? fallbackReason = null;
         try
         {
-            var components = LogStoreComposition.Create(layout, clock, catalog, redactor);
+            components = LogStoreComposition.Create(
+                layout,
+                clock,
+                catalog,
+                redactor,
+                new LogRetentionPolicy { StaleSealAge = TimeSpan.Zero });
             try
             {
                 // The sink still holds the exclusive writer lease here, so the
@@ -1301,6 +1377,7 @@ internal static class EngineLoggingComposition
             catch (Exception)
             {
                 components.Dispose();
+                components = null;
                 throw;
             }
 
@@ -1326,6 +1403,8 @@ internal static class EngineLoggingComposition
             RefHasher = refHasher,
             Catalog = catalog,
             Sink = sink,
+            Maintenance = components?.Maintenance,
+            Query = components?.Query,
         };
     }
 

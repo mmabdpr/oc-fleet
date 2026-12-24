@@ -115,6 +115,43 @@ operator diagnosing a full or damaged store inspects the counters and the
 standard-error fallback notice rather than expecting a command to repair,
 prune, or migrate the store; storage is only written by the single writer lease.
 
+### Verifying that logs are actually written
+
+A pipeline that reports records as accepted does not prove they reached the
+store. One failure mode is silent: every engine process holds one active
+segment (writer identity) until its segment is sealed, a store allows at most
+32 active identities, and a record from an identity past that budget is
+rejected and only counted. Engine shutdown leaves its segment open, and nothing
+used to seal abandoned ones, so after 32 engine runs every new engine
+instance wrote nothing and reported no error.
+
+Two guards close this:
+
+- At startup the engine holds the exclusive writer lock, so every open segment
+  it recovers belongs to a dead process. It seals them before opening its own
+  writer, which returns the identity budget to full.
+- The `logging.probe` catalog event (info level, one closed `process` field
+  naming the producer) is a write-and-read-back marker. `LogWriteProbe` emits it
+  with a fresh correlation id through the write port, flushes the pipeline, and
+  queries that correlation id back through the query port. It never lists or
+  opens files itself, and a storage error such as a permission failure
+  propagates instead of being reported as a missing record.
+
+The probe classifies the result as `Ok`, `LevelFiltered` (the configured minimum
+level suppressed the marker), `Dropped` (the pipeline or flush discarded it),
+`Unreadable` (the query port could not read the store), or `NotPersisted` (the
+flush succeeded but the record is not in the store). Anything other than `Ok`
+is reported as "logging not writing" with the reason:
+
+- engine startup writes `oc-fleet-engine: logging not writing (<reason>)` to
+  standard error and keeps serving requests;
+- the engine `fleet_doctor` result carries a `logging` check that fails the
+  overall result with the same reason; the plugin only relays that result.
+
+After upgrading, rebuild and reinstall the engine and plugin, run
+`fleet_doctor`, and confirm the `logging` check is ok and fresh events appear
+in the store. No store schema change is involved.
+
 ## Engine host instrumentation
 
 The engine host owns exactly one logging pipeline. `Composition.CreateHost`
@@ -382,7 +419,8 @@ with closed `origin`, bounded `reason`, and nonnegative `count` attributes.
 Every field is a closed enum, bounded integer, or bounded token; `origin` is
 closed to `plugin`, `gui`, and `tui`, and `logging.ingress.dropped` reasons are
 closed to `no_engine`, `no_capability`, `queue_full`, `engine_busy`,
-`rejected`, `transport_error`, and `store_unavailable`. No `board.*` events are
+`rejected`, `transport_error`, and `store_unavailable`. The `logging.probe`
+event carries one closed `process` field. No `board.*` events are
 defined. Workspace, task, and session references remain top-level record
 fields, not catalog attributes, and no open free-text attribute is admitted.
 The shared golden wire fixture `tests/OcFleet.Tests/golden-ingress-batch.v1.json`

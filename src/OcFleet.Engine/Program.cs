@@ -67,6 +67,11 @@ internal sealed class EngineHost(
                 $"oc-fleet-engine: structured logging disabled ({fallbackReason})");
         }
 
+        if (logging.StartupProbeFailure is { } probeFailure)
+        {
+            console.WriteErrorLine($"oc-fleet-engine: logging not writing ({probeFailure})");
+        }
+
         try
         {
             var defaultRoot = paths.Resolve(root ?? environment.CurrentDirectory);
@@ -475,6 +480,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly IFleetFileSystem _fileSystem;
     private readonly Func<string, IEngineBackupPort>? _backupPorts;
     private readonly Func<string, IEngineImportPort>? _importPorts;
+    private readonly IEngineLoggingHealth? _loggingHealth;
 
     public FleetEngineFactory(
         IEnginePaths paths,
@@ -523,8 +529,10 @@ internal sealed class FleetEngineFactory : IEngineFactory
         IProcessRunner processRunner,
         IFleetFileSystem fileSystem,
         Func<string, IEngineBackupPort>? backupPorts = null,
-        Func<string, IEngineImportPort>? importPorts = null)
+        Func<string, IEngineImportPort>? importPorts = null,
+        IEngineLoggingHealth? loggingHealth = null)
     {
+        _loggingHealth = loggingHealth;
         _paths = paths;
         _git = git;
         _processes = processes;
@@ -580,7 +588,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 _importPorts is null ? CreateImportPort(root, _fileSystem) : _importPorts(root),
                 new AnyEffortVariantSupport(),
                 new EngineEffortDecisionLog(_fileSystem, _clock),
-                new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable)));
+                new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable),
+                _loggingHealth));
         return engine;
     }
 
@@ -654,7 +663,8 @@ internal sealed record EnginePorts(
     IEngineImportPort? Import = null,
     IEffortVariantSupport? EffortSupport = null,
     IEffortDecisionLog? EffortLog = null,
-    IOpenCodeOverrideReader? Overrides = null);
+    IOpenCodeOverrideReader? Overrides = null,
+    IEngineLoggingHealth? LoggingHealth = null);
 
 /// <summary>
 /// How a dispatch route relates to the board. Zero is deliberately
@@ -2234,6 +2244,17 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
                     : overrides!.Clean
                         ? "fleet config agent_models are the effective models"
                         : string.Join("; ", overrides.Conflicts.Select(DescribeConflict)),
+            });
+        }
+
+        if (ports.LoggingHealth is { } loggingHealth)
+        {
+            var probe = loggingHealth.Probe();
+            checks.Add(new DoctorCheck
+            {
+                Check = "logging",
+                Ok = probe.Ok,
+                Detail = probe.Ok ? probe.Detail : $"logging not writing: {probe.Detail}",
             });
         }
 
