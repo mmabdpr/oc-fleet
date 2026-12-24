@@ -68,8 +68,8 @@ internal static class ProvisionCatalog
         + " f=dotnet-sdk-$v-linux-$a.tar.gz; u=https://builds.dotnet.microsoft.com/dotnet/Sdk/$v/$f;"
         + " curl -fsSL \"$u\" -o \"$d/$f\";"
         + " printf '%s  %s\\n' \"$s\" \"$f\" > \"$d/SUM\"; (cd \"$d\" && sha512sum -c SUM);"
-        + " mkdir -p /opt/oc-fleet; st=$(mktemp -d /opt/oc-fleet/.dotnet-stage.XXXXXX);"
-        + " tar -xzf \"$d/$f\" -C \"$st\" --no-same-owner; chmod 755 \"$st\";"
+        + " mkdir -p /opt/oc-fleet; chmod 755 /opt/oc-fleet; st=$(mktemp -d /opt/oc-fleet/.dotnet-stage.XXXXXX);"
+        + " tar -xzf \"$d/$f\" -C \"$st\" --no-same-owner; chmod 755 \"$st\"; chmod -R go+rX \"$st\";"
         + " rm -rf /opt/oc-fleet/dotnet; mv \"$st\" /opt/oc-fleet/dotnet; st=;"
         + " ln -sfn /opt/oc-fleet/dotnet/dotnet /usr/local/bin/dotnet";
 

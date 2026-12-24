@@ -411,6 +411,8 @@ public sealed class ProvisioningTests
         Assert.InRange(move, extract + 1, script.Length);
         Assert.Contains("ln -sfn /opt/oc-fleet/dotnet/dotnet /usr/local/bin/dotnet", script, StringComparison.Ordinal);
         Assert.Contains("trap ", script, StringComparison.Ordinal);
+        Assert.Contains("chmod 755 /opt/oc-fleet;", script, StringComparison.Ordinal);
+        Assert.Contains("chmod -R go+rX \"$st\"", script, StringComparison.Ordinal);
         Assert.Contains("libicu-dev", script, StringComparison.Ordinal);
         Assert.Contains("unsupported architecture", script, StringComparison.Ordinal);
         Assert.DoesNotContain("dotnet-install", script, StringComparison.Ordinal);
