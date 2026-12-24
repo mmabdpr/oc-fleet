@@ -8769,6 +8769,12 @@ public sealed partial class EngineTests
             return [Term];
         }
 
+        public string Brief(IReadOnlyList<string>? touches)
+        {
+            LastTouches = touches;
+            return "GLOSSARY: fake";
+        }
+
         public GlossaryTerm Get(string term)
         {
             LastTerm = term;

@@ -35,6 +35,20 @@ public sealed partial class EngineTests
     }
 
     [Fact]
+    public void DispatchGlossaryBriefForwardsTouchesAndReturnsRenderedBlock()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var result = harness.Dispatch("glossary_brief", Parse("{\"touches\":[\"src\"]}"));
+
+        // Assert
+        Assert.Equal("GLOSSARY: fake", result);
+        Assert.Equal(["src"], harness.Glossary.LastTouches);
+    }
+
+    [Fact]
     public void DispatchGlossaryShowForwardsTerm()
     {
         // Arrange

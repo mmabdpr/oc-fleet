@@ -93,8 +93,8 @@ task, and never silently drop one.
 The project glossary (`.fleet/glossary.json`) is the durable ubiquitous language:
 canonical terms, definitions, and aliases to avoid. Call `fleet_glossary` with the
 task touches before planning or reviewing work and put every applicable term
-under a `GLOSSARY:` heading in architect, worker, reviewer, verifier, and scout
-briefs. When the user names a domain concept or retires a word, record it with
+under a `GLOSSARY:` heading in architect, worker, reviewer, and verifier
+briefs. Scout briefs have no `GLOSSARY:` field. When the user names a domain concept or retires a word, record it with
 `fleet_term_add` or `fleet_term_update`; retire a term with `fleet_term_archive`.
 
 Rules are reviewed periodically. Call `fleet_rules_review_status`; if a review

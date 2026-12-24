@@ -421,6 +421,184 @@ public sealed class FleetGlossaryTests : IDisposable
         Assert.True(applies);
     }
 
+    [Fact]
+    public void BriefRendersGlobalAndInScopeActiveTermsOnly()
+    {
+        // Arrange
+        var store = Store();
+        store.Add("Zeta", "global term");
+        store.Add("Alpha", "in scope", ["a1"], ["src/"]);
+        store.Add("Beta", "out of scope", [], ["docs/"]);
+        store.Add("Gone", "archived");
+        store.Archive("Gone");
+
+        // Act
+        var brief = store.Brief(["src/Core.cs"]);
+
+        // Assert
+        Assert.Equal("GLOSSARY:\n- Alpha: in scope (avoid: a1)\n- Zeta: global term", brief);
+    }
+
+    [Fact]
+    public void BriefWithoutTermsReturnsNoneDefinedLine()
+    {
+        // Arrange
+        var store = Store();
+
+        // Act
+        var brief = store.Brief(null);
+
+        // Assert
+        Assert.Equal("GLOSSARY: none defined", brief);
+    }
+
+    [Fact]
+    public void BriefLeavesTheGlossaryFileByteIdentical()
+    {
+        // Arrange
+        var store = Store();
+        store.Add("Order", "d", ["basket"], ["src/"]);
+        var before = File.ReadAllBytes(FleetRoot.GlossaryPath(_root));
+
+        // Act
+        _ = store.Brief(["src/x.cs"]);
+
+        // Assert
+        Assert.Equal(before, File.ReadAllBytes(FleetRoot.GlossaryPath(_root)));
+    }
+
+    [Fact]
+    public void BriefPortReturnsTheRenderedBlock()
+    {
+        // Arrange
+        Store().Add("Order", "d");
+        var port = new OcFleet.Engine.FleetGlossaryPort(_root, TestClocks.Fixed("2026-01-02T03:04:05Z"), TestFiles.FileSystem);
+
+        // Act
+        var brief = port.Brief(null);
+
+        // Assert
+        Assert.Equal("GLOSSARY:\n- Order: d", brief);
+    }
+
+    [Fact]
+    public void FailedReplaceRemovesTempFileAndRethrowsOriginalError()
+    {
+        // Arrange
+        var failure = new InvalidOperationException("move failed");
+        var store = new FleetGlossary(_root, TestClocks.Fixed("2026-01-02T03:04:05Z"), new FailingMoveFileSystem(failure));
+
+        // Act
+        var error = Record.Exception(() => store.Add("Order", "d"));
+
+        // Assert
+        Assert.Same(failure, error);
+        Assert.False(File.Exists(FleetRoot.GlossaryPath(_root) + ".tmp"));
+    }
+
+    [Fact]
+    public void FailedReplaceStillRetriesIoErrorsAfterCleaningTempFile()
+    {
+        // Arrange
+        var failure = new IOException("move failed");
+        var fileSystem = new FailingMoveFileSystem(failure);
+        var clock = TestClocks.Fixed("2026-01-02T03:04:05Z");
+        var store = new FleetGlossary(_root, clock, fileSystem);
+
+        // Act
+        var error = Record.Exception(() => store.Add("Order", "d"));
+
+        // Assert
+        Assert.Same(failure, error);
+        Assert.Equal(60, fileSystem.MoveAttempts);
+        Assert.False(File.Exists(FleetRoot.GlossaryPath(_root) + ".tmp"));
+    }
+
+    [Fact]
+    public void FailedReplaceWithFailingCleanupStillRethrowsOriginalError()
+    {
+        // Arrange
+        var failure = new InvalidOperationException("move failed");
+        var fileSystem = new FailingMoveFileSystem(failure) { DeleteFailure = new UnauthorizedAccessException("delete failed") };
+        var store = new FleetGlossary(_root, TestClocks.Fixed("2026-01-02T03:04:05Z"), fileSystem);
+
+        // Act
+        var error = Record.Exception(() => store.Add("Order", "d"));
+
+        // Assert
+        Assert.Same(failure, error);
+    }
+
+    private sealed class FailingMoveFileSystem(Exception moveFailure) : IFleetFileSystem
+    {
+        private readonly IFleetFileSystem _inner = TestFiles.FileSystem;
+
+        public int MoveAttempts { get; private set; }
+
+        public Exception? DeleteFailure { get; init; }
+
+        public void Move(string source, string destination)
+        {
+            MoveAttempts++;
+            throw moveFailure;
+        }
+
+        public void DeleteFile(string path)
+        {
+            if (DeleteFailure is not null)
+            {
+                throw DeleteFailure;
+            }
+
+            _inner.DeleteFile(path);
+        }
+
+        public bool FileExists(string path) => _inner.FileExists(path);
+
+        public bool DirectoryExists(string path) => _inner.DirectoryExists(path);
+
+        public string ReadAllText(string path) => _inner.ReadAllText(path);
+
+        public string ReadAllText(string path, System.Text.Encoding encoding) => _inner.ReadAllText(path, encoding);
+
+        public long GetFileLength(string path) => _inner.GetFileLength(path);
+
+        public void WriteAllText(string path, string contents) => _inner.WriteAllText(path, contents);
+
+        public void WriteAllText(string path, string contents, System.Text.Encoding encoding) =>
+            _inner.WriteAllText(path, contents, encoding);
+
+        public void AppendAllText(string path, string contents, System.Text.Encoding encoding) =>
+            _inner.AppendAllText(path, contents, encoding);
+
+        public byte[] ReadAllBytes(string path) => _inner.ReadAllBytes(path);
+
+        public void WriteAllBytes(string path, byte[] content) => _inner.WriteAllBytes(path, content);
+
+        public void MoveWithoutOverwrite(string source, string destination) =>
+            _inner.MoveWithoutOverwrite(source, destination);
+
+        public void MoveDirectory(string source, string destination) => _inner.MoveDirectory(source, destination);
+
+        public void DeleteDirectory(string path, bool recursive) => _inner.DeleteDirectory(path, recursive);
+
+        public void CreateDirectory(string path) => _inner.CreateDirectory(path);
+
+        public string NewTemporaryPath(string prefix, string extension) => _inner.NewTemporaryPath(prefix, extension);
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) => _inner.GetFileSystemEntries(path);
+
+        public void CreatePrivateDirectory(string path) => _inner.CreatePrivateDirectory(path);
+
+        public Stream OpenExclusive(string path) => _inner.OpenExclusive(path);
+
+        public int ProcessId => _inner.ProcessId;
+
+        public string NewLine => _inner.NewLine;
+
+        public string HomeDirectory => _inner.HomeDirectory;
+    }
+
     private sealed class ReleasingClock(Stream held) : IClock
     {
         public int Sleeps { get; private set; }
