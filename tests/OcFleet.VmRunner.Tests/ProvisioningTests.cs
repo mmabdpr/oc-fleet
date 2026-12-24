@@ -372,6 +372,74 @@ public sealed class ProvisioningTests
         }
     }
 
+    // Test kind: true external-boundary integration (generated probe through /bin/sh) with a stand-in npm that
+    // rejects the global listing (an extraneous global package) but starts and loads commands normally.
+    [Theory]
+    [InlineData("", 0)]
+    [InlineData("--version", 1)]
+    [InlineData("root", 1)]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void NodeProbeFollowsNpmStartupAndIgnoresGlobalPackageHealth(string failingSubcommand, int expectedExit)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var dir = Directory.CreateTempSubdirectory("oc-fleet-npm-").FullName;
+        try
+        {
+            var bin = Path.Combine(dir, "bin");
+            Directory.CreateDirectory(bin);
+            var executable = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            File.WriteAllText(Path.Combine(bin, "npx"), "#!/bin/sh\nexit 0\n");
+            File.WriteAllText(Path.Combine(bin, "node"), "#!/bin/sh\nexit 0\n");
+            File.WriteAllText(
+                Path.Combine(bin, "npm"),
+                $"#!/bin/sh\ncase \"$1\" in ls) exit 1;; \"{failingSubcommand}\") [ -n \"{failingSubcommand}\" ] && exit 1;; esac\necho 10.0.0\n");
+            foreach (var tool in new[] { "npm", "npx", "node" })
+            {
+                File.SetUnixFileMode(Path.Combine(bin, tool), executable);
+            }
+
+            var probe = ProvisionCatalog.Steps.Single(step => step.Id == "node").Probe.Arguments[2];
+            var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add(probe);
+            start.Environment["PATH"] = bin + ":/usr/bin:/bin";
+
+            // Act
+            using var process = System.Diagnostics.Process.Start(start)
+                ?? throw new InvalidOperationException("The probe shell process did not start.");
+            process.StandardOutput.ReadToEnd();
+            process.StandardError.ReadToEnd();
+            process.WaitForExit();
+
+            // Assert
+            Assert.Equal(expectedExit, process.ExitCode == 0 ? 0 : 1);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    // Test kind: state-based unit test; the install pin must satisfy the shared minimum and be interpolated.
+    [Fact]
+    public void NodeInstallPinSatisfiesTheSharedMinimum()
+    {
+        // Arrange
+        var minimum = System.Version.Parse(ProvisionCatalog.RequiredNodeVersion);
+        var pin = System.Version.Parse(ProvisionCatalog.InstalledNodeVersion);
+
+        // Act
+        var satisfied = pin >= minimum;
+
+        // Assert
+        Assert.True(satisfied);
+    }
+
     // Test kind: state-based unit test of the single Node requirement shared by probe, install, and preflight.
     [Theory]
     [InlineData("v26.4.0", true)]
@@ -423,7 +491,9 @@ public sealed class ProvisioningTests
         Assert.Equal("26.4.0", ProvisionCatalog.RequiredNodeVersion);
         Assert.True(ProvisionCatalog.NodeSatisfies(ProvisionCatalog.InstalledNodeVersion));
         Assert.Contains("a>26||(a===26&&b>=4)", probe, StringComparison.Ordinal);
-        Assert.Contains("npm ls -g --depth=0", probe, StringComparison.Ordinal);
+        Assert.Contains("npm --version", probe, StringComparison.Ordinal);
+        Assert.Contains("npm root --global", probe, StringComparison.Ordinal);
+        Assert.DoesNotContain("npm ls", probe, StringComparison.Ordinal);
         Assert.Contains($"v={ProvisionCatalog.InstalledNodeVersion};", action, StringComparison.Ordinal);
         Assert.Contains(ProvisionCatalog.RequiredNodeVersion, step.Summary, StringComparison.Ordinal);
         Assert.Equal(5, ProvisionCatalog.Version);
