@@ -1,5 +1,5 @@
 import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
-import { FORCE_TICK_PROMPT, TICK_PROMPT } from "./loop-session.ts"
+import { FORCE_TICK_PROMPT, TICK_PROMPT, redactSessionIds } from "./loop-session.ts"
 import { loopRestartToast, type LoopRestartReply, type RestartToastVariant } from "./loop-restart.ts"
 import { resumeNotice } from "./resume-notice.ts"
 import {
@@ -499,9 +499,12 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         try {
             const result = await ports.pause()
             let cleared = 0
-            if (result.session) {
-                cleared = await clearInbox(result.session).catch((error: unknown) => {
-                    ports.logError(`[oc-fleet] cannot clear paused loop inbox: ${message(error)}`)
+            const session = result.session
+            if (session) {
+                cleared = await clearInbox(session).catch((error: unknown) => {
+                    ports.logError(
+                        `[oc-fleet] cannot clear paused loop inbox: ${redactSessionIds(message(error), session)}`,
+                    )
                     return 0
                 })
             }

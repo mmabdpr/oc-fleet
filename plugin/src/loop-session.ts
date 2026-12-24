@@ -130,6 +130,24 @@ export type LoopArchiveOps = {
     archive(input: { sessionID: string }): Promise<void>
 }
 
+/**
+ * A short, stable correlation reference for a session id. Log text must carry this
+ * instead of the raw id so lines can be correlated without exposing the identifier.
+ * It is a pure, non-cryptographic 48-bit digest (two seeded FNV-1a lanes) because this
+ * module stays free of runtime imports; it blurs correlation on collision, never security.
+ */
+export const sessionRef = (sessionID: string): string => {
+    let high = 0x811c9dc5
+    let low = 0x01000193
+    for (let index = 0; index < sessionID.length; index += 1) {
+        const unit = sessionID.charCodeAt(index)
+        high = Math.imul(high ^ unit, 0x01000193)
+        low = Math.imul(low ^ unit, 0x85ebca6b)
+    }
+    const lane = (value: number): string => (value >>> 0).toString(16).padStart(8, "0")
+    return `${lane(high)}${lane(low)}`.slice(0, 12)
+}
+
 const describeError = (error: unknown): string => {
     if (error instanceof Error) {
         return error.message
@@ -139,6 +157,13 @@ const describeError = (error: unknown): string => {
     }
     return String(error)
 }
+
+/** Replaces every occurrence of the given raw session ids in text with their log reference. */
+export const redactSessionIds = (text: string, ...ids: readonly string[]): string =>
+    ids.reduce((result, id) => (id ? result.split(id).join(sessionRef(id)) : result), text)
+
+/** Error text safe for log lines: any echoed raw session id is replaced by its reference. */
+const logText = (error: unknown, ...ids: readonly string[]): string => redactSessionIds(describeError(error), ...ids)
 
 /** A clear, user-actionable configuration failure instead of a silent host default. */
 function configError(detail: string): Error {
@@ -405,7 +430,7 @@ export async function ensureLoopSession(
                 await deps.archiveSession(sessionID)
             },
         })
-        deps.logError(`[oc-fleet] ${error.message}`)
+        deps.logError(`[oc-fleet] ${redactSessionIds(error.message, created.id)}`)
         throw error
     }
     await deps.rememberSession(projectRoot, created.id)
@@ -811,7 +836,7 @@ export async function recoverLoopModel(
             } catch (error) {
                 markerFailed = true
                 deps.logError(
-                    `[oc-fleet] loop session ${found.id} already used the configured model but the applied model could not be recorded: ${describeError(error)}`,
+                    `[oc-fleet] loop session ${sessionRef(found.id)} already used the configured model but the applied model could not be recorded: ${logText(error, found.id)}`,
                 )
             }
         }
@@ -838,7 +863,7 @@ export async function recoverLoopModel(
             retargeted = await deps.retargetModel(found.id, configured)
         } catch (error) {
             deps.logError(
-                `[oc-fleet] could not retarget loop session ${found.id}: ${describeError(error)}; replacing it instead.`,
+                `[oc-fleet] could not retarget loop session ${sessionRef(found.id)}: ${logText(error, found.id)}; replacing it instead.`,
             )
         }
         if (retargeted) {
@@ -848,7 +873,7 @@ export async function recoverLoopModel(
             } catch (error) {
                 markerFailed = true
                 deps.logError(
-                    `[oc-fleet] loop session ${found.id} was retargeted but the applied model could not be recorded: ${describeError(error)}`,
+                    `[oc-fleet] loop session ${sessionRef(found.id)} was retargeted but the applied model could not be recorded: ${logText(error, found.id)}`,
                 )
             }
             return {
@@ -912,7 +937,7 @@ export async function recoverLoopModel(
                 await deps.archiveSession(sessionID)
             },
         })
-        deps.logError(`[oc-fleet] ${error.message}`)
+        deps.logError(`[oc-fleet] ${redactSessionIds(error.message, created.id)}`)
         return {
             ...base,
             ok: false,
@@ -1019,7 +1044,7 @@ export async function recoverLoopModel(
         }
         if (prepareError) {
             deps.logError(
-                `[oc-fleet] could not prepare replacement session ${created.id}: ${describeError(prepareError)}`,
+                `[oc-fleet] could not prepare replacement session ${sessionRef(created.id)}: ${logText(prepareError, created.id)}`,
             )
         }
         const details = [
@@ -1058,7 +1083,9 @@ export async function recoverLoopModel(
             await deps.prepareSession(projectRoot, created, parent)
         } catch (failure) {
             prepareError = failure
-            deps.logError(`[oc-fleet] could not prepare replacement session ${created.id}: ${describeError(failure)}`)
+            deps.logError(
+                `[oc-fleet] could not prepare replacement session ${sessionRef(created.id)}: ${logText(failure, created.id)}`,
+            )
         }
         return {
             ...base,
@@ -1082,7 +1109,9 @@ export async function recoverLoopModel(
         await deps.prepareSession(projectRoot, created, parent)
     } catch (failure) {
         prepareError = failure
-        deps.logError(`[oc-fleet] could not prepare replacement session ${created.id}: ${describeError(failure)}`)
+        deps.logError(
+            `[oc-fleet] could not prepare replacement session ${sessionRef(created.id)}: ${logText(failure, created.id)}`,
+        )
     }
     if (prepareError) {
         return {
@@ -1246,7 +1275,7 @@ export async function restartLoopSession(
                 await deps.archiveSession(sessionID)
             },
         })
-        deps.logError(`[oc-fleet] ${refusal.message}`)
+        deps.logError(`[oc-fleet] ${redactSessionIds(refusal.message, created.id)}`)
         return unchanged(
             refusal.message,
             "the replacement was archived; fix the parent session and run fleet_loop_restart again.",
@@ -1286,7 +1315,9 @@ export async function restartLoopSession(
         await deps.prepareSession(projectRoot, created, parent)
     } catch (error) {
         prepareError = error
-        deps.logError(`[oc-fleet] could not prepare replacement session ${created.id}: ${describeError(error)}`)
+        deps.logError(
+            `[oc-fleet] could not prepare replacement session ${sessionRef(created.id)}: ${logText(error, created.id)}`,
+        )
     }
     const problems = [
         ...(retireError ? [`Archiving the previous session ${found.id} failed: ${describeError(retireError)}.`] : []),

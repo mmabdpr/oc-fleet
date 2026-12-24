@@ -667,6 +667,22 @@ describe("gui shell", () => {
         expect(result).toEqual({ session: "ses_broken" })
     })
 
+    it("redacts the echoed session id when clearing the paused inbox fails", async () => {
+        // Arrange
+        const { bridge } = providedBridge()
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
+        ipc.callServer.mockResolvedValueOnce({ session: "ses_broken" })
+        ipc.clearInbox.mockRejectedValueOnce(new Error("unknown session: ses_broken"))
+
+        // Act
+        await bridge.pause({ root: "/repo" })
+
+        // Assert
+        const logged = String(consoleError.mock.calls[0]?.[0])
+        expect(logged).toContain("cannot clear paused loop inbox: unknown session: ")
+        expect(logged).not.toContain("ses_broken")
+    })
+
     it("registers a panel surface that lists no tab while the board is closed", () => {
         // Arrange
         const harness = createHarness()

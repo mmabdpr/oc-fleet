@@ -2532,3 +2532,18 @@ test("changing a tag filter leaves the free-text query alone and issues no engin
     assert.equal(controller.state().query, "T-")
     assert.equal(rec.calls.length, before)
 })
+
+test("pause redacts an echoed session id when clearing the inbox fails", async () => {
+    // Arrange
+    const inboxFailure = actionPorts({
+        pause: async () => ({ paused: true, session: "ses_loop_raw" }),
+        inboxList: async () => Promise.reject(new Error("unknown session: ses_loop_raw")),
+    })
+
+    // Act
+    await createFleetActions(inboxFailure.ports).pause()
+
+    // Assert
+    assert.match(inboxFailure.rec.logs[0], /cannot clear paused loop inbox: unknown session: /)
+    assert.doesNotMatch(inboxFailure.rec.logs[0], /ses_loop_raw/)
+})
