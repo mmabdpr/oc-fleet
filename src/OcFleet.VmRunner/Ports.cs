@@ -74,7 +74,7 @@ internal interface IVmDriver
 
 internal interface IRunLock
 {
-    IDisposable Acquire(string root);
+    IDisposable Acquire(string vmId);
 }
 
 internal interface IChannelFacts

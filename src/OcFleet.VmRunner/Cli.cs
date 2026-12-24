@@ -451,7 +451,9 @@ internal sealed class CliApplication(
                     new AuditingProcessPort(process, audit, clock, runId, policy.Selected))
                 : (policy, _, _) => driverFactory(policy),
             path => new JsonlAuditLog(path),
-            new FileRunLock(),
+            new FileRunLock(FileRunLock.DefaultDirectory(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Path.GetTempPath())),
             runIds,
             waiter,
             output,

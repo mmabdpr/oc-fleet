@@ -44,19 +44,52 @@ public sealed class PowerStateTests
         Assert.Equal("state", process.Requests[^1].AuditAction);
     }
 
-    // Test kind: contract test for fail-closed state queries.
+    // Test kind: contract test that an unsupported status is reported with its sanitized text.
     [Fact]
-    public void QueryStateFailsClosedOnUnrecognizedStatus()
+    public void QueryStateNamesTheSanitizedUnsupportedStatus()
     {
         // Arrange
         var (driver, process) = Verified();
-        process.RunHandler = _ => new ProcessResult(0, System.Text.Encoding.UTF8.GetBytes("""[{"Status":"weird"}]"""), []);
+        var body = """[{"Status":"resuming\u001b[31m-now"}]""";
+        process.RunHandler = _ => new ProcessResult(0, System.Text.Encoding.UTF8.GetBytes(body), []);
 
         // Act
         var error = Assert.Throws<DriverUnavailableException>(() => driver.QueryState());
 
         // Assert
-        Assert.Contains("not recognized", error.Message, StringComparison.Ordinal);
+        Assert.Contains("unsupported status 'resuming??31m-now'", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test that an overlong unsupported status is truncated.
+    [Fact]
+    public void QueryStateTruncatesOverlongUnsupportedStatus()
+    {
+        // Arrange
+        var (driver, process) = Verified();
+        var body = $$"""[{"Status":"{{new string('x', 100)}}"}]""";
+        process.RunHandler = _ => new ProcessResult(0, System.Text.Encoding.UTF8.GetBytes(body), []);
+
+        // Act
+        var error = Assert.Throws<DriverUnavailableException>(() => driver.QueryState());
+
+        // Assert
+        Assert.Contains($"unsupported status '{new string('x', 40)}'", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test that malformed output is distinguished from an unsupported status.
+    [Fact]
+    public void QueryStateReportsMalformedOutputDistinctly()
+    {
+        // Arrange
+        var (driver, process) = Verified();
+        process.RunHandler = _ => new ProcessResult(0, System.Text.Encoding.UTF8.GetBytes("not json"), []);
+
+        // Act
+        var error = Assert.Throws<DriverUnavailableException>(() => driver.QueryState());
+
+        // Assert
+        Assert.Contains("output is malformed", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("unsupported status", error.Message, StringComparison.Ordinal);
     }
 
     // Test kind: contract test for the resume argv.
@@ -91,21 +124,104 @@ public sealed class PowerStateTests
 
     // Test kind: true external-boundary test for the file lock adapter.
     [Fact]
-    public void FileRunLockRejectsSecondHolderUntilReleased()
+    public void FileRunLockRejectsSecondHolderForTheSameVm()
     {
         // Arrange
-        using var workspace = new TestWorkspace();
-        var gate = new FileRunLock();
-        var first = gate.Acquire(workspace.Root);
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        using var first = gate.Acquire(SelectedId);
 
         // Act
-        var error = Assert.Throws<RunLockHeldException>(() => gate.Acquire(workspace.Root));
-        first.Dispose();
-        using var second = gate.Acquire(workspace.Root);
+        var error = Assert.Throws<RunLockHeldException>(() => gate.Acquire(SelectedId));
 
         // Assert
         Assert.Contains("holds the run lock", error.Message, StringComparison.Ordinal);
-        Assert.NotNull(second);
+    }
+
+    // Test kind: true external-boundary test that a released lock can be taken again.
+    [Fact]
+    public void FileRunLockCanBeReacquiredAfterRelease()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        gate.Acquire(SelectedId).Dispose();
+
+        // Act
+        var second = gate.Acquire(SelectedId);
+
+        // Assert
+        using (second)
+        {
+            Assert.NotNull(second);
+        }
+    }
+
+    // Test kind: true external-boundary test that two checkouts share one lock per VM.
+    [Fact]
+    public void FileRunLockIsHostLocalAndKeyedByVmAcrossProjectRoots()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        using var rootA = new TestWorkspace();
+        using var rootB = new TestWorkspace();
+        using var first = new FileRunLock(state.Root).Acquire(SelectedId);
+
+        // Act
+        var error = Assert.Throws<RunLockHeldException>(() => new FileRunLock(state.Root).Acquire(SelectedId));
+
+        // Assert
+        Assert.Contains("holds the run lock", error.Message, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(rootA.Root));
+        Assert.Empty(Directory.GetFileSystemEntries(rootB.Root));
+    }
+
+    // Test kind: true external-boundary test that different VMs do not contend.
+    [Fact]
+    public void FileRunLockAllowsDifferentVmsConcurrently()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        using var first = gate.Acquire(SelectedId);
+
+        // Act
+        var second = gate.Acquire("99999999-2222-3333-4444-555555555555");
+
+        // Assert
+        using (second)
+        {
+            Assert.NotNull(second);
+        }
+    }
+
+    // Test kind: state-based unit test for lock-file name sanitizing.
+    [Fact]
+    public void FileRunLockNeutralizesPathCharactersInTheVmId()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+
+        // Act
+        using var lease = gate.Acquire("../evil/id");
+
+        // Assert
+        Assert.Equal(["vm-___evil_id.lock"], Directory.GetFiles(state.Root).Select(Path.GetFileName));
+    }
+
+    // Test kind: state-based unit test for the default lock directory choice.
+    [Theory]
+    [InlineData("/data", "/tmp", "/data")]
+    [InlineData("", "/tmp", "/tmp")]
+    public void DefaultDirectoryPrefersUserStateThenTemp(string localAppData, string temp, string expectedBase)
+    {
+        // Arrange
+        // Act
+        var directory = FileRunLock.DefaultDirectory(localAppData, temp);
+
+        // Assert
+        Assert.Equal(Path.Combine(expectedBase, "oc-fleet", "vm-locks"), directory);
     }
 
     private static (ParallelsDriver Driver, FakeProcessPort Process) Verified() =>

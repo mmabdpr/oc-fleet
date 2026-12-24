@@ -230,10 +230,15 @@ The VM runner queries the selected VM power state (read-only) before booting:
   stops only a VM it started or resumed itself.
 - Any other or unrecognized state fails closed, naming the state.
 
-Only one run may use the VM at a time. The run takes an exclusive lock on
-`.fleet/vm-run.lock` before touching the VM; a second concurrent run fails
-immediately with a message that the run lock is held. The lock is released when
-the run ends or its process exits, so a crashed run leaves no stale lock.
+Only one run may use the VM at a time, even across separate checkouts that
+allowlist the same VM. The run takes an exclusive host-local lock keyed by the
+selected VM identity (stored under the user state directory, outside any
+project root) before touching the VM; a second concurrent run fails immediately
+with a message that the run lock is held. The lock is released when the run ends
+or its process exits, so a crashed run leaves no stale lock. Before releasing the
+lock the run also stops the attestation agent it launched in the guest, so a
+reused VM keeps no run-owned process alive. An unsupported VM status is reported
+with its sanitized text, and malformed hypervisor output is reported separately.
 
 ## UI test requirements
 

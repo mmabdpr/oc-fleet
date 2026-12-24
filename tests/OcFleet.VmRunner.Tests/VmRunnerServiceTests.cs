@@ -156,7 +156,7 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Equal(["check", "verify-isolation", "query-state", "start", "exec", "copy-in", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "path-exists", "path-exists", "path-exists", "stop"], fixture.Driver.Operations);
+        Assert.Equal(["check", "verify-isolation", "query-state", "start", "exec", "copy-in", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "path-exists", "path-exists", "path-exists", "exec", "stop"], fixture.Driver.Operations);
         var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
         Assert.True(Directory.Exists(Path.Combine(runDirectory, "commands")));
         Assert.True(File.Exists(Path.Combine(runDirectory, "commands/01-install-dependencies.stdout.txt")));

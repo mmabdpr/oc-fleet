@@ -54,6 +54,7 @@ internal sealed class VmRunnerService(
     private const string ChannelDirectory = "/var/run/oc-fleet-ui-isolation";
     private const string ChannelSocket = ChannelDirectory + "/attest.sock";
     private const string ChannelReady = ChannelDirectory + "/ready";
+    private const string ChannelPid = ChannelDirectory + "/agent.pid";
     private const string AgentRelativePath = "plugin/test/e2e/harness/isolation-agent.ts";
     private const string BaselinesRelativePath = "plugin/test/e2e/visual/baselines";
     private const string DefaultGuestRoot = "/tmp/oc-fleet-ui";
@@ -124,7 +125,7 @@ internal sealed class VmRunnerService(
     public int Run(VmRunRequest request)
     {
         var policy = policyGuard.Require(request.Root);
-        using var lease = runLock.Acquire(request.Root);
+        using var lease = runLock.Acquire(policy.SelectedId);
         var runId = runIds.Next();
         var runDirectory = Path.Combine(request.ArtifactsRoot, runId);
         if (Directory.Exists(runDirectory))
@@ -149,6 +150,7 @@ internal sealed class VmRunnerService(
         var verified = false;
         var startDispatched = false;
         var started = false;
+        var agentLaunched = false;
         var logLines = new List<string>
         {
             $"run_id={runId}",
@@ -191,7 +193,7 @@ internal sealed class VmRunnerService(
             started = true;
             WaitForReady(driver);
             driver.CopyIn(workspace, repo, CopyExcludes);
-            StartChannel(driver, repo, runId, guestEnvironment);
+            StartChannel(driver, repo, runId, guestEnvironment, () => agentLaunched = true);
             primaryError = RunSuites(driver, request, repo, guestEnvironment, commandsDirectory, logLines);
             if (primaryError is null && request.UpdateBaselines)
             {
@@ -226,6 +228,18 @@ internal sealed class VmRunnerService(
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                     {
                         collectError = exception.Message;
+                    }
+                }
+
+                if (agentLaunched)
+                {
+                    try
+                    {
+                        StopChannelAgent(driver);
+                    }
+                    catch (VmRunnerException exception)
+                    {
+                        teardownError = exception.Message;
                     }
                 }
             }
@@ -325,7 +339,24 @@ internal sealed class VmRunnerService(
         throw new DriverUnavailableException("the selected VM did not become ready");
     }
 
-    private void StartChannel(IVmDriver driver, string repo, string runId, IReadOnlyDictionary<string, string> environment)
+    private static void StopChannelAgent(IVmDriver driver)
+    {
+        var script =
+            $"if [ -f {ShellQuote.Quote(ChannelPid)} ]; then kill \"$(cat {ShellQuote.Quote(ChannelPid)})\" 2>/dev/null; fi; "
+            + $"rm -f {ShellQuote.Quote(ChannelPid)} {ShellQuote.Quote(ChannelSocket)} {ShellQuote.Quote(ChannelReady)}";
+        var result = driver.Execute(new ExecCommand(["sh", "-c", script], "/", AsRoot: true));
+        if (!result.Succeeded)
+        {
+            throw new DriverUnavailableException($"cannot stop the guest isolation channel agent: exit {result.ExitCode}");
+        }
+    }
+
+    private void StartChannel(
+        IVmDriver driver,
+        string repo,
+        string runId,
+        IReadOnlyDictionary<string, string> environment,
+        Action agentLaunching)
     {
         var rootId = driver.Execute(new ExecCommand(
             ["id", "-u"],
@@ -360,7 +391,9 @@ internal sealed class VmRunnerService(
                 + $"&& nohup {ShellQuote.Quote(nodePath)} --experimental-strip-types "
                 + $"{ShellQuote.Quote($"{repo}/{AgentRelativePath}")} --socket {ShellQuote.Quote(ChannelSocket)} "
                 + $"--run {ShellQuote.Quote(runId)} --repo {ShellQuote.Quote(repo)} "
-                + $"--ready {ShellQuote.Quote(ChannelReady)} > {ShellQuote.Quote(logPath)} 2>&1 &";
+                + $"--ready {ShellQuote.Quote(ChannelReady)} > {ShellQuote.Quote(logPath)} 2>&1 & "
+                + $"echo $! > {ShellQuote.Quote(ChannelPid)}";
+            agentLaunching();
             var launch = driver.Execute(new ExecCommand(["sh", "-c", launchScript], repo, AsRoot: true));
             if (!launch.Succeeded)
             {

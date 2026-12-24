@@ -452,8 +452,11 @@ internal sealed class FakeRunLock : IRunLock
 
     public int Released { get; private set; }
 
-    public IDisposable Acquire(string root)
+    public List<string> VmIds { get; } = [];
+
+    public IDisposable Acquire(string vmId)
     {
+        VmIds.Add(vmId);
         if (Held)
         {
             throw new RunLockHeldException("another VM run holds the run lock");

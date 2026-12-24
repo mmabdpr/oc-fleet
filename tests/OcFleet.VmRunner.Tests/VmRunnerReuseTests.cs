@@ -140,4 +140,83 @@ public sealed class VmRunnerReuseTests
         Assert.Equal(1, fixture.RunLock.Acquired);
         Assert.Equal(1, fixture.RunLock.Released);
     }
+
+    // Test kind: collaboration test that the lock is keyed by the selected VM, not the project root.
+    [Fact]
+    public void RunKeysTheLockByTheSelectedVmIdentity()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(["11111111-2222-3333-4444-555555555555"], fixture.RunLock.VmIds);
+    }
+
+    // Test kind: collaboration test that the run-owned agent is stopped even when the VM is reused.
+    [Fact]
+    public void RunStopsTheAttestationAgentOnAReusedVmBeforeReleasingTheLock()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AsRoot && command.Arguments.Count == 3 && command.Arguments[2].StartsWith("if [ -f ", StringComparison.Ordinal));
+        Assert.Contains("kill", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Equal(1, fixture.RunLock.Released);
+    }
+
+    // Test kind: collaboration test that no agent teardown runs when the agent never launched.
+    [Fact]
+    public void RunSkipsAgentTeardownWhenTheChannelWasNeverLaunched()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.CopyInError = new DriverUnavailableException("copy failed");
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.Arguments.Count == 3 && command.Arguments[2].StartsWith("if [ -f ", StringComparison.Ordinal));
+    }
+
+    // Test kind: collaboration test that a failed agent teardown is reported.
+    [Fact]
+    public void RunReportsAgentTeardownFailure()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments.Count == 3 && command.Arguments[2].StartsWith("if [ -f ", StringComparison.Ordinal)
+                ? new ProcessResult(7, [], [])
+                : inner(command);
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("cannot stop the guest isolation channel agent: exit 7", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
 }
