@@ -103,6 +103,7 @@ import {
     needsTickTone,
     pausedHeader,
     popupBoardLine,
+    popupBoardBasis,
     popupSize,
     reviewLine,
     scrollViewportHeight,
@@ -813,6 +814,7 @@ function BoardPanel(props: {
                     </Show>
 
                     <BoardColumns
+                        viewMode={props.viewMode}
                         tasks={board().tasks}
                         query={board().query}
                         tagFilters={board().tagFilters}
@@ -849,6 +851,7 @@ function BoardColumns(props: {
     query: string
     tagFilters: TagFilters
     selectedId: string | null
+    viewMode: ViewMode
     focusLane: LaneId
     sorts: ColumnSorts
     onFocusLane: (lane: LaneId) => void
@@ -884,6 +887,7 @@ function BoardColumns(props: {
     return (
         <scrollbox
             flexGrow={1}
+            flexBasis={popupBoardBasis(props.viewMode)}
             flexShrink={1}
             minHeight={0}
             scrollX

@@ -127,6 +127,16 @@ function popupDimension(viewport: number, min: number, max: number, margin: numb
     return Math.min(viewport, Math.max(min, Math.min(max, viewport - margin)))
 }
 
+/**
+ * Flex basis for the board columns. The popup has a fixed height, so its
+ * columns start from zero and grow into the remaining rows; a content-sized
+ * basis refuses to shrink and pushes the footer onto the bottom border.
+ * Panels size from their content.
+ */
+export function popupBoardBasis(mode: "popup" | "panel"): 0 | undefined {
+    return mode === "popup" ? 0 : undefined
+}
+
 /** Popup board dimensions clamped to the renderer viewport. */
 export function popupSize(width: number, height: number): { width: number; height: number } {
     return {

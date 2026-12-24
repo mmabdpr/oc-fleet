@@ -26,6 +26,7 @@ import {
     needsTickTone,
     pausedHeader,
     popupBoardLine,
+    popupBoardBasis,
     popupSize,
     referenceFor,
     reviewLine,
@@ -1018,4 +1019,19 @@ test("a tagged card is one row taller", () => {
 
 test("the tag filter label names the active board tags and is empty when off", () => {
     assert.deepEqual([tagFilterLabel({ board: ["a", "b"] }), tagFilterLabel({ board: [] })], [": #a #b", ""])
+})
+
+test("a 150x45 popup lets the board columns shrink so the footer stays above the bottom border", () => {
+    const popup = popupSize(150, 45)
+
+    const basis = popupBoardBasis("popup")
+
+    assert.deepEqual(popup, { width: 140, height: 39 })
+    assert.equal(basis, 0)
+})
+
+test("a panel keeps the content-sized board columns", () => {
+    const basis = popupBoardBasis("panel")
+
+    assert.equal(basis, undefined)
 })
