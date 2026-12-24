@@ -180,11 +180,22 @@ internal static class ArchitectReplyValidator
             var entry = raw.TrimStart('-', '*', ' ').Trim('`').TrimEnd('.');
             if (IsBareDirectory(entry))
             {
-                errors.Add(
-                    $"TOUCHES entry '{entry}' is a bare directory; list the exact files (for example '{entry.TrimEnd('/')}/<file>.cs') so unrelated tasks do not look overlapping");
+                errors.Add($"TOUCHES entry {BareDirectoryAdvice(entry)}");
             }
         }
     }
+
+    /// <summary>
+    /// Returns the entries that name a directory instead of a file, as supplied.
+    /// Pure and lexical: it never reads the filesystem, so the same check serves
+    /// architect replies and task intake.
+    /// </summary>
+    internal static IReadOnlyList<string> BareDirectoryTouches(IEnumerable<string> entries) =>
+        [.. entries.Select(entry => entry.Trim()).Where(IsBareDirectory)];
+
+    /// <summary>Actionable text naming a bare-directory entry and how to fix it.</summary>
+    internal static string BareDirectoryAdvice(string entry) =>
+        $"'{entry}' is a bare directory; list the exact files (for example '{entry.TrimEnd('/')}/<file>.cs') so unrelated tasks do not look overlapping";
 
     private static bool IsBareDirectory(string entry)
     {
