@@ -157,6 +157,25 @@ therefore resolves to one acknowledgement. It is not a refusal, it does not
 create a conversational stop state, and no further automatic tick is admitted
 while the marker exists; a forced tick instead proceeds with board work.
 
+## Blocked-task triage on every tick
+
+When a tick proceeds with board work (every automatic tick that is not paused,
+and every forced tick), the loop triages each blocked task instead of only
+reporting it. A task stays blocked only when it needs a true user decision
+(irreversible or destructive action, product-intent conflict, spend, or a legal
+or security question); it is tagged `needs-user-decision` with one precise
+question. Every other blocked task is resolved in that tick: unblocked or
+retried when the cause is gone, split into thin tasks, given a prerequisite task
+that removes the cause, sent back to the architect when scope changed, or
+cancelled when obsolete. A task blocked by the retry limit is split or
+re-scoped. Quota or model unavailability never blocks a task; it waits in its
+lane. Triage runs before dispatch and again after it, because dispatch can
+block a task (for example at the retry limit); work released by the second pass
+is dispatched in the same tick while slots are free, and the
+triage and dispatch loop continues until no eligible work or free slot remains.
+Retries of an unchanged task are bounded, not the number of rounds. While the
+loop is paused no triage runs, because a paused tick does no board work. The board shows which tasks are blocked and why.
+
 ## Pausing
 
 Use the `fleet_pause` tool from an agent:
