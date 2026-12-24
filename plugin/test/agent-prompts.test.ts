@@ -344,6 +344,46 @@ for (const file of promptFiles) {
 }
 
 for (const file of promptFiles) {
+    for (const role of ["architect", "reviewer", "verifier"]) {
+        test(`${file} launches the ${role} on its role selection`, () => {
+            // Arrange
+            const prompt = readPrompt(file).replace(/\s+/g, " ")
+            const phrase = `\`role_selections\` model for ${role === "architect" ? "`architect`" : "its role"}`
+
+            // Act
+            const found = prompt.includes(phrase)
+
+            // Assert
+            assert.equal(found, true, `missing: ${phrase}`)
+        })
+    }
+
+    test(`${file} uses the fallback only when it is the role selection`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+        const phrase =
+            "the fallback is launched only when it is that selection, which means the smart models are proven unavailable"
+
+        // Act
+        const found = prompt.includes(phrase)
+
+        // Assert
+        assert.equal(found, true, `missing: ${phrase}`)
+    })
+
+    test(`${file} no longer launches on the first selected model`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+
+        // Act
+        const found = prompt.includes("first selected model")
+
+        // Assert
+        assert.equal(found, false)
+    })
+}
+
+for (const file of promptFiles) {
     test(`${file} routes architect model exhaustion through quota wait, not block`, () => {
         // Arrange
         const prompt = readPrompt(file).replace(/\s+/g, " ")
