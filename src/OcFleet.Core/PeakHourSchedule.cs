@@ -44,10 +44,16 @@ public sealed class PeakHourPauseConfig
     /// <summary>
     /// The original JSON text of a value that could not be read. Saving the
     /// config writes it back verbatim so a rejected setting is never rewritten
-    /// as an enabled schedule.
+    /// as an enabled schedule. It is read-only and set only by <see cref="Malformed"/>
+    /// from a value the parser produced, so callers cannot supply text that is
+    /// emitted without validation.
     /// </summary>
     [JsonIgnore]
-    public string? RawJson { get; set; }
+    public string? RawJson { get; private init; }
+
+    /// <summary>Build the placeholder for a value the parser rejected, keeping its original text.</summary>
+    public static PeakHourPauseConfig Malformed(string detail, JsonElement raw) =>
+        new() { Enabled = true, ShapeError = detail, RawJson = raw.GetRawText() };
 }
 
 /// <summary>
@@ -75,16 +81,13 @@ public sealed class PeakHourPauseConfigConverter : JsonConverter<PeakHourPauseCo
                 }
                 catch (JsonException exception)
                 {
-                    return Malformed($"has an invalid shape: {exception.Message}", element);
+                    return PeakHourPauseConfig.Malformed($"has an invalid shape: {exception.Message}", element);
                 }
 
             default:
-                return Malformed("must be true, false, or an object", JsonElement.ParseValue(ref reader));
+                return PeakHourPauseConfig.Malformed("must be true, false, or an object", JsonElement.ParseValue(ref reader));
         }
     }
-
-    private static PeakHourPauseConfig Malformed(string detail, JsonElement raw) =>
-        new() { Enabled = true, ShapeError = detail, RawJson = raw.GetRawText() };
 
     public override void Write(
         Utf8JsonWriter writer,

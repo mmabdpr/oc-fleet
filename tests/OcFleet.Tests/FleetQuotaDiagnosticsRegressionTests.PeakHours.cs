@@ -389,6 +389,23 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.Throws<FleetException>(() => reloaded.PeakHours("config"));
     }
 
+    // Test kind: unit test of the converter; the preserved text is parser-owned,
+    // so a raw_json property in the config file is ignored and never emitted.
+    [Fact]
+    public void ConverterIgnoresARawJsonPropertyInTheConfigText()
+    {
+        // Arrange
+        var holder = JsonSerializer.Deserialize<PeakHolder>(
+            """{"value":{"enabled":false,"raw_json":"7","shape_error":"x"}}""",
+            HolderOptions)!;
+
+        // Act
+        var json = JsonSerializer.Serialize(holder, HolderOptions);
+
+        // Assert
+        Assert.Equal("""{"value":false}""", json);
+    }
+
     // Test kind: unit test of the converter; a days-only schedule is written as
     // an object so the custom days survive a save.
     [Fact]
