@@ -284,6 +284,23 @@ function riskRole(risk) {
     return "neutral"
 }
 
+// The native host only resolves a semantic token or a #RRGGBB color for text,
+// so riskTone is the value for host text nodes. riskColor below keeps CSS
+// variable strings for the browser-rendered component and is never passed to a
+// host text node: an unresolvable color paints the chip text invisibly.
+function riskTone(risk) {
+    switch (riskRole(risk)) {
+        case "danger":
+            return "status-danger"
+        case "info":
+            return "status-info"
+        case "success":
+            return "status-success"
+        default:
+            return "text-weak"
+    }
+}
+
 // Semantic risk tokens match the pre-rewrite GUI palette: danger, info,
 // success, and neutral each keep a distinct color, with CSS variable fallbacks
 // and fixed fallback values for hosts that resolve raw colors directly.
@@ -439,8 +456,8 @@ function detailMetaGroups(task, currentId) {
             title: "Task",
             rows: [
                 row("priority", "Priority", `P${task.priority}`),
-                row("size", "Size", task.size || "—"),
-                row("risk", "Risk", task.risk || "—"),
+                row("size", "Size", visibleText(task.size) || "—"),
+                row("risk", "Risk", visibleText(task.risk) || "—"),
                 row("parent", "Parent", task.parent_id || "—"),
                 row("owner", "Owner", task.owner || "—"),
                 row("lease", "Lease", task.lease_until ? formatWhen(task.lease_until) : "—"),
@@ -556,6 +573,16 @@ function detailSections(task, tasks) {
     return sections
 }
 
+// Zero-width, format, and control characters (for example U+200B, U+FEFF, and
+// U+2060) have no glyph, so a chip holding only them is an empty rectangle.
+// This mirrors visibleText in src/tui-format.ts; the standalone bundle cannot
+// import TypeScript, and a unit test keeps the two in step.
+const INVISIBLE_CHARACTERS = /[\p{Cf}\p{Cc}]/gu
+
+function visibleText(value) {
+    return typeof value === "string" ? value.replace(INVISIBLE_CHARACTERS, "").trim() : ""
+}
+
 function cardModel(task) {
     const flags = []
     if (task.owner) flags.push(task.owner)
@@ -574,9 +601,10 @@ function cardModel(task) {
     return {
         id: task.id,
         title: task.title,
-        size: task.size,
-        risk: task.risk,
-        riskColor: riskColor(task.risk),
+        size: visibleText(task.size),
+        risk: visibleText(task.risk),
+        riskColor: riskColor(visibleText(task.risk)),
+        riskTone: riskTone(visibleText(task.risk)),
         priority: Number.isFinite(task.priority) ? `P${task.priority}` : "",
         flags: flags.join(" · "),
         blocked: task.blocked_reason
@@ -640,9 +668,12 @@ function detailModel(detail, tasks) {
         loading: detail.loading,
         error: detail.error,
         title: task ? task.title : detail.id,
-        statusLine: task ? `${task.status} · P${task.priority} · ${task.size || "?"}/${task.risk || "?"}` : "",
+        statusLine: task
+            ? `${task.status} · P${task.priority} · ${visibleText(task.size) || "?"}/${visibleText(task.risk) || "?"}`
+            : "",
         reviewSummary: task ? detailReviewSummary(task) : "",
-        riskColor: task ? riskColor(task.risk) : "text-base",
+        riskColor: task ? riskColor(visibleText(task.risk)) : "text-base",
+        riskTone: task ? riskTone(visibleText(task.risk)) : "text-base",
         statusColor: task ? statusTone(task.status) : "text-base",
         metaGroups,
         meta: metaGroups.flatMap((group) => group.rows),
@@ -803,6 +834,7 @@ module.exports = {
     availableTaskActions,
     boardModel,
     cardModel,
+    visibleText,
     columnSort,
     compareTasks,
     coordinatorId,
@@ -830,6 +862,7 @@ module.exports = {
     otherDirection,
     preferredView,
     riskColor,
+    riskTone,
     riskRole,
     rulesModel,
     sortChoiceOptions,

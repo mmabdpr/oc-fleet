@@ -1822,10 +1822,14 @@ describe("gui board rendering (state-based render tests)", () => {
         }
     })
 
-    it("renders no empty chip for a card with blank size and risk", async () => {
+    it.each([
+        ["blank", "  ", ""],
+        ["zero-width", "\u200b\ufeff", "\u2060"],
+        ["no-break space", "\u00a0", "\u00a0"],
+    ])("renders no empty chip for a card with %s size and risk", async (_label, risk, size) => {
         // Arrange
         const harness = boardHarness({
-            tasks: [boardTask({ id: "T-0001", status: "ready", risk: "  ", size: "" })],
+            tasks: [boardTask({ id: "T-0001", status: "ready", risk, size })],
         })
 
         // Act
@@ -1838,6 +1842,26 @@ describe("gui board rendering (state-based render tests)", () => {
             const top = idChip?.parentElement
             const chips = [...(top?.querySelectorAll("span") ?? [])].map((chip) => chip.textContent)
             expect(chips).toEqual(["T-0001", "P50"])
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders visible size and risk text without invisible characters", async () => {
+        // Arrange
+        const harness = boardHarness({
+            tasks: [boardTask({ id: "T-0001", status: "ready", risk: "risky\ufeff", size: "\u200bM" })],
+        })
+
+        // Act
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Assert
+            const idChip = [...mounted.container.querySelectorAll("span")].find((el) => el.textContent === "T-0001")
+            const chips = [...(idChip?.parentElement?.querySelectorAll("span") ?? [])].map((chip) => chip.textContent)
+            expect(chips).toEqual(["T-0001", "M", "risky", "P50"])
         } finally {
             mounted.dispose()
         }

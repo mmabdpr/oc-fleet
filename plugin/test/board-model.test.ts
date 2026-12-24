@@ -52,6 +52,8 @@ import {
 
 const model = loadPsychoscript<
     BoardModelModule & {
+        visibleText(value: unknown): string
+        riskTone(risk: string | undefined): string
         deliveryBar(delivery: BoardTask["delivery"], width?: number): string
         deliverySummary(delivery: BoardTask["delivery"]): string
         deliveryView(delivery: BoardTask["delivery"]): Record<string, unknown> | undefined
@@ -706,6 +708,14 @@ unitCases("riskColor", (risk: string | undefined) => model.riskColor(risk), [
     { name: "undefined", input: undefined, expected: "var(--text-weak, #888)" },
 ])
 
+unitCases("riskTone", (risk: string | undefined) => model.riskTone(risk), [
+    { name: "risky", input: "risky", expected: "status-danger" },
+    { name: "standard", input: "standard", expected: "status-info" },
+    { name: "trivial", input: "trivial", expected: "status-success" },
+    { name: "unknown", input: "high", expected: "text-weak" },
+    { name: "undefined", input: undefined, expected: "text-weak" },
+])
+
 unitCases("countsLine", (status: BoardStatus) => model.countsLine(status), [
     {
         name: "includes the pause reason and all counts",
@@ -1048,6 +1058,16 @@ unitCases("detailMetaGroups", (item: BoardTask) => model.detailMetaGroups(item, 
     },
 ])
 
+unitCases("visibleText", (value: unknown) => model.visibleText(value), [
+    { name: "keeps visible text", input: "  risky ", expected: "risky" },
+    { name: "drops undefined", input: undefined, expected: "" },
+    { name: "drops non-string values", input: 7, expected: "" },
+    { name: "drops whitespace and no-break spaces", input: " \u00a0\t ", expected: "" },
+    { name: "drops zero-width and format characters", input: "\u200b\ufeff\u2060\u200d", expected: "" },
+    { name: "drops control characters", input: "\u0000\u0007", expected: "" },
+    { name: "strips invisible characters around visible text", input: "\u200bS\ufeff", expected: "S" },
+])
+
 unitCases(
     "cardModel",
     (item: BoardTask) => {
@@ -1122,6 +1142,34 @@ unitCases(
                 priority: "P2",
                 riskColor: "var(--text-link, #4da3ff)",
                 flags: "waiting for quota",
+                blocked: "",
+            },
+        },
+        {
+            name: "omits invisible size and risk and a non-finite priority",
+            input: task("T-0005", { size: "\u200b\ufeff", risk: "\u00a0", priority: Number.NaN }),
+            expected: {
+                id: "T-0005",
+                title: "Task T-0005",
+                size: "",
+                risk: "",
+                priority: "",
+                riskColor: "var(--text-weak, #888)",
+                flags: "",
+                blocked: "",
+            },
+        },
+        {
+            name: "keeps a zero priority and strips invisible characters from visible chips",
+            input: task("T-0006", { size: "\u200bS", risk: "risky\ufeff", priority: 0 }),
+            expected: {
+                id: "T-0006",
+                title: "Task T-0006",
+                size: "S",
+                risk: "risky",
+                priority: "P0",
+                riskColor: "var(--text-danger, #e06c75)",
+                flags: "",
                 blocked: "",
             },
         },
@@ -2756,6 +2804,30 @@ test("attachmentRows matches the shared ui-model output", () => {
 
     // Assert
     assert.deepEqual(actual, sharedAttachmentRows(attachments as unknown as Parameters<typeof sharedAttachmentRows>[0]))
+})
+
+test("detailModel gives an invisible-only risk the neutral tone", () => {
+    // Arrange
+    const invisibleRisk = task("T-0001", { risk: "\u200b\u200d" })
+    const detail = { id: "T-0001", task: invisibleRisk, history: [], loading: false, error: "" }
+
+    // Act
+    const actual = model.detailModel(detail, [invisibleRisk])
+
+    // Assert
+    assert.equal((actual as unknown as { riskTone: string }).riskTone, "text-weak")
+})
+
+test("detailModel colors a risk wrapped in invisible characters like its visible value", () => {
+    // Arrange
+    const invisibleRisk = task("T-0001", { risk: "\u200brisky\u200d" })
+    const detail = { id: "T-0001", task: invisibleRisk, history: [], loading: false, error: "" }
+
+    // Act
+    const actual = model.detailModel(detail, [invisibleRisk])
+
+    // Assert
+    assert.equal((actual as unknown as { riskColor: string }).riskColor, "var(--text-danger, #e06c75)")
 })
 
 test("detailModel projects attachment controls and counts", () => {

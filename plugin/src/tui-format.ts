@@ -308,6 +308,15 @@ export function statusTone(status: string): string {
 /** Semantic risk tone shared by the TUI theme tokens and the GUI host tokens. */
 export type RiskTone = "danger" | "info" | "success" | "neutral"
 
+// Zero-width, format, and control characters (for example U+200B, U+FEFF, and
+// U+2060) have no glyph, so a chip holding only them is an empty rectangle.
+const INVISIBLE_CHARACTERS = /[\p{Cf}\p{Cc}]/gu
+
+/** The trimmed text a reader can see, or an empty string when none is visible. */
+export function visibleText(value: unknown): string {
+    return typeof value === "string" ? value.replace(INVISIBLE_CHARACTERS, "").trim() : ""
+}
+
 export function riskRole(risk: string | undefined): RiskTone {
     if (risk === "risky") return "danger"
     if (risk === "standard") return "info"

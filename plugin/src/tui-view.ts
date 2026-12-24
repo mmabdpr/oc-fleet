@@ -18,6 +18,7 @@ import {
     type LaneId,
     type MarkdownBlock,
     type TagFilters,
+    visibleText,
 } from "./tui-format.ts"
 
 export { displayWidth }
@@ -154,7 +155,10 @@ export const CARD_CONTENT_WIDTH = 28
 
 export function taskCardMeta(task: Pick<BoardTask, "priority" | "size" | "risk" | "owner">): string {
     const parts = [`P${task.priority}`, task.size, task.risk, task.owner ? `@${task.owner}` : ""]
-    return parts.filter((part) => typeof part === "string" && part.trim() !== "").join(" · ")
+    return parts
+        .map(visibleText)
+        .filter((part) => part !== "")
+        .join(" · ")
 }
 
 /** External reference shown on a card: the sync reference, else a pull request. */
