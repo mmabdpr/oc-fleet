@@ -181,15 +181,17 @@ internal sealed class RootGate : IRootGate, IDisposable
 
     private async Task EnterSharedAsync()
     {
+        // One deadline on the injected clock covers the turn and the permit.
         // A waiting exclusive request holds the turn, so new requests queue
         // behind it instead of starving it.
-        if (!await exclusiveTurn.WaitAsync(busyWait).ConfigureAwait(false))
+        using var deadline = new CancellationTokenSource(busyWait, time);
+        if (!await TryWaitAsync(exclusiveTurn, deadline.Token).ConfigureAwait(false))
         {
             throw Busy(string.Join(", ", active.Values));
         }
 
         exclusiveTurn.Release();
-        if (!await shared.WaitAsync(busyWait).ConfigureAwait(false))
+        if (!await TryWaitAsync(shared, deadline.Token).ConfigureAwait(false))
         {
             throw Busy(string.Join(", ", active.Values));
         }
@@ -197,7 +199,8 @@ internal sealed class RootGate : IRootGate, IDisposable
 
     private async Task AcquireRootAsync(RootState state)
     {
-        if (!await state.Lock.WaitAsync(busyWait).ConfigureAwait(false))
+        using var deadline = new CancellationTokenSource(busyWait, time);
+        if (!await TryWaitAsync(state.Lock, deadline.Token).ConfigureAwait(false))
         {
             throw Busy(state.Running);
         }
