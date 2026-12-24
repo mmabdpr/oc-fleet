@@ -3,7 +3,7 @@ import { accessSync, constants, mkdtempSync, rmSync, statSync } from "node:fs"
 import { createRequire } from "node:module"
 import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { isAbsolute, join } from "node:path"
 import type WebSocket from "ws"
 import { createEnvironmentUiExecutionGuard, type UiExecutionGuard } from "./ui-execution-guard.ts"
 
@@ -106,7 +106,7 @@ export function findChromeExecutable(
     exists: (path: string) => boolean = isExecutableFile,
 ): string | undefined {
     for (const override of [env.OPENCODE_GUI_BROWSER, env.CHROME_PATH]) {
-        if (override && exists(override)) return override
+        if (override && isAbsolute(override) && exists(override)) return override
     }
     for (const candidate of CHROME_CANDIDATES[platform] ?? []) {
         if (exists(candidate)) return candidate

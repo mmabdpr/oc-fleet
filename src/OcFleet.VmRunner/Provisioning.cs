@@ -31,11 +31,14 @@ internal static class ProvisionCatalog
         + " && echo \"node $(node --version) at $p, npm $(npm --version)\"";
 
     // Mirrors the GUI harness browser discovery: explicit overrides first, then
-    // the fixed Linux install paths, each accepted only when a regular executable file (the harness predicate).
+    // the fixed Linux install paths, each accepted only when an absolute path to a regular executable file
+    // (the harness predicate). Relative overrides are rejected on both sides because the probe and the
+    // harness run from different working directories.
     private const string BrowserProbe =
         "for c in \"$OPENCODE_GUI_BROWSER\" \"$CHROME_PATH\""
         + " /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser; do"
-        + " if [ -n \"$c\" ] && [ -f \"$c\" ] && [ -x \"$c\" ]; then echo \"$c\"; exit 0; fi; done; exit 1";
+        + " case \"$c\" in /*) ;; *) continue;; esac;"
+        + " if [ -f \"$c\" ] && [ -x \"$c\" ]; then echo \"$c\"; exit 0; fi; done; exit 1";
 
     // Installs the privilege tooling first when a minimal guest lacks it, or
     // fails with a specific diagnostic when no package manager is available.

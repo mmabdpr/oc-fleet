@@ -266,6 +266,7 @@ public sealed class ProvisioningTests
     [InlineData("directory")]
     [InlineData("plain-file")]
     [InlineData("missing")]
+    [InlineData("relative")]
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public void BrowserProbeSkipsAnInvalidOverrideAndSelectsTheNextExecutableFile(string invalid)
     {
@@ -282,18 +283,27 @@ public sealed class ProvisioningTests
             var first = Path.Combine(dir, "first");
             if (invalid == "directory") Directory.CreateDirectory(first);
             if (invalid == "plain-file") File.WriteAllText(first, "x");
+            if (invalid == "relative")
+            {
+                // A relative override that would be executable from the probe's working directory must still be rejected.
+                File.WriteAllText(first, "x");
+                File.SetUnixFileMode(first, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                first = "first";
+            }
+
             var valid = Path.Combine(dir, "valid");
             File.WriteAllText(valid, "x");
             File.SetUnixFileMode(valid, UnixFileMode.UserRead | UnixFileMode.UserExecute);
             var probe = ProvisionCatalog.Steps.Single(step => step.Id == "browser").Probe.Arguments[2];
-            var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true };
+            var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, WorkingDirectory = dir };
             start.ArgumentList.Add("-c");
             start.ArgumentList.Add(probe);
             start.Environment["OPENCODE_GUI_BROWSER"] = first;
             start.Environment["CHROME_PATH"] = valid;
 
             // Act
-            using var process = System.Diagnostics.Process.Start(start)!;
+            using var process = System.Diagnostics.Process.Start(start)
+                ?? throw new InvalidOperationException("The probe shell process did not start.");
             var output = process.StandardOutput.ReadToEnd().Trim();
             process.WaitForExit();
 

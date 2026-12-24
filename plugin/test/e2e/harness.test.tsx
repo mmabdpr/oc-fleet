@@ -1619,12 +1619,27 @@ describe("Desktop GUI browser executable resolution", () => {
             }
 
             // Act
-            const accepted = isExecutableFile(path)
-            rmSync(dir, { recursive: true, force: true })
+            let accepted: boolean
+            try {
+                accepted = isExecutableFile(path)
+            } finally {
+                rmSync(dir, { recursive: true, force: true })
+            }
 
             // Assert
             expect(accepted).toBe(kind === "executable-file")
         })
+    })
+
+    it.each(["OPENCODE_GUI_BROWSER", "CHROME_PATH"])("ignores a relative %s override", (name) => {
+        // Arrange
+        const env = { [name]: "./browser" }
+
+        // Act
+        const executable = findChromeExecutable("win32", env, (path) => path === "./browser")
+
+        // Assert
+        expect(executable).toBeUndefined()
     })
 
     it("uses OPENCODE_GUI_BROWSER when it exists", () => {
