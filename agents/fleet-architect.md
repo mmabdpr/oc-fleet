@@ -173,7 +173,9 @@ Cover these points, in this order, and omit no point:
    state-based unit test, collaboration test, contract test, or true
    external-boundary integration test. Add unit, collaboration, or contract
    coverage before integration coverage. Name the guardrail that fails when the
-   declared split is broken.
+   declared split is broken. Name the red test target: the user-observed
+   behavior the worker must first see fail (red evidence), or state the red
+   exemption (documentation-only, mechanical, or no testable behavior).
 6. **Risks** — the concrete failure modes, their blast radius, and the
    smallest mitigation. Do not list generic risks.
 7. **Rollout** — the build, install, reload, migration, or compatibility step

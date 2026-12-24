@@ -971,6 +971,7 @@ WORKTREE: <absolute worktree>
 BRANCH: <fleet/id>
 CQRS: <the task's declaration, or "none">
 Boundary: <the task's declaration, or "none">
+RED EXEMPTION: <"none", or the reason: documentation-only, mechanical, or no testable behavior>
 ARCHITECT:
 <the current ARCHITECT DECIDED <run-token> decision: DESIGN or
 NO_DESIGN_NEEDED, with its constraints, boundaries/ports, CQRS split, test
@@ -1005,6 +1006,16 @@ Rules:
   changes production code or tests around an unowned boundary, stop and report
   `BLOCKED`; do not invent a boundary. A task that touches no boundary needs no
   declaration.
+<!-- red-green:start -->
+- Red phase first: before changing production code, write the red test, a test
+  that asserts the user-observed behavior named in the acceptance criteria, and
+  run it to see it fail for the expected reason. Record red evidence: the test
+  name, the exact failing command, and the observed failure reason. Then make
+  the change and run the same command again for the green step: the same test
+  now passes. Submit both runs. The orchestrator rejects a handoff without red
+  evidence unless the task is exempt (documentation-only, mechanical, or no
+  testable behavior); the exemption is stated in RED EXEMPTION.
+<!-- red-green:end -->
 - If this task fixes a bug, note the reusable prevention in your submit evidence
   so the orchestrator can record a prevention rule or gate.
 - Commit logical checkpoints. Do not push, create PRs, or run gh/glab.
@@ -1091,6 +1102,12 @@ production code or tests around an unowned boundary and has no declaration, that
 is S1. Do not demand a declaration from a task that touches no boundary.
 A visual-bug task (tagged `visual`) without both the before and the after
 screenshot attachment is S1.
+
+Check the red evidence in the submission: the red test name, the failing
+command, and the observed failure reason. Missing red evidence is S1, and so is
+a red test that does not assert the user-observed behavior (for example it only
+asserts internals or a mock call), unless the brief states a RED EXEMPTION
+(documentation-only, mechanical, or no testable behavior).
 
 Return exactly:
 VERDICT: APPROVE | APPROVE_WITH_NOTES | BLOCK | INSUFFICIENT
