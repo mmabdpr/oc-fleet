@@ -23,7 +23,7 @@ automatically, and it never deletes or overwrites unrelated remote data.
 - No writes to unlinked Fleet tasks.
 - No title-based auto-matching.
 - No automatic merge of remote and local history.
-- No PR/MR card import unless separately enabled.
+- No change request card import unless separately enabled.
 
 ## Configuration
 
