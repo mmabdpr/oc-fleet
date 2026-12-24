@@ -351,6 +351,119 @@ public sealed class TaskTagsTests : IDisposable
 
     // ------------------------------------------------------------- helpers
 
+    // ------------------------------------------------------ needs-user-decision
+
+    [Theory]
+    [InlineData("needs user decision on schema", true)]
+    [InlineData("Awaiting USER DECISION", true)]
+    [InlineData("need a decision from the user", true)]
+    [InlineData("merge conflict in a.cs", false)]
+    [InlineData("retry limit reached", false)]
+    [InlineData("   ", false)]
+    [InlineData(null, false)]
+    public void AsksForUserDecisionMatchesOnlyNarrowPhrases(string? reason, bool expected)
+    {
+        var asks = FleetValues.AsksForUserDecision(reason);
+
+        Assert.Equal(expected, asks);
+    }
+
+    [Fact]
+    public void BlockingForUserDecisionAddsTagAndKeepsOthers()
+    {
+        var board = OpenBoard();
+        var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
+
+        var blocked = board.BlockTask(id, "needs user decision: pick a store");
+
+        Assert.Equal(["one", FleetValues.NeedsUserDecisionTag], blocked.Tags);
+    }
+
+    [Fact]
+    public void BlockingForUserDecisionTwiceKeepsOneTag()
+    {
+        var board = OpenBoard();
+        var id = board.AddTask(new AddTaskRequest { Title = "t" }).Id;
+        _ = board.BlockTask(id, "needs user decision");
+
+        var blocked = board.BlockTask(id, "awaiting user decision again");
+
+        Assert.Equal([FleetValues.NeedsUserDecisionTag], blocked.Tags);
+    }
+
+    [Fact]
+    public void BlockingForInternalReasonAddsNoTag()
+    {
+        var board = OpenBoard();
+        var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
+
+        var blocked = board.BlockTask(id, "retry limit reached");
+
+        Assert.Equal(["one"], blocked.Tags);
+    }
+
+    [Fact]
+    public void IntegrationBlockMentioningUserDecisionFileAddsNoTag()
+    {
+        var board = OpenBoard();
+        var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
+        using (var connection = Open(BoardPath()))
+        {
+            Exec(connection, $"UPDATE tasks SET status = 'done' WHERE id = '{id}'");
+        }
+
+        var blocked = board.BlockTask(id, "merge conflict: docs/user decision.md");
+
+        Assert.Equal(["one"], blocked.Tags);
+    }
+
+    [Fact]
+    public void BlockingForUserDecisionAtTagCapDoesNotThrowOrAddTag()
+    {
+        var board = OpenBoard();
+        var tags = Enumerable.Range(0, FleetValues.MaxTagsPerTask).Select(i => $"t{i}").ToArray();
+        var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = tags }).Id;
+
+        var blocked = board.BlockTask(id, "needs user decision");
+
+        Assert.Equal(tags, blocked.Tags);
+    }
+
+    [Fact]
+    public void UnblockClearsOnlyTheUserDecisionTag()
+    {
+        var board = OpenBoard();
+        var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
+        _ = board.BlockTask(id, "needs user decision");
+
+        var unblocked = board.Unblock(id);
+
+        Assert.Equal(["one"], unblocked.Tags);
+    }
+
+    [Fact]
+    public void RetryClearsOnlyTheUserDecisionTag()
+    {
+        var board = OpenBoard();
+        var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
+        _ = board.BlockTask(id, "needs user decision");
+
+        var retried = board.Retry(id);
+
+        Assert.Equal(["one"], retried.Tags);
+    }
+
+    [Fact]
+    public void RetryRemovesAUserAddedTagWithTheSameName()
+    {
+        var board = OpenBoard();
+        var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = [FleetValues.NeedsUserDecisionTag] }).Id;
+
+        var retried = board.Retry(id);
+
+        Assert.Empty(retried.Tags);
+    }
+
     private FleetBoard OpenBoard()
     {
         new FleetConfig().Save(_root, TestFiles.FileSystem);
