@@ -33,6 +33,8 @@ import {
     sectionHeading,
     selectedCardScrollTop,
     sortLaneFor,
+    tagChipLine,
+    tagFilterLabel,
     taskCardHeight,
     taskCardMeta,
     taskFlagLine,
@@ -992,4 +994,28 @@ test("an event line omits an absent actor", () => {
     const line = eventLine(event)
 
     assert.equal(line, "  2026-01-03 02:00:00 checkpoint")
+})
+
+test("tag chips fit the row, summarize overflow as +N, and truncate an oversized first tag", () => {
+    const cases: Array<[string[], number, string]> = [
+        [[], 28, ""],
+        [["ui", "core"], 28, "#ui #core"],
+        [["ui", "core", "docs"], 12, "#ui #core +1"],
+        [["ui", "core", "docs", "x"], 9, "#ui +3"],
+        [["averyverylongtagname"], 8, "#averyv…"],
+        [["averyverylongtagname", "b"], 10, "#avery… +1"],
+    ]
+    for (const [tags, width, expected] of cases) {
+        assert.equal(tagChipLine(tags, width), expected)
+    }
+})
+
+test("a tagged card is one row taller", () => {
+    const heights = [taskCardHeight(task({ tags: ["ui"] })), taskCardHeight(task({ tags: [] }))]
+
+    assert.deepEqual(heights, [6, 5])
+})
+
+test("the tag filter label names the active board tags and is empty when off", () => {
+    assert.deepEqual([tagFilterLabel({ board: ["a", "b"] }), tagFilterLabel({ board: [] })], [": #a #b", ""])
 })

@@ -1,15 +1,20 @@
+import { parseTagInput, type LaneId, type TagFilters } from "./tui-format.ts"
 import type { BoardTask } from "./tui-types.ts"
 import type { ActionApi, TaskAction } from "./ui-actions.ts"
 
 export type PanelActionPorts = {
     api(): ActionApi
-    board(): { tasks: readonly BoardTask[]; query: string }
+    board(): { tasks: readonly BoardTask[]; query: string; tagFilters: TagFilters }
+    tagLane(): LaneId | undefined
     boardTask(): BoardTask | undefined
     prompt(value: string): Promise<string | undefined>
+    promptTags(title: string, value: string): Promise<string | undefined>
     openTask(task: Pick<BoardTask, "id">): Promise<void>
     refresh(): Promise<void>
     forgetDetail(): void
     applyFilter(value: string): void
+    applyBoardTags(tags: readonly string[]): void
+    applyLaneTags(lane: LaneId, tags: readonly string[]): void
     chooseAction(api: ActionApi, task: BoardTask): Promise<TaskAction | undefined>
     runAction(api: ActionApi, task: BoardTask, action: TaskAction, refresh: () => Promise<void>): Promise<void>
 }
@@ -17,6 +22,8 @@ export type PanelActionPorts = {
 export type PanelActions = {
     actOn(task: BoardTask): Promise<void>
     filter(): Promise<void>
+    boardTags(): Promise<void>
+    laneTags(): Promise<void>
     openBoardTask(): Promise<void>
     actionsBoardTask(): Promise<void>
 }
@@ -49,6 +56,21 @@ export function createPanelActions(ports: PanelActionPorts): PanelActions {
         ports.applyFilter(value)
     }
 
+    const boardTags = async (): Promise<void> => {
+        const value = await ports.promptTags("Filter board by tags", ports.board().tagFilters.board.join(" "))
+        if (value === undefined) return
+        ports.applyBoardTags(parseTagInput(value))
+    }
+
+    const laneTags = async (): Promise<void> => {
+        const lane = ports.tagLane()
+        if (!lane) return
+        const current = ports.board().tagFilters.lanes[lane] ?? []
+        const value = await ports.promptTags(`Filter ${lane} lane by tags`, current.join(" "))
+        if (value === undefined) return
+        ports.applyLaneTags(lane, parseTagInput(value))
+    }
+
     const openBoardTask = async (): Promise<void> => {
         const task = ports.boardTask()
         if (task) await ports.openTask(task)
@@ -59,7 +81,7 @@ export function createPanelActions(ports: PanelActionPorts): PanelActions {
         if (task) await actOn(task)
     }
 
-    return { actOn, filter, openBoardTask, actionsBoardTask }
+    return { actOn, filter, boardTags, laneTags, openBoardTask, actionsBoardTask }
 }
 
 /** Move a detail scroller without going above the first line. */

@@ -1396,6 +1396,40 @@ describe("TUI board interaction wiring", () => {
         }
     })
 
+    it("shows tag chips on cards and filters by board and lane tags without engine writes", async () => {
+        const harness = createHarness()
+        wireFullBoard(harness, {
+            tasks: [
+                makeTask({ id: "T-0001", title: "Tagged card", tags: ["ui", "core", "docs", "extra", "more", "six"] }),
+                makeTask({ id: "T-0002", title: "Plain card" }),
+            ],
+        })
+        const mounted = await mount(harness)
+        try {
+            harness.setRoute({ type: "home" })
+            await settle()
+            expect(text(mounted.container)).toContain("#ui #core #docs #extra +2")
+
+            harness.dialogs.queue.prompts.push("#UI")
+            await command(harness, "oc-fleet.board.tags").run()
+            await settle()
+            expect(text(mounted.container)).toContain("[ tags: #ui ]")
+            expect(text(mounted.container)).not.toContain("Plain card")
+
+            harness.dialogs.queue.prompts.push("core")
+            await command(harness, "oc-fleet.board.lane-tags").run()
+            await settle()
+            expect(text(mounted.container)).toContain("Tagged card")
+
+            harness.dialogs.queue.prompts.push("")
+            press(mounted.container, "[ tags: #ui ]")
+            await settle()
+            expect(harness.engine.calls.map((call) => call.method)).not.toContain("refine")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
     it("handles mouse targets across header, board, columns, and detail", async () => {
         const harness = createHarness()
         wireFullBoard(harness)

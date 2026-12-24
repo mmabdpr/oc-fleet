@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { BoardTask } from "../src/tui-types.ts"
+import { NO_TAG_FILTERS, type LaneId, type TagFilters } from "../src/tui-format.ts"
 import type { ActionApi, TaskAction } from "../src/ui-actions.ts"
 import { createPanelActions, scrollDetail } from "../src/tui-panel.ts"
 import type { PanelActionPorts } from "../src/tui-panel.ts"
@@ -51,6 +52,8 @@ type HarnessOptions = {
     selected?: BoardTask
     promptValue?: string
     tasksAfterRefresh?: BoardTask[]
+    tagFilters?: TagFilters
+    tagLane?: LaneId
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -58,11 +61,27 @@ function createHarness(options: HarnessOptions = {}) {
     const events: string[] = []
     const opened: string[] = []
     const filters: string[] = []
+    const tagCalls: string[] = []
     let refreshes = 0
     let forgotten = 0
     const ports: PanelActionPorts = {
         api,
-        board: () => ({ tasks: options.tasksAfterRefresh ?? [selected], query: "existing" }),
+        board: () => ({
+            tasks: options.tasksAfterRefresh ?? [selected],
+            query: "existing",
+            tagFilters: options.tagFilters ?? NO_TAG_FILTERS,
+        }),
+        tagLane: () => options.tagLane,
+        promptTags: async (title, value) => {
+            events.push(`promptTags:${title}:${value}`)
+            return options.promptValue
+        },
+        applyBoardTags: (tags) => {
+            tagCalls.push(`board:${tags.join(",")}`)
+        },
+        applyLaneTags: (lane, tags) => {
+            tagCalls.push(`${lane}:${tags.join(",")}`)
+        },
         boardTask: () => options.selected,
         prompt: async (value) => {
             events.push(`prompt:${value}`)
@@ -95,6 +114,7 @@ function createHarness(options: HarnessOptions = {}) {
         events,
         opened,
         filters,
+        tagCalls,
         refreshes: () => refreshes,
         forgotten: () => forgotten,
     }
@@ -204,4 +224,61 @@ test("scrolling above the first line clamps at zero", () => {
     scrollDetail(scroller, -5)
 
     assert.equal(scroller.scrollTop, 0)
+})
+
+test("the board tag prompt starts from the current filter and applies the parsed tags", async () => {
+    const harness = createHarness({
+        promptValue: "#Core, ui",
+        tagFilters: { board: ["core"], lanes: {} },
+    })
+
+    await createPanelActions(harness.ports).boardTags()
+
+    assert.deepEqual(harness.events, ["promptTags:Filter board by tags:core"])
+    assert.deepEqual(harness.tagCalls, ["board:core,ui"])
+})
+
+test("a cancelled board tag prompt keeps the current tag filter", async () => {
+    const harness = createHarness()
+
+    await createPanelActions(harness.ports).boardTags()
+
+    assert.deepEqual(harness.tagCalls, [])
+})
+
+test("the lane tag prompt applies to the focused lane and an empty answer clears it", async () => {
+    const harness = createHarness({
+        promptValue: "",
+        tagLane: "ready",
+        tagFilters: { board: [], lanes: { ready: ["ui"] } },
+    })
+
+    await createPanelActions(harness.ports).laneTags()
+
+    assert.deepEqual(harness.events, ["promptTags:Filter ready lane by tags:ui"])
+    assert.deepEqual(harness.tagCalls, ["ready:"])
+})
+
+test("the lane tag prompt starts empty for a lane without a filter", async () => {
+    const harness = createHarness({ promptValue: "x", tagLane: "doing" })
+
+    await createPanelActions(harness.ports).laneTags()
+
+    assert.deepEqual(harness.events, ["promptTags:Filter doing lane by tags:"])
+})
+
+test("a cancelled lane tag prompt changes nothing", async () => {
+    const harness = createHarness({ tagLane: "ready" })
+
+    await createPanelActions(harness.ports).laneTags()
+
+    assert.deepEqual(harness.tagCalls, [])
+})
+
+test("the lane tag prompt does nothing when no lane can be targeted", async () => {
+    const harness = createHarness({ promptValue: "ui" })
+
+    await createPanelActions(harness.ports).laneTags()
+
+    assert.deepEqual([harness.events, harness.tagCalls], [[], []])
 })

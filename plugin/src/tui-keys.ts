@@ -256,6 +256,8 @@ export type BoardCommandPorts = {
     sync(): void
     loop(): void
     coordinator(): void
+    boardTags(): void
+    laneTags(): void
     filter(): void
     close(): void
     toggleView(): void
@@ -369,6 +371,20 @@ export function boardCommands(ports: BoardCommandPorts): TuiKeyCommand[] {
             group: "Fleet",
             bind: "/",
             run: ports.filter,
+        },
+        {
+            id: "oc-fleet.board.tags",
+            title: "Fleet: Filter board by tags",
+            group: "Fleet",
+            bind: "g",
+            run: ports.boardTags,
+        },
+        {
+            id: "oc-fleet.board.lane-tags",
+            title: "Fleet: Filter lane by tags",
+            group: "Fleet",
+            bind: "f",
+            run: ports.laneTags,
         },
         {
             id: "oc-fleet.board.close",

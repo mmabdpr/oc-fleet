@@ -58,6 +58,7 @@ export type BoardTask = {
     body?: string
     acceptance?: string
     checkpoint?: string
+    tags?: string[]
     touches: string[]
     size: string
     risk: string
