@@ -349,6 +349,13 @@ public sealed record BoardStatus
     public IReadOnlyList<QuotaWaitingTask> QuotaWaiting { get; init; } = [];
     public IReadOnlyList<DeliveryPendingTask> DeliveryPending { get; init; } = [];
     public IReadOnlyList<ReadyTask> Ready { get; init; } = [];
+
+    /// <summary>Ids of ready tasks a claim would accept now, in priority order.</summary>
+    public IReadOnlyList<string> ClaimableReady { get; init; } = [];
+
+    /// <summary>Claim attempts the loop must make this tick: min(claimable, free slots).</summary>
+    public int RequiredClaims { get; init; }
+
     public IReadOnlyList<BlockedTask> Blocked { get; init; } = [];
     public IReadOnlyList<DoneTask> DoneUnintegrated { get; init; } = [];
     public IReadOnlyList<string> ExpiredLeases { get; init; } = [];

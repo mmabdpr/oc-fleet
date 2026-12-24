@@ -284,6 +284,7 @@ public sealed class FleetLoop
                 Paused = true,
                 PausedReason = pause.Reason,
                 NeedsTick = force && status.NeedsTick,
+                RequiredClaims = force ? status.RequiredClaims : 0,
                 Reasons = force ? status.Reasons : PauseReasons(pause),
             };
         }

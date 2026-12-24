@@ -1144,6 +1144,7 @@ internal sealed class FleetEngine(
             Paused = true,
             PausedReason = reason,
             NeedsTick = false,
+            RequiredClaims = 0,
             Reasons = reason is null ? ["paused"] : ["paused", $"pause reason: {reason}"],
         };
     }
@@ -1332,6 +1333,8 @@ internal sealed class FleetEngine(
             reasons = status.Reasons,
             paused = status.Paused,
             paused_reason = status.Paused ? status.PausedReason : null,
+            claimable_ready = status.ClaimableReady,
+            required_claims = status.RequiredClaims,
             status,
         };
     }
