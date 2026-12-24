@@ -236,7 +236,7 @@ Only these are **S1** and justify `BLOCK`:
   composition root, when the task declares a `Boundary:`;
 - a fabricated co-author, sign-off, or other invented identity in the commit
   history;
-- a commit message body (or PR/MR body) that is empty, a placeholder, or only a
+- a commit message body (or change request body) that is empty, a placeholder, or only a
   list of changed files or paths under a generic heading such as `## Changes`,
   with no why/what/limits explanation (S1);
 - a commit message that is not a Conventional Commit, fails to describe the

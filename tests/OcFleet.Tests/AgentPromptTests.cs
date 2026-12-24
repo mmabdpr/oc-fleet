@@ -178,7 +178,7 @@ public sealed class AgentPromptTests
     [Theory]
     [InlineData("agents/fleet.md")]
     [InlineData("agents/fleet-loop.md")]
-    public void RootAgentPromptDefinesCoordinatorOnlyBoundary(string relativePath)
+    public void RootAgentPromptDefinesOrchestratorOnlyBoundary(string relativePath)
     {
         // Arrange
         var path = Path.Combine(RepositoryRoot(), relativePath);
@@ -187,7 +187,7 @@ public sealed class AgentPromptTests
         var prompt = NormalizeWhitespace(File.ReadAllText(path));
 
         // Assert
-        Assert.Contains("coordinator, manager, and team lead", prompt, StringComparison.Ordinal);
+        Assert.Contains("You are the orchestrator.", prompt, StringComparison.Ordinal);
         Assert.Contains(
             "must not investigate, debug, reproduce failures, analyze root causes, read logs or databases, or implement product code, tests, or fixes",
             prompt,
@@ -262,10 +262,10 @@ public sealed class AgentPromptTests
     [Theory]
     [InlineData("You have full capability")]
     [InlineData("almost always should delegate product work")]
-    public void CoordinatorBoundaryCheckRejectsLegacyRootAgentLatitude(string phrase)
+    public void OrchestratorBoundaryCheckRejectsLegacyRootAgentLatitude(string phrase)
     {
         // Arrange
-        var prompt = "You are the coordinator, manager, and team lead. " + phrase;
+        var prompt = "You are the orchestrator. " + phrase;
 
         // Act
         var violations = FindForbiddenLatitudePhrases(prompt);
@@ -288,11 +288,11 @@ public sealed class AgentPromptTests
 
         // Assert
         Assert.Equal(boundaries[0], boundaries[1]);
-        Assert.Contains("coordinator, manager, and team lead", boundaries[0], StringComparison.Ordinal);
+        Assert.Contains("You are the orchestrator.", boundaries[0], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void InstallScriptInstallsRootPromptsWithCoordinatorBoundary()
+    public void InstallScriptInstallsRootPromptsWithOrchestratorBoundary()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -314,7 +314,7 @@ public sealed class AgentPromptTests
             var installed = Path.Combine(installedAgents, name);
             Assert.True(File.Exists(installed), $"install.sh did not link {name}");
             var prompt = NormalizeWhitespace(File.ReadAllText(installed));
-            Assert.Contains("coordinator, manager, and team lead", prompt, StringComparison.Ordinal);
+            Assert.Contains("You are the orchestrator.", prompt, StringComparison.Ordinal);
             Assert.Contains("must not investigate", prompt, StringComparison.Ordinal);
             Assert.DoesNotContain("Delegation is the default, not a restriction", prompt, StringComparison.Ordinal);
         }
@@ -1289,6 +1289,108 @@ public sealed class AgentPromptTests
         {
             File.Copy(file, Path.Combine(destination, Path.GetRelativePath(source, file)));
         }
+    }
+
+    [Fact]
+    public void AgentPromptsUseNoGlossaryAlias()
+    {
+        // Arrange
+        var root = RepositoryRoot();
+        var aliases = GlossaryAliases(File.ReadAllText(Path.Combine(root, "docs", "GLOSSARY.md")));
+
+        // Act
+        var violations = Directory
+            .EnumerateFiles(Path.Combine(root, "agents"), "*.md")
+            .Order(StringComparer.Ordinal)
+            .SelectMany(file => FindAliasViolations(File.ReadAllText(file), aliases)
+                .Select(hit => $"{Path.GetFileName(file)}:{hit.Line}:{hit.Alias}"))
+            .ToArray();
+
+        // Assert
+        Assert.Contains("coordinator", aliases);
+        Assert.Empty(violations);
+    }
+
+    [Fact]
+    public void AliasCheckFlagsProseButNotCodeSpansFencesOrLongerWords()
+    {
+        // Arrange
+        var text = "ok\nAsk the Coordinator.\nUse `coordinator` and a PR.\n```\nPR\n```\nThe coordinators subagent.";
+
+        // Act
+        var hits = FindAliasViolations(text, ["coordinator", "PR"]);
+
+        // Assert
+        Assert.Equal([(2, "coordinator"), (3, "PR")], hits);
+    }
+
+    [Fact]
+    public void ShippedPromptsKeepMachineFacingStatusTokens()
+    {
+        // Arrange
+        var prompts = Directory
+            .EnumerateFiles(Path.Combine(RepositoryRoot(), "agents"), "*.md")
+            .Select(File.ReadAllText);
+
+        // Act
+        var text = string.Join('\n', prompts);
+
+        // Assert
+        Assert.Contains("fleet_merge_pr", text, StringComparison.Ordinal);
+        Assert.Contains("not_initialized", text, StringComparison.Ordinal);
+        Assert.Contains("STATUS: DONE", text, StringComparison.Ordinal);
+        Assert.Contains("STATUS: BLOCKED", text, StringComparison.Ordinal);
+    }
+
+    private static List<string> GlossaryAliases(string glossary)
+    {
+        const string header = "| Canonical term | Meaning | Aliases to avoid |";
+        var lines = glossary.Replace("\r\n", "\n").Split('\n');
+        var start = Array.IndexOf(lines, header);
+        var aliases = new List<string>();
+        for (var i = start + 2; start >= 0 && i < lines.Length && lines[i].StartsWith('|'); i++)
+        {
+            var cells = lines[i].Split('|');
+            if (cells.Length >= 5)
+            {
+                aliases.AddRange(cells[3].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+            }
+        }
+
+        return aliases;
+    }
+
+    private static List<(int Line, string Alias)> FindAliasViolations(string markdown, IReadOnlyList<string> aliases)
+    {
+        var hits = new List<(int, string)>();
+        var inFence = false;
+        var lineNumber = 0;
+        foreach (var line in markdown.Replace("\r\n", "\n").Split('\n'))
+        {
+            lineNumber++;
+            if (line.TrimStart().StartsWith("```", StringComparison.Ordinal))
+            {
+                inFence = !inFence;
+                continue;
+            }
+
+            if (inFence)
+            {
+                continue;
+            }
+
+            var prose = Regex.Replace(line, "`[^`]*`", " ");
+            foreach (var alias in aliases)
+            {
+                var options = alias is "PR" or "MR" ? RegexOptions.None : RegexOptions.IgnoreCase;
+                if (Regex.IsMatch(prose, $@"(?<![\w-]){Regex.Escape(alias)}(?![\w-])", options))
+                {
+                    hits.Add((lineNumber, alias));
+                }
+            }
+        }
+
+        return hits;
     }
 
     private static string RepositoryRoot()
