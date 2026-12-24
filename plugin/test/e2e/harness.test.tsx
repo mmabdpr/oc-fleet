@@ -38,6 +38,7 @@ import {
     DesktopGuiHostUnavailableError,
     findChromeExecutable,
     findPageWebSocketUrl,
+    isExecutableFile,
     launchChromeGuiHost,
     probeCdpTargets,
     removeProfileDirectory,
@@ -1604,6 +1605,43 @@ describe("Desktop GUI plugin host server", () => {
 })
 
 describe("Desktop GUI browser executable resolution", () => {
+    describe.skipIf(process.platform === "win32")("default executable predicate", () => {
+        const cases = ["directory", "plain-file", "executable-file", "missing"] as const
+        it.each(cases)("classifies a %s", (kind) => {
+            // Arrange
+            const dir = mkdtempSync(join(tmpdir(), "oc-fleet-browser-"))
+            const path = join(dir, kind)
+            if (kind === "directory") mkdirSync(path)
+            if (kind === "plain-file") writeFileSync(path, "x", { mode: 0o644 })
+            if (kind === "executable-file") {
+                writeFileSync(path, "x")
+                chmodSync(path, 0o755)
+            }
+
+            // Act
+            let accepted: boolean
+            try {
+                accepted = isExecutableFile(path)
+            } finally {
+                rmSync(dir, { recursive: true, force: true })
+            }
+
+            // Assert
+            expect(accepted).toBe(kind === "executable-file")
+        })
+    })
+
+    it.each(["OPENCODE_GUI_BROWSER", "CHROME_PATH"])("ignores a relative %s override", (name) => {
+        // Arrange
+        const env = { [name]: "./browser" }
+
+        // Act
+        const executable = findChromeExecutable("win32", env, (path) => path === "./browser")
+
+        // Assert
+        expect(executable).toBeUndefined()
+    })
+
     it("uses OPENCODE_GUI_BROWSER when it exists", () => {
         // Arrange
         const env = { OPENCODE_GUI_BROWSER: "/custom/chrome" }

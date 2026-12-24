@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace OcFleet.VmRunner.Tests;
 
 /// <summary>
@@ -204,12 +206,13 @@ public sealed class StaticGuardrailTests
         // Arrange
         var root = RepositoryRoot();
         var provisioning = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "Provisioning.cs"));
+        var catalogCommands = ProvisionCatalog.Steps.SelectMany(step => new[] { step.Probe, step.Action("tester") }).ToArray();
         var driver = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "ParallelsDriver.cs"));
         var start = driver.IndexOf("public ProcessResult ExecuteAsRoot", StringComparison.Ordinal);
         var rootMethod = driver[start..driver.IndexOf("public void CopyIn", start, StringComparison.Ordinal)];
 
         // Act
-        var sudoWord = System.Text.RegularExpressions.Regex.IsMatch(provisioning, @"\\bsudo\\b");
+        var sudoWord = ScriptsContainSudo(catalogCommands);
 
         // Assert
         Assert.False(sudoWord);
@@ -219,6 +222,96 @@ public sealed class StaticGuardrailTests
         Assert.DoesNotContain("policy.Selected,", rootMethod, StringComparison.Ordinal);
         Assert.DoesNotContain("\"sudo\"", rootMethod, StringComparison.Ordinal);
     }
+
+    // Test kind: state-based unit test over the sudo command-position matcher.
+    [Theory]
+    [InlineData("sudo -n id", true)]
+    [InlineData("a && sudo id", true)]
+    [InlineData("a; sudo id", true)]
+    [InlineData("a | sudo id", true)]
+    [InlineData("(sudo id)", true)]
+    [InlineData("first\n  sudo id", true)]
+    [InlineData("visudo -cf file", false)]
+    [InlineData("/etc/sudoers.d/file", false)]
+    [InlineData("apt-get install -y sudo", false)]
+    public void SudoMatcherDetectsOnlyCommandPositionTokens(string text, bool expected)
+    {
+        // Arrange
+        var input = text;
+
+        // Act
+        var detected = ContainsSudoCommand(input);
+
+        // Assert
+        Assert.Equal(expected, detected);
+    }
+
+    // Test kind: state-based unit test over the raw-script catalog scan (regression: a script that starts with sudo).
+    [Theory]
+    [InlineData("sudo -n id", true)]
+    [InlineData("id -u && sudo id", true)]
+    [InlineData("visudo -cf f", false)]
+    public void CatalogScanMatchesTheRawScriptArgumentPassedToTheShell(string script, bool expected)
+    {
+        // Arrange
+        var commands = new[] { new ExecCommand(["sh", "-c", script], string.Empty) };
+
+        // Act
+        var detected = ScriptsContainSudo(commands);
+
+        // Assert
+        Assert.Equal(expected, detected);
+    }
+
+    // Test kind: state-based unit test over the raw-script catalog scan for non-shell commands.
+    [Fact]
+    public void CatalogScanIgnoresCommandsThatAreNotShellScripts()
+    {
+        // Arrange
+        var commands = new[] { new ExecCommand(["sudo", "id"], string.Empty) };
+
+        // Act
+        var detected = ScriptsContainSudo(commands);
+
+        // Assert
+        Assert.False(detected);
+    }
+
+    // Test kind: contract test over the GUI harness browser discovery source.
+    [Fact]
+    public void BrowserProbeFollowsTheGuiHarnessDiscoveryOrder()
+    {
+        // Arrange
+        var harness = File.ReadAllText(Path.Combine(RepositoryRoot(), "plugin", "test", "e2e", "harness", "chrome-host.ts"));
+        var overrides = Regex.Matches(harness, @"env\.([A-Z_]+)\b")
+            .Select(match => "$" + match.Groups[1].Value)
+            .Distinct()
+            .ToArray();
+        var linuxBlock = Regex.Match(harness, @"linux:\s*\[(?<paths>[^\]]*)\]").Groups["paths"].Value;
+        var linuxPaths = Regex.Matches(linuxBlock, "\"(?<path>/[^\"]+)\"").Select(match => match.Groups["path"].Value).ToArray();
+        var probe = ProvisionCatalog.Steps.Single(step => step.Id == "browser").Probe.Arguments[2];
+
+        // Act
+        var expectedOrder = overrides.Concat(linuxPaths).ToArray();
+        var positions = expectedOrder.Select(token => probe.IndexOf(token, StringComparison.Ordinal)).ToArray();
+
+        // Assert
+        Assert.Equal(["$OPENCODE_GUI_BROWSER", "$CHROME_PATH"], overrides);
+        Assert.Equal(4, linuxPaths.Length);
+        Assert.All(positions, position => Assert.True(position >= 0));
+        Assert.Equal(positions.Order(), positions);
+        Assert.DoesNotContain("command -v", probe, StringComparison.Ordinal);
+    }
+
+    internal static bool ContainsSudoCommand(string text) => SudoCommand.IsMatch(text);
+
+    internal static bool ScriptsContainSudo(IEnumerable<ExecCommand> commands) =>
+        commands.Any(command => command.Arguments is [_, "-c", var script, ..] && ContainsSudoCommand(script));
+
+    private static readonly Regex SudoCommand = new(
+        @"(^|[;&|(])\s*sudo\b",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
 
     private static bool ContainsForbiddenRuntime(string line)
     {
