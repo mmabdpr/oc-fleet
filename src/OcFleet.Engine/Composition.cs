@@ -44,7 +44,8 @@ internal static class Composition
                 processRunner,
                 fileSystem,
                 root => FleetEngineFactory.CreateBackupPort(root, fileSystem),
-                root => FleetEngineFactory.CreateImportPort(root, fileSystem)),
+                root => FleetEngineFactory.CreateImportPort(root, fileSystem),
+                logging),
             logging);
     }
 }

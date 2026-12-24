@@ -77,6 +77,29 @@ test("delegates a registered tool call to the engine with the tool name and sess
     }
 })
 
+// Test kind: collaboration test between the fleet_doctor tool handler and the engine port.
+// The plugin only relays: it adds no logging verdict of its own, so a failing
+// engine "logging" check reaches the caller unchanged.
+test("fleet_doctor relays the engine logging-not-writing verdict unchanged", async () => {
+    // Arrange
+    const h = await harness()
+    const verdict =
+        '{"ok":false,"checks":[{"check":"logging","ok":false,"detail":"logging not writing: the marker event was dropped"}]}'
+    h.setEngine("tool", () => ({ content: verdict }))
+    try {
+        // Act
+        const result = await h.tool("fleet_doctor").execute({}, { sessionID: "ses_doctor" })
+
+        // Assert
+        assert.equal(result.content, verdict)
+        const toolCall = h.engineCalls.find((call) => call.method === "tool")
+        assert.equal(toolCall?.params.name, "fleet_doctor")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
 test("registers the fleet RPC command surface", async () => {
     // Arrange
     const h = await harness()
