@@ -216,6 +216,8 @@ Read the actual diff and the files it touches. Check:
 - test adequacy for the changed behavior.
 
 Only these are **S1** and justify `BLOCK`:
+- a visual-bug task (tagged `visual`) without both the before and the after
+  screenshot attachment from the selected VM;
 
 - wrong behavior or a violated acceptance criterion;
 - a violated project `must` rule;
