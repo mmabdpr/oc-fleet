@@ -982,7 +982,10 @@ internal sealed class FleetBoardSource(IRootLocator roots, OcFleet.Core.IBoardSo
     {
         var board = boards.Open(roots.Find(explicitRoot));
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
-        var commands = new BoardCommandHandler(new FleetBoardWriteAdapter(board));
+        var commands = new BoardCommandHandler(
+            new VisualEvidenceBoardWritePort(
+                new FleetBoardWriteAdapter(board),
+                new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))));
         var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
         var metrics = new BoardMetricsQueryHandler(new FleetBoardMetricsReadAdapter(board));
         return new FleetBoardAdapter(board, queries, commands, taskCommands, metrics);

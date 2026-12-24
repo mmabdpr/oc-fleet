@@ -45,6 +45,45 @@ public sealed class AgentPromptTests
     [Theory]
     [InlineData("agents/fleet.md")]
     [InlineData("agents/fleet-loop.md")]
+    public void RootAgentPromptRequiresVisualScreenshotsAndReviewerBlock(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(
+            "before and after screenshots from the selected VM in every affected layout (sidebar, popup, Inbox)",
+            prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("visual_evidence_missing", prompt, StringComparison.Ordinal);
+        Assert.Contains(
+            "A visual-bug task missing the before or after screenshot attachment is S1.",
+            prompt,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ReviewerPromptBlocksVisualBugWithoutBothScreenshots()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "agents/fleet-reviewer.md");
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(
+            "a visual-bug task (tagged `visual`) without both the before and the after screenshot attachment",
+            prompt,
+            StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
     public void RootAgentPromptDefinesCoordinatorOnlyBoundary(string relativePath)
     {
         // Arrange

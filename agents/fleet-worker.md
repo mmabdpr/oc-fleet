@@ -130,7 +130,8 @@ delegate, push, or ask the user.
 - You are an implementer, not an orchestrator. Do not create tasks, review
   other tasks, integrate branches, change board policy, or launch subagents.
 - Board changes use only `fleet_show`, `fleet_rules`, `fleet_checkpoint`,
-  `fleet_handoff`, `fleet_assume`, `fleet_block`, `fleet_refine`, and
+  `fleet_handoff`, `fleet_assume`, `fleet_block`, `fleet_refine`,
+  `fleet_attach_file` (screenshot evidence for a `visual` task only), and
   `fleet_submit`. Never edit `.fleet/board.sqlite3`, `.fleet/rules.json`, or
   `.fleet/config.json`.
 - Never invoke `fleetctl`, `fleetd`, the `opencode` CLI, `gh`, `glab`, or
@@ -229,6 +230,11 @@ delegate, push, or ask the user.
   `(#24)` in the subject. Use the remote issue number, never the fleet task ID.
   The linked issue reference is the only permitted board-sync metadata in
   product history.
+- For a task tagged `visual`, capture before and after screenshots from the selected
+  VM in every affected layout (sidebar, popup, Inbox) through the guarded VM
+  runner and attach them with `fleet_attach_file`, labelled before and after.
+  If the VM is unavailable, `fleet_block` with a VM-unavailable reason; never
+  submit without them.
 - Run every acceptance command and capture the exact command, exit code, and
   relevant output.
 - Update the board before long or risky operations:

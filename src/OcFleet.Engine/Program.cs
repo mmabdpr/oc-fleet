@@ -2999,14 +2999,20 @@ internal sealed class FleetBoardSource : IEngineBoardSource
         var board = _boards.Open(root);
         var deliveryQueries = new DeliveryQueryHandler(new FleetDeliveries(root, _clock, _files));
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
-        var commands = new BoardCommandHandler(new FleetBoardWriteAdapter(board));
+        var commands = new BoardCommandHandler(
+            new VisualEvidenceBoardWritePort(
+                new FleetBoardWriteAdapter(board),
+                new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))));
         var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
         var details = new BoardDetailQueryHandler(new FleetBoardDetailReadAdapter(board));
         return new FleetBoardAdapter(
             board,
             queries,
             commands,
-            new DeliveryCommandHandler(board),
+            new DeliveryCommandHandler(
+                new VisualEvidenceDeliveryPort(
+                    board,
+                    new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board)))),
             deliveryQueries,
             taskCommands,
             details);
