@@ -1058,7 +1058,9 @@ export function Board(props: {
                                                                         {item.risk}
                                                                     </span>
                                                                 ) : null}
-                                                                <span style={s.badge}>P{item.priority}</span>
+                                                                {Number.isFinite(item.priority) ? (
+                                                                    <span style={s.badge}>P{item.priority}</span>
+                                                                ) : null}
                                                             </div>
                                                             <div style={s.cardTitle}>{item.title}</div>
                                                             <div style={s.cardMeta}>
