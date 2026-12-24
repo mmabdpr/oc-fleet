@@ -42,6 +42,18 @@ public sealed record LoopState
     public string? LastBoardSignature { get; init; }
     public int ConsecutiveFailures { get; init; }
     public string? LastReason { get; init; }
+
+    /// <summary>How many claims the last admitted tick was required to attempt (0 when none).</summary>
+    public int RequiredClaims { get; init; }
+
+    /// <summary>True once any claim attempt (claimed, no task, or error) happened since the last admitted tick.</summary>
+    public bool ClaimAttempted { get; init; }
+
+    /// <summary>The stable violation code when a tick ended with required claims and no attempt, else null.</summary>
+    public string? ClaimViolation { get; init; }
+
+    /// <summary>When the violation was recorded (Unix milliseconds), else null.</summary>
+    public long? ClaimViolationAt { get; init; }
 }
 
 public sealed record LoopStatusInfo
@@ -60,6 +72,15 @@ public sealed record LoopStatusInfo
 
     /// <summary>Why the peak-hour schedule could not be evaluated (admission fails open), or null.</summary>
     public string? ConfigDiagnostic { get; init; }
+
+    /// <summary>
+    /// <see cref="FleetLoop.ClaimNotAttempted"/> when the last tick ended with
+    /// required claims and no claim attempt, else null.
+    /// </summary>
+    public string? ClaimViolation { get; init; }
+
+    /// <summary>When the claim violation was recorded (UTC), or null.</summary>
+    public string? ClaimViolationAt { get; init; }
 }
 
 /// <summary>
@@ -112,6 +133,9 @@ public sealed class FleetLoop
     public const int ContextLimit = 350_000;
     public const int NoProgressBackoffSeconds = 60;
     public const string PeakHourSource = "peak_hours";
+
+    /// <summary>The stable violation code: a tick required claims and made no claim attempt.</summary>
+    public const string ClaimNotAttempted = "claim_not_attempted";
 
     private static readonly long BackoffMs = NoProgressBackoffSeconds * 1_000L;
     private readonly string _root;
@@ -459,6 +483,10 @@ public sealed class FleetLoop
             NextTickAt = null,
             LastBoardSignature = signature,
             LastReason = null,
+            RequiredClaims = status.RequiredClaims,
+            ClaimAttempted = false,
+            ClaimViolation = null,
+            ClaimViolationAt = null,
         });
         return Decision(
             "tick",
@@ -513,9 +541,36 @@ public sealed class FleetLoop
             next = next with { NextTickAt = now + BackoffMs };
         }
 
-        Save(next);
-        return StatusInfo(next, PauseState());
+        // The claim facts are re-read under the lock so an attempt recorded
+        // while this tick was being evaluated is never overwritten.
+        var saved = Update(current => WithViolation(
+            next with
+            {
+                RequiredClaims = current.RequiredClaims,
+                ClaimAttempted = current.ClaimAttempted,
+            },
+            now));
+        return StatusInfo(saved, PauseState());
     }
+
+    /// <summary>
+    /// Command: record that a claim was attempted since the last admitted tick,
+    /// whatever its result (task claimed, no eligible task, or an error). Any
+    /// attempt satisfies the tick's claim requirement and clears a recorded
+    /// violation. The read-modify-write runs inside the state lock.
+    /// </summary>
+    public void RecordClaimAttempt() =>
+        Update(static current => current with
+        {
+            ClaimAttempted = true,
+            ClaimViolation = null,
+            ClaimViolationAt = null,
+        });
+
+    private static LoopState WithViolation(LoopState state, long now) =>
+        state.RequiredClaims > 0 && !state.ClaimAttempted
+            ? state with { ClaimViolation = ClaimNotAttempted, ClaimViolationAt = now }
+            : state with { ClaimViolation = null, ClaimViolationAt = null };
 
     public LoopStatusInfo StatusInfo()
     {
@@ -556,6 +611,8 @@ public sealed class FleetLoop
             Paused = pause.Paused,
             PausedReason = pause.Reason,
             ConfigDiagnostic = pause.ConfigDiagnostic,
+            ClaimViolation = state.ClaimViolation,
+            ClaimViolationAt = Iso(state.ClaimViolationAt),
         };
     }
 
@@ -673,6 +730,21 @@ public sealed class FleetLoop
     {
         _files.CreateDirectory(Path.GetDirectoryName(_path)!);
         using var guard = Acquire();
+        Write(state);
+    }
+
+    /// <summary>Reads, transforms, and writes the state as one step under the lock.</summary>
+    private LoopState Update(Func<LoopState, LoopState> change)
+    {
+        _files.CreateDirectory(Path.GetDirectoryName(_path)!);
+        using var guard = Acquire();
+        var next = change(Load());
+        Write(next);
+        return next;
+    }
+
+    private void Write(LoopState state)
+    {
         var temporary = $"{_path}.{_files.ProcessId}.tmp";
         _files.WriteAllText(temporary, JsonSerializer.Serialize(state, FleetJson.Options));
         _files.Move(temporary, _path);

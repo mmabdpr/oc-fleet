@@ -8941,6 +8941,10 @@ public sealed partial class EngineTests
             return StatusInfoResult;
         }
 
+        public int ClaimAttempts { get; private set; }
+
+        public void RecordClaimAttempt() => ClaimAttempts++;
+
         public LoopStatusInfo StatusInfo(LoopObservation observation)
         {
             LastObservation = observation;
