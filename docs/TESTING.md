@@ -297,6 +297,27 @@ via the VM runner.
   when their value is blank, and the GUI layout analyzer reports an
   `empty-chip` violation for any rendered chip element without text.
 
+## Before and after screenshots for visual bugs
+
+A task tagged `visual` (or `visual-bug`) fixes a visual or layout defect, so unit
+tests alone cannot show it is fixed. Such a task needs two screenshots captured
+from the selected VM, in every affected layout (sidebar, popup, Inbox):
+
+1. Capture the **before** screenshot with the guarded VM runner on the unfixed
+   build, and the **after** screenshot on the fixed build. Use the runner and
+   allowlist guard described in
+   [Selected VM policy and allowlist](#selected-vm-policy-and-allowlist); never
+   capture from the host desktop.
+2. Attach both to the task through the attachment store, with a file name that
+   contains the whole word `before` or `after` (for example `before-sidebar.png`
+   and `after-sidebar.png`). Matching is case-insensitive on the whole word, so
+   `beforehand.png` does not count.
+3. The engine fails `fleet_submit`, `fleet_finish`, and `fleet_deliver` with the
+   error code `visual_evidence_missing` until both labels exist. There is no
+   force bypass. Reviewers block a visual-bug change that lacks either image.
+4. If the VM is unavailable, do not finish the task: block it with a
+   VM-unavailable reason so the gap stays visible on the board.
+
 ## Commands
 
 | Purpose | Command | Where |

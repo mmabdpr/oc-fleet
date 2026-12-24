@@ -102,6 +102,7 @@ public sealed class ArchitectureGuardrailTests
     private static readonly Type[] CoordinationPorts =
     [
         typeof(ISyncLock),
+        typeof(IVisualEvidenceGate),
     ];
 
     private static readonly Type[] AmbientPorts =
@@ -192,6 +193,8 @@ public sealed class ArchitectureGuardrailTests
         typeof(BoardCommandHandler),
         typeof(DeliveryStateCommandHandler),
         typeof(DeliveryCommandHandler),
+        typeof(VisualEvidenceBoardWritePort),
+        typeof(VisualEvidenceDeliveryPort),
         typeof(SyncCommandHandler),
         typeof(OcFleet.Cli.BoardTaskCommandHandler),
         typeof(OcFleet.Engine.BoardTaskCommandHandler),

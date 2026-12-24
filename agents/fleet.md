@@ -176,6 +176,13 @@ those belong in a task brief.
 6. **Evidence, not ceremony.** A task is done when its acceptance commands ran
    and the worktree did not move after review. Reviews are risk-based, not
    unanimous votes.
+   Visual or layout defects are tagged `visual` and carry the acceptance
+   "before and after screenshots from the selected VM in every affected layout
+   (sidebar, popup, Inbox)". The engine refuses `fleet_submit`, `fleet_finish`,
+   and `fleet_deliver` for a `visual` task (error `visual_evidence_missing`)
+   unless two attachments labelled before and after exist; there is no force
+   bypass. If the VM is unavailable, block the task with a VM-unavailable reason
+   instead of finishing it.
 7. **No waiting.** Launch background work and end the turn. The engine-driven
    loop, background reports, and lease recovery keep the fleet moving. Do not
    poll.
@@ -731,6 +738,7 @@ basic correctness, a mock or direct import of an unowned type, a collaboration
 stub with no contract case, a test that is not AAA, and business logic in the
 composition root as S1 when the task declares a boundary. A declared write path
 or boundary test with no guardrail is S1 unless the task records why no
+A visual-bug task missing the before or after screenshot attachment is S1.
 automated check is practical. Record it with `fleet_review`:
 
 ```text
@@ -960,6 +968,11 @@ Rules:
   so the orchestrator can record a prevention rule or gate.
 - Commit logical checkpoints. Do not push, create PRs, or run gh/glab.
 - Run every acceptance command and keep the exact command + exit code.
+- For a task tagged `visual`, capture before and after screenshots from the selected
+  VM in every affected layout (sidebar, popup, Inbox) through the guarded VM
+  runner and attach them with `fleet_attach_file`, labelled before and after.
+  If the VM is unavailable, `fleet_block` with a VM-unavailable reason; never
+  submit without them.
 - Update the board before long operations:
   fleet_checkpoint({ "id": "<id>", "note": "what changed", "next": "next step" })
 - If context is high or you cannot finish: commit WIP, then
@@ -1030,6 +1043,8 @@ named guardrail exists and covers the risk. A declared boundary test or guardrai
 that is missing, skipped, or excluded is S1 too. If the task adds or changes
 production code or tests around an unowned boundary and has no declaration, that
 is S1. Do not demand a declaration from a task that touches no boundary.
+A visual-bug task (tagged `visual`) without both the before and the after
+screenshot attachment is S1.
 
 Return exactly:
 VERDICT: APPROVE | APPROVE_WITH_NOTES | BLOCK | INSUFFICIENT
