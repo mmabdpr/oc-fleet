@@ -875,6 +875,7 @@
             panelId: panelSpec && panelSpec.id,
             dialogId: dialogSpecs.has("board") ? "board" : undefined,
             dialog: services.Dialog,
+            layout: services.Layout,
             toast: services.Toast,
             version: () => version,
             dismissDialog() {

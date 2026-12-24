@@ -1875,6 +1875,77 @@ test("the host adapter taskDialog port closes the task detail dialog", () => {
     assert.deepEqual(fixture.dialogCalls, [{ kind: "close" }])
 })
 
+test("the host adapter reports the side panel closed until it is opened or shown", () => {
+    // Arrange
+    const { host } = createHost()
+
+    // Act
+    const open = host.panelOpen()
+
+    // Assert
+    assert.equal(open, false)
+})
+
+test("the host adapter reports the side panel open after openSide", () => {
+    // Arrange
+    const { host } = createHost()
+
+    // Act
+    host.openSide({ sessionId: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.equal(host.panelOpen(), true)
+})
+
+test("the host adapter reports the side panel open once the host rendered it", () => {
+    // Arrange
+    const { host } = createHost()
+
+    // Act
+    host.panelShown()
+
+    // Assert
+    assert.equal(host.panelOpen(), true)
+})
+
+test("the host adapter reports the side panel closed after the board popup replaces it", () => {
+    // Arrange
+    const { host } = createHost()
+    host.openSide({ sessionId: "ses_main", directory: "/repo" })
+
+    // Act
+    host.openPopup({ sessionId: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.equal(host.panelOpen(), false)
+})
+
+test("the host adapter flips the side panel state when it toggles the panel", () => {
+    // Arrange
+    const { host } = createHost()
+    host.togglePanel()
+    const afterFirst = host.panelOpen()
+
+    // Act
+    host.togglePanel()
+
+    // Assert
+    assert.deepEqual([afterFirst, host.panelOpen()], [true, false])
+})
+
+test("the host adapter keeps the side panel state when the task dialog opens and closes", () => {
+    // Arrange
+    const { host } = createHost()
+    host.openSide({ sessionId: "ses_main", directory: "/repo" })
+
+    // Act
+    host.taskDialog.open({ sessionId: "ses_main", directory: "/repo" })
+    host.taskDialog.close()
+
+    // Assert
+    assert.equal(host.panelOpen(), true)
+})
+
 test("the host adapter renderTaskDetail delegates the task detail overlay to the view adapter", () => {
     // Arrange
     const { host } = createHost()

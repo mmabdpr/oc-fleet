@@ -671,4 +671,109 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
         },
         TEST_TIMEOUT_MS,
     )
+    describe("task detail dismissal across layouts", () => {
+        // Each scenario keeps its screenshots so the click and Esc states can
+        // be reviewed per layout.
+        async function dismissScenario(
+            scenario: string,
+            run: (server: PluginHostServer, artifacts: ScenarioArtifacts) => Promise<void>,
+        ): Promise<void> {
+            const artifacts = createArtifacts("desktop-workflow", scenario)
+            const server = await startPluginHostServer({ boardPort: createWorkflowBoardPort() })
+            let failed = true
+            try {
+                await run(server, artifacts)
+                failed = false
+            } finally {
+                await server.close()
+                if (failed) await finishDesktopScenario(host, artifacts, true)
+            }
+        }
+
+        async function dialogKeys(): Promise<{ board: boolean; task: boolean; panel: boolean }> {
+            await delay(400)
+            return {
+                board: await host.exists("host-dialog-board"),
+                task: await host.exists("host-dialog-task"),
+                panel: await host.exists("host-panel"),
+            }
+        }
+
+        it(
+            "closes the task dialog on Esc without a board popup over the open side panel",
+            async () => {
+                await dismissScenario("dismiss-sidebar", async (server, artifacts) => {
+                    // Arrange: popup preferred, then the panel opened from the host rail.
+                    await openBoard(host, server)
+                    await host.clickKey("fleet-switch-view")
+                    await host.waitForKey("host-dialog-board")
+                    await host.evaluate("globalThis.__fleetHost.dialog.Close()")
+                    await host.evaluate('globalThis.__fleetHost.layout.TogglePanel("fleet")')
+                    await host.waitForKey("fleet-card-T-0101")
+                    await host.clickKey("fleet-card-T-0101")
+                    await host.waitForKey("host-dialog-task")
+                    await captureStage(host, artifacts, "after-click", "task detail opened over the side panel")
+
+                    // Act
+                    await host.evaluate("globalThis.__fleetHost.dismissDialog()")
+
+                    // Assert
+                    const keys = await dialogKeys()
+                    await captureStage(host, artifacts, "after-esc", "task dialog dismissed with the panel open")
+                    expect(keys).toEqual({ board: false, task: false, panel: true })
+                })
+            },
+            TEST_TIMEOUT_MS,
+        )
+
+        it(
+            "restores the board popup on Esc in popup layout",
+            async () => {
+                await dismissScenario("dismiss-popup", async (server, artifacts) => {
+                    // Arrange
+                    await host.navigate(`${server.url}/?mode=popup`)
+                    await host.waitForKey("host-command-open")
+                    await host.clickKey("host-command-open")
+                    await host.waitForKey("fleet-card-T-0101")
+                    await host.clickKey("fleet-card-T-0101")
+                    await host.waitForKey("host-dialog-task")
+                    await captureStage(host, artifacts, "after-click", "task detail dialog in popup layout")
+
+                    // Act
+                    await host.evaluate("globalThis.__fleetHost.dismissDialog()")
+
+                    // Assert
+                    const keys = await dialogKeys()
+                    await captureStage(host, artifacts, "after-esc", "board popup restored after Esc")
+                    expect(keys).toEqual({ board: true, task: false, panel: false })
+                })
+            },
+            TEST_TIMEOUT_MS,
+        )
+
+        it(
+            "restores the board popup on Esc in the Inbox layout",
+            async () => {
+                await dismissScenario("dismiss-inbox", async (server, artifacts) => {
+                    // Arrange
+                    await host.navigate(`${server.url}/?mode=inbox`)
+                    await host.waitForKey("host-command-open")
+                    await host.clickKey("host-command-open")
+                    await host.waitForKey("fleet-card-T-0101")
+                    await host.clickKey("fleet-card-T-0101")
+                    await host.waitForKey("host-dialog-task")
+                    await captureStage(host, artifacts, "after-click", "task detail dialog in Inbox layout")
+
+                    // Act
+                    await host.evaluate("globalThis.__fleetHost.dismissDialog()")
+
+                    // Assert
+                    const keys = await dialogKeys()
+                    await captureStage(host, artifacts, "after-esc", "board popup restored after Esc")
+                    expect(keys).toEqual({ board: true, task: false, panel: false })
+                })
+            },
+            TEST_TIMEOUT_MS,
+        )
+    })
 })

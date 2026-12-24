@@ -509,6 +509,7 @@ export type BoardControllerPorts = {
         openSide(data: { sessionId: string; directory: string }): void
         openPopup(data: { sessionId: string; directory: string }): void
         closePopup(): void
+        panelOpen(): boolean
     }
     taskDialog: {
         open(data: { sessionId: string; directory: string }): void
@@ -642,6 +643,8 @@ export type HostModule = {
         openSide(data: { sessionId: string; directory: string }): void
         openPopup(data: { sessionId: string; directory: string }): void
         closePopup(): void
+        panelOpen(): boolean
+        panelShown(): void
         taskDialog: {
             open(data: { sessionId: string; directory: string }): void
             close(): void
