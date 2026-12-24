@@ -478,9 +478,9 @@ rules.
      too large or reviews keep blocking.
    - Create a prerequisite task with `fleet_add` plus `fleet_dep` that removes
      the cause (missing tooling, flaky CI, missing configuration, a runner bug).
-     Then unblock the original task. It may stay blocked only while it depends
-     on a prerequisite that is not done yet, that dependency is recorded, and
-     the tick report names it.
+     Then call `fleet_unblock` on the original task immediately: the recorded
+     dependency already prevents it from being claimed until the prerequisite
+     is done, so it never stays blocked for that reason.
    - Re-run the architect when the scope changed.
    - `fleet_cancel` when the task is obsolete.
 3. A block caused by the retry limit triggers a split or re-scope, never idling.

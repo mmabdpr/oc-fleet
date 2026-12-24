@@ -51,7 +51,10 @@ const blockedTriagePhrases: ReadonlyArray<readonly [string, string]> = [
         "explicit unblock after linking or re-scoping",
         "finish with an explicit `fleet_unblock` (or `fleet_cancel` when superseded)",
     ],
-    ["recorded named dependency may stay blocked", "that dependency is recorded, and the tick report names it"],
+    [
+        "unblock immediately after recording a prerequisite dependency",
+        "Then call `fleet_unblock` on the original task immediately: the recorded dependency already prevents it from being claimed until the prerequisite is done, so it never stays blocked for that reason.",
+    ],
     ["quota wait rejects blocked tasks", "`fleet_quota_wait` rejects a blocked task"],
     [
         "legacy quota-blocked tasks return to a lane first",
