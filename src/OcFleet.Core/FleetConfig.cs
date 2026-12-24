@@ -116,6 +116,13 @@ public sealed class FleetConfig
             config.EffortLevels ??= [.. EffortPolicy.DefaultLevels];
             config.EffortPins ??= new EffortPins();
             EffortPolicy.Validate(config.EffortLevels, config.EffortPins, path);
+            if (config.QuotaProbe?.Any(static part => part is null) == true)
+            {
+                throw new FleetException(
+                    $"invalid fleet config {path}: quota_probe elements must be strings",
+                    "invalid_config");
+            }
+
             config.QuotaProbe = NormalizeQuotaProbe(config.QuotaProbe, HasQuotaProbeProperty(json));
 
             return config;
@@ -170,12 +177,43 @@ public sealed class FleetConfig
             return [];
         }
 
-        var legacy = probe.Any(static part =>
-            string.Equals(
-                Path.GetFileName(part.Replace('\\', '/')),
-                LegacyQuotaProbeScript,
-                StringComparison.OrdinalIgnoreCase));
-        return legacy ? [BuiltInQuotaProbe] : probe;
+        return IsRetiredProbeInvocation(probe) ? [BuiltInQuotaProbe] : probe;
+    }
+
+    private static string BaseName(string part) =>
+        Path.GetFileName(part.Replace('\\', '/'));
+
+    private static bool IsLauncher(string part)
+    {
+        var name = BaseName(part);
+        return name.StartsWith("python", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(name, "py", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(name, "py.exe", StringComparison.OrdinalIgnoreCase)
+               || string.Equals(name, "env", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// True only for the retired shape: the script itself as the executable,
+    /// or an interpreter/launcher followed by the script as its first
+    /// non-option operand. The script name elsewhere is an ordinary argument.
+    /// </summary>
+    private static bool IsRetiredProbeInvocation(List<string> probe)
+    {
+        static bool IsScript(string part) =>
+            string.Equals(BaseName(part), LegacyQuotaProbeScript, StringComparison.OrdinalIgnoreCase);
+
+        if (IsScript(probe[0]))
+        {
+            return true;
+        }
+
+        if (!IsLauncher(probe[0]))
+        {
+            return false;
+        }
+
+        var operand = probe.Skip(1).FirstOrDefault(static part => !part.StartsWith('-') && !IsLauncher(part));
+        return operand is not null && IsScript(operand);
     }
 }
 

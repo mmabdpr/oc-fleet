@@ -421,8 +421,12 @@ public sealed class FleetConfigCoverageTests
         Assert.Contains("simulated read failure", error.Message, StringComparison.Ordinal);
     }
 
+    // Test kind: state-based unit test of in-memory legacy migration through
+    // the real filesystem boundary; only the retired invocation shape migrates.
     [Theory]
-    [InlineData("""{"quota_probe": ["tool", "/x/quota-check.py", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["/x/quota-check.py", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/quota-check.py", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["/usr/bin/env", "-S", "python3", "/x/quota-check.py"]}""")]
     [InlineData("""{"quota_probe": ["C:\\scripts\\QUOTA-CHECK.PY"]}""")]
     public void LoadMigratesLegacyScriptProbesToTheBuiltInProbeInMemory(string json)
     {
@@ -439,20 +443,46 @@ public sealed class FleetConfigCoverageTests
         Assert.Equal(json, File.ReadAllText(path));
     }
 
-    [Fact]
-    public void LoadKeepsCustomProbeArgvUnchanged()
+    // Test kind: state-based unit test of custom-argv preservation; the script
+    // name as an ordinary argument or an unrelated launcher is not the retired shape.
+    [Theory]
+    [InlineData("""{"quota_probe": ["probe", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["probe", "/x/quota-check.py", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "other.py", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "-u"]}""")]
+    [InlineData("""{"quota_probe": ["python3"]}""")]
+    public void LoadKeepsCustomProbeArgvUnchanged(string json)
     {
         // Arrange
         using var temp = new TempDirectory();
-        File.WriteAllText(FleetConfigPath(temp.Root), """{"quota_probe": ["probe", "--json"]}""");
+        File.WriteAllText(FleetConfigPath(temp.Root), json);
+        var expected = JsonSerializer.Deserialize<FleetConfig>(json, FleetJson.ConfigOptions)!.QuotaProbe;
 
         // Act
         var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
         // Assert
-        Assert.Equal(["probe", "--json"], config.QuotaProbe);
+        Assert.Equal(expected, config.QuotaProbe);
     }
 
+    // Test kind: state-based unit test of config validation; a null argv
+    // element is reported as invalid configuration rather than crashing.
+    [Fact]
+    public void LoadRejectsNullProbeElementsAsInvalidConfig()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        File.WriteAllText(FleetConfigPath(temp.Root), """{"quota_probe": ["probe", null]}""");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root, TestFiles.FileSystem));
+
+        // Assert
+        Assert.Equal("invalid_config", error.Code);
+        Assert.Contains("quota_probe", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test of the disabled-probe selector.
     [Fact]
     public void LoadTreatsAnEmptyProbeListAsDisabled()
     {
