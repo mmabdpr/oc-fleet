@@ -56,7 +56,7 @@ internal static class ProvisionCatalog
         new(
             "privileged-user",
             "non-root guest user can run commands as root without a password",
-            new ExecCommand(["id", "-u"], string.Empty, AsRoot: true, TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds),
+            new ExecCommand(["id", "-u"], string.Empty, AsRoot: true, TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds, ReadOnlyProbe: true),
             user => Script(PrivilegeAction, user)),
         new(
             "git",
@@ -76,7 +76,7 @@ internal static class ProvisionCatalog
     ];
 
     private static ExecCommand Probe(string script) =>
-        new(["sh", "-c", script], string.Empty, TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds);
+        new(["sh", "-c", script], string.Empty, TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds, ReadOnlyProbe: true);
 
     private static ExecCommand Script(string script, params string[] arguments) =>
         new(["sh", "-c", script, "oc-fleet-provision", .. arguments], string.Empty);
@@ -151,7 +151,8 @@ internal sealed partial class GuestProvisioner(
         var result = driver.Execute(new ExecCommand(
             ["id", "-un"],
             string.Empty,
-            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
+            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+            ReadOnlyProbe: true));
         var user = result.StdOut.Trim();
         if (!result.Succeeded || !UserName().IsMatch(user) || user == "root")
         {

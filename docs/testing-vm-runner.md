@@ -188,6 +188,18 @@ exit code, duration, and redacted output. No credential is read or printed.
 Verify afterwards with `exec -- node --version`, `exec -- git --version`, and
 `run --suite coverage --dry-run`.
 
+### Transient guest exec failures
+
+Parallels occasionally fails a guest `prlctl exec` with exit code 255 and the
+message `PrlJob_GetResult: Invalid argument` even though the guest is healthy.
+The driver retries only read-only probes (the guest user and root identity
+checks, the Node.js lookup, and every provisioning probe and re-probe) when they
+fail with exactly that exit code and message, up to three attempts in total with
+a short pause between them. If the third attempt fails the same way, the last
+result is reported unchanged. Mutating commands, provisioning actions, file
+copies, agent start and stop, and the suite run are never retried, and timeouts
+are never retried.
+
 ## Coverage gate and local tests
 
 ```sh
