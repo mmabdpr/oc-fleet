@@ -46,6 +46,19 @@ internal static class AgentScripts
             + $"echo \"{RegistrationFailedMessage}\" >&2; exit 1; fi";
     }
 
+    /// <summary>Largest number of trailing log bytes read back from the guest.</summary>
+    internal const int LogTailBytes = 4096;
+
+    /// <summary>
+    /// Reads the last <see cref="LogTailBytes"/> bytes of the agent log. Read-only: it exits 0 with
+    /// the text when the file exists and 1 (no output) when it is missing or unreadable.
+    /// </summary>
+    public static string ReadLogTail(string logPath)
+    {
+        var log = ShellQuote.Quote(logPath);
+        return $"test -f {log} && tail -c {LogTailBytes} {log}";
+    }
+
     /// <summary>
     /// Stops the agent recorded for this run. Each probe of the recorded process id has three
     /// outcomes: confirmed absent, confirmed alive (owned when its command line carries the run
