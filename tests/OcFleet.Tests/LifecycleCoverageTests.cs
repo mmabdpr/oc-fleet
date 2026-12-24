@@ -771,6 +771,7 @@ public sealed class LifecycleCoverageTests
 
         var notInProgress = Assert.Throws<FleetException>(() => board.Heartbeat(idle.Id));
         Assert.Equal("not_in_progress", notInProgress.Code);
+        Assert.Contains("task_not_in_progress", notInProgress.AlsoCodes);
 
         var unknown = Assert.Throws<FleetException>(() => board.Heartbeat("T-9999"));
         Assert.Equal("unknown_task", unknown.Code);
@@ -2819,7 +2820,9 @@ public sealed class SubmitRulesTests
         {
             var fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal(expectedCode, fleetError.Code);
-            Assert.Equal("T-0001 is not in progress", fleetError.Message);
+            Assert.Equal(["task_not_in_progress"], fleetError.AlsoCodes);
+            Assert.Contains("T-0001 is not in progress", fleetError.Message, StringComparison.Ordinal);
+            Assert.Contains("not_in_progress, task_not_in_progress", fleetError.Message, StringComparison.Ordinal);
         }
     }
 

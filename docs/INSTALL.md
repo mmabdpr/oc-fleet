@@ -323,6 +323,32 @@ Prefer the new names in agent prompts and scripts. To make the change active,
 run `./install.sh`, then reload OpenCode. Rolling back means reinstalling the
 previous release.
 
+### Config key and error code migration
+
+Two configuration keys have deprecated aliases that load with the same meaning:
+
+| Deprecated key | Canonical key |
+| --- | --- |
+| `integrate_dir` | `integration_dir` |
+| `integrate_test` | `integration_test` |
+
+Setting both a canonical key and its alias to different values is an
+`invalid_config` error that names both keys. Saving the config writes only the
+canonical keys. `base_ref`, `base_branch`, and `auto_promote_local` are not
+aliased: `base_ref` is a resolved-ref candidate separate from `base_branch`,
+and promoting is a distinct step after integrating. Existing configs load
+unchanged.
+
+A task that is not in progress now reports the error under two codes: the
+long-standing `not_in_progress` stays the primary `code`, and
+`task_not_in_progress` is added for at least one release. `fleetctl --json`
+errors carry both in a `codes` array, and the message names both. The engine
+RPC error payload still carries only the primary `code` until a follow-up adds
+`codes` there, so engine clients see the new name only in the message text. The
+stored task status value `doing` and the board schema are unchanged. To make
+the change active, run `./install.sh`, then reload OpenCode. Rolling back means
+reinstalling the previous release; no data migration is needed.
+
 ## Stuck-work check
 
 Every orchestrator tick (`fleet.md` and `fleet-loop.md`) runs a stuck-work check
