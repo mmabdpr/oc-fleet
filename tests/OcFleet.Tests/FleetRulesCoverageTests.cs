@@ -114,6 +114,79 @@ public sealed class FleetRulesCoverageTests : IDisposable
     }
 
     [Fact]
+    public void KindSetEqualsTheKindsOfferedByTheUserInterfaces()
+    {
+        // Arrange: shared literal, mirrored by the plugin option-set tests.
+        var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => rules.Add("title", "text", kind: "unknown"));
+
+        // Assert
+        Assert.Equal("kind must be one of policy, requirement, convention, prevention", error.Message);
+    }
+
+    [Theory]
+    [InlineData("forbidden", "policy")]
+    [InlineData(" Forbidden ", "policy")]
+    [InlineData("requirement", "requirement")]
+    [InlineData("policy", "policy")]
+    [InlineData("convention", "convention")]
+    [InlineData("prevention", "prevention")]
+    public void AddStoresOnlyEngineKinds(string submitted, string stored)
+    {
+        // Arrange
+        var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
+
+        // Act
+        var rule = rules.Add("title", "text", kind: submitted);
+
+        // Assert
+        Assert.Equal(stored, rule.Kind);
+        Assert.Equal(stored, rules.Get(rule.Id).Kind);
+    }
+
+    [Fact]
+    public void UpdateMapsLegacyForbiddenKindToPolicy()
+    {
+        // Arrange
+        var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
+        var rule = rules.Add("title", "text");
+
+        // Act
+        var updated = rules.Update(rule.Id, new RuleUpdate { Kind = "forbidden" });
+
+        // Assert
+        Assert.Equal("policy", updated.Kind);
+    }
+
+    [Fact]
+    public void ReadingStoredForbiddenRuleProjectsPolicyAndRecordsNoWrites()
+    {
+        // Arrange
+        var path = FleetRoot.RulesPath(_root);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var legacy = """
+            { "schema": 1, "next_id": 3, "rules": [
+              { "id": "R-0001", "title": "Old", "text": "old", "kind": "forbidden", "created_at": "x", "updated_at": "x" },
+              { "id": "R-0002", "title": "New", "text": "new", "kind": "convention", "created_at": "x", "updated_at": "x" } ] }
+            """;
+        File.WriteAllText(path, legacy);
+        var files = new RecordingFileSystem();
+        var rules = new FleetRules(_root, TestClocks.Real(), files);
+
+        // Act
+        var listed = rules.List(includeInactive: true);
+
+        // Assert
+        Assert.Equal(["policy", "convention"], listed.Select(rule => rule.Kind).ToArray());
+        Assert.DoesNotContain(files.Calls, call => call.StartsWith("write", StringComparison.Ordinal)
+            || call.StartsWith("move", StringComparison.Ordinal)
+            || call.StartsWith("lock", StringComparison.Ordinal));
+        Assert.Equal(legacy, File.ReadAllText(path));
+    }
+
+    [Fact]
     public void UpdatePatchesEveryFieldAndCanClearOptionalValues()
     {
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);

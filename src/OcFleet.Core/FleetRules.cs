@@ -76,7 +76,11 @@ public sealed class FleetRules
         {
             var book = JsonSerializer.Deserialize<RuleBook>(_files.ReadAllText(path), FleetJson.ConfigOptions)
                 ?? throw new FleetException("rules.json is empty", "invalid_rules");
-            return book with { NextId = Math.Max(book.NextId, NextNumber(book.Rules)) };
+            return book with
+            {
+                NextId = Math.Max(book.NextId, NextNumber(book.Rules)),
+                Rules = [.. book.Rules.Select(rule => rule with { Kind = NormalizeKind(rule.Kind) })],
+            };
         }
         catch (JsonException exception)
         {
@@ -124,7 +128,7 @@ public sealed class FleetRules
                 Id = id,
                 Title = Require(title, "title"),
                 Text = Require(text, "text"),
-                Kind = Allowed(kind, Kinds, "kind"),
+                Kind = Allowed(NormalizeKind(kind), Kinds, "kind"),
                 Severity = Allowed(severity, Severities, "severity"),
                 Enforcement = Allowed(enforcement, Enforcements, "enforcement"),
                 Check = Blank(check),
@@ -164,7 +168,7 @@ public sealed class FleetRules
             {
                 Title = update.Title is null ? old.Title : Require(update.Title, "title"),
                 Text = update.Text is null ? old.Text : Require(update.Text, "text"),
-                Kind = update.Kind is null ? old.Kind : Allowed(update.Kind, Kinds, "kind"),
+                Kind = update.Kind is null ? old.Kind : Allowed(NormalizeKind(update.Kind), Kinds, "kind"),
                 Severity = update.Severity is null ? old.Severity : Allowed(update.Severity, Severities, "severity"),
                 Enforcement = update.Enforcement is null
                     ? old.Enforcement
@@ -289,6 +293,10 @@ public sealed class FleetRules
             : value.Trim();
 
     private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    // Legacy `forbidden` (never an engine kind) reads as `policy` for one release.
+    private static string NormalizeKind(string kind) =>
+        string.Equals(kind.Trim(), "forbidden", StringComparison.OrdinalIgnoreCase) ? "policy" : kind;
 
     private static string Allowed(string value, IReadOnlyList<string> allowed, string name)
     {

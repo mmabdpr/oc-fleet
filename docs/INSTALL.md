@@ -296,6 +296,17 @@ orchestrator fails closed and blocks the task instead of using a host default.
 Keep every provider and model identifier in the gitignored local config; the
 repository templates use role placeholders only.
 
+### Rule kind migration
+
+The rule kinds are `requirement`, `policy`, `convention`, and `prevention`. Earlier
+UI builds offered a fifth option, `forbidden`, which the engine never accepted.
+For one release, a stored or submitted `forbidden` kind reads as `policy`:
+listing or showing a rule projects it in memory and never rewrites
+`.fleet/rules.json`, and adding or updating a rule with `forbidden` stores
+`policy`. The word "forbidden" is therefore no longer shown for such rules. To
+make the change active, run `./install.sh`, then reload OpenCode. Rolling back
+means reinstalling the previous release.
+
 ## Stuck-work check
 
 Every orchestrator tick (`fleet.md` and `fleet-loop.md`) runs a stuck-work check

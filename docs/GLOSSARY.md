@@ -65,7 +65,7 @@ alias rule and are kept for compatibility; see the decisions that follow.
 | in progress | Status of a claimed task being worked on (stored value: `doing`) | in-progress |
 | base branch | Branch task branches start from and merge into | base ref, integration base |
 | change request | Provider-neutral pull request or merge request | PR, MR |
-| rule kind | Category of a rule: requirement, policy, convention, prevention | forbidden |
+| rule kind | Category of a rule: requirement, policy, convention, prevention | forbidden (reads as policy for one release) |
 | role | A job in the fleet (orchestrator, architect, worker, reviewer, verifier, scout) | |
 | agent | Prompt file that implements a role | |
 | worker | Role that implements one task in one worktree | |
@@ -134,9 +134,50 @@ deprecated alias first; these decisions only fix the vocabulary.
   policy, convention, and prevention; a prohibition is a policy, or a prevention
   when it comes from a bug.
 - **Reason:** the UI offered a value the engine does not accept.
-- **Compatibility:** a stored or previously submitted `forbidden` value should be
-  mapped to policy on read for one release. The UI option is removed in a
-  separate change that also updates its label.
+- **Compatibility:** a stored or previously submitted `forbidden` value reads as
+  policy for one release; the read never rewrites the stored file, and new rules
+  are written only with the four kinds. The UI option has been replaced by the
+  four kinds. See the rule kind migration note in [INSTALL.md](INSTALL.md).
+
+## Wire-name decisions
+
+These decisions fix the meaning of existing public names. No name is renamed;
+each says which concept a wire or configuration name carries and which word to
+use in prose.
+
+### `doing` versus in progress
+
+- **Decision:** `doing` is the stored status and configuration value; "in
+  progress" is the prose term.
+- **Compatibility:** the wire value is kept unchanged.
+
+### `base_branch` versus `base_ref`
+
+- **Decision:** `base_branch` is the configured branch task branches start from
+  and merge into. `base_ref` is a reference to resolve to a commit, such as a
+  specific base revision; neither is a prose term, which is "base branch".
+- **Compatibility:** both keys remain accepted.
+
+### Agent versus role
+
+- **Decision:** a role is the job; an agent is the prompt file that implements
+  it. The configuration key `agent_models` selects models per agent and is not
+  renamed.
+- **Compatibility:** `agent_models` and `review_models` keep their names.
+
+### Integrate versus promote
+
+- **Decision:** "integrate" merges reviewed branches into the local base branch.
+  "promote" is the optional step that advances the base branch afterwards, which
+  `fleet_integrate` exposes as its `promote` option. Prose uses "integrate" for
+  the merge.
+- **Compatibility:** the tool name and option are kept.
+
+### `root` versus workspace
+
+- **Decision:** the `root` wire and log field holds the workspace path. Prose
+  says "workspace".
+- **Compatibility:** the field name is kept.
 
 ### Orchestrator versus coordinator
 

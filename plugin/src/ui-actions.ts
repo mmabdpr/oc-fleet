@@ -833,8 +833,9 @@ export async function rulesMenu(api: ActionApi, refresh?: () => void | Promise<v
                 "Rule kind",
                 [
                     { value: "requirement", title: "Requirement" },
-                    { value: "forbidden", title: "Forbidden" },
+                    { value: "policy", title: "Policy" },
                     { value: "convention", title: "Convention" },
+                    { value: "prevention", title: "Prevention" },
                 ],
                 "requirement",
             )
