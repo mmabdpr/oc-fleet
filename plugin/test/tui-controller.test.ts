@@ -367,6 +367,7 @@ function guiRefreshHarness(call: (method: string, params?: Record<string, unknow
             refreshing = value
         },
         setError: () => {},
+        setStale: () => {},
         setFleetMissing: (value) => {
             fleetMissing = value
         },

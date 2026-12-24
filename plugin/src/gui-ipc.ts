@@ -173,7 +173,7 @@ export async function callServer(
     }
 
     if (!response.ok) {
-        throw new Error(readError(payload) ?? `OpenCode server request failed (${response.status})`)
+        throw new Error(describeServerFailure(readError(payload), path, input.method, response.status))
     }
     if (typeof payload !== "object" || payload === null || !("output" in payload)) {
         throw new Error("OpenCode server response did not include output")
@@ -232,6 +232,27 @@ async function waitForEndpoint(
     }
 
     throw new Error("OpenCode's local server is not ready. Try again in a moment.")
+}
+
+/** Host text that says nothing about the cause; it replaces the engine's real error on the wire. */
+const GENERIC_HOST_ERRORS = new Set(["rpc call failed", "internal server error", "internal error"])
+
+/**
+ * Turn a failed server RPC into a message that names what failed. The host
+ * reduces a throwing handler to a generic string, so the real engine reason is
+ * only in the plugin log under the rpc_failed event; say so instead of
+ * showing the bare generic text.
+ */
+export function describeServerFailure(
+    reported: string | undefined,
+    path: string,
+    method: unknown,
+    status: number,
+): string {
+    const target = typeof method === "string" && method.length > 0 ? `${path} ${method}` : path
+    if (reported === undefined) return `OpenCode server request failed (${status})`
+    if (!GENERIC_HOST_ERRORS.has(reported.trim().toLowerCase())) return reported
+    return `fleet ${target} failed (HTTP ${status}, host gave no reason); see plugin.engine.rpc_failed in the log`
 }
 
 function readError(payload: unknown): string | undefined {

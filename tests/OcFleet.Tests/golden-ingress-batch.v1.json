@@ -26,6 +26,17 @@
           }
         },
         {
+          "event": "plugin.engine.rpc_failed",
+          "attrs": {
+            "method": "board_tasks",
+            "duration_ms": 10000,
+            "error_class": "timeout",
+            "attempt": 2,
+            "busy_method": "deliver",
+            "busy_age_ms": 42000
+          }
+        },
+        {
           "event": "plugin.started",
           "attrs": {
             "plugin_version": "0.8.23_abc1234-dirty"

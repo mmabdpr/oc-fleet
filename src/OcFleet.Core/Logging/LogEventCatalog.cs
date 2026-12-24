@@ -559,6 +559,19 @@ public sealed class LogCatalog
                     LogFieldDefinition.Text("action", "spawn", "ready", "exit", "restart", "stop"),
                 ]),
             new LogEventDefinition(
+                "plugin.engine.rpc_failed",
+                LogLevel.Warn,
+                LogSubsystem.Transport,
+                [
+                    LogFieldDefinition.Text("origin", "plugin", "gui", "tui"),
+                    LogFieldDefinition.Token("method"),
+                    LogFieldDefinition.Number("duration_ms", 0),
+                    LogFieldDefinition.Text("error_class", "timeout", "busy", "transport", "engine"),
+                    LogFieldDefinition.Number("attempt", 1, 10),
+                    LogFieldDefinition.Token("busy_method"),
+                    LogFieldDefinition.Number("busy_age_ms", 0),
+                ]),
+            new LogEventDefinition(
                 "plugin.started",
                 LogLevel.Info,
                 LogSubsystem.Transport,

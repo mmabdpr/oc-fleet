@@ -501,6 +501,58 @@
       ]
     },
     {
+      "code": "plugin.engine.rpc_failed",
+      "default_level": "warn",
+      "subsystem": "transport",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "origin",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "gui",
+            "tui"
+          ]
+        },
+        {
+          "name": "method",
+          "kind": "token"
+        },
+        {
+          "name": "duration_ms",
+          "kind": "number",
+          "minimum": 0
+        },
+        {
+          "name": "error_class",
+          "kind": "text",
+          "allowed_values": [
+            "timeout",
+            "busy",
+            "transport",
+            "engine"
+          ]
+        },
+        {
+          "name": "attempt",
+          "kind": "number",
+          "minimum": 1,
+          "maximum": 10
+        },
+        {
+          "name": "busy_method",
+          "kind": "token"
+        },
+        {
+          "name": "busy_age_ms",
+          "kind": "number",
+          "minimum": 0
+        }
+      ]
+    },
+    {
       "code": "plugin.started",
       "default_level": "info",
       "subsystem": "transport",

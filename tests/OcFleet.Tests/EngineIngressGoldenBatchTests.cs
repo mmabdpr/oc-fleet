@@ -16,7 +16,7 @@ public sealed class EngineIngressGoldenBatchTests
     // ingress adapter exactly once per record with the origin stamped and no
     // raw identifier stored.
     [Theory]
-    [InlineData(0, "plugin", 6)]
+    [InlineData(0, "plugin", 7)]
     [InlineData(1, "gui", 3)]
     [InlineData(2, "tui", 1)]
     public void GoldenIngressBatchIsAcceptedWithStampedOrigin(

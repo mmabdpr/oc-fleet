@@ -1353,13 +1353,18 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new CancellationAwareFlushSink();
+        var drainClock = new ManualDrainTimeProvider();
         var pipeline = CreatePipeline(
             sink,
-            options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
+            options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)) with
+            {
+                DrainTimeProvider = drainClock,
+            });
         var disposing = pipeline.DisposeAsync().AsTask();
         await sink.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
+        drainClock.FireAll();
         await disposing.WaitAsync(TimeSpan.FromSeconds(10));
 
         await sink.FlushCancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
