@@ -637,6 +637,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // without retargeting the request that just merged.
         record = RefreshDeliveryCore(taskId, actor, requireOpen: false, retargetStack: false);
         DeliveryMergePolicy.RequireMerged(taskId, record);
+        AdvanceStackParentHead(record, actor);
 
         var finished = Finish(taskId, "remote delivery merged", actor: actor);
         RetargetStackedDependents(taskId, actor);
@@ -1020,7 +1021,11 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
     /// as the one under review. Reviews and verifications read against the old
     /// head stop counting, which is what keeps the retargeted diff reviewable.
     /// </summary>
-    private void RecordRetargetedHead(string taskId, string head, string actor) =>
+    private void RecordRetargetedHead(
+        string taskId,
+        string head,
+        string actor,
+        string eventName = "delivery_retargeted") =>
         WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
@@ -1028,11 +1033,62 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             var entity = database.Tasks.Single(task => task.Id == taskId);
             entity.HeadSha = head;
             entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
-            database.LogEvent(_clock, taskId, "delivery_retargeted", actor, new { head });
+            database.LogEvent(_clock, taskId, eventName, actor, new { head });
             database.SaveChanges();
             transaction.Commit();
             return true;
         });
+
+    /// <summary>
+    /// A merged stacked child lands its commits on the parent's request branch,
+    /// so the parent request head moves while the parent task still records the
+    /// old head. Without this sync, a delivery review at the new head is
+    /// refused as a moved candidate. The task head advances only when it still
+    /// equals the head the parent delivery recorded before the merge: a parent
+    /// worktree that already diverged for another reason keeps its head and is
+    /// still refused. A parent review is not carried over, so the parent needs
+    /// a fresh delivery review at the new head. The parent read never fails the
+    /// already merged child; a failure is logged and skipped.
+    /// </summary>
+    private void AdvanceStackParentHead(DeliveryRecord child, string actor)
+    {
+        if (child.StackParentId is not { } parentId
+            || !string.IsNullOrWhiteSpace(child.BaseBranchOverride))
+        {
+            return;
+        }
+
+        var before = DeliveryQueries.Status(parentId).Delivery;
+        if (before is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var refreshed = RefreshDeliveryCore(
+                parentId,
+                actor,
+                requireOpen: false,
+                retargetStack: false);
+            var taskHead = GetTask(parentId).HeadSha;
+            if (!refreshed.Merged
+                && !string.IsNullOrWhiteSpace(refreshed.HeadSha)
+                && !string.Equals(refreshed.HeadSha, taskHead, StringComparison.Ordinal)
+                && string.Equals(taskHead, before.HeadSha, StringComparison.Ordinal))
+            {
+                RecordRetargetedHead(parentId, refreshed.HeadSha, actor, "delivery_head_advanced");
+            }
+        }
+        catch (Exception exception)
+        {
+            LogDelivery(
+                parentId,
+                "delivery_head_advance_failed",
+                actor,
+                before with { LastError = exception.Message });
+        }
+    }
 
     /// <summary>
     /// Rerun delivery for each still-open child of a merged parent. The child
