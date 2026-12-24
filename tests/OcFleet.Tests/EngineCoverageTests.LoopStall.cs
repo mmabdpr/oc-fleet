@@ -147,6 +147,25 @@ public sealed partial class EngineCoverageTests
         Assert.Null(after);
     }
 
+    // Test kind: collaboration test; doctor names a stall before any restart outcome exists.
+    [Fact]
+    public void DoctorReportsAStallWithNoRestartOutcomeYet()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", AddReadyTask);
+        AgePastTheThreshold(harness);
+        _ = harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs()));
+
+        // Act
+        var doctor = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        var check = doctor.GetProperty("checks").EnumerateArray()
+            .Single(c => c.GetProperty("check").GetString() == "loop_stall");
+        Assert.Contains("last restart outcome: none", check.GetProperty("detail").GetString());
+    }
+
     // Test kind: collaboration test; doctor describes disabled and idle states.
     [Theory]
     [InlineData("""{"loop_stall_minutes":0}""", "disabled")]

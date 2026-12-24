@@ -380,3 +380,39 @@ lease; stale, corrupt, unreadable, and unwritable leases are covered at the
 file boundary. Failed compactions are covered for the backoff, log-on-change,
 and success-reset behavior. The engine decision is covered for paused idle,
 below-limit, and working sessions.
+
+## Stalled loop recovery
+
+A loop turn can stay busy without making progress, for example when a tool call
+inside the turn never returns. While that turn is outstanding the poll skips
+every tick, and a finished worker does not wake the loop, so work waits until
+someone restarts the loop by hand.
+
+A stall watchdog now does that restart. On each poll the plugin reads the loop
+session through its read-only session query port (busy state, last update, open
+forms) and reports it to the engine. The engine decides. It treats the loop as
+stalled only when all of these hold:
+
+- the board has actionable work that needs a tick, no task is in flight, and
+  the loop is not paused;
+- the session is busy and has shown no activity for longer than
+  `loop_stall_minutes` (default 10), counted from the later of its last
+  activity and the moment the engine first saw actionable work for that
+  session;
+- no form is waiting on a person.
+
+If the host cannot report the session, the engine treats the loop as unknown
+and never restarts it. A stalled loop is replaced through the same path as
+`fleet_loop_restart`, which keeps the pause marker, and the old turn is
+interrupted so it cannot keep blocking ticks. After a request the engine waits
+one more threshold before asking again. Set `loop_stall_minutes` to `0` to
+disable the watchdog.
+
+`fleet_status` reports the watchdog as `loop_stall` (state, threshold, seconds
+of silence, session, last outcome), and `fleet_doctor` adds a `loop_stall`
+check that fails while the loop is stalled. Each decision is logged as
+`engine.loop.stall`.
+
+The agent prompts treat context compression as optional: if the `compress`
+tool is missing or fails, the agent records a checkpoint and ends the turn
+instead of retrying.

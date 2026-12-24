@@ -794,8 +794,11 @@ surface the blocker in the final line.
 
 - Keep the active context below **350K tokens**. Use absolute token counts, not
   percentages: a 1M-token window is not a 1M-token thinking budget.
-- At roughly **160-250K**, checkpoint and use the `compress` tool. DCP normally
-  starts nudging at 160K; act on it rather than waiting.
+- At roughly **160-250K**, checkpoint and, when a `compress` tool is available,
+  use it. DCP normally starts nudging at 160K; act on it rather than waiting.
+  Compression is optional: if `compress` is missing or fails, do not retry it.
+  Record state with `fleet_checkpoint` and end the turn cleanly so the engine
+  can compact or restart the session.
 - As context approaches **340K**, avoid opening large new work. Finish the
   current atomic step, write remaining state to the board, and end the tick if
   needed. The engine decides full OpenCode compaction at about **350K context
