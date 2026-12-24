@@ -236,6 +236,13 @@ invalid schedule is reported with a clear message naming the offending field
 while the option is enabled. To roll back, set `"peak_hour_auto_pause": false`
 or remove the key.
 
+A malformed `peak_hour_auto_pause` value (for example a number, a string, or
+an object with the wrong field types) is never treated as enabled and never
+rewritten as `true`. Automatic ticks keep running, the board status lists a
+`peak-hour config invalid: ...` reason, and rewriting the config (for example
+by re-running project init) preserves the value exactly as written until you
+fix it.
+
 Behaviour during a peak window:
 
 - status and preflight report `paused: true` with a reason such as

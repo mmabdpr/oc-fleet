@@ -40,6 +40,20 @@ public sealed class PeakHourPauseConfig
     /// </summary>
     [JsonIgnore]
     public string? ShapeError { get; set; }
+
+    /// <summary>
+    /// The original JSON text of a value that could not be read. Saving the
+    /// config writes it back verbatim so a rejected setting is never rewritten
+    /// as an enabled schedule. It is read-only and set only by <see cref="Malformed"/>
+    /// from a value the parser produced, so callers cannot supply text that is
+    /// emitted without validation.
+    /// </summary>
+    [JsonIgnore]
+    public string? RawJson { get; private init; }
+
+    /// <summary>Build the placeholder for a value the parser rejected, keeping its original text.</summary>
+    public static PeakHourPauseConfig Malformed(string detail, JsonElement raw) =>
+        new() { Enabled = true, ShapeError = detail, RawJson = raw.GetRawText() };
 }
 
 /// <summary>
@@ -67,23 +81,38 @@ public sealed class PeakHourPauseConfigConverter : JsonConverter<PeakHourPauseCo
                 }
                 catch (JsonException exception)
                 {
-                    return Malformed($"has an invalid shape: {exception.Message}");
+                    return PeakHourPauseConfig.Malformed($"has an invalid shape: {exception.Message}", element);
                 }
 
             default:
-                reader.Skip();
-                return Malformed("must be true, false, or an object");
+                return PeakHourPauseConfig.Malformed("must be true, false, or an object", JsonElement.ParseValue(ref reader));
         }
     }
-
-    private static PeakHourPauseConfig Malformed(string detail) =>
-        new() { Enabled = true, ShapeError = detail };
 
     public override void Write(
         Utf8JsonWriter writer,
         PeakHourPauseConfig value,
         JsonSerializerOptions options)
     {
+        if (value.ShapeError is not null)
+        {
+            // A rejected setting is preserved, never rewritten as enabled. The text
+            // came from the loader, which accepts syntax strict JSON rejects (for
+            // example trailing commas), so it is emitted without revalidation. Without
+            // the original text, null is written: it reads back as disabled
+            // and is never mistaken for the enabled default schedule.
+            if (value.RawJson is { } raw)
+            {
+                writer.WriteRawValue(raw, skipInputValidation: true);
+            }
+            else
+            {
+                writer.WriteNullValue();
+            }
+
+            return;
+        }
+
         if (value.Days is null && value.Windows is null)
         {
             writer.WriteBooleanValue(value.Enabled);
