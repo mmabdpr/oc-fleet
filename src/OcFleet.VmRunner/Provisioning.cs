@@ -20,7 +20,7 @@ internal sealed record ProvisionStep(
 /// </summary>
 internal static class ProvisionCatalog
 {
-    public const int Version = 1;
+    public const int Version = 2;
 
     private const string AptPrefix = "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends ";
 
@@ -30,12 +30,21 @@ internal static class ProvisionCatalog
         + " && node -e 'const [a,b]=process.versions.node.split(\".\").map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)'"
         + " && echo \"node $(node --version) at $p, npm $(npm --version)\"";
 
+    // Mirrors the GUI harness browser discovery: explicit overrides first, then
+    // the fixed Linux install paths, each accepted only when executable.
     private const string BrowserProbe =
-        "for c in chromium chromium-browser google-chrome google-chrome-stable; do"
-        + " p=$(command -v \"$c\") && case \"$p\" in /*) echo \"$p\"; exit 0;; esac; done; exit 1";
+        "for c in \"$OPENCODE_GUI_BROWSER\" \"$CHROME_PATH\""
+        + " /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser; do"
+        + " if [ -n \"$c\" ] && [ -x \"$c\" ]; then echo \"$c\"; exit 0; fi; done; exit 1";
 
+    // Installs the privilege tooling first when a minimal guest lacks it, or
+    // fails with a specific diagnostic when no package manager is available.
     private const string PrivilegeAction =
-        "f=/etc/sudoers.d/oc-fleet-test; t=$f.tmp"
+        "if ! command -v visudo >/dev/null 2>&1; then"
+        + " if command -v apt-get >/dev/null 2>&1; then"
+        + " export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends sudo || exit 1;"
+        + " else echo 'oc-fleet-provision: visudo is missing and apt-get is unavailable; install the sudo package manually' >&2; exit 1; fi; fi;"
+        + " f=/etc/sudoers.d/oc-fleet-test; t=$f.tmp"
         + " && printf '%s ALL=(ALL) NOPASSWD:ALL\\n' \"$1\" > \"$t\""
         + " && chmod 0440 \"$t\" && visudo -cf \"$t\" && mv \"$t\" \"$f\"";
 

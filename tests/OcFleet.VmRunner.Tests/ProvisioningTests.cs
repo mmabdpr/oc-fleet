@@ -218,10 +218,61 @@ public sealed class ProvisioningTests
         // Assert
         Assert.Equal(["tester"], actions[0].Arguments.Skip(4));
         Assert.DoesNotContain("tester", string.Join(' ', actions[0].Arguments.Take(4)), StringComparison.Ordinal);
-        Assert.DoesNotMatch(@"\bsudo\b", text);
+        Assert.False(StaticGuardrailTests.ContainsSudoCommand(text));
         Assert.DoesNotContain("| sh", text, StringComparison.Ordinal);
         Assert.True(steps[0].Probe.AsRoot);
         Assert.All(steps, step => Assert.False(step.Action("tester").AsRoot));
+    }
+
+    // Test kind: state-based unit test over the privileged-user action.
+    [Fact]
+    public void PrivilegeActionInstallsSudoBeforeValidatingSudoersAndGuardsOnVisudo()
+    {
+        // Arrange
+        var step = ProvisionCatalog.Steps.Single(candidate => candidate.Id == "privileged-user");
+
+        // Act
+        var script = step.Action("tester").Arguments[2];
+
+        // Assert
+        var guard = script.IndexOf("command -v visudo", StringComparison.Ordinal);
+        var install = script.IndexOf("apt-get install -y --no-install-recommends sudo", StringComparison.Ordinal);
+        var validate = script.IndexOf("visudo -cf", StringComparison.Ordinal);
+        Assert.InRange(guard, 0, install - 1);
+        Assert.InRange(install, guard + 1, validate - 1);
+        Assert.Contains("apt-get update &&", script, StringComparison.Ordinal);
+        Assert.Contains("apt-get is unavailable", script, StringComparison.Ordinal);
+        Assert.Contains(">&2; exit 1", script, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test over the browser probe.
+    [Fact]
+    public void BrowserProbeIsReadOnlyAndHonorsOverridesBeforeFixedPaths()
+    {
+        // Arrange
+        var step = ProvisionCatalog.Steps.Single(candidate => candidate.Id == "browser");
+
+        // Act
+        var probe = step.Probe;
+
+        // Assert
+        Assert.False(probe.AsRoot);
+        Assert.Contains("[ -x \"$c\" ]", probe.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("apt-get", probe.Arguments[2], StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test over the catalog version.
+    [Fact]
+    public void CatalogVersionReflectsTheRevisedPrerequisites()
+    {
+        // Arrange
+        var expected = 2;
+
+        // Act
+        var version = ProvisionCatalog.Version;
+
+        // Assert
+        Assert.Equal(expected, version);
     }
 
     // Test kind: state-based unit test for service gate order.
