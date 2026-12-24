@@ -1261,18 +1261,23 @@ describe("visual artifacts and baselines", () => {
                 "column backlog cards differ: expected [T-0102, T-0101], got [T-0201]",
                 "column 1 id differs: expected ready, got doing",
                 "column ready width differs: expected 280, got 200",
-                "rendered element keys differ from the reviewed baseline",
+                "rendered element keys differ: missing [fleet-column-backlog, fleet-title], unexpected [fleet-column-ready]",
             ],
         },
         {
             name: "baselines with the same key count but a changed key",
             actual: { ...baseGuiBaseline, keys: ["fleet-column-backlog", "fleet-other"] },
-            expectedDifferences: ["rendered element keys differ from the reviewed baseline"],
+            expectedDifferences: ["rendered element keys differ: missing [fleet-title], unexpected [fleet-other]"],
         },
         {
             name: "baselines with a shorter key list",
             actual: { ...baseGuiBaseline, keys: ["fleet-column-backlog"] },
-            expectedDifferences: ["rendered element keys differ from the reviewed baseline"],
+            expectedDifferences: ["rendered element keys differ: missing [fleet-title], unexpected []"],
+        },
+        {
+            name: "baselines with an extra key",
+            actual: { ...baseGuiBaseline, keys: ["fleet-column-backlog", "fleet-extra", "fleet-title"] },
+            expectedDifferences: ["rendered element keys differ: missing [], unexpected [fleet-extra]"],
         },
     ])("compares GUI baselines: $name", ({ actual, expectedDifferences }) => {
         // Arrange
