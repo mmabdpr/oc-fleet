@@ -93,18 +93,19 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             plan,
             RecordedParentCancelled(previous));
         var reviewedTips = new[] { task.HeadSha, previous?.HeadSha, previous?.PendingRetargetHeadSha, head };
+        // The remote-tip guard and the required lookup run before the retarget
+        // rebase so a refused push or failed lookup leaves the worktree and
+        // the saved delivery state untouched. The lease stays pinned to the
+        // remote tip read here; a retarget only rewrites the local head.
+        var pushArguments = PushArguments(worktree, branch, retarget, reviewedTips);
+        var existing = provider == "github"
+            ? FindGithubPullRequest(branch, required: true)
+            : FindGitlabMergeRequest(branch, required: true);
+        RequireExplanation(prose, DeliveryTitles(task, storedDelivery?.RequestTitle, existing?.RequestTitle));
         if (retarget)
         {
             head = RebaseRetargetOrResume(task, previous!, plan, worktree, head);
         }
-
-        // The remote-tip guard runs first so a refused push never costs a
-        // provider lookup.
-        var pushArguments = PushArguments(worktree, branch, retarget, [.. reviewedTips, head]);
-        var existing = provider == "github"
-            ? FindGithubPullRequest(branch)
-            : FindGitlabMergeRequest(branch);
-        RequireExplanation(prose, DeliveryTitles(task, storedDelivery?.RequestTitle, existing?.RequestTitle));
 
         var push = _deliveryProcess.Git(worktree, pushArguments);
         if (push.ExitCode != 0)
@@ -572,9 +573,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 "delivery_unsafe");
         }
 
-        var checkedBody = string.IsNullOrWhiteSpace(prose)
-            ? null
-            : PublicDelivery.RequireSafe("commit body", prose, sensitive);
+        var checkedBody = string.IsNullOrWhiteSpace(prose) ? null : prose;
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText(), prose);
 
         // Reused requests are reconciled before the merge: a missing or dirty
@@ -1261,7 +1260,17 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         DeliveryRefreshMapper.MapRemoteProvider(
             _deliveryProcess.GitOutput(Root, ["remote", "get-url", "origin"]));
 
-    private DeliveryRecord? FindGithubPullRequest(string branch)
+    private static void RequireLookup(bool required, ProcessResult result, string branch)
+    {
+        if (required)
+        {
+            throw new FleetException(
+                $"cannot look up the existing request for {branch}: {result.StdErr}",
+                "delivery_lookup_failed");
+        }
+    }
+
+    private DeliveryRecord? FindGithubPullRequest(string branch, bool required = false)
     {
         var result = Provider(
             "gh",
@@ -1273,6 +1282,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             "--limit", "100");
         if (result.ExitCode != 0)
         {
+            RequireLookup(required, result, branch);
             return null;
         }
 
@@ -1389,7 +1399,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         return DeliveryRefreshMapper.MapGitlab(document.RootElement, record, requireOpen);
     }
 
-    private DeliveryRecord? FindGitlabMergeRequest(string branch)
+    private DeliveryRecord? FindGitlabMergeRequest(string branch, bool required = false)
     {
         var result = Provider(
             "glab",
@@ -1400,6 +1410,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             "--output", "json");
         if (result.ExitCode != 0)
         {
+            RequireLookup(required, result, branch);
             return null;
         }
 
