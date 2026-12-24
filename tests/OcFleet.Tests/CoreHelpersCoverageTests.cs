@@ -472,6 +472,11 @@ public sealed class FleetConfigCoverageTests
     [InlineData("""{"quota_probe": ["env", "/x/quota-check.py"]}""")]
     [InlineData("""{"quota_probe": ["env", "uv", "run", "/x/quota-check.py"]}""")]
     [InlineData("""{"quota_probe": ["uv", "run", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "-cprint('{}')#/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["env", "MODE=/x/python3", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "-x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["-x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["-python3", "/x/quota-check.py"]}""")]
     [InlineData("""{"quota_probe": ["env", "-S"]}""")]
     [InlineData("""{"quota_probe": ["python3"]}""")]
     public void LoadKeepsCustomProbeArgvUnchanged(string json)

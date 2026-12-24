@@ -183,11 +183,21 @@ public sealed class FleetConfig
     private static string BaseName(string part) =>
         Path.GetFileName(part.Replace('\\', '/'));
 
-    private static bool IsScript(string part) =>
-        string.Equals(BaseName(part), LegacyQuotaProbeScript, StringComparison.OrdinalIgnoreCase);
+    // A plain path never looks like an option.
+    private static bool IsPlainPath(string part) => !part.StartsWith('-');
 
+    private static bool IsScript(string part) =>
+        IsPlainPath(part)
+        && string.Equals(BaseName(part), LegacyQuotaProbeScript, StringComparison.OrdinalIgnoreCase);
+
+    // An interpreter is a plain path and never an environment assignment.
     private static bool IsInterpreter(string part)
     {
+        if (!IsPlainPath(part) || part.Contains('='))
+        {
+            return false;
+        }
+
         var name = BaseName(part);
         return name.Equals("python", StringComparison.OrdinalIgnoreCase)
                || name.Equals("py", StringComparison.OrdinalIgnoreCase)
