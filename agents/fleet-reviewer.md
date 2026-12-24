@@ -220,7 +220,6 @@ Read the actual diff and the files it touches. Check:
 Only these are **S1** and justify `BLOCK`:
 - a visual-bug task (tagged `visual`) without both the before and the after
   screenshot attachment from the selected VM;
-
 - wrong behavior or a violated acceptance criterion;
 - a violated project `must` rule;
 - a query-to-write dependency, or a command handler that bypasses its write
