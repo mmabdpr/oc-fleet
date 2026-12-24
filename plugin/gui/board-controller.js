@@ -1050,8 +1050,9 @@ function createBoardController(ports) {
                     "Rule kind",
                     [
                         { value: "requirement", label: "Requirement" },
-                        { value: "forbidden", label: "Forbidden" },
+                        { value: "policy", label: "Policy" },
                         { value: "convention", label: "Convention" },
+                        { value: "prevention", label: "Prevention" },
                     ],
                     "requirement",
                 )
