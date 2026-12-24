@@ -482,6 +482,65 @@ public sealed class AgentScriptsTests
     private static string Stop(ScriptPaths paths) =>
         AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, Marker);
 
+    // Test kind: true external-boundary test reading the log tail through a real shell; this is
+    // also the contract the fake guest relies on: exit 0 with text, exit 1 when the log is missing.
+    [Fact]
+    public void ReadLogTailPrintsOnlyTheLastBytesAndExitsZero()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var log = state.PathFor("agent with space.log");
+        File.WriteAllText(log, new string('a', 5000) + "TAIL-MARK");
+        var script = AgentScripts.ReadLogTail(log);
+
+        // Act
+        var (exit, output) = RunShellCapturing(script);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(AgentScripts.LogTailBytes, output.Length);
+        Assert.EndsWith("TAIL-MARK", output, StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary test of the missing-log contract.
+    [Fact]
+    public void ReadLogTailExitsOneWithoutOutputWhenTheLogIsMissing()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var script = AgentScripts.ReadLogTail(state.PathFor("absent.log"));
+
+        // Act
+        var (exit, output) = RunShellCapturing(script);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Equal(string.Empty, output);
+    }
+
+    private static (int Exit, string Output) RunShellCapturing(string script)
+    {
+        var info = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+        info.ArgumentList.Add("-c");
+        info.ArgumentList.Add(script);
+        using var process = Process.Start(info)
+            ?? throw new InvalidOperationException("the shell process did not start");
+        var output = process.StandardOutput.ReadToEnd();
+        process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        return (process.ExitCode, output);
+    }
+
     private static int RunShell(string script)
     {
         var info = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
