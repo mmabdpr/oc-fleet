@@ -748,6 +748,127 @@ public sealed partial class EngineTests
             logging.Events.Events.Select(call => call.Event).ToArray());
     }
 
+    // Test kind: collaboration test. A successful request logs received,
+    // started, finished in order under one operation.
+    [Fact]
+    public async Task Host_OkRequest_LogsLifecycleInOrder()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"add\"}");
+
+        // Act
+        await harness.Run();
+
+        // Assert
+        Assert.Equal(
+            ["received:r1:add", "started:r1:add::", "finished:r1:add:wait:Ok:"],
+            logging.Events.Lifecycle);
+        Assert.Single(logging.Events.LifecycleOperations.Distinct());
+    }
+
+    // Test kind: collaboration test. A domain failure still finishes once.
+    [Fact]
+    public async Task Host_FleetException_LogsOneErrorFinish()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"add\"}");
+        harness.Factory.EngineFor("/cwd").Handler = (_, _) =>
+            throw new FleetException("broken", "invalid_task");
+
+        // Act
+        await harness.Run();
+
+        // Assert
+        Assert.Equal(
+            ["received:r1:add", "started:r1:add::", "finished:r1:add:wait:Error:invalid_task"],
+            logging.Events.Lifecycle);
+    }
+
+    // Test kind: collaboration test. A JSON failure during dispatch finishes once.
+    [Fact]
+    public async Task Host_JsonException_LogsOneErrorFinish()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"add\"}");
+        harness.Factory.EngineFor("/cwd").Handler = (_, _) => throw new JsonException("bad payload");
+
+        // Act
+        await harness.Run();
+
+        // Assert
+        Assert.Equal(
+            ["received:r1:add", "started:r1:add::", "finished:r1:add:wait:Error:invalid_request"],
+            logging.Events.Lifecycle);
+    }
+
+    // Test kind: collaboration test. A request rejected before it starts still
+    // reports received then finished, with no started event or method.
+    [Fact]
+    public async Task Host_MissingMethod_LogsReceivedAndFinishedWithoutStart()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"x\"}");
+
+        // Act
+        await harness.Run();
+
+        // Assert
+        Assert.Equal(
+            ["received:r1:", "finished:r1::none:Error:invalid_request"],
+            logging.Events.Lifecycle);
+    }
+
+    // Test kind: collaboration test. Log ingest is excluded from the lifecycle.
+    [Fact]
+    public async Task Host_LogIngest_IsExcludedFromTheLifecycle()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"l\",\"method\":\"log_ingest\",\"params\":{}}");
+
+        // Act
+        await harness.Run();
+
+        // Assert
+        Assert.Empty(logging.Events.Lifecycle);
+    }
+
+    // Test kind: collaboration test. A second request gets a new id.
+    [Fact]
+    public async Task Host_TwoRequests_GetDistinctRequestIds()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue("{\"id\":\"a\",\"method\":\"add\"}");
+        harness.Console.Enqueue("{\"id\":\"b\",\"method\":\"add\"}");
+
+        // Act
+        await harness.Run();
+
+        // Assert
+        Assert.Equal(
+            ["r1", "r2"],
+            logging.Events.Lifecycle.Where(e => e.StartsWith("finished", StringComparison.Ordinal))
+                .Select(e => e.Split(':')[1])
+                .ToArray());
+    }
+
     // Test kind: collaboration test. A rejected log_ingest batch surfaces its
     // structured error without dispatch, user-action, or rejection records.
     [Fact]
@@ -8890,6 +9011,41 @@ public sealed partial class EngineTests
 
         public void UserAction(OperationContext operation, string method, LogOutcome outcome) =>
             Events.Add(new EngineLogCall("user", method, outcome, null, operation));
+
+        public List<string> Lifecycle { get; } = [];
+
+        public List<OperationContext> LifecycleOperations { get; } = [];
+
+        public void RequestReceived(OperationContext operation, string requestId, string? method)
+        {
+            LifecycleOperations.Add(operation);
+            Lifecycle.Add($"received:{requestId}:{method}");
+        }
+
+        public void RequestStarted(
+            OperationContext operation,
+            string requestId,
+            string method,
+            long queueWaitMs,
+            string? busyMethod,
+            long? busyAgeMs)
+        {
+            LifecycleOperations.Add(operation);
+            Lifecycle.Add($"started:{requestId}:{method}:{busyMethod}:{busyAgeMs}");
+        }
+
+        public void RequestFinished(
+            OperationContext operation,
+            string requestId,
+            string? method,
+            long? queueWaitMs,
+            long durationMs,
+            LogOutcome outcome,
+            string? errorCode)
+        {
+            LifecycleOperations.Add(operation);
+            Lifecycle.Add($"finished:{requestId}:{method}:{(queueWaitMs is null ? "none" : "wait")}:{outcome}:{errorCode}");
+        }
 
         public void LoggingFallback(string reason) =>
             Events.Add(new EngineLogCall("fallback", null, null, reason, null));
