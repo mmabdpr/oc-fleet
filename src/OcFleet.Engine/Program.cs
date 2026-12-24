@@ -1032,6 +1032,7 @@ internal sealed class FleetEngine(
         ["postmortem_update"] = new(BoardLifecycle.Exempt, p => PostmortemEdit(p)),
         ["postmortem_close"] = new(BoardLifecycle.Exempt, p => PostmortemClose(p)),
         ["glossary"] = new(BoardLifecycle.Exempt, p => Glossary(p)),
+        ["glossary_brief"] = new(BoardLifecycle.Exempt, p => GlossaryBrief(p)),
         ["glossary_show"] = new(BoardLifecycle.Exempt, p => GlossaryShow(p)),
         ["term_add"] = new(BoardLifecycle.Exempt, p => TermAdd(p)),
         ["term_update"] = new(BoardLifecycle.Exempt, p => TermUpdate(p)),
@@ -2365,6 +2366,9 @@ internal sealed class FleetEngine(
             ParamStrings(parameters, "touches"));
         return new { count = list.Count, terms = list };
     }
+
+    private string GlossaryBrief(JsonElement parameters) =>
+        ports.Glossary.Brief(ParamStrings(parameters, "touches"));
 
     private GlossaryTerm GlossaryShow(JsonElement parameters) =>
         ports.Glossary.Get(Required(parameters, "term"));
@@ -3818,6 +3822,8 @@ internal interface IEngineGlossaryPort
 {
     IReadOnlyList<GlossaryTerm> List(bool includeArchived, IReadOnlyList<string>? touches);
 
+    string Brief(IReadOnlyList<string>? touches);
+
     GlossaryTerm Get(string term);
 
     GlossaryTerm Add(string term, string definition, IReadOnlyList<string> aliases, IReadOnlyList<string> scope);
@@ -3834,6 +3840,8 @@ internal sealed class FleetGlossaryPort(
 {
     public IReadOnlyList<GlossaryTerm> List(bool includeArchived, IReadOnlyList<string>? touches) =>
         new FleetGlossary(root, clock, files).List(includeArchived, touches);
+
+    public string Brief(IReadOnlyList<string>? touches) => new FleetGlossary(root, clock, files).Brief(touches);
 
     public GlossaryTerm Get(string term) => new FleetGlossary(root, clock, files).Get(term);
 

@@ -65,6 +65,22 @@ public sealed class AgentPromptTests
     [Theory]
     [InlineData("agents/fleet.md")]
     [InlineData("agents/fleet-loop.md")]
+    public void RootPromptsDoNotListScoutBriefsUnderGlossary(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("in architect, worker, reviewer, and verifier briefs. Scout briefs have no `GLOSSARY:` field.", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("verifier, and scout briefs", prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
     public void RootPromptsMakeAliasUseAnS2ReviewFinding(string relativePath)
     {
         // Arrange
