@@ -163,7 +163,10 @@ or launch; a host invocation fails closed with an isolation message.
 
 ## Provisioning the selected VM
 
-The real UI and coverage suites need Node.js 22.6 or newer with npm and npx,
+The real UI and coverage suites need Node.js 22.6 or newer built with TypeScript
+support (some distribution builds report a new enough version but fail with
+`ERR_NO_TYPESCRIPT`, so the node step installs the checksum-verified official
+build into `/usr/local`), with npm and npx,
 git, a Chromium or Chrome executable, and a non-root guest user that can run
 commands as root without a password (the runner's documented privileged
 execution). `provision` installs them in the selected assigned VM only, after
@@ -182,7 +185,8 @@ probes as the guest test user, runs its action as root through the driver's
 root port (an exec against the pinned UUID as the root account, never `sudo`),
 then probes again; satisfied steps are skipped, so the command is safe to
 re-run after a partial failure. Packages come from the guest distribution's
-package manager, and a version that is too old fails the re-probe. Every step
+package manager, except Node.js, which comes from the official release archive;
+a version that is too old, or a build without TypeScript support, fails the re-probe. Every step
 is written to the run audit log under `.fleet/vm-audit/` with its outcome,
 exit code, duration, and redacted output. No credential is read or printed.
 Verify afterwards with `exec -- node --version`, `exec -- git --version`, and
@@ -215,3 +219,11 @@ units, audit and orchestration collaboration, Parallels and process adapter
 contracts, guest guard policy and socket transport, board launch/measure/package
 behavior, and static guardrails keeping the active VM paths free of alternate
 runtimes or unguarded process calls.
+
+### Diagnosing a channel that never becomes ready
+
+When the guest isolation channel does not become ready in time, the runner reads
+the last 4 KiB of the agent's output log before teardown removes it. The
+redacted tail is recorded in `run.log` between `agent_log_begin` and
+`agent_log_end` lines (or as `agent_log=no agent output` when the log is
+missing or empty), and a shortened single-line form is part of the error text.

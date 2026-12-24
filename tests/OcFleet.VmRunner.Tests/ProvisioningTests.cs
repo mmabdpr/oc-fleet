@@ -317,12 +317,79 @@ public sealed class ProvisioningTests
         }
     }
 
+    // Test kind: contract test running the node probe through a real shell with a stand-in node that
+    // lacks TypeScript support (the distribution build failure that stopped the isolation agent).
+    [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void NodeProbeRejectsANodeWithoutTypeScriptSupport()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var dir = Directory.CreateTempSubdirectory("oc-fleet-node-").FullName;
+        try
+        {
+            var bin = Path.Combine(dir, "bin");
+            Directory.CreateDirectory(bin);
+            foreach (var tool in new[] { "npm", "npx" })
+            {
+                File.WriteAllText(Path.Combine(bin, tool), "#!/bin/sh\necho 10.0.0\n");
+                File.SetUnixFileMode(Path.Combine(bin, tool), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
+            // A node that reports a new enough version but fails on any TypeScript file.
+            File.WriteAllText(
+                Path.Combine(bin, "node"),
+                "#!/bin/sh\ncase \"$*\" in *--experimental-strip-types*) echo 'ERR_NO_TYPESCRIPT' >&2; exit 1;; esac\nexit 0\n");
+            File.SetUnixFileMode(Path.Combine(bin, "node"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var probe = ProvisionCatalog.Steps.Single(step => step.Id == "node").Probe.Arguments[2];
+            var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add(probe);
+            start.Environment["PATH"] = bin + ":/usr/bin:/bin";
+
+            // Act
+            using var process = System.Diagnostics.Process.Start(start)
+                ?? throw new InvalidOperationException("The probe shell process did not start.");
+            process.StandardOutput.ReadToEnd();
+            process.StandardError.ReadToEnd();
+            process.WaitForExit();
+
+            // Assert
+            Assert.NotEqual(0, process.ExitCode);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    // Test kind: state-based unit test over the node action text.
+    [Fact]
+    public void NodeActionInstallsAChecksumVerifiedOfficialBuildWithTypeScriptSupport()
+    {
+        // Arrange
+        var step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
+
+        // Act
+        var script = step.Action("tester").Arguments[2];
+
+        // Assert
+        Assert.Contains("https://nodejs.org/dist/v", script, StringComparison.Ordinal);
+        Assert.Contains("sha256sum -c", script, StringComparison.Ordinal);
+        Assert.Contains("/usr/local", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("apt-get install -y --no-install-recommends nodejs", script, StringComparison.Ordinal);
+    }
+
     // Test kind: state-based unit test over the catalog version.
     [Fact]
     public void CatalogVersionReflectsTheRevisedPrerequisites()
     {
         // Arrange
-        var expected = 2;
+        var expected = 3;
 
         // Act
         var version = ProvisionCatalog.Version;

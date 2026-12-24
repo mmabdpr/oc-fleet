@@ -20,7 +20,7 @@ internal sealed record ProvisionStep(
 /// </summary>
 internal static class ProvisionCatalog
 {
-    public const int Version = 2;
+    public const int Version = 3;
 
     private const string AptPrefix = "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends ";
 
@@ -28,7 +28,22 @@ internal static class ProvisionCatalog
         "p=$(command -v node) && case \"$p\" in /*) ;; *) exit 1;; esac"
         + " && command -v npm >/dev/null && command -v npx >/dev/null"
         + " && node -e 'const [a,b]=process.versions.node.split(\".\").map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)'"
+        + " && t=$(mktemp) && mv \"$t\" \"$t.ts\" && echo 'const x: number = 1; process.exit(x - 1)' > \"$t.ts\""
+        + " && { node --experimental-strip-types \"$t.ts\" >/dev/null 2>&1; r=$?; rm -f \"$t.ts\"; [ \"$r\" -eq 0 ]; }"
         + " && echo \"node $(node --version) at $p, npm $(npm --version)\"";
+
+    // The isolation agent is a TypeScript file run with type stripping. Distribution builds of Node.js
+    // can report a new enough version yet lack TypeScript support (ERR_NO_TYPESCRIPT), so the node
+    // step installs the checksum-verified official build into /usr/local, which precedes /usr/bin.
+    private const string NodeAction =
+        "export DEBIAN_FRONTEND=noninteractive; v=22.22.1; set -e;"
+        + " if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils; fi;"
+        + " case \"$(uname -m)\" in aarch64|arm64) a=arm64;; x86_64|amd64) a=x64;; *) echo \"oc-fleet-provision: unsupported architecture\" >&2; exit 1;; esac;"
+        + " d=$(mktemp -d); f=node-v$v-linux-$a.tar.xz; u=https://nodejs.org/dist/v$v;"
+        + " curl -fsSL \"$u/$f\" -o \"$d/$f\" && curl -fsSL \"$u/SHASUMS256.txt\" -o \"$d/SHASUMS256.txt\""
+        + " && (cd \"$d\" && grep \" $f\\$\" SHASUMS256.txt > SUMS && sha256sum -c SUMS)"
+        + " && tar -xJf \"$d/$f\" -C /usr/local --strip-components=1 --no-same-owner;"
+        + " r=$?; rm -rf \"$d\"; exit $r";
 
     // Mirrors the GUI harness browser discovery: explicit overrides first, then
     // the fixed Linux install paths, each accepted only when an absolute path to a regular executable file
@@ -65,9 +80,9 @@ internal static class ProvisionCatalog
             _ => Script(AptPrefix + "git ca-certificates")),
         new(
             "node",
-            "Node.js 22.6 or newer with npm and npx at absolute paths",
+            "Node.js 22.6 or newer with TypeScript support, npm, and npx at absolute paths",
             Probe(NodeProbe),
-            _ => Script(AptPrefix + "nodejs npm")),
+            _ => Script(NodeAction)),
         new(
             "browser",
             "a Chromium or Chrome executable is installed",
