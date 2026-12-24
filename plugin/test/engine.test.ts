@@ -1349,7 +1349,7 @@ function recordingSleep() {
 }
 
 function requestOf(child: FakeChild, index: number): { id: string; method: string; concurrent?: boolean } {
-    return JSON.parse(child.writes[index] as string)
+    return JSON.parse(child.writes[index])
 }
 
 test("a read that times out is retried after backoff and then succeeds", async (t) => {
@@ -1585,6 +1585,87 @@ test("a failed read logs plugin.engine.rpc_failed with class, attempt, and holde
     ])
     assert.doesNotMatch(JSON.stringify(failed), /s3cret|T-secret/)
     client.stop()
+})
+
+test("a timeout with a long holder logs the holder method and age", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    let now = 0
+    const records: Array<{ record: { event: string; attrs: Record<string, unknown> } }> = []
+    const pluginLog: EngineLogSink = {
+        enqueue: (_origin, record) => {
+            records.push({ record: record as (typeof records)[number]["record"] })
+            return true
+        },
+    }
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 2_000,
+        logging: true,
+        pluginLog,
+        ports: { clock: { now: () => now } },
+    })
+    void client.call("deliver").catch(() => undefined)
+    await waitFor(() => child.writes.length === 1, "long write")
+    now = 42_000
+    const read = client.call("_Odd.method").catch(() => undefined)
+    await waitFor(() => child.writes.length === 2, "read write")
+
+    // Act
+    t.mock.timers.tick(2_000)
+    await read
+
+    // Assert
+    const failed = records.filter((entry) => entry.record.event === "plugin.engine.rpc_failed")
+    assert.deepEqual(failed[0]?.record.attrs, {
+        method: "m_odd.method",
+        duration_ms: 0,
+        error_class: "timeout",
+        attempt: 1,
+        busy_method: "deliver",
+        busy_age_ms: 42_000,
+    })
+    client.stop()
+})
+
+test("the busy holder is the oldest of several long requests", async (t) => {
+    // Arrange
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const child = new FakeChild()
+    let now = 0
+    const { client } = makeClient({
+        children: [child],
+        readTimeoutMs: 2_000,
+        ports: { clock: { now: () => now } },
+    })
+    void client.call("deliver").catch(() => undefined)
+    await waitFor(() => child.writes.length === 1, "first long write")
+    now = 1_000
+    void client.call("integrate").catch(() => undefined)
+    await waitFor(() => child.writes.length === 2, "second long write")
+    now = 5_000
+    const read = client.call("board_tasks")
+    await waitFor(() => child.writes.length === 3, "read write")
+
+    // Act
+    t.mock.timers.tick(2_000)
+
+    // Assert
+    const error = (await read.then(
+        () => undefined,
+        (cause: unknown) => cause,
+    )) as EngineTimeoutError
+    assert.deepEqual(error.busy, { method: "deliver", ageMs: 5_000 })
+    client.stop()
+})
+
+test("a timeout error without a known holder says a long request is running", () => {
+    // Arrange / Act
+    const error = new EngineTimeoutError("status", 10_000, false)
+
+    // Assert
+    assert.match(error.message, /a long request is still running/)
 })
 
 test("a timeout while a long request runs names that request and its age", async (t) => {

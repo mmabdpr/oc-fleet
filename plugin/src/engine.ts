@@ -224,7 +224,7 @@ export function isReadMethod(method: string): boolean {
 }
 
 /** The long request an engine was busy with when a short request gave up. */
-export type EngineBusyHolder = { method: string; ageMs?: number }
+export type EngineBusyHolder = { method: string; ageMs: number }
 
 /** A bounded engine request that expired; the child is stopped so a retry respawns it. */
 export class EngineTimeoutError extends Error {
@@ -237,7 +237,7 @@ export class EngineTimeoutError extends Error {
         const action = restarted
             ? "the engine was stopped and will restart on retry"
             : busy
-              ? `engine busy with ${busy.method} (${formatAge(busy.ageMs ?? 0)}), retry when it finishes`
+              ? `engine busy with ${busy.method} (${formatAge(busy.ageMs)}), retry when it finishes`
               : "a long request is still running, retry when it finishes"
         super(`oc-fleet engine timed out on ${method} after ${formatDeadline(timeoutMs)}; ${action}`)
         this.name = "EngineTimeoutError"
@@ -270,8 +270,7 @@ export function classifyEngineError(error: unknown): EngineFailure {
     if (error instanceof EngineTimeoutError) {
         return {
             errorClass: "timeout",
-            ...(error.busy ? { busyMethod: error.busy.method } : {}),
-            ...(error.busy?.ageMs === undefined ? {} : { busyAgeMs: error.busy.ageMs }),
+            ...(error.busy ? { busyMethod: error.busy.method, busyAgeMs: error.busy.ageMs } : {}),
         }
     }
     const value = typeof error === "object" && error !== null ? (error as { code?: unknown; message?: unknown }) : {}
@@ -391,7 +390,9 @@ export class EngineClient {
 
     private async callReadWithRetry<T>(method: string, params: Record<string, unknown>, root: string): Promise<T> {
         const started = this.clock.now()
-        for (let attempt = 1; ; attempt += 1) {
+        let attempt = 0
+        while (true) {
+            attempt += 1
             try {
                 return await this.attempt<T>(method, params, root, attempt)
             } catch (error) {
