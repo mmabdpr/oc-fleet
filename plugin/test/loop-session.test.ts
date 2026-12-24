@@ -10,6 +10,7 @@ import {
     applyAgentModels,
     compareLoopModel,
     describeLoopModel,
+    LoopLeaseHeldError,
     ensureLoopSession,
     findLoopSession,
     isLoopParentEligible,
@@ -23,6 +24,7 @@ import {
     pickLoopParent,
     recoverLoopModel,
     refuseParentlessLoopSession,
+    restartLoopSession,
     resolveAgentModels,
     routingFingerprint,
     sameModel,
@@ -35,6 +37,7 @@ import type {
     AgentModelTarget,
     LoopModelRecoveryDeps,
     LoopModelStatusDeps,
+    LoopLeasePort,
     LoopSessionCreateInput,
     LoopSessionDeps,
     LoopSessionInfo,
@@ -605,6 +608,26 @@ const MODEL_CONFIG = JSON.stringify({
     },
 })
 
+// In-memory single-owner lease with the engine's compare-and-swap semantics.
+function leaseFixture() {
+    const state = { holder: undefined as number | undefined, next: 0, acquired: 0, released: 0 }
+    const port: LoopLeasePort = {
+        acquire: async () => {
+            if (state.holder !== undefined) return undefined
+            const token = ++state.next
+            state.holder = token
+            state.acquired += 1
+            return {
+                release: async () => {
+                    if (state.holder === token) state.holder = undefined
+                    state.released += 1
+                },
+            }
+        },
+    }
+    return { port, state }
+}
+
 function loopSessionFixture(
     overrides: Partial<LoopSessionDeps> = {},
     createResult: (input: LoopSessionCreateInput) => LoopSessionInfo = (input) => ({
@@ -621,7 +644,9 @@ function loopSessionFixture(
     const live = new Map<string, string>()
     const stored = new Map<string, string>()
     const legacy: { value: string | undefined } = { value: undefined }
+    const lease = leaseFixture()
     const deps: LoopSessionDeps = {
+        lease: lease.port,
         resolveParent: async () => "ses_parent",
         liveSession: (projectRoot) => live.get(projectRoot),
         forgetSession: (projectRoot) => {
@@ -662,7 +687,7 @@ function loopSessionFixture(
     const track = (sessionID: string, info: Omit<LoopSessionInfo, "id"> = {}) => {
         infos.set(sessionID, { id: sessionID, ...info })
     }
-    return { deps, calls, created, archived, infos, live, stored, legacy, track }
+    return { deps, calls, created, archived, infos, live, stored, legacy, track, lease: lease.state }
 }
 
 test("reuses a tracked live loop session that already has a parent", async () => {
@@ -1668,6 +1693,7 @@ function modelRecoveryFixture(overrides: Partial<LoopModelRecoveryDeps> = {}) {
     const status = modelStatusFixture()
     const deps: LoopModelRecoveryDeps = {
         ...status.deps,
+        lease: leaseFixture().port,
         retargetModel: async (sessionID, model) => {
             calls.push(`retarget:${sessionID}:${serializeAppliedModel(model)}`)
             return true
@@ -2561,4 +2587,115 @@ test("a parentless refusal for an empty session id logs the message unchanged", 
     // Assert
     assert.ok(error instanceof Error)
     assert.ok(fixture.calls.includes(`error:[oc-fleet] ${error.message}`))
+})
+
+// Collaboration tests: the engine-owned single-owner lease keeps two loop
+// sessions from running at once. The lease fake has the engine's
+// compare-and-swap semantics; session creation is gated so callers overlap.
+function gatedCreate() {
+    let open: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+        open = resolve
+    })
+    return { gate, open }
+}
+
+test("two concurrent ticks create exactly one loop session", async () => {
+    // Arrange
+    const { gate, open } = gatedCreate()
+    const fixture = loopSessionFixture({
+        createSession: async (input) => {
+            fixture.calls.push(`create:${input.parentID}`)
+            await gate
+            return { id: "ses_created", parentID: input.parentID, agent: input.agent, title: input.title }
+        },
+    })
+
+    // Act
+    const first = ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+    const second = ensureLoopSession(LOOP_ROOT, undefined, fixture.deps).then(
+        () => undefined,
+        (reason: unknown) => reason,
+    )
+    const rejected = await second
+    open()
+    const sessionID = await first
+
+    // Assert
+    assert.equal(sessionID, "ses_created")
+    assert.ok(rejected instanceof LoopLeaseHeldError)
+    assert.equal(fixture.calls.filter((call) => call.startsWith("create:")).length, 1)
+})
+
+test("a held lease blocks session creation entirely", async () => {
+    // Arrange
+    const fixture = loopSessionFixture({ lease: { acquire: async () => undefined } })
+
+    // Act
+    const error = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps).then(
+        () => undefined,
+        (reason: unknown) => reason,
+    )
+
+    // Assert
+    assert.ok(error instanceof LoopLeaseHeldError)
+    assert.deepEqual(fixture.created, [])
+})
+
+test("the lease is released when session creation fails", async () => {
+    // Arrange
+    const fixture = loopSessionFixture({
+        createSession: async () => {
+            throw new Error("host refused")
+        },
+    })
+
+    // Act
+    await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps).catch(() => undefined)
+
+    // Assert
+    assert.equal(fixture.lease.holder, undefined)
+    assert.equal(fixture.lease.released, 1)
+})
+
+test("a stale release never clears a successor's lease", async () => {
+    // Arrange
+    const lease = leaseFixture()
+    const stale = await lease.port.acquire(LOOP_ROOT)
+    lease.state.holder = undefined
+    const successor = await lease.port.acquire(LOOP_ROOT)
+
+    // Act
+    await stale?.release()
+
+    // Assert
+    assert.ok(successor)
+    assert.notEqual(lease.state.holder, undefined)
+})
+
+test("model recovery reports busy and creates nothing while the lease is held", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({ lease: { acquire: async () => undefined } })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "busy")
+    assert.deepEqual(fixture.created, [])
+})
+
+test("a restart reports busy and creates nothing while the lease is held", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({ lease: { acquire: async () => undefined } })
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...fixture.deps,
+        planRestart: async () => ({ action: "needs_session" }),
+    })
+
+    // Assert
+    assert.equal(result.action, "busy")
+    assert.deepEqual(fixture.created, [])
 })

@@ -80,6 +80,7 @@ import type {
     LoopModelRecoveryDeps,
     LoopModelRecoveryResult,
     LoopModelStatusDeps,
+    LoopLeasePort,
     LoopSessionDeps,
 } from "./loop-session.ts"
 import { loadPluginVersion, withPluginVersion } from "./version.ts"
@@ -985,7 +986,24 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
+    // The engine owns the single loop lease. Each acquisition uses a fresh owner
+    // token, so a holder that crashes lapses on its own and a stale release is a no-op.
+    const loopLease: LoopLeasePort = {
+        acquire: async (projectRoot) => {
+            const owner = deps.ids.uuid()
+            const port = enginePort(projectRoot)
+            const reply = await port.call<{ action: string }>("loop_lease_acquire", { owner }, projectRoot)
+            if (reply.action !== "granted") return undefined
+            return {
+                release: async () => {
+                    await port.call("loop_lease_release", { owner }, projectRoot)
+                },
+            }
+        },
+    }
+
     const loopSessionDeps: LoopSessionDeps = {
+        lease: loopLease,
         resolveParent: resolveLoopParent,
         liveSession: (projectRoot) => loopSessions.get(projectRoot),
         forgetSession: (projectRoot) => {
@@ -1028,6 +1046,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const loopModelRecoveryDeps: LoopModelRecoveryDeps = {
         ...loopModelStatusDeps,
+        lease: loopLease,
         retargetModel: (sessionID, model) => session.retargetModel!(sessionID, model),
         applyAgentModels: applyRouting,
         resolveParent: resolveLoopParent,

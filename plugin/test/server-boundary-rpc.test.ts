@@ -3484,3 +3484,22 @@ test("the poll logs a stall watch that rejects instead of leaving it unhandled",
         h.runCleanup()
     }
 })
+
+test("fleet_loop_restart reports busy and creates nothing when the engine holds the loop lease elsewhere", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        h.setEngine("loop_lease_acquire", () => ({ action: "held" }))
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "busy")
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_lease_release").length, 0)
+    } finally {
+        h.runCleanup()
+    }
+})

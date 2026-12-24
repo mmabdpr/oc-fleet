@@ -659,6 +659,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly IEngineLoggingHealth? _loggingHealth;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopStallWatchdog> _stalls;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopRefreshTracker> _refreshes;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopLeaseTracker> _leases;
 
     public FleetEngineFactory(
         IEnginePaths paths,
@@ -713,6 +714,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         _loggingHealth = loggingHealth;
         _stalls = new(EngineHost.RootComparer(environment));
         _refreshes = new(EngineHost.RootComparer(environment));
+        _leases = new(EngineHost.RootComparer(environment));
         _paths = paths;
         _git = git;
         _processes = processes;
@@ -780,7 +782,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable),
                 _loggingHealth),
             _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)),
-            _refreshes.GetOrAdd(root, _ => new LoopRefreshTracker(_clock)));
+            _refreshes.GetOrAdd(root, _ => new LoopRefreshTracker(_clock)),
+            _leases.GetOrAdd(root, _ => new LoopLeaseTracker(_clock, FleetEngine.LoopLeaseTtl)));
         return engine;
     }
 
@@ -883,8 +886,10 @@ internal sealed class FleetEngine(
     string root,
     EnginePorts ports,
     LoopStallWatchdog? sharedStall = null,
-    LoopRefreshTracker? sharedRefresh = null) : IEngine
+    LoopRefreshTracker? sharedRefresh = null,
+    LoopLeaseTracker? sharedLease = null) : IEngine
 {
+    internal static readonly TimeSpan LoopLeaseTtl = TimeSpan.FromMinutes(2);
     internal const string EngineVersion = "0.8.1";
     internal const int EngineProtocol = 12;
 
@@ -909,6 +914,7 @@ internal sealed class FleetEngine(
     private int _boardRevision;
     private readonly LoopStallWatchdog _stall = sharedStall ?? new(ports.Clock);
     private readonly LoopRefreshTracker _refresh = sharedRefresh ?? new(ports.Clock);
+    private readonly LoopLeaseTracker _lease = sharedLease ?? new(ports.Clock, LoopLeaseTtl);
     private LoopStallLogEntry? _stallEntry;
 
     public LoopStallLogEntry? ObserveLoopStall()
@@ -955,6 +961,9 @@ internal sealed class FleetEngine(
         ["needs_tick"] = new(BoardLifecycle.Bound, p => NeedsTick(p)),
         ["loop_preflight"] = new(BoardLifecycle.Exempt, p => LoopPreflight()),
         ["loop_restart_plan"] = new(BoardLifecycle.Exempt, p => LoopRestartPlan(p)),
+        ["loop_lease_status"] = new(BoardLifecycle.Exempt, _ => LoopLeaseStatus()),
+        ["loop_lease_acquire"] = new(BoardLifecycle.Exempt, p => LoopLeaseAcquire(p)),
+        ["loop_lease_release"] = new(BoardLifecycle.Exempt, p => LoopLeaseRelease(p)),
         ["loop_stall_observe"] = new(BoardLifecycle.Bound, p => LoopStallObserve(p)),
         ["loop_stall_outcome"] = new(BoardLifecycle.Bound, p => LoopStallOutcome(p)),
         ["loop_refresh_observe"] = new(BoardLifecycle.Bound, p => LoopRefreshObserve(p)),
@@ -1487,6 +1496,26 @@ internal sealed class FleetEngine(
             ReadPauseState().Paused);
         return new { action = plan.Action, session = plan.Session, paused = plan.Paused };
     }
+
+    private object LoopLeaseStatus()
+    {
+        var lease = _lease.Status();
+        return new { held = lease is not null, owner = lease?.Owner, expires_at = lease?.ExpiresAt };
+    }
+
+    private object LoopLeaseAcquire(JsonElement parameters) =>
+        LeaseReply(_lease.Acquire(Required(parameters, "owner")));
+
+    private object LoopLeaseRelease(JsonElement parameters) =>
+        LeaseReply(_lease.Release(Required(parameters, "owner")));
+
+    private static object LeaseReply(LoopLeaseDecision decision) => new
+    {
+        action = decision.Action,
+        owner = decision.Lease?.Owner,
+        expires_at = decision.Lease?.ExpiresAt,
+        took_over = decision.TookOver,
+    };
 
     private object LoopPause(JsonElement parameters)
     {

@@ -318,8 +318,56 @@ export type LoopSessionCreateInput = {
 
 export type LoopSessionCreated = LoopSessionInfo
 
+/** A held single-owner loop lease; releasing it lets the next caller create or replace the loop. */
+export type LoopLeaseHandle = {
+    release(): Promise<void>
+}
+
+/**
+ * Port to the engine-owned single-owner loop lease. Only the holder may create
+ * or replace the loop session, so concurrent tick admission, restart, model
+ * recovery, and watchdog or refresh replacement cannot each start one.
+ */
+export type LoopLeasePort = {
+    /** The lease handle, or undefined when another live owner holds the lease. */
+    acquire(projectRoot: string): Promise<LoopLeaseHandle | undefined>
+}
+
+/** Thrown when another operation holds the loop lease, so no session may be created now. */
+export class LoopLeaseHeldError extends Error {
+    constructor() {
+        super(
+            "Another Fleet loop operation holds the loop lease; no loop session was created. " +
+                "Retry once it finishes (run fleet_models to check the result).",
+        )
+        this.name = "LoopLeaseHeldError"
+    }
+}
+
+/**
+ * Run `run` while holding the loop lease and release it afterwards even when
+ * `run` throws. When the lease is held elsewhere, `run` never starts and
+ * `whenHeld` supplies the result.
+ */
+export async function withLoopLease<T>(
+    projectRoot: string,
+    lease: LoopLeasePort,
+    whenHeld: () => T,
+    run: () => Promise<T>,
+): Promise<T> {
+    const handle = await lease.acquire(projectRoot)
+    if (!handle) return whenHeld()
+    try {
+        return await run()
+    } finally {
+        await handle.release()
+    }
+}
+
 /** Narrow ports the server wires to the OpenCode session host. */
 export type LoopSessionDeps = {
+    /** Engine-owned single-owner lease that must be held before any loop session is created. */
+    readonly lease: LoopLeasePort
     /** Resolve the root fleet session that must own the loop; undefined means none exists. */
     resolveParent(projectRoot: string, parentSessionID?: string): Promise<string | undefined>
     /** Loop session id tracked in memory for this project root, if any. */
@@ -360,7 +408,22 @@ function requireLoopParent(): never {
  * create a top-level loop: fail when no parent resolves or when the created
  * session comes back without a parent.
  */
-export async function ensureLoopSession(
+export function ensureLoopSession(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    deps: LoopSessionDeps,
+): Promise<string> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        () => {
+            throw new LoopLeaseHeldError()
+        },
+        () => ensureLoopSessionLeased(projectRoot, parentSessionID, deps),
+    )
+}
+
+async function ensureLoopSessionLeased(
     projectRoot: string,
     parentSessionID: string | undefined,
     deps: LoopSessionDeps,
@@ -739,6 +802,8 @@ export type LoopModelRecoveryResult = {
 
 /** Read and write ports the recovery command needs. */
 export type LoopModelRecoveryDeps = LoopModelStatusDeps & {
+    /** Engine-owned single-owner lease held for the whole recovery or restart. */
+    readonly lease: LoopLeasePort
     retargetModel(sessionID: string, model: SessionModel): Promise<boolean>
     applyAgentModels(routing: AgentModelRouting): Promise<void>
     resolveParent(projectRoot: string, parentSessionID?: string): Promise<string | undefined>
@@ -759,7 +824,30 @@ export type LoopModelRecoveryDeps = LoopModelStatusDeps & {
  * it; otherwise a replacement is created, tracked, and the old session is
  * archived. Configuration errors fail closed before any session change.
  */
-export async function recoverLoopModel(
+export function recoverLoopModel(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    deps: LoopModelRecoveryDeps,
+): Promise<LoopModelRecoveryResult> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): LoopModelRecoveryResult => ({
+            ok: false,
+            action: "busy",
+            state: "unknown",
+            matches: false,
+            agents_applied: false,
+            reload_required: false,
+            next_step:
+                "Another Fleet loop operation holds the loop lease; run fleet_models to check the result or retry fleet_model_recover.",
+            error: new LoopLeaseHeldError().message,
+        }),
+        () => recoverLoopModelLeased(projectRoot, parentSessionID, deps),
+    )
+}
+
+async function recoverLoopModelLeased(
     projectRoot: string,
     parentSessionID: string | undefined,
     deps: LoopModelRecoveryDeps,
@@ -1168,6 +1256,7 @@ export type LoopRestartResult = {
 export type LoopRestartDeps = LoopSessionLookupDeps &
     Pick<
         LoopModelRecoveryDeps,
+        | "lease"
         | "resolveRouting"
         | "resolveParent"
         | "rememberSession"
@@ -1188,7 +1277,27 @@ export type LoopRestartDeps = LoopSessionLookupDeps &
  * one is created and tracked, so a creation failure leaves the old session
  * live. Board state, leases, workers, and the pause marker are never touched.
  */
-export async function restartLoopSession(
+export function restartLoopSession(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    expectedSession: string | undefined,
+    deps: LoopRestartDeps,
+): Promise<LoopRestartResult> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): LoopRestartResult => ({
+            ok: false,
+            action: "busy",
+            error: new LoopLeaseHeldError().message,
+            next_step:
+                "Another Fleet loop operation holds the loop lease; run fleet_models to check the result or retry fleet_loop_restart.",
+        }),
+        () => restartLoopSessionLeased(projectRoot, parentSessionID, expectedSession, deps),
+    )
+}
+
+async function restartLoopSessionLeased(
     projectRoot: string,
     parentSessionID: string | undefined,
     expectedSession: string | undefined,
