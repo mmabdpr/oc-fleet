@@ -381,7 +381,15 @@ against the whole command text, so a deny pattern containing wildcards can
 match a commit message. An earlier worker rule `git * push *` denied
 `git commit -m "fix: push the retry"` even though the command never pushes. The
 worker agent now matches only `git -C * push *` besides `git push*`, so commit
-messages that mention push are allowed.
+messages that mention push are allowed. A narrow later allow rule,
+`git -C * commit -m *`, keeps `git -C <dir> commit -m "... push ..."` working
+despite the `git -C * push *` deny.
+
+Known limits: shell rules are anchored text patterns, so `git -c key=value push`
+and `git --git-dir=<dir> push` are not matched by any deny rule, so the worker's
+general shell allow applies instead of a hard deny. A `git -C <dir> push ... commit -m ...`
+command would also match the narrow allow. Workers hold no push credentials, and
+`git push*` and `gh *` stay denied.
 
 Because the worker agent's rules come after the global ones, a global
 `shell` `ask` does not block workers as long as the installed

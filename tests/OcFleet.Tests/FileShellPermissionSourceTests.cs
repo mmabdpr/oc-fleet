@@ -166,4 +166,49 @@ public sealed class FileShellPermissionSourceTests : IDisposable
         Assert.Equal("deny", push.Effect);
         Assert.Equal("deny", pushWithDirectory.Effect);
     }
+
+    [Theory]
+    [InlineData("git push origin main", "deny")]
+    [InlineData("git -C d push origin", "deny")]
+    [InlineData("git --no-pager push", "deny")]
+    [InlineData("git -C repo commit -m \"fix: push the retry\"", "allow")]
+    public void ShippedWorkerAgent_ResolvesPushVariants(string command, string expected)
+    {
+        // Arrange
+        var rules = ShippedWorkerRules();
+
+        // Act
+        var result = WorkerShellPolicy.EvaluateCommand(rules, command);
+
+        // Assert
+        Assert.Equal(expected, result.Effect);
+    }
+
+    [Theory]
+    [InlineData("git -c user.name=x push origin")]
+    [InlineData("git --git-dir=x push origin")]
+    public void ShippedWorkerAgent_DoesNotMatchUnanchoredPushForms(string command)
+    {
+        // Arrange: characterizes a documented limit; no anchored deny rule can match these forms.
+        var rules = ShippedWorkerRules();
+
+        // Act
+        var result = WorkerShellPolicy.EvaluateCommand(rules, command);
+
+        // Assert
+        Assert.Equal("allow", result.Effect);
+        Assert.Null(result.BlockingRule);
+    }
+
+    private ShellRule[] ShippedWorkerRules()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+        {
+            directory = directory.Parent!;
+        }
+
+        Write("agents/fleet-worker.md", File.ReadAllText(Path.Combine(directory.FullName, "agents", "fleet-worker.md")));
+        return [new ShellRule("*", "ask"), .. Source().ReadWorkerRules(_dir).Rules];
+    }
 }

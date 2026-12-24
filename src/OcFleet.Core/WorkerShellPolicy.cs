@@ -39,6 +39,7 @@ public static class WorkerShellPolicy
         "git add -A",
         "git commit -m \"fix: push the retry\"",
         "git add -A && git commit -m x",
+        "git -C repo commit -m \"fix: push the retry\"",
     ];
 
     public static IReadOnlyList<ShellProbeResult> Evaluate(

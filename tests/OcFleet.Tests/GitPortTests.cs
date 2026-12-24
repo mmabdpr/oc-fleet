@@ -132,7 +132,8 @@ public sealed class GitPortTests
         // Arrange
         using var temp = new TempDirectory();
         var git = new FakeGit { ListPathsResult = new PathListing(5, ["a.txt"]) };
-        var probe = new OcFleet.Cli.SystemDoctorProbe(git, TestFiles.FileSystem, TestClocks.Real());
+        var probe = new OcFleet.Cli.SystemDoctorProbe(
+            git, TestFiles.FileSystem, TestClocks.Real(), new FileShellPermissionSource(TestFiles.FileSystem));
 
         // Act
         var plan = probe.PlanCapacity(temp.Root, FleetConfig.Load(temp.Root, TestFiles.FileSystem));
@@ -144,12 +145,52 @@ public sealed class GitPortTests
     }
 
     [Fact]
+    public void DoctorProbeReadsShellRulesThroughTheInjectedSource()
+    {
+        // Arrange
+        var source = new RecordingShellSource();
+        var probe = new OcFleet.Cli.SystemDoctorProbe(
+            new FakeGit(), TestFiles.FileSystem, TestClocks.Real(), source);
+
+        // Act
+        var global = probe.ReadGlobalRules("cfg");
+        var worker = probe.ReadWorkerRules("cfg");
+
+        // Assert
+        Assert.Same(source.Global, global);
+        Assert.Same(source.Worker, worker);
+        Assert.Equal(["global:cfg", "worker:cfg"], source.Calls);
+    }
+
+    private sealed class RecordingShellSource : IShellPermissionSource
+    {
+        public ShellRulesRead Global { get; } = new(true, [new ShellRule("g", "allow")], null);
+
+        public ShellRulesRead Worker { get; } = new(true, [new ShellRule("w", "deny")], null);
+
+        public List<string> Calls { get; } = [];
+
+        public ShellRulesRead ReadGlobalRules(string configDirectory)
+        {
+            Calls.Add("global:" + configDirectory);
+            return Global;
+        }
+
+        public ShellRulesRead ReadWorkerRules(string configDirectory)
+        {
+            Calls.Add("worker:" + configDirectory);
+            return Worker;
+        }
+    }
+
+    [Fact]
     public void DoctorProbeChecksTheWorkTreeThroughTheComposedGitPort()
     {
         // Arrange
         using var temp = new TempDirectory();
         var git = new FakeGit { IsInsideWorkTreeResult = true };
-        var probe = new OcFleet.Cli.SystemDoctorProbe(git, TestFiles.FileSystem, TestClocks.Real());
+        var probe = new OcFleet.Cli.SystemDoctorProbe(
+            git, TestFiles.FileSystem, TestClocks.Real(), new FileShellPermissionSource(TestFiles.FileSystem));
 
         // Act
         var isWorkTree = probe.IsGitWorkTree(temp.Root);

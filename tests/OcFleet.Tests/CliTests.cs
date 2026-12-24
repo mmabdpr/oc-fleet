@@ -1720,7 +1720,11 @@ public sealed class CliTests
         var root = NewTempDirectory();
         try
         {
-            var doctor = new SystemDoctorProbe(new SystemGitProbe(), TestFiles.FileSystem, TestClocks.Real());
+            var doctor = new SystemDoctorProbe(
+                new SystemGitProbe(),
+                TestFiles.FileSystem,
+                TestClocks.Real(),
+                new FileShellPermissionSource(TestFiles.FileSystem));
             var config = new FleetConfig();
 
             var file = Path.Combine(root, "file.txt");

@@ -80,6 +80,14 @@ permissions:
     resource: "git -C * push *"
     effect: deny
   - action: shell
+    resource: "git --no-pager push*"
+    effect: deny
+  # Last match wins: this narrow allow follows the deny above so that a
+  # "git -C <dir> commit -m" message that merely mentions push is not denied.
+  - action: shell
+    resource: "git -C * commit -m *"
+    effect: allow
+  - action: shell
     resource: "gh *"
     effect: deny
   - action: shell
