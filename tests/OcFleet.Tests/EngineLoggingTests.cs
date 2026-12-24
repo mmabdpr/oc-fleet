@@ -561,6 +561,7 @@ public sealed class EngineLoggingTests
     [InlineData("ping")]
     [InlineData("status")]
     [InlineData("loop_status")]
+    [InlineData("loop_candidate_read")]
     [InlineData("sync_plan")]
     [InlineData("show")]
     [InlineData("open_attachment")]
@@ -583,6 +584,7 @@ public sealed class EngineLoggingTests
     [InlineData("quota")]
     [InlineData("delivery")]
     [InlineData("export")]
+    [InlineData("loop_candidate_clear")]
     [InlineData("unknown")]
     public void WriteMethodsClassifyAsCommands(string method)
     {
