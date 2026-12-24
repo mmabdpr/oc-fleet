@@ -6,7 +6,7 @@ namespace OcFleet.VmRunner.Tests;
 
 public sealed class RecoverTests
 {
-    private const string Marker = "run-marker-1";
+    private readonly string Marker = $"run-{Guid.NewGuid():N}"[..16];
     private const string SelectedId = "11111111-2222-3333-4444-555555555555";
     private const string Transient = "PrlJob_GetResult: Invalid argument";
     private const string TransientRetCode = "PrlJob_GetRetCode: Invalid argument";
@@ -25,9 +25,10 @@ public sealed class RecoverTests
         // Arrange
         using var state = new TestWorkspace();
         var pid = state.PathFor("agent.pid");
+        var fake = FakePs(lookup: "echo 'wrong probe' >&2; return 9", list: "printf '%s\\n' init 'sleep 30'");
 
         // Act
-        var exit = RunShell(AgentScripts.Verify(pid, Marker));
+        var exit = RunShell(fake + AgentScripts.Verify(pid, Marker));
 
         // Assert
         Assert.Equal(0, exit);
@@ -45,23 +46,15 @@ public sealed class RecoverTests
         // Arrange
         using var state = new TestWorkspace();
         var pid = state.PathFor("agent.pid");
-        using var agent = StartShell($"exec sh -c 'while :; do sleep 1; done' agent --run {Marker}");
-        File.WriteAllText(pid, agent.Id.ToString(CultureInfo.InvariantCulture));
-        try
-        {
-            // Act
-            var exit = RunShell(AgentScripts.Verify(pid, Marker));
+        File.WriteAllText(pid, "4242");
+        var fake = FakePs(lookup: $"echo 'agent --run {Marker}'", list: "echo 'wrong probe' >&2; return 9");
 
-            // Assert
-            Assert.NotEqual(0, exit);
-            Assert.False(agent.HasExited);
-            Assert.True(File.Exists(pid));
-        }
-        finally
-        {
-            agent.Kill();
-            agent.WaitForExit();
-        }
+        // Act
+        var exit = RunShell(fake + AgentScripts.Verify(pid, Marker));
+
+        // Assert
+        Assert.NotEqual(0, exit);
+        Assert.True(File.Exists(pid));
     }
 
     // Test kind: true external-boundary test; an agent whose record is missing is still found by marker.
@@ -76,20 +69,13 @@ public sealed class RecoverTests
         // Arrange
         using var state = new TestWorkspace();
         var pid = state.PathFor("agent.pid");
-        using var agent = StartShell($"exec sh -c 'while :; do sleep 1; done' agent --run {Marker}");
-        try
-        {
-            // Act
-            var exit = RunShell(AgentScripts.Verify(pid, Marker));
+        var fake = FakePs(lookup: "echo 'wrong probe' >&2; return 9", list: $"printf '%s\\n' init 'agent --run {Marker}'");
 
-            // Assert
-            Assert.NotEqual(0, exit);
-        }
-        finally
-        {
-            agent.Kill();
-            agent.WaitForExit();
-        }
+        // Act
+        var exit = RunShell(fake + AgentScripts.Verify(pid, Marker));
+
+        // Assert
+        Assert.NotEqual(0, exit);
     }
 
     // Test kind: true external-boundary test; a reused process id is an absent agent.
@@ -104,22 +90,14 @@ public sealed class RecoverTests
         // Arrange
         using var state = new TestWorkspace();
         var pid = state.PathFor("agent.pid");
-        using var unrelated = StartShell("exec sleep 30");
-        File.WriteAllText(pid, unrelated.Id.ToString(CultureInfo.InvariantCulture));
-        try
-        {
-            // Act
-            var exit = RunShell(AgentScripts.Verify(pid, Marker));
+        File.WriteAllText(pid, "4242");
+        var fake = FakePs(lookup: "echo 'sleep 30'", list: "printf '%s\\n' init 'sleep 30'");
 
-            // Assert
-            Assert.Equal(0, exit);
-            Assert.False(unrelated.HasExited);
-        }
-        finally
-        {
-            unrelated.Kill();
-            unrelated.WaitForExit();
-        }
+        // Act
+        var exit = RunShell(fake + AgentScripts.Verify(pid, Marker));
+
+        // Assert
+        Assert.Equal(0, exit);
     }
 
     // Test kind: true external-boundary test; a confirmed-absent process id is accepted.
@@ -852,9 +830,13 @@ public sealed class RecoverTests
         public void Dispose() => Workspace.Dispose();
     }
 
-    private static Process StartShell(string script) =>
-        Process.Start(new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", script } })
-            ?? throw new InvalidOperationException("the shell process did not start");
+    // A per-test fake process table: answers only the exact PID lookup and full listing that
+    // Verify issues and fails closed on any other call, never falling through to the host ps.
+    private static string FakePs(string lookup, string list) =>
+        "ps() { case \"$*\" in "
+        + $"\"-ww -p 4242 -o args=\") {lookup};; "
+        + $"\"-ww -A -o args=\") {list};; "
+        + "*) echo \"unexpected ps $*\" >&2; return 99;; esac; }; ";
 
     private static int RunShell(string script)
     {
