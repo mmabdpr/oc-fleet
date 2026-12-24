@@ -24,6 +24,24 @@ public sealed class FleetConfig
     /// nothing runs before the engine asks the plugin to restart it. 0 or less disables.
     /// </summary>
     public int LoopStallMinutes { get; set; } = 10;
+
+    /// <summary>
+    /// Minutes a loop context may live before it counts as stale and is replaced at
+    /// the next safe point. 0 or less disables the age limit.
+    /// </summary>
+    public int LoopRefreshAgeMinutes { get; set; } = 240;
+
+    /// <summary>
+    /// Tokens a loop context may hold before it counts as stale and is replaced at
+    /// the next safe point. 0 or less disables the size limit.
+    /// </summary>
+    public long LoopRefreshMaxTokens { get; set; } = 150_000;
+
+    /// <summary>
+    /// Minutes a stale loop context may be deferred before status warns that the
+    /// refresh is stuck. 0 or less disables the warning.
+    /// </summary>
+    public int LoopRefreshMaxDeferralMinutes { get; set; } = 60;
     public int PollSeconds { get; set; } = 30;
     public int TickMinutes { get; set; } = 5;
     public int MaxTickMinutes { get; set; } = 30;

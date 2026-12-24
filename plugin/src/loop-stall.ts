@@ -1,4 +1,4 @@
-import type { SessionQuery, SessionRecord } from "./ports.ts"
+import type { SessionMessage, SessionQuery, SessionRecord } from "./ports.ts"
 
 /**
  * What the host reports about the loop session at one poll. `null` means the
@@ -8,22 +8,41 @@ export type LoopActivity = {
     readonly busy: boolean | null
     readonly lastActivityMs: number | null
     readonly pendingForms: number
+    /** Whether the busy session is mid-turn (and so possibly mid tool call); null when unknown. */
+    readonly toolInFlight: boolean | null
+    /** Milliseconds since the session was created; null when the host reports no creation time. */
+    readonly contextAgeMs: number | null
+    /** Tokens the last assistant message reports; null when the context could not be read. */
+    readonly contextTokens: number | null
+}
+
+const UNKNOWN_ACTIVITY: LoopActivity = {
+    busy: null,
+    lastActivityMs: null,
+    pendingForms: 0,
+    toolInFlight: null,
+    contextAgeMs: null,
+    contextTokens: null,
 }
 
 /** Narrow read-only host query: the loop's busy state, last activity, and open forms. */
-export type LoopActivityQuery = Pick<SessionQuery, "get" | "forms">
+export type LoopActivityQuery = Pick<SessionQuery, "get" | "forms" | "context">
 
 /**
  * Read the loop session's activity through the query port. A failed lookup is
  * unknown. An unreadable form list counts as one pending form so the engine
  * never restarts a loop that may be waiting on a person.
  */
-export async function readLoopActivity(query: LoopActivityQuery, sessionID: string): Promise<LoopActivity> {
+export async function readLoopActivity(
+    query: LoopActivityQuery,
+    sessionID: string,
+    nowMs: number | null = null,
+): Promise<LoopActivity> {
     let record: SessionRecord
     try {
         record = await query.get(sessionID)
     } catch {
-        return { busy: null, lastActivityMs: null, pendingForms: 0 }
+        return UNKNOWN_ACTIVITY
     }
     const busyAt = record.time.busy ?? null
     const idleAt = record.time.idle ?? null
@@ -33,10 +52,38 @@ export async function readLoopActivity(query: LoopActivityQuery, sessionID: stri
         (forms) => forms.length,
         () => 1,
     )
-    return { busy, lastActivityMs, pendingForms }
+    const created = (record.time as { readonly created?: number | null }).created ?? null
+    const contextTokens = await query.context(sessionID).then(
+        (messages) => lastAssistantTokens(messages),
+        () => null,
+    )
+    return {
+        busy,
+        lastActivityMs,
+        pendingForms,
+        toolInFlight: busy,
+        contextAgeMs: created === null || nowMs === null ? null : Math.max(0, nowMs - created),
+        contextTokens,
+    }
 }
 
-/** The engine's verdict for one stall observation. */
+function lastAssistantTokens(messages: readonly SessionMessage[]): number {
+    const last = [...messages].reverse().find((entry) => entry.type === "assistant" && entry.tokens !== undefined)
+    const tokens = last?.tokens
+    return tokens ? (tokens.input ?? 0) + (tokens.cache?.read ?? 0) + (tokens.output ?? 0) + (tokens.reasoning ?? 0) : 0
+}
+
+/** The parameters of one refresh observation. An absent field means unknown, never zero or false. */
+export function refreshObserveParams(session: string, activity: LoopActivity): Record<string, unknown> {
+    return {
+        session,
+        ...(activity.contextAgeMs === null ? {} : { context_age_ms: activity.contextAgeMs }),
+        ...(activity.contextTokens === null ? {} : { context_tokens: activity.contextTokens }),
+        ...(activity.toolInFlight === null ? {} : { tool_in_flight: activity.toolInFlight }),
+    }
+}
+
+/** The engine's verdict for one stall or refresh observation. */
 export type LoopStallVerdict = {
     readonly restart?: boolean
     readonly session?: string | null
@@ -47,6 +94,8 @@ export type LoopStallDeps = {
     findLoop(projectRoot: string): Promise<string | undefined>
     activity(sessionID: string): Promise<LoopActivity>
     observe(projectRoot: string, input: Record<string, unknown>): Promise<LoopStallVerdict>
+    /** Ask the engine whether a stale context may be replaced; absent on hosts that do not wire it. */
+    observeRefresh?(projectRoot: string, input: Record<string, unknown>): Promise<LoopStallVerdict>
     restart(projectRoot: string, expectedSession: string): Promise<{ readonly action?: string }>
     interrupt(sessionID: string): Promise<void>
     recordOutcome(projectRoot: string, session: string, outcome: string): Promise<void>
@@ -63,9 +112,7 @@ const describe = (error: unknown): string => (error instanceof Error ? error.mes
  */
 export async function watchLoopStall(projectRoot: string, deps: LoopStallDeps): Promise<void> {
     const session = await deps.findLoop(projectRoot).catch(() => undefined)
-    const activity: LoopActivity = session
-        ? await deps.activity(session)
-        : { busy: null, lastActivityMs: null, pendingForms: 0 }
+    const activity: LoopActivity = session ? await deps.activity(session) : UNKNOWN_ACTIVITY
     let verdict: LoopStallVerdict
     try {
         verdict = await deps.observe(projectRoot, {
@@ -77,6 +124,16 @@ export async function watchLoopStall(projectRoot: string, deps: LoopStallDeps): 
     } catch (error) {
         deps.warn(`[oc-fleet] loop stall observation failed: ${describe(error)}`)
         return
+    }
+    if (!verdict.restart && session && deps.observeRefresh) {
+        // A stall verdict wins; otherwise ask whether a stale context may be replaced now.
+        // The same restart path runs below, and the engine never asks while work is in flight.
+        try {
+            verdict = await deps.observeRefresh(projectRoot, refreshObserveParams(session, activity))
+        } catch (error) {
+            deps.warn(`[oc-fleet] loop refresh observation failed: ${describe(error)}`)
+            return
+        }
     }
     if (!verdict.restart || !verdict.session) {
         return
