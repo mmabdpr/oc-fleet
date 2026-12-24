@@ -24,7 +24,7 @@ internal enum EngineDispatchKind
 /// </summary>
 internal static class EngineMethods
 {
-    private static readonly FrozenSet<string> QueryMethodNames = new[]
+    internal static readonly FrozenSet<string> QueryMethodNames = new[]
     {
         "ping",
         "status",

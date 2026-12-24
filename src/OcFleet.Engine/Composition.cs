@@ -46,6 +46,9 @@ internal static class Composition
                 root => FleetEngineFactory.CreateBackupPort(root, fileSystem),
                 root => FleetEngineFactory.CreateImportPort(root, fileSystem),
                 logging),
-            logging);
+            logging,
+            new RootGate(
+                EngineHost.RootComparer(environment),
+                RootGate.DefaultBusyWait));
     }
 }

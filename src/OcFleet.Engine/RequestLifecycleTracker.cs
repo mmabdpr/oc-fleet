@@ -22,8 +22,8 @@ internal readonly record struct RequestStartTiming(
 /// the caller supplies, so nothing here reads a clock or writes a log.
 /// </summary>
 /// <remarks>
-/// The engine reads one request line at a time, so a request is "received"
-/// when the loop obtains its line, not when the client wrote it: time a line
+/// Safe to share between requests served concurrently. A request is
+/// "received" when the loop obtains its line, not when the client wrote it: time a line
 /// spent in the operating-system pipe behind a running command is not visible
 /// here. Queue wait therefore measures the in-loop time from receipt to the
 /// start of dispatch, and the busy entry reports the previous request that
@@ -37,20 +37,36 @@ internal sealed class RequestLifecycleTracker
     /// </summary>
     internal const long BusyWaitThresholdMs = 50;
 
+    private readonly object gate = new();
     private long sequence;
     private BusyRequest? busy;
 
     /// <summary>Starts tracking one received request.</summary>
     internal RequestLifecycle Begin(long receivedAt)
     {
-        var id = string.Create(CultureInfo.InvariantCulture, $"r{++sequence}");
+        var id = string.Create(CultureInfo.InvariantCulture, $"r{Interlocked.Increment(ref sequence)}");
         return new RequestLifecycle(this, id, receivedAt);
     }
 
     /// <summary>The previous request that held the loop, if any.</summary>
-    internal BusyRequest? Busy => busy;
+    internal BusyRequest? Busy
+    {
+        get
+        {
+            lock (gate)
+            {
+                return busy;
+            }
+        }
+    }
 
-    internal void Remember(BusyRequest request) => busy = request;
+    internal void Remember(BusyRequest request)
+    {
+        lock (gate)
+        {
+            busy = request;
+        }
+    }
 
     /// <summary>
     /// Computes the request-started field values. Busy fields are present only
