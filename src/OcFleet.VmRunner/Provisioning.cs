@@ -15,12 +15,12 @@ internal sealed record ProvisionStep(
 
 /// <summary>
 /// The versioned, ordered catalog of guest prerequisites for the selected VM
-/// test runner: non-root privileged execution, git, Node.js with npm, and a
+/// test runner: non-root privileged execution, git, Node.js with npm, the .NET SDK, and a
 /// Chromium-family browser. Commands are assembled from constants only.
 /// </summary>
 internal static class ProvisionCatalog
 {
-    public const int Version = 3;
+    public const int Version = 4;
 
     private const string AptPrefix = "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends ";
 
@@ -44,6 +44,34 @@ internal static class ProvisionCatalog
         + " && (cd \"$d\" && grep \" $f\\$\" SHASUMS256.txt > SUMS && sha256sum -c SUMS)"
         + " && tar -xJf \"$d/$f\" -C /usr/local --strip-components=1 --no-same-owner;"
         + " r=$?; rm -rf \"$d\"; exit $r";
+
+    // The isolation proof builds the checkout under test with the SDK pinned by global.json (11.0.100, roll
+    // forward to the latest feature band), so any stable 11.0.1xx or newer SDK satisfies the probe.
+    private const string DotnetProbe =
+        "p=$(command -v dotnet) && case \"$p\" in /*) ;; *) exit 1;; esac"
+        + " && v=$(\"$p\" --list-sdks | awk '{ split($1, n, \".\");"
+        + " if ($1 !~ /-/ && (n[1] > 11 || (n[1] == 11 && (n[2] > 0 || n[3] >= 100)))) { print $1; exit } }')"
+        + " && [ -n \"$v\" ] && echo \"dotnet sdk $v at $p\"";
+
+    // Official SDK archive pinned by version and per-architecture SHA-512, taken from the published release
+    // metadata (https://builds.dotnet.microsoft.com/dotnet/release-metadata/11.0/releases.json). The archive is
+    // verified before extraction, extracted into a staging directory next to the final location, and moved into
+    // place only when complete, so a partial install is never probed. To bump: update the version and both hashes.
+    private const string DotnetAction =
+        "export DEBIAN_FRONTEND=noninteractive; v=11.0.101; set -e;"
+        + " case \"$(uname -m)\" in"
+        + " aarch64|arm64) a=arm64; s=cb8d2352cd729ecfdbf77df0f4fcd35304913bf4a6ad446c07a83b88190a51ec95a643372deca51e5d5ae24a7e539f347daefb7f8b3a20daf7c84d7d6847de7e;;"
+        + " x86_64|amd64) a=x64; s=295c0ef8402bc44557afca3ec502aae5cff0fd3b0311e3aa617b15b04d5346bec039012c109fc27f116ab4db2b96f3af0846d72b38dfc5fd7d1aa2c0fc2d6c06;;"
+        + " *) echo \"oc-fleet-provision: unsupported architecture\" >&2; exit 1;; esac;"
+        + " if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends curl ca-certificates tar libicu-dev libssl-dev; fi;"
+        + " d=$(mktemp -d); st=; trap 'rm -rf \"$d\" \"$st\"' EXIT;"
+        + " f=dotnet-sdk-$v-linux-$a.tar.gz; u=https://builds.dotnet.microsoft.com/dotnet/Sdk/$v/$f;"
+        + " curl -fsSL \"$u\" -o \"$d/$f\";"
+        + " printf '%s  %s\\n' \"$s\" \"$f\" > \"$d/SUM\"; (cd \"$d\" && sha512sum -c SUM);"
+        + " mkdir -p /opt/oc-fleet; chmod 755 /opt/oc-fleet; st=$(mktemp -d /opt/oc-fleet/.dotnet-stage.XXXXXX);"
+        + " tar -xzf \"$d/$f\" -C \"$st\" --no-same-owner; chmod 755 \"$st\"; chmod -R go+rX \"$st\";"
+        + " rm -rf /opt/oc-fleet/dotnet; mv \"$st\" /opt/oc-fleet/dotnet; st=;"
+        + " ln -sfn /opt/oc-fleet/dotnet/dotnet /usr/local/bin/dotnet";
 
     // Mirrors the GUI harness browser discovery: explicit overrides first, then
     // the fixed Linux install paths, each accepted only when an absolute path to a regular executable file
@@ -83,6 +111,11 @@ internal static class ProvisionCatalog
             "Node.js 22.6 or newer with TypeScript support, npm, and npx at absolute paths",
             Probe(NodeProbe),
             _ => Script(NodeAction)),
+        new(
+            "dotnet",
+            ".NET SDK 11.0.1xx or newer at an absolute path",
+            Probe(DotnetProbe),
+            _ => Script(DotnetAction)),
         new(
             "browser",
             "a Chromium or Chrome executable is installed",

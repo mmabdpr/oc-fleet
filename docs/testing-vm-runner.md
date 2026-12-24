@@ -167,7 +167,7 @@ The real UI and coverage suites need Node.js 22.6 or newer built with TypeScript
 support (some distribution builds report a new enough version but fail with
 `ERR_NO_TYPESCRIPT`, so the node step installs the checksum-verified official
 build into `/usr/local`), with npm and npx,
-git, a Chromium or Chrome executable, and a non-root guest user that can run
+git, the .NET SDK (see below), a Chromium or Chrome executable, and a non-root guest user that can run
 commands as root without a password (the runner's documented privileged
 execution). `provision` installs them in the selected assigned VM only, after
 the same gate order as every other verb: policy allowlist, tool check, then
@@ -180,17 +180,43 @@ bash scripts/oc-fleet-vm.sh provision --apply    # run the missing steps as root
 
 The VM must already be running and `selectedId` must be present in
 `.fleet/vm-targets.json`; the operator adds it, the tool never discovers it.
-Each versioned, ordered step (privileged user, git, Node.js with npm, browser)
+Each versioned, ordered step (privileged user, git, Node.js with npm, .NET SDK, browser)
 probes as the guest test user, runs its action as root through the driver's
 root port (an exec against the pinned UUID as the root account, never `sudo`),
 then probes again; satisfied steps are skipped, so the command is safe to
 re-run after a partial failure. Packages come from the guest distribution's
-package manager, except Node.js, which comes from the official release archive;
+package manager, except Node.js and the .NET SDK, which come from official release archives;
 a version that is too old, or a build without TypeScript support, fails the re-probe. Every step
 is written to the run audit log under `.fleet/vm-audit/` with its outcome,
 exit code, duration, and redacted output. No credential is read or printed.
 Verify afterwards with `exec -- node --version`, `exec -- git --version`, and
 `run --suite coverage --dry-run`.
+
+### The .NET SDK in the guest
+
+The isolation channel proof runs `dotnet run --project src/OcFleet.VmRunner ... guard`
+inside the guest, building the checkout under test, so the guest needs the SDK
+pinned by `global.json` (`11.0.100`, rolling forward to the latest feature band).
+The `dotnet` step probes for an absolute `dotnet` whose `--list-sdks` output
+contains a stable `11.0.1xx` or newer SDK (previews are rejected). When it is
+missing, the root action:
+
+1. maps `uname -m` to `x64` or `arm64` and fails clearly on any other architecture;
+2. installs `curl`, `ca-certificates`, `tar`, and the native dependencies
+   (`libicu-dev`, `libssl-dev`) with `apt-get` when it is available;
+3. downloads the pinned official archive over HTTPS into a temporary directory;
+4. verifies the pinned per-architecture SHA-512 with `sha512sum -c` **before**
+   extracting anything;
+5. extracts into a staging directory under `/opt/oc-fleet`, then moves it to
+   `/opt/oc-fleet/dotnet`, so a partial install is never probed;
+6. links `/usr/local/bin/dotnet` and removes the temporary directories on exit.
+
+The guest needs network access to `builds.dotnet.microsoft.com` during
+provisioning, and to the NuGet feed when the proof restores packages. There is
+no piped installer script. To bump the SDK, take the version and the two
+`linux-x64`/`linux-arm64` `tar.gz` SHA-512 values from the official release
+metadata (`releases.json` of the 11.0 channel), update them in the catalog,
+and raise the catalog version.
 
 ### Transient guest exec failures
 
