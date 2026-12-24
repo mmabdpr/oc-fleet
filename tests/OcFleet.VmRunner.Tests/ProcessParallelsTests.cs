@@ -844,7 +844,7 @@ public sealed class ProcessParallelsTests
         return (driver, process);
     }
 
-    private static string ValidIsolationJson(string name, string id = SelectedId) =>
+    internal static string ValidIsolationJson(string name, string id = SelectedId) =>
         $$"""
         [
           {

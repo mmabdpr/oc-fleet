@@ -380,13 +380,15 @@ internal sealed class VmRunnerService(
             ["id", "-u"],
             repo,
             AsRoot: true,
-            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
+            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+            ReadOnlyProbe: true));
         if (rootId.Succeeded && rootId.StdOut.Trim() == "0")
         {
             var userId = driver.Execute(new ExecCommand(
                 ["id", "-u"],
                 repo,
-                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+                ReadOnlyProbe: true));
             if (!userId.Succeeded || userId.StdOut.Trim().Length == 0 || userId.StdOut.Trim() == "0")
             {
                 throw new DriverUnavailableException("the guest test user must be non-root");
@@ -395,7 +397,8 @@ internal sealed class VmRunnerService(
             var node = driver.Execute(new ExecCommand(
                 ["sh", "-c", "command -v node"],
                 repo,
-                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+                ReadOnlyProbe: true));
             var nodePath = node.StdOut.Trim();
             if (!node.Succeeded || !nodePath.StartsWith('/', StringComparison.Ordinal))
             {
