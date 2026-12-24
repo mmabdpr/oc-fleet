@@ -117,6 +117,35 @@ type ToolEditor = {
     }): void
 }
 
+/**
+ * Public tool names that replace overloaded older names. Each key is the new
+ * name and each value the canonical engine tool it shares a handler with. The
+ * old name stays registered as a deprecated alias for at least one release.
+ */
+export const DEPRECATED_TOOL_ALIASES = {
+    fleet_delivery_refresh: "fleet_delivery",
+    fleet_bind_session: "fleet_attach",
+    fleet_recover_leases: "fleet_recover",
+} as const satisfies Record<string, string>
+
+type AliasedTool = Omit<Parameters<ToolEditor["add"]>[0], "name" | "execute">
+
+/** Registers a renamed tool and its deprecated canonical name with the same schema and executor. */
+function registerRenamedTool(
+    editor: ToolEditor,
+    renamed: keyof typeof DEPRECATED_TOOL_ALIASES,
+    definition: AliasedTool,
+    execute: Parameters<ToolEditor["add"]>[0]["execute"],
+): void {
+    editor.add({
+        name: DEPRECATED_TOOL_ALIASES[renamed],
+        ...definition,
+        description: `Deprecated alias of ${renamed}, kept for at least one release. ${definition.description}`,
+        execute,
+    })
+    editor.add({ name: renamed, ...definition, execute })
+}
+
 /** Narrow session/storage/RPC/tool ports the server depends on at the OpenCode boundary. */
 export type FleetServerHost = {
     location: {
@@ -2285,13 +2314,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             execute: runTool("fleet_deliver"),
         })
 
-        editor.add({
-            name: "fleet_delivery",
-            description:
-                "Refresh the task's PR/MR CI, review, and mergeability state. For a stacked child whose parent merged, also rebase the child's own commits onto the configured base, force-push its branch with a lease, and edit the request base; a merged or closed request or an unreviewed worktree head is refused without a push.",
-            input: schema({ id: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_delivery"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_delivery_refresh",
+            {
+                description:
+                    "Refresh the task's PR/MR CI, review, and mergeability state. For a stacked child whose parent merged, also rebase the child's own commits onto the configured base, force-push its branch with a lease, and edit the request base; a merged or closed request or an unreviewed worktree head is refused without a push.",
+                input: schema({ id: { type: "string" } }, ["id"]),
+            },
+            runTool("fleet_delivery"),
+        )
 
         editor.add({
             name: "fleet_delivery_review",
@@ -2729,12 +2761,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             execute: runTool("fleet_dep"),
         })
 
-        editor.add({
-            name: "fleet_attach",
-            description: "Attach the OpenCode session ID that is executing a claimed task.",
-            input: schema({ id: { type: "string" }, session: { type: "string" } }, ["id", "session"]),
-            execute: runTool("fleet_attach"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_bind_session",
+            {
+                description: "Attach the OpenCode session ID that is executing a claimed task.",
+                input: schema({ id: { type: "string" }, session: { type: "string" } }, ["id", "session"]),
+            },
+            runTool("fleet_attach"),
+        )
 
         editor.add({
             name: "fleet_attach_file",
@@ -2902,12 +2937,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             execute: runTool("fleet_stats"),
         })
 
-        editor.add({
-            name: "fleet_recover",
-            description: "Recover expired leases and return them to ready or block after the retry limit.",
-            input: schema({}),
-            execute: runTool("fleet_recover"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_recover_leases",
+            {
+                description: "Recover expired leases and return them to ready or block after the retry limit.",
+                input: schema({}),
+            },
+            runTool("fleet_recover"),
+        )
     })
 
     const timer = deps.setInterval(() => {
