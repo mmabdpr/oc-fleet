@@ -4,6 +4,11 @@ namespace OcFleet.VmRunner.Tests;
 
 public sealed class AgentScriptsTests
 {
+    private const string Marker = "run-marker-1";
+
+    // A long-lived agent whose command line keeps the run marker, like the real agent does.
+    private const string Idle = "exec sh -c 'while :; do sleep 1; done' agent \"$@\"";
+
     // Test kind: state-based unit test for the run-specific pid path.
     [Fact]
     public void PidPathIsSpecificToTheRun()
@@ -29,13 +34,7 @@ public sealed class AgentScriptsTests
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
         var reported = state.PathFor("reported-pid");
-        var launch = AgentScripts.Launch(
-            paths.Directory,
-            paths.Socket,
-            paths.Ready,
-            paths.Pid,
-            paths.Log,
-            ["/bin/sh", "-c", $"echo $$ > '{reported}'; exec sleep 30", "agent"]);
+        var launch = Launch(paths, $"echo $$ > '{reported}'; {Idle}");
         try
         {
             // Act
@@ -49,7 +48,7 @@ public sealed class AgentScriptsTests
         }
         finally
         {
-            RunShell(AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid));
+            RunShell(Stop(paths));
         }
     }
 
@@ -65,7 +64,7 @@ public sealed class AgentScriptsTests
         // Arrange
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.PathFor("fresh-channel"));
-        var launch = AgentScripts.Launch(paths.Directory, paths.Socket, paths.Ready, paths.Pid, paths.Log, ["/bin/sh", "-c", "exec sleep 30", "agent"]);
+        var launch = Launch(paths, Idle);
         try
         {
             // Act
@@ -77,8 +76,35 @@ public sealed class AgentScriptsTests
         }
         finally
         {
-            RunShell(AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid));
+            RunShell(Stop(paths));
         }
+    }
+
+    // Test kind: true external-boundary test that the agent never runs when registration fails.
+    [Fact]
+    public void LaunchFailsAndNeverRunsTheAgentWhenTheProcessIdCannotBeRegistered()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        var ran = state.PathFor("agent-ran");
+        Directory.CreateDirectory(paths.Directory);
+        Directory.CreateDirectory(paths.Pid + ".tmp");
+        var launch = Launch(paths, $"echo ran > '{ran}'; exec sleep 30");
+
+        // Act
+        var exit = RunShell(launch);
+
+        // Assert
+        Assert.NotEqual(0, exit);
+        Thread.Sleep(300);
+        Assert.False(File.Exists(ran));
+        Assert.False(File.Exists(paths.Pid));
     }
 
     // Test kind: true external-boundary test that stop terminates the agent and clears state.
@@ -93,13 +119,13 @@ public sealed class AgentScriptsTests
         // Arrange
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
-        RunShell(AgentScripts.Launch(paths.Directory, paths.Socket, paths.Ready, paths.Pid, paths.Log, ["/bin/sh", "-c", "exec sleep 30", "agent"]));
+        RunShell(Launch(paths, Idle));
         var pid = WaitForText(paths.Pid);
         File.WriteAllText(paths.Socket, string.Empty);
         File.WriteAllText(paths.Ready, string.Empty);
 
         // Act
-        var exit = RunShell(AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid));
+        var exit = RunShell(Stop(paths));
 
         // Assert
         Assert.Equal(0, exit);
@@ -122,27 +148,21 @@ public sealed class AgentScriptsTests
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
         var ready = state.PathFor("trap-installed");
-        RunShell(AgentScripts.Launch(
-            paths.Directory,
-            paths.Socket,
-            paths.Ready,
-            paths.Pid,
-            paths.Log,
-            ["/bin/sh", "-c", $"trap '' TERM; echo up > '{ready}'; while :; do sleep 1; done", "agent"]));
+        RunShell(Launch(paths, $"trap '' TERM; echo up > '{ready}'; while :; do sleep 1; done"));
         var pid = WaitForText(paths.Pid);
         WaitForText(ready);
 
         // Act
-        var exit = RunShell(AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid));
+        var exit = RunShell(Stop(paths));
 
         // Assert
         Assert.Equal(0, exit);
         Assert.NotEqual(0, RunShell($"kill -0 {pid}"));
     }
 
-    // Test kind: true external-boundary test that stop is a no-op cleanup when no agent was recorded.
+    // Test kind: true external-boundary test that stop is a no-op cleanup when launch never began.
     [Fact]
-    public void StopSucceedsWhenNoAgentWasRecorded()
+    public void StopSucceedsWhenLaunchNeverBegan()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -155,12 +175,98 @@ public sealed class AgentScriptsTests
         File.WriteAllText(paths.Socket, string.Empty);
 
         // Act
-        var exit = RunShell(AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid));
+        var exit = RunShell(Stop(paths));
 
         // Assert
         Assert.Equal(0, exit);
         Assert.False(File.Exists(paths.Socket));
     }
+
+    // Test kind: true external-boundary test that an empty pid record after launch is a failure.
+    [Fact]
+    public void StopFailsWhenThePidRecordIsEmpty()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        File.WriteAllText(paths.Pid, string.Empty);
+
+        // Act
+        var exit = RunShell(Stop(paths));
+
+        // Assert
+        Assert.NotEqual(0, exit);
+        Assert.True(File.Exists(paths.Pid));
+    }
+
+    // Test kind: true external-boundary test that a non-numeric pid record is a failure.
+    [Fact]
+    public void StopFailsWhenThePidRecordIsNotNumeric()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        File.WriteAllText(paths.Pid, "12; rm -rf /");
+
+        // Act
+        var exit = RunShell(Stop(paths));
+
+        // Assert
+        Assert.NotEqual(0, exit);
+    }
+
+    // Test kind: true external-boundary test that an unrelated process is never signaled.
+    [Fact]
+    public void StopDoesNotSignalAProcessThatDoesNotCarryTheRunMarker()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        using var unrelated = Process.Start(new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", "exec sleep 30" } })!;
+        File.WriteAllText(paths.Pid, unrelated.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        try
+        {
+            // Act
+            var exit = RunShell(Stop(paths));
+
+            // Assert
+            Assert.Equal(0, exit);
+            Assert.False(unrelated.HasExited);
+            Assert.False(File.Exists(paths.Pid));
+        }
+        finally
+        {
+            unrelated.Kill();
+            unrelated.WaitForExit();
+        }
+    }
+
+    private static string Launch(ScriptPaths paths, string agentBody) =>
+        AgentScripts.Launch(
+            paths.Directory,
+            paths.Socket,
+            paths.Ready,
+            paths.Pid,
+            paths.Log,
+            ["/bin/sh", "-c", agentBody, "agent", "--run", Marker]);
+
+    private static string Stop(ScriptPaths paths) =>
+        AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, Marker);
 
     private static int RunShell(string script)
     {

@@ -18,40 +18,106 @@ internal sealed class SecureNonceSource : INonceSource
     public string NextHex() => Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
 }
 
+internal enum LockPlatform
+{
+    Windows,
+    Linux,
+    MacOS,
+}
+
 /// <summary>
 /// Host-local run lock keyed by the selected VM identity, so two checkouts that allowlist the
-/// same VM can never use it at the same time. The lock files live outside any project root.
+/// same VM can never use it at the same time. The lock files live outside any project root. A
+/// quarantine marker beside the lock file keeps later runs out after a run could not verify that
+/// its guest agent stopped.
 /// </summary>
-internal sealed class FileRunLock(string directory) : IRunLock
+internal sealed class FileRunLock(string directory, LockPlatform? platform = null) : IRunLock
 {
+    private readonly LockPlatform _platform =
+        platform ?? Detect(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS());
+
     public static string DefaultDirectory(string localAppData, string tempPath) =>
         Path.Combine(localAppData.Length > 0 ? localAppData : tempPath, "oc-fleet", "vm-locks");
 
-    public IDisposable Acquire(string vmId)
+    public static LockPlatform Detect(bool windows, bool macOS) =>
+        windows ? LockPlatform.Windows : macOS ? LockPlatform.MacOS : LockPlatform.Linux;
+
+    /// <summary>
+    /// True when the error from opening the lock file means another holder owns it: a sharing or
+    /// lock violation on Windows, or a would-block result from the advisory lock on Unix.
+    /// </summary>
+    internal static bool IsContention(IOException error, LockPlatform platform) =>
+        platform switch
+        {
+            LockPlatform.Windows => error.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021),
+            LockPlatform.MacOS => error.HResult == 35,
+            _ => error.HResult == 11,
+        };
+
+    public IRunLease Acquire(string vmId)
     {
         var name = new string([.. vmId.Select(character => char.IsAsciiLetterOrDigit(character) || character == '-' ? character : '_')]);
         var path = Path.Combine(directory, $"vm-{name}.lock");
+        var marker = Path.Combine(directory, $"vm-{name}.unsafe");
         try
         {
             Directory.CreateDirectory(directory);
-            return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
-        catch (IOException error) when (IsContention(error))
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw Unavailable(error);
+        }
+
+        FileStream stream;
+        try
+        {
+            stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException error) when (IsContention(error, _platform))
         {
             throw new RunLockHeldException(
                 "another VM run holds the run lock for the selected VM; wait for it to finish and retry");
         }
-        catch (IOException error)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            throw new RunLockUnavailableException(
-                $"cannot open the run lock for the selected VM because of a storage error: {error.Message}");
+            throw Unavailable(error);
         }
+
+        if (File.Exists(marker))
+        {
+            stream.Dispose();
+            throw new RunLockUnavailableException(
+                $"a previous run could not verify that its guest agent stopped; verify the guest, then remove {marker} to continue");
+        }
+
+        return new Lease(stream, marker);
     }
 
-    /// <summary>
-    /// True for the operating system codes that mean another holder owns the lock: a sharing or
-    /// lock violation on Windows, or a would-block result from an advisory lock on Unix.
-    /// </summary>
-    internal static bool IsContention(IOException error) =>
-        (error.HResult & 0xFFFF) is 32 or 33 or 11 or 35;
+    private static RunLockUnavailableException Unavailable(Exception error) =>
+        new($"cannot open the run lock for the selected VM because of a storage error: {error.Message}");
+
+    private sealed class Lease(FileStream stream, string marker) : IRunLease
+    {
+        private bool _retain;
+
+        public void Quarantine(string reason)
+        {
+            try
+            {
+                File.WriteAllText(marker, reason);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                _retain = true;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (!_retain)
+            {
+                stream.Dispose();
+            }
+        }
+    }
 }

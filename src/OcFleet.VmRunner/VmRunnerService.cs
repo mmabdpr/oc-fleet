@@ -239,6 +239,7 @@ internal sealed class VmRunnerService(
                     catch (VmRunnerException exception)
                     {
                         teardownError = exception.Message;
+                        lease.Quarantine(exception.Message);
                     }
                 }
             }
@@ -340,8 +341,8 @@ internal sealed class VmRunnerService(
 
     private static void StopChannelAgent(IVmDriver driver, string runId)
     {
-        var script = AgentScripts.Stop(ChannelSocket, ChannelReady, AgentScripts.PidPath(ChannelDirectory, runId));
-        var result = driver.Execute(new ExecCommand(["sh", "-c", script], "/", AsRoot: true));
+        var script = AgentScripts.Stop(ChannelSocket, ChannelReady, AgentScripts.PidPath(ChannelDirectory, runId), runId);
+        var result = driver.Execute(new ExecCommand(["sh", "-c", script], "/", AsRoot: true, AuditAction: RecoveryActions.AgentStop));
         if (!result.Succeeded)
         {
             throw new DriverUnavailableException($"cannot stop the guest isolation channel agent: exit {result.ExitCode}");

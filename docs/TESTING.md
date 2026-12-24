@@ -238,10 +238,18 @@ with a message that the run lock is held. A storage failure while opening the lo
 file is reported separately as a lock storage error, not as contention. The lock is
 released when the run ends or its process exits, so a crashed run leaves no stale
 lock. The CLI receives the lock as an injected port; tests use an isolated lock.
-The agent is launched after synchronous guest setup and its own process id is
-recorded in a run-specific file. Before releasing the lock the run stops that
-agent, escalates to a forced kill if needed, and fails unless the process is gone,
-so a reused VM keeps no run-owned process alive. An unsupported VM status is reported
+The agent is launched after synchronous guest setup; it starts only after its own
+process id is durably recorded in a run-specific file, and the launch fails if
+registration does not complete. Before releasing the lock the run stops that
+agent only if the recorded process still carries the run identifier in its
+command line, escalates to a forced kill if needed, and fails unless the process
+is gone. A missing record means the launch never began; an empty or invalid
+record is a failure. The teardown is audited under its own action, with the same
+recovery-log fallback as VM stop. If the agent exit cannot be verified, the runner
+writes a quarantine marker beside the lock file and later runs refuse to start
+until an operator checks the guest and removes the marker named in the error. Lock
+errors other than contention (permission denial, directory creation) are reported
+as an unavailable lock. An unsupported VM status is reported
 with its sanitized text, and malformed hypervisor output is reported separately.
 
 ## UI test requirements

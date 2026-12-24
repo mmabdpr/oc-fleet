@@ -327,7 +327,7 @@ internal sealed class ParallelsDriver(
     public ProcessResult Execute(ExecCommand command)
     {
         var line = GuestCommandFormatter.Format(command);
-        return RunGuest("exec", line, standardInput: null, command.TimeoutMilliseconds);
+        return RunGuest(command.AuditAction ?? "exec", line, standardInput: null, command.TimeoutMilliseconds);
     }
 
     public ProcessResult ExecuteAsRoot(ExecCommand command)

@@ -72,9 +72,15 @@ internal interface IVmDriver
     bool PathExists(string guestPath);
 }
 
+internal interface IRunLease : IDisposable
+{
+    /// <summary>Keeps later runs out until an operator clears the unsafe state.</summary>
+    void Quarantine(string reason);
+}
+
 internal interface IRunLock
 {
-    IDisposable Acquire(string vmId);
+    IRunLease Acquire(string vmId);
 }
 
 internal interface IChannelFacts

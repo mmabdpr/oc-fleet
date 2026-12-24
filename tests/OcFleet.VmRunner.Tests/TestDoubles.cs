@@ -454,7 +454,9 @@ internal sealed class FakeRunLock : IRunLock
 
     public List<string> VmIds { get; } = [];
 
-    public IDisposable Acquire(string vmId)
+    public List<string> Quarantined { get; } = [];
+
+    public IRunLease Acquire(string vmId)
     {
         VmIds.Add(vmId);
         if (Held)
@@ -462,12 +464,19 @@ internal sealed class FakeRunLock : IRunLock
             throw new RunLockHeldException("another VM run holds the run lock");
         }
 
+        if (Quarantined.Count > 0)
+        {
+            throw new RunLockUnavailableException("a previous run could not verify that its guest agent stopped");
+        }
+
         Acquired++;
         return new Lease(this);
     }
 
-    private sealed class Lease(FakeRunLock owner) : IDisposable
+    private sealed class Lease(FakeRunLock owner) : IRunLease
     {
+        public void Quarantine(string reason) => owner.Quarantined.Add(reason);
+
         public void Dispose() => owner.Released++;
     }
 }

@@ -47,7 +47,8 @@ internal sealed record ExecCommand(
     string WorkingDirectory,
     IReadOnlyDictionary<string, string>? Environment = null,
     bool AsRoot = false,
-    int TimeoutMilliseconds = ProcessTimeouts.CommandMilliseconds);
+    int TimeoutMilliseconds = ProcessTimeouts.CommandMilliseconds,
+    string? AuditAction = null);
 
 internal sealed record AuditRecord(
     string TimestampUtc,

@@ -232,24 +232,175 @@ public sealed class PowerStateTests
         Assert.Equal("run_lock_unavailable", error.Code);
     }
 
-    // Test kind: state-based unit test for the operating system codes treated as contention.
+    // Test kind: state-based unit test for the platform codes treated as contention.
     [Theory]
-    [InlineData(unchecked((int)0x80070020), true)]
-    [InlineData(unchecked((int)0x80070021), true)]
-    [InlineData(11, true)]
-    [InlineData(35, true)]
-    [InlineData(unchecked((int)0x80070005), false)]
-    [InlineData(2, false)]
-    public void IsContentionRecognizesOnlySharingAndWouldBlockCodes(int hresult, bool expected)
+    [InlineData("Windows", unchecked((int)0x80070020), true)]
+    [InlineData("Windows", unchecked((int)0x80070021), true)]
+    [InlineData("Windows", 11, false)]
+    [InlineData("Windows", unchecked((int)0x80070005), false)]
+    [InlineData("Linux", 11, true)]
+    [InlineData("Linux", 35, false)]
+    [InlineData("Linux", unchecked((int)0x80070020), false)]
+    [InlineData("MacOS", 35, true)]
+    [InlineData("MacOS", 11, false)]
+    [InlineData("MacOS", 13, false)]
+    public void IsContentionRecognizesOnlyThePlatformCodes(string platformName, int hresult, bool expected)
     {
         // Arrange
         var error = new IOException("probe", hresult);
 
         // Act
-        var contention = FileRunLock.IsContention(error);
+        var contention = FileRunLock.IsContention(error, Enum.Parse<LockPlatform>(platformName));
 
         // Assert
         Assert.Equal(expected, contention);
+    }
+
+    // Test kind: state-based unit test for platform detection.
+    [Theory]
+    [InlineData(true, false, "Windows")]
+    [InlineData(false, true, "MacOS")]
+    [InlineData(false, false, "Linux")]
+    public void DetectMapsOperatingSystemFlagsToAPlatform(bool windows, bool macOS, string expectedName)
+    {
+        // Arrange
+        // Act
+        var platform = FileRunLock.Detect(windows, macOS);
+
+        // Assert
+        Assert.Equal(Enum.Parse<LockPlatform>(expectedName), platform);
+    }
+
+    // Test kind: true external-boundary test that an injected platform decides what counts as contention.
+    [Fact]
+    public void FileRunLockUsesTheInjectedPlatformToClassifyContention()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root, LockPlatform.Windows);
+        using var first = gate.Acquire(SelectedId);
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId));
+
+        // Assert
+        Assert.Equal("run_lock_unavailable", error.Code);
+    }
+
+    // Test kind: true external-boundary test that a failing lock-file open that is not contention is unavailable.
+    [Fact]
+    public void FileRunLockTranslatesNonContentionOpenFailuresToUnavailable()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        Directory.CreateDirectory(state.PathFor("vm-lock-dir.lock"));
+        var gate = new FileRunLock(state.Root);
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire("lock-dir"));
+
+        // Assert
+        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary test that permission denial opening the lock is unavailable.
+    [Fact]
+    public void FileRunLockTranslatesPermissionDenialToUnavailable()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var locks = state.PathFor("locks");
+        Directory.CreateDirectory(locks);
+        File.WriteAllText(Path.Combine(locks, "vm-denied.lock"), string.Empty);
+        File.SetUnixFileMode(Path.Combine(locks, "vm-denied.lock"), UnixFileMode.None);
+        var gate = new FileRunLock(locks);
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire("denied"));
+
+        // Assert
+        Assert.Equal("run_lock_unavailable", error.Code);
+    }
+
+    // Test kind: true external-boundary test that a read-only lock directory is unavailable.
+    [Fact]
+    public void FileRunLockTranslatesDirectoryPermissionDenialToUnavailable()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var parent = state.PathFor("parent");
+        Directory.CreateDirectory(parent);
+        File.SetUnixFileMode(parent, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        var gate = new FileRunLock(Path.Combine(parent, "locks"));
+        try
+        {
+            // Act
+            var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId));
+
+            // Assert
+            Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.SetUnixFileMode(parent, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    // Test kind: true external-boundary test that a quarantined VM refuses the next acquisition.
+    [Fact]
+    public void FileRunLockRefusesTheNextRunAfterQuarantine()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        var first = gate.Acquire(SelectedId);
+        first.Quarantine("agent unverified");
+        first.Dispose();
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId));
+
+        // Assert
+        Assert.Contains("could not verify", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary test that a failed marker write keeps the lock held.
+    [Fact]
+    public void FileRunLockStaysHeldWhenTheQuarantineMarkerCannotBeWritten()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        var lease = gate.Acquire(SelectedId);
+        Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}.unsafe"));
+        lease.Quarantine("agent unverified");
+        lease.Dispose();
+
+        // Act
+        var error = Assert.Throws<RunLockHeldException>(() => gate.Acquire(SelectedId));
+
+        // Assert
+        Assert.Equal("run_lock_held", error.Code);
     }
 
     // Test kind: state-based unit test for lock-file name sanitizing.
