@@ -67,7 +67,7 @@ internal static class AgentScripts
         var pidFile = ShellQuote.Quote(pidPath);
         var errFile = ShellQuote.Quote(pidPath + ".err");
         return $"marker={ShellQuote.Quote(marker)}; "
-            + $"probe() {{ out=\"$(ps -p \"$pid\" -o args= 2>{errFile})\"; rc=$?; err=\"$(cat {errFile} 2>/dev/null)\"; "
+            + $"probe() {{ out=\"$(ps -ww -p \"$pid\" -o args= 2>{errFile})\"; rc=$?; err=\"$(cat {errFile} 2>/dev/null)\"; "
             + "if [ \"$rc\" -eq 0 ] && [ -n \"$out\" ]; then case \"$out\" in *\"$marker\"*) return 0;; *) return 3;; esac; "
             + "elif [ \"$rc\" -eq 1 ] && [ -z \"$out\" ] && [ -z \"$err\" ]; then return 1; fi; return 2; }; "
             + $"if [ -e {pidFile} ]; then "

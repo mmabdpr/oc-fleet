@@ -9,6 +9,11 @@ public sealed class AgentScriptsTests
     // A long-lived agent whose command line keeps the run marker, like the real agent does.
     private const string Idle = "exec sh -c 'while :; do sleep 1; done' agent \"$@\"";
 
+    // A ps that cuts each line to a narrow terminal width unless asked for unlimited width (-ww),
+    // so the behavior does not depend on how the host ps sizes output for a pipe.
+    private const string NarrowPs =
+        "COLUMNS=40; export COLUMNS; ps() { case \" $* \" in *\" -ww \"*) command ps \"$@\";; *) command ps \"$@\" | cut -c1-40;; esac; }; ";
+
     // Test kind: state-based unit test for the run-specific pid path.
     [Fact]
     public void PidPathIsSpecificToTheRun()
@@ -231,6 +236,41 @@ public sealed class AgentScriptsTests
         {
             unrelated.Kill();
             unrelated.WaitForExit();
+        }
+    }
+
+    // Test kind: true external-boundary test that a long command line is not truncated by the probe.
+    [Fact]
+    public void StopRecognizesTheRunMarkerOnACommandLineLongerThanTheTerminalWidth()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        var padding = new string('x', 400);
+        using var agent = StartShell($"exec sh -c 'while :; do sleep 1; done' agent {padding} {Marker}");
+        File.WriteAllText(paths.Pid, Pid(agent));
+        try
+        {
+            // Act
+            var exit = RunShell(NarrowPs + Stop(paths));
+
+            // Assert
+            Assert.Equal(0, exit);
+            Assert.True(agent.WaitForExit(10_000));
+            Assert.False(File.Exists(paths.Pid));
+        }
+        finally
+        {
+            if (!agent.HasExited)
+            {
+                agent.Kill();
+                agent.WaitForExit();
+            }
         }
     }
 
