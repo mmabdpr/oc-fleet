@@ -184,6 +184,7 @@ export function createHarness(options: HarnessOptions = {}) {
         ["loop_decision", () => ({ action: "tick", reason: "ready" })],
         ["loop_tick", () => ({ ok: true })],
         ["loop_stall_observe", () => ({ restart: false, state: "idle" })],
+        ["loop_refresh_observe", () => ({ restart: false })],
         ["loop_stall_outcome", () => ({})],
         ["loop_status", () => ({ paused: false, ticks: 1 })],
         ["loop_reset", () => ({})],
