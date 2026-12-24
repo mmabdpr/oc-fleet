@@ -87,6 +87,9 @@ internal sealed class PolicyDeniedException(string message)
 internal sealed class RunLockHeldException(string message)
     : VmRunnerException("run_lock_held", message);
 
+internal sealed class RunLockUnavailableException(string message)
+    : VmRunnerException("run_lock_unavailable", message);
+
 internal sealed class DriverUnavailableException(string message)
     : VmRunnerException("driver_unavailable", message);
 

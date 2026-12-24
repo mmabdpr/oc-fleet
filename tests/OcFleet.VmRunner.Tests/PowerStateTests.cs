@@ -1,5 +1,7 @@
 namespace OcFleet.VmRunner.Tests;
 
+using ServiceFixture = VmRunnerServiceTests.ServiceFixture;
+
 public sealed class PowerStateTests
 {
     private const string SelectedId = "11111111-2222-3333-4444-555555555555";
@@ -157,23 +159,39 @@ public sealed class PowerStateTests
         }
     }
 
-    // Test kind: true external-boundary test that two checkouts share one lock per VM.
+    // Test kind: collaboration test that two runners with distinct policy roots share one VM lock.
     [Fact]
-    public void FileRunLockIsHostLocalAndKeyedByVmAcrossProjectRoots()
+    public void SecondRunnerWithAnotherPolicyRootFailsBeforeAnyDriverCallWhileTheFirstHoldsTheLock()
     {
         // Arrange
-        using var state = new TestWorkspace();
-        using var rootA = new TestWorkspace();
-        using var rootB = new TestWorkspace();
-        using var first = new FileRunLock(state.Root).Acquire(SelectedId);
+        using var locks = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var first = new ServiceFixture { Root = "/checkout-a", Lock = gate };
+        var second = new ServiceFixture { Root = "/checkout-b", Lock = gate };
+        Exception? contention = null;
+        first.Driver.State = VmPowerState.Running;
+        var inner = first.Driver.ExecuteHandler;
+        first.Driver.ExecuteHandler = command =>
+        {
+            if (contention is null)
+            {
+                contention = Record.Exception(() => second.Build().Run(second.Request(skipSetup: true)));
+            }
+
+            return inner(command);
+        };
+        using var workspace = new TestWorkspace();
+        var request = first.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
-        var error = Assert.Throws<RunLockHeldException>(() => new FileRunLock(state.Root).Acquire(SelectedId));
+        var exit = first.Build().Run(request);
 
         // Assert
-        Assert.Contains("holds the run lock", error.Message, StringComparison.Ordinal);
-        Assert.Empty(Directory.GetFileSystemEntries(rootA.Root));
-        Assert.Empty(Directory.GetFileSystemEntries(rootB.Root));
+        Assert.Equal(0, exit);
+        Assert.IsType<RunLockHeldException>(contention);
+        Assert.Empty(second.Driver.Operations);
+        Assert.Empty(second.Driver.Executes);
+        Assert.Empty(second.SeenPolicies);
     }
 
     // Test kind: true external-boundary test that different VMs do not contend.
@@ -193,6 +211,45 @@ public sealed class PowerStateTests
         {
             Assert.NotNull(second);
         }
+    }
+
+    // Test kind: true external-boundary test that a storage failure is not reported as contention.
+    [Fact]
+    public void FileRunLockReportsStorageErrorsDistinctlyFromContention()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var blocker = state.PathFor("blocker");
+        File.WriteAllText(blocker, "not a directory");
+        var gate = new FileRunLock(blocker);
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId));
+
+        // Assert
+        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("holds the run lock", error.Message, StringComparison.Ordinal);
+        Assert.Equal("run_lock_unavailable", error.Code);
+    }
+
+    // Test kind: state-based unit test for the operating system codes treated as contention.
+    [Theory]
+    [InlineData(unchecked((int)0x80070020), true)]
+    [InlineData(unchecked((int)0x80070021), true)]
+    [InlineData(11, true)]
+    [InlineData(35, true)]
+    [InlineData(unchecked((int)0x80070005), false)]
+    [InlineData(2, false)]
+    public void IsContentionRecognizesOnlySharingAndWouldBlockCodes(int hresult, bool expected)
+    {
+        // Arrange
+        var error = new IOException("probe", hresult);
+
+        // Act
+        var contention = FileRunLock.IsContention(error);
+
+        // Assert
+        Assert.Equal(expected, contention);
     }
 
     // Test kind: state-based unit test for lock-file name sanitizing.

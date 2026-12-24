@@ -38,7 +38,9 @@ public sealed class VmRunnerServiceTests
             };
         }
 
-        public string Root { get; } = "/main-root";
+        public string Root { get; init; } = "/main-root";
+
+        public IRunLock? Lock { get; init; }
 
         public FakeRunLock RunLock { get; } = new();
 
@@ -53,7 +55,7 @@ public sealed class VmRunnerServiceTests
                     return new TestAuditedVmDriver(Driver, audit, runId, seen.Selected);
                 },
                 path => Path.GetFileName(path) == "recovery-audit.jsonl" ? RecoveryAudit : Audit,
-                RunLock,
+                Lock ?? RunLock,
                 RunIds,
                 Waiter,
                 Output,
@@ -73,7 +75,7 @@ public sealed class VmRunnerServiceTests
                     return new TestAuditedVmDriver(Driver, audit, runId, seen.Selected);
                 },
                 path => Path.GetFileName(path) == "recovery-audit.jsonl" ? RecoveryAudit : Audit,
-                RunLock,
+                Lock ?? RunLock,
                 RunIds,
                 Waiter,
                 Output,

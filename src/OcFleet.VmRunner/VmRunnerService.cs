@@ -54,7 +54,6 @@ internal sealed class VmRunnerService(
     private const string ChannelDirectory = "/var/run/oc-fleet-ui-isolation";
     private const string ChannelSocket = ChannelDirectory + "/attest.sock";
     private const string ChannelReady = ChannelDirectory + "/ready";
-    private const string ChannelPid = ChannelDirectory + "/agent.pid";
     private const string AgentRelativePath = "plugin/test/e2e/harness/isolation-agent.ts";
     private const string BaselinesRelativePath = "plugin/test/e2e/visual/baselines";
     private const string DefaultGuestRoot = "/tmp/oc-fleet-ui";
@@ -235,7 +234,7 @@ internal sealed class VmRunnerService(
                 {
                     try
                     {
-                        StopChannelAgent(driver);
+                        StopChannelAgent(driver, runId);
                     }
                     catch (VmRunnerException exception)
                     {
@@ -339,11 +338,9 @@ internal sealed class VmRunnerService(
         throw new DriverUnavailableException("the selected VM did not become ready");
     }
 
-    private static void StopChannelAgent(IVmDriver driver)
+    private static void StopChannelAgent(IVmDriver driver, string runId)
     {
-        var script =
-            $"if [ -f {ShellQuote.Quote(ChannelPid)} ]; then kill \"$(cat {ShellQuote.Quote(ChannelPid)})\" 2>/dev/null; fi; "
-            + $"rm -f {ShellQuote.Quote(ChannelPid)} {ShellQuote.Quote(ChannelSocket)} {ShellQuote.Quote(ChannelReady)}";
+        var script = AgentScripts.Stop(ChannelSocket, ChannelReady, AgentScripts.PidPath(ChannelDirectory, runId));
         var result = driver.Execute(new ExecCommand(["sh", "-c", script], "/", AsRoot: true));
         if (!result.Succeeded)
         {
@@ -385,14 +382,25 @@ internal sealed class VmRunnerService(
             }
 
             var logPath = $"/tmp/oc-fleet-ui-attest-{runId}.log";
-            var launchScript =
-                $"mkdir -p {ShellQuote.Quote(ChannelDirectory)} && chmod 0755 {ShellQuote.Quote(ChannelDirectory)} "
-                + $"&& rm -f {ShellQuote.Quote(ChannelSocket)} {ShellQuote.Quote(ChannelReady)} "
-                + $"&& nohup {ShellQuote.Quote(nodePath)} --experimental-strip-types "
-                + $"{ShellQuote.Quote($"{repo}/{AgentRelativePath}")} --socket {ShellQuote.Quote(ChannelSocket)} "
-                + $"--run {ShellQuote.Quote(runId)} --repo {ShellQuote.Quote(repo)} "
-                + $"--ready {ShellQuote.Quote(ChannelReady)} > {ShellQuote.Quote(logPath)} 2>&1 & "
-                + $"echo $! > {ShellQuote.Quote(ChannelPid)}";
+            var launchScript = AgentScripts.Launch(
+                ChannelDirectory,
+                ChannelSocket,
+                ChannelReady,
+                AgentScripts.PidPath(ChannelDirectory, runId),
+                logPath,
+                [
+                    nodePath,
+                    "--experimental-strip-types",
+                    $"{repo}/{AgentRelativePath}",
+                    "--socket",
+                    ChannelSocket,
+                    "--run",
+                    runId,
+                    "--repo",
+                    repo,
+                    "--ready",
+                    ChannelReady,
+                ]);
             agentLaunching();
             var launch = driver.Execute(new ExecCommand(["sh", "-c", launchScript], repo, AsRoot: true));
             if (!launch.Succeeded)

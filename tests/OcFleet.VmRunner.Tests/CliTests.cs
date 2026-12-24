@@ -14,6 +14,7 @@ public sealed class CliTests
         public FakeClock Clock { get; } = new();
         public FakeRunIdSource RunIds { get; } = new() { Value = "run-cli" };
         public FakeWaiter Waiter { get; } = new();
+        public FakeRunLock RunLock { get; } = new();
         public FakeNonceSource Nonces { get; } = new() { Value = "0123456789abcdef0123456789abcdef" };
         public FakeChannelFacts Facts { get; } = new();
         public FakeChannelClient Client { get; } = new();
@@ -50,6 +51,7 @@ public sealed class CliTests
             RunIds,
             PolicyStore,
             Waiter,
+            RunLock,
             Guard(),
             driverFactory ?? (_ => Driver),
             Output,
@@ -209,6 +211,7 @@ public sealed class CliTests
             fixture.RunIds,
             fixture.PolicyStore,
             fixture.Waiter,
+            fixture.RunLock,
             fixture.Guard(),
             null,
             fixture.Output,
@@ -296,6 +299,26 @@ public sealed class CliTests
         Assert.DoesNotContain("stop", fixture.Driver.Operations);
     }
 
+    // Test kind: collaboration test that the CLI takes the injected run lock and fails while it is held.
+    [Fact]
+    public void CliRunFailsWhileTheInjectedRunLockIsHeld()
+    {
+        // Arrange
+        using var fixture = new CliFixture();
+        fixture.RunLock.Held = true;
+        var workspace = fixture.Workspace.PathFor("workspace");
+        Directory.CreateDirectory(workspace);
+
+        // Act
+        var exit = fixture.Run(["run", "--workspace", workspace, "--skip-setup"]);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("run lock", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(["11111111-2222-3333-4444-555555555555"], fixture.RunLock.VmIds);
+        Assert.Empty(fixture.Driver.Operations);
+    }
+
     // Test kind: collaboration test; dry run validates policy without any VM operation.
     [Fact]
     public void CliRunDryRunValidatesPolicyWithoutBooting()
@@ -326,6 +349,7 @@ public sealed class CliTests
             fixture.RunIds,
             new FakePolicyStore(VmPolicyParser.Parse("{\"driver\":\"parallels\",\"selected\":\"selected-vm\",\"allowed\":[\"selected-vm\",\"a\",\"b\"]}")),
             fixture.Waiter,
+            fixture.RunLock,
             fixture.Guard(),
             _ => fixture.Driver,
             fixture.Output,
@@ -859,6 +883,7 @@ public sealed class CliTests
             fixture.RunIds,
             new FakePolicyStore(PolicyResult.Denied("policy missing")),
             fixture.Waiter,
+            fixture.RunLock,
             fixture.Guard(),
             _ => fixture.Driver,
             fixture.Output,

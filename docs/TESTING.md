@@ -234,10 +234,14 @@ Only one run may use the VM at a time, even across separate checkouts that
 allowlist the same VM. The run takes an exclusive host-local lock keyed by the
 selected VM identity (stored under the user state directory, outside any
 project root) before touching the VM; a second concurrent run fails immediately
-with a message that the run lock is held. The lock is released when the run ends
-or its process exits, so a crashed run leaves no stale lock. Before releasing the
-lock the run also stops the attestation agent it launched in the guest, so a
-reused VM keeps no run-owned process alive. An unsupported VM status is reported
+with a message that the run lock is held. A storage failure while opening the lock
+file is reported separately as a lock storage error, not as contention. The lock is
+released when the run ends or its process exits, so a crashed run leaves no stale
+lock. The CLI receives the lock as an injected port; tests use an isolated lock.
+The agent is launched after synchronous guest setup and its own process id is
+recorded in a run-specific file. Before releasing the lock the run stops that
+agent, escalates to a forced kill if needed, and fails unless the process is gone,
+so a reused VM keeps no run-owned process alive. An unsupported VM status is reported
 with its sanitized text, and malformed hypervisor output is reported separately.
 
 ## UI test requirements
