@@ -197,6 +197,23 @@ public sealed class TddSubmitGateTests : IDisposable
     }
 
     [Fact]
+    public void EvaluateRequiresAGreenWhenOnlyNonGreenEventsFollowAnEligibleRed()
+    {
+        // Arrange
+        var events = new[]
+        {
+            new TddEvidence("tdd_red", "run tests", ["A.B"], "fails", RedSha),
+            new TddEvidence("tdd_red", "run tests", ["A.B"], "fails", OtherRedSha),
+        };
+
+        // Act
+        var code = TddSubmitGate.Evaluate(events, Tip, static (_, _) => true);
+
+        // Assert
+        Assert.Equal(TddSubmitGate.GreenRequired, code);
+    }
+
+    [Fact]
     public void MessageNamesTheTaskForEveryCode()
     {
         // Arrange

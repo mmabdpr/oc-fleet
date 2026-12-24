@@ -900,6 +900,41 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(["rev-parse", "HEAD"], headCall.Arguments);
     }
 
+    // Test kind: collaboration test. A task with no worktree is gated against
+    // the workspace root: the ancestry question goes to the git port at the
+    // root and the submit is persisted when the recorded red is an ancestor.
+    [Fact]
+    public void SubmitWithoutWorktreeAsksGitAboutAncestryAtTheWorkspaceRoot()
+    {
+        // Arrange
+        using var repo = new Repo();
+        var config = FleetConfig.Load(repo.Root, TestFiles.FileSystem);
+        config.TddEnabled = true;
+        config.Save(repo.Root, TestFiles.FileSystem);
+        var git = new SubmitGit();
+        var board = OpenSubmitBoard(repo.Root, git, new SubmitFileSystem(directoryExists: true));
+        var task = AddTask(board, "submit without worktree");
+        SetState(repo.Root, task.Id, entity =>
+        {
+            entity.Status = TaskStatus.Doing;
+            entity.Owner = "worker";
+            entity.OwnerSession = "session-submit";
+            entity.LeaseUntil = "2026-12-31T00:00:00Z";
+        });
+        AddEvent(repo.Root, task.Id, "tdd_red", new { command = "dotnet test", tests = Array.Empty<string>(), reason = "fails", head_sha = "red0001" });
+        AddEvent(repo.Root, task.Id, "tdd_green", new { command = "dotnet test", tests = Array.Empty<string>(), reason = string.Empty, head_sha = "tip0000" });
+
+        // Act
+        var submitted = board.Submit(task.Id, "done", head: "tip0000", evidence: "tests pass");
+
+        // Assert
+        Assert.Equal(TaskStatus.Review, submitted.Status);
+        Assert.Equal("tip0000", submitted.HeadSha);
+        var ancestryCall = Assert.Single(git.RunCalls);
+        Assert.Equal(repo.Root, ancestryCall.Root);
+        Assert.Equal(["merge-base", "--is-ancestor", "red0001", "tip0000"], ancestryCall.Arguments);
+    }
+
     // Test kind: collaboration tests. A rejected submit must leave
     // persisted task state and events unchanged; the dirty row also proves the
     // worktree status call is the only port interaction before the rejection.
