@@ -254,15 +254,19 @@ public sealed class FleetRootCoverageTests
 
 public sealed class FleetConfigCoverageTests
 {
+    // Test kind: state-based unit test of config defaults.
     [Fact]
     public void LoadTreatsNullDocumentAsDefaults()
     {
+        // Arrange
         using var temp = new TempDirectory();
         var path = FleetConfigPath(temp.Root);
         File.WriteAllText(path, "null");
 
+        // Act
         var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
+        // Assert
         Assert.Equal(1, config.Schema);
         Assert.NotNull(config.Wip);
         Assert.NotNull(config.QuotaStatusKeys);
@@ -298,14 +302,18 @@ public sealed class FleetConfigCoverageTests
         Assert.Empty(config.QuotaProbe);
     }
 
+    // Test kind: state-based unit test of config defaults.
     [Fact]
     public void LoadAddsTheDefaultQuotaProbeWhenThePropertyIsAbsent()
     {
+        // Arrange
         using var temp = new TempDirectory();
         File.WriteAllText(FleetConfigPath(temp.Root), """{"schema": 2}""");
 
+        // Act
         var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
+        // Assert
         Assert.Equal(2, config.Schema);
         Assert.Equal(["builtin"], config.QuotaProbe);
     }
@@ -319,6 +327,50 @@ public sealed class FleetConfigCoverageTests
         var error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root, TestFiles.FileSystem));
 
         Assert.Equal("invalid_config", error.Code);
+    }
+
+    // Test kind: collaboration test through the filesystem port; a missing
+    // file (or a racing delete) is absence and never triggers an existence probe.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LoadTreatsMissingFilesAsDefaultsWithoutAnExistenceProbe(bool directoryMissing)
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new RecordingFileSystem
+        {
+            BeforeReadAllText = path => throw (directoryMissing
+                ? new DirectoryNotFoundException(path)
+                : new FileNotFoundException(path)),
+        };
+
+        // Act
+        var config = FleetConfig.Load(temp.Root, files);
+
+        // Assert
+        Assert.Equal([FleetConfig.BuiltInQuotaProbe], config.QuotaProbe);
+        Assert.DoesNotContain(files.Calls, call => call.StartsWith("exists:", StringComparison.Ordinal));
+    }
+
+    // Test kind: collaboration test through the filesystem port; permission
+    // failures are not absence and surface as an invalid configuration.
+    [Fact]
+    public void LoadRejectsPermissionFailuresInsteadOfTreatingThemAsAbsence()
+    {
+        // Arrange
+        using var temp = new TempDirectory();
+        var files = new RecordingFileSystem
+        {
+            BeforeReadAllText = _ => throw new UnauthorizedAccessException("denied"),
+        };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root, files));
+
+        // Assert
+        Assert.Equal("invalid_config", error.Code);
+        Assert.Contains("denied", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

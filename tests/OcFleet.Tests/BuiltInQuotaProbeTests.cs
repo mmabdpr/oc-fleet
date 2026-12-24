@@ -152,6 +152,26 @@ public sealed class BuiltInQuotaProbeTests
         Assert.True(plan.ProbeOk);
     }
 
+    // Test kind: state-based unit test of planner behavior for custom probes:
+    // an "unlisted" status from a custom probe keeps its prior rank-1 meaning.
+    [Fact]
+    public void PlannerKeepsACustomProbeUnlistedStatusAsADegradedCandidate()
+    {
+        // Arrange
+        var config = QuotaProbeTestData.ConfiguredConfig();
+        var report = QuotaProbeTestData.Report(
+            ("primary", new QuotaProbeModelSnapshot("unlisted", null, [])),
+            ("secondary", new QuotaProbeModelSnapshot("ok", null, [])));
+
+        // Act
+        var plan = QuotaPlanBuilder.BuildPlan(config, TestClocks.Fixed("2026-12-08T00:00:00Z"), report, null, 1);
+
+        // Assert
+        var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
+        Assert.Equal(1, primary.Rank);
+        Assert.Equal("unlisted", primary.Status);
+    }
+
     // Test kind: state-based unit test of planner reporting for an incomplete report.
     [Fact]
     public void PlannerReportsAModelMissingFromAByModelIdReport()

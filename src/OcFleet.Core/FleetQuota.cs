@@ -538,7 +538,7 @@ internal static class QuotaPlanBuilder
                     status = null;
                 }
 
-                var rank = StatusRank(status);
+                var rank = StatusRank(status, report.KeyedByModelId);
                 if (rank == 2)
                 {
                     continue;
@@ -618,11 +618,12 @@ internal static class QuotaPlanBuilder
         return degraded ? "smart reviewers are unknown or unavailable; fallback may be used" : null;
     }
 
-    private static int StatusRank(string? status) => status switch
+    private static int StatusRank(string? status, bool builtIn) => status switch
     {
         "ok" or "low" => 0,
         "unknown" or "error" or "stale" or null => 1,
-        "exhausted" or "unlisted" => 2,
+        "exhausted" => 2,
+        "unlisted" when builtIn => 2,
         _ => 1,
     };
 }

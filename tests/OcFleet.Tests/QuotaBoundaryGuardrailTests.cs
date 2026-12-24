@@ -206,6 +206,58 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         Assert.Empty(diagnostics.Entries);
     }
 
+    // Test kind: collaboration test between the probe command and the owned
+    // process port; the built-in listing is launched only through that port.
+    [Fact]
+    public void BuiltInProbeReachesModelListingOnlyThroughTheOwnedProcessPort()
+    {
+        // Arrange
+        var config = ConfiguredConfig();
+        config.QuotaProbe = [FleetConfig.BuiltInQuotaProbe];
+        config.OpencodeBin = "agent-cli";
+        var runner = new RecordingProcessRunner(new ProcessResult(0, "primary-model\nsecondary-model\n", string.Empty));
+        var command = new FleetQuotaProbeCommand(
+            TestClocks.Fixed("2026-12-08T00:00:00Z"),
+            new FakeConfigReader(config),
+            new QuotaProbeProcessSource(runner),
+            new FakeCacheReader(null),
+            new FakeCacheWriter(),
+            new FakeDiagnosticsLog());
+
+        // Act
+        command.Execute(_root, refresh: true);
+
+        // Assert
+        var call = Assert.Single(runner.RunCalls);
+        Assert.Equal("agent-cli", call.FileName);
+        Assert.Equal(["models"], call.Arguments);
+        Assert.Empty(runner.ShellCalls);
+    }
+
+    // Test kind: state-based guardrail test over production source sections;
+    // the query handler never launches the built-in listing.
+    [Fact]
+    public void BuiltInModelListingLaunchExistsOnlyInTheProcessAdapterAndNeverInTheQuery()
+    {
+        // Arrange
+        var source = Path.Combine(RepositoryRoot(), "src", "OcFleet.Core", "FleetQuota.cs");
+        var sections = QuotaSections(File.ReadLines(source));
+
+        // Act
+        var launching = sections
+            .Where(item => item.Source.Contains("[\"models\"]", StringComparison.Ordinal))
+            .Select(item => item.Section)
+            .Distinct()
+            .ToArray();
+
+        // Assert
+        Assert.Equal(["QuotaProbeProcessSource"], launching);
+        Assert.DoesNotContain(
+            sections,
+            item => item.Section == "FleetQuotaQuery"
+                    && item.Source.Contains("IProcessRunner", StringComparison.Ordinal));
+    }
+
     // Test kind: collaboration test between the query handler and its sole
     // cache read port.
     [Fact]
