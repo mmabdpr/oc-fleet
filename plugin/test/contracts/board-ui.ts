@@ -294,6 +294,24 @@ function eventFor(key: string): { kind: string; key: string } {
     return { kind: "press", key }
 }
 
+function uiNodes(node: FakeUiNode): FakeUiNode[] {
+    return [node, ...(node.children ?? []).flatMap(uiNodes)]
+}
+
+function badgeTexts(node: FakeUiNode, taskId: string): Record<string, string[]> {
+    const badges = uiNodes(node).filter((item) => String(item.props.key).startsWith("fleet-card-badge-"))
+    return Object.fromEntries(
+        badges
+            .filter((badge) => String(badge.props.key).endsWith(taskId))
+            .map((badge) => [
+                String(badge.props.key),
+                uiNodes(badge)
+                    .map((child) => child.text)
+                    .filter((text): text is string => typeof text === "string"),
+            ]),
+    )
+}
+
 function buttonNodes(node: FakeUiNode): FakeUiNode[] {
     const buttons = node.type === "button" ? [node] : []
     for (const child of node.children ?? []) buttons.push(...buttonNodes(child))
@@ -592,11 +610,8 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-card-flags-T-0002"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-card-blocked-T-0002"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-sort-ready")?.props.text, "Last changed")
-            assert.equal(
-                findUiNode(rendered.node, "fleet-card-risk-T-0001")?.props.color,
-                "var(--text-danger, #e06c75)",
-            )
-            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0002")?.props.color, "var(--text-link, #4da3ff)")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0001")?.props.color, "status-danger")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0002")?.props.color, "status-info")
             assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0001")?.props.size, 10)
             assert.equal(findUiNode(rendered.node, "fleet-card-badge-risk-T-0001")?.props.pad, 2)
             assert.equal(findUiNode(rendered.node, "fleet-card-badge-risk-T-0001")?.props.border, "border-weak")
@@ -680,19 +695,68 @@ const cases: ContractCase<BoardUiSubject>[] = [
 
             // Assert
             assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0100")?.text, "risky")
-            assert.equal(
-                findUiNode(rendered.node, "fleet-card-risk-T-0100")?.props.color,
-                "var(--text-danger, #e06c75)",
-            )
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0100")?.props.color, "status-danger")
             assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0101")?.text, "standard")
-            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0101")?.props.color, "var(--text-link, #4da3ff)")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0101")?.props.color, "status-info")
             assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0102")?.text, "trivial")
-            assert.equal(
-                findUiNode(rendered.node, "fleet-card-risk-T-0102")?.props.color,
-                "var(--text-success, #98c379)",
-            )
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0102")?.props.color, "status-success")
             assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0103")?.text, "high")
-            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0103")?.props.color, "var(--text-weak, #888)")
+            assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0103")?.props.color, "text-weak")
+        },
+    },
+    {
+        name: "gives every host text node a semantic token or hex color, never a CSS variable",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const tasks = ["risky", "standard", "trivial", "unclassified"].map((risk, index) => ({
+                ...quietTask,
+                id: `T-03${index}`,
+                title: "Tones",
+                status: "ready",
+                size: "S",
+                risk,
+                priority: index,
+            }))
+            const model = boardModelFor({ tasks: tasks })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            const colors = uiNodes(rendered.node)
+                .map((item) => item.props.color)
+                .filter((color): color is string => typeof color === "string")
+            assert.ok(colors.length > 0)
+            assert.deepEqual(
+                colors.filter((color) => !/^(#[0-9a-fA-F]{6,8}|[a-z]+(-[a-z]+)+)$/.test(color)),
+                [],
+            )
+        },
+    },
+    {
+        name: "renders no chip for blank, invisible, or missing size, risk, and priority",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const invisible = "\u200b\ufeff\u2060"
+            const tasks = [
+                { id: "T-0200", size: invisible, risk: "\u00a0 ", priority: Number.NaN },
+                { id: "T-0201", size: undefined, risk: invisible + "risky", priority: 0 },
+                { id: "T-0202", size: "S", risk: "", priority: undefined },
+            ].map((fields) => ({ ...quietTask, title: "Chips", status: "ready", ...fields }))
+            const model = boardModelFor({ tasks: tasks as never })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            assert.deepEqual(badgeTexts(rendered.node, "T-0200"), {})
+            assert.deepEqual(badgeTexts(rendered.node, "T-0201"), {
+                "fleet-card-badge-risk-T-0201": ["risky"],
+                "fleet-card-badge-priority-T-0201": ["P0"],
+            })
+            assert.deepEqual(badgeTexts(rendered.node, "T-0202"), { "fleet-card-badge-size-T-0202": ["S"] })
         },
     },
     {
@@ -922,7 +986,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.props.size, 12)
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-0")?.props.size, 12)
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-0")?.props.color, "text-base")
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-2")?.props.color, "var(--text-danger, #e06c75)")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-2")?.props.color, "status-danger")
             assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.props.color, "#d19a66")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-task")?.props.color, "text-weak")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-task")?.props.weight, 600)

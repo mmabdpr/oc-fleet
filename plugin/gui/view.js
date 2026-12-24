@@ -214,7 +214,7 @@ function columnNode(ui, view, column, handlers, layout) {
                     txt(ui, `fleet-card-id-${item.id}`, item.id, 12, "text-base", { weight: 600 }),
                     ...[
                         badge(ui, "size", item.id, item.size, "text-weak"),
-                        badge(ui, "risk", item.id, item.risk, item.riskColor),
+                        badge(ui, "risk", item.id, item.risk, item.riskTone),
                         badge(ui, "priority", item.id, item.priority, "text-base"),
                     ].filter(Boolean),
                 ],
@@ -513,7 +513,7 @@ function detailNode(ui, view, detail, handlers) {
                     ),
                 )
             } else {
-                const color = row.id === "risk" ? detail.riskColor : "text-base"
+                const color = row.id === "risk" ? detail.riskTone : "text-base"
                 children.push(blockTxt(ui, `fleet-detail-meta-${index}`, `${row.label}: ${row.value}`, 12, color))
             }
         })

@@ -1,8 +1,8 @@
 import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
 import { chooseFleetCommand, chooseTaskAction, runTaskAction, type ActionApi, type SelectOption } from "./ui-actions.ts"
 
-import { riskToneColor, type RiskTone } from "./tui-format.ts"
-export { parseMarkdown, verdictTone } from "./tui-format.ts"
+import { riskToneColor, visibleText, type RiskTone } from "./tui-format.ts"
+export { parseMarkdown, verdictTone, visibleText } from "./tui-format.ts"
 import { loopRestartToast, type LoopRestartReply } from "./loop-restart.ts"
 import { resumeNotice } from "./resume-notice.ts"
 export { loopRestartToast, type LoopRestartReply } from "./loop-restart.ts"
@@ -21,7 +21,7 @@ const GUI_RISK_COLORS: Readonly<Record<RiskTone, string>> = {
 
 /** True when a chip value has visible text; blank chips render as empty rectangles and must be omitted. */
 export function hasText(value: string | undefined | null): value is string {
-    return typeof value === "string" && value.trim() !== ""
+    return visibleText(value) !== ""
 }
 
 export function riskColor(risk: string | undefined): string {
