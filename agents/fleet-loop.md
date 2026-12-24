@@ -652,7 +652,9 @@ bypass:
    Never reuse a decision for a different scope.
 3. Otherwise call `fleet_quota({ "for_review": 3, "task": "<id>", "role": "architect" })`
    (the engine picks the effort variant from the task's complexity) and launch
-   `fleet-architect` on the first selected model. The selected list is the
+   `fleet-architect` on the `role_selections` model for `architect`; the
+   fallback is launched only when it is that selection, which means the smart
+   models are proven unavailable. The selected list is the
    ordered primary, secondary, and fallback candidate set, not a single entry:
    if a model is missing, out of quota, or its launch fails, immediately try
    the next selected model, then the configured fallback role when it was not
@@ -734,8 +736,11 @@ Before assigning reviewers, call:
 fleet_quota({ "for_review": <reviewer count>, "task": "<id>", "diff_lines": <changed lines in the diff> })
 ```
 
-Use `selected` exactly; do not substitute a different model from the same
-role. If a selected model is missing, out of quota, or its launch fails,
+Launch each reviewer and verifier on the `role_selections` model for its role
+(`reviewer` or `verifier`); the fallback is launched only when it is that
+selection, which means the smart models are proven unavailable. Never use the
+host default. Use `selected` exactly; do not substitute a different model from
+the same role. If a selected model is missing, out of quota, or its launch fails,
 immediately try the next selected model, then the configured fallback role.
 Never wait on an unavailable role, and never block, idle, or pause the board
 because a reviewer model is out of quota or unavailable. For a two-review task,

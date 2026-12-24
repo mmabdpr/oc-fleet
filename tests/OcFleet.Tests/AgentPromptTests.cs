@@ -823,6 +823,10 @@ public sealed class AgentPromptTests
         Assert.Contains("`fleet-architect`", prompt, StringComparison.Ordinal);
         Assert.Contains("`NO_DESIGN_NEEDED` decision with a reason", prompt, StringComparison.Ordinal);
         Assert.Contains("fleet_quota({ \"for_review\": 3, \"task\": \"<id>\", \"role\": \"architect\" })", prompt, StringComparison.Ordinal);
+        Assert.Contains("`fleet-architect` on the `role_selections` model for `architect`", prompt, StringComparison.Ordinal);
+        Assert.Contains("the fallback is launched only when it is that selection, which means the smart models are proven unavailable", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("first selected model", prompt, StringComparison.Ordinal);
+        Assert.Contains("Launch each reviewer and verifier on the `role_selections` model for its role", prompt, StringComparison.Ordinal);
         Assert.Contains("ordered primary, secondary, and fallback candidate set, not a single entry", prompt, StringComparison.Ordinal);
         Assert.Contains("Never request fewer than three candidates", prompt, StringComparison.Ordinal);
         Assert.Contains("never stop after the primary fails", prompt, StringComparison.Ordinal);
