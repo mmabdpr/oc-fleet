@@ -14,7 +14,7 @@ without mocking unowned host APIs.
 - `plugin/test/e2e/harness/board-data.ts` exports `createWorkflowBoardPort`, a
   mutable isolated board fixture on the same seed data as the read-only port. It
   also returns a deterministic project-rules response (`{ count, rules, markdown }`)
-  with one fixture rule (`R-0001`). Each instance owns its task list, loop
+  with one fixture rule (`R-0001`). Each instance owns its board, loop
   controls, call journal, and `snapshot()`; `add`, `claim`, `tick`, `pause`, and
   `resume` mutate only that instance and notify an optional observer. Query read
   models are cached until a mutation invalidates them, so silent refreshes keep

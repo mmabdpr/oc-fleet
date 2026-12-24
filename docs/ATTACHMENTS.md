@@ -133,7 +133,7 @@ keybinding or command changes.
   sends them through the board API. The TUI prompts for a local path, absolute
   or relative, reads the file, and sends the same base64 content. Cancelling
   either picker does nothing.
-- **Open or reveal:** the GUI reveals the stored file in the system file manager
+- **Open or reveal:** the GUI reveals the stored file in the system file browser
   when the desktop host is available and shows the absolute path otherwise. The
   TUI opens the stored file with the platform's default application. Neither
   path downloads or uploads attachment bytes.
