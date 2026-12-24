@@ -473,10 +473,38 @@ public sealed class FleetQuotaQuery(
         var cached = cacheReader.Read(root, QuotaSettings.KeyOf(config));
         if (cached is not null)
         {
-            return cached with { Cached = true };
+            var plan = cached with { Cached = true };
+            var fresh = FleetTime.Parse(plan.GeneratedAt) is { } generated
+                && (clock.UtcNow - generated).TotalSeconds < config.QuotaCacheSeconds;
+            return fresh ? plan : MarkSmartStale(plan);
         }
 
         return QuotaPlanBuilder.BuildPlan(config, clock, null, "quota has not been probed yet", 0);
+    }
+
+    /// <summary>
+    /// A stale cache no longer proves any smart model usable: move each smart
+    /// entry (primary first) into the visible exclusions as unproven, so a
+    /// stale primary still outranks the fallback.
+    /// </summary>
+    private static QuotaPlan MarkSmartStale(QuotaPlan plan)
+    {
+        var stale = plan.Smart
+            .Select(static item => new ExcludedModel(
+                item.Family,
+                item.Model,
+                ExclusionReasons.StaleCache,
+                "cached quota plan is older than the cache window"));
+        return plan with
+        {
+            Smart = [],
+            Healthy = [],
+            Degraded = true,
+            ExcludedModels = plan.ExcludedModels
+                .Concat(stale)
+                .OrderBy(static item => item.Family == "primary" ? 0 : 1)
+                .ToArray(),
+        };
     }
 }
 

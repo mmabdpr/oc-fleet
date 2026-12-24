@@ -240,6 +240,146 @@ public sealed class QuotaModelSelectionTests
         Assert.Contains("stale cache", selection.Reason, StringComparison.Ordinal);
     }
 
+    private static FleetQuotaQuery CachedQuery(QuotaPlan cached, string now, FakeQuotaPlanCacheReader? reader = null) =>
+        new(
+            TestClocks.Fixed(now),
+            new FakeQuotaConfigReader(new FleetConfig
+            {
+                QuotaProbe = ["mock-probe"],
+                QuotaCacheSeconds = 300,
+                ReviewModels = new ReviewModels { Primary = "primary-model", Secondary = "secondary-model", Fallback = "fallback-model" },
+            }),
+            reader ?? new FakeQuotaPlanCacheReader(cached));
+
+    // Test kind: state-based unit test of the query with a fake clock and cache reader.
+    [Fact]
+    public void StaleCachedSmartEntriesAreExcludedAsStaleCacheAndStillBeatTheFallback()
+    {
+        // Arrange
+        var cached = Plan(
+            smart: [Choice("primary", "primary-model", "ok", 0), Choice("secondary", "secondary-model", "ok", 0)],
+            cached: true,
+            generatedAt: "2026-12-08T00:00:00Z") with
+        {
+            Healthy = [Choice("primary", "primary-model", "ok", 0)],
+        };
+        var query = CachedQuery(cached, "2026-12-08T01:00:00Z");
+
+        // Act
+        var plan = query.Execute(Root);
+
+        // Assert
+        Assert.Equal(
+            [("primary", "stale_cache"), ("secondary", "stale_cache")],
+            plan.ExcludedModels.Select(item => (item.Family, item.Reason)));
+        Assert.Empty(plan.Smart);
+        Assert.Empty(plan.Healthy);
+        Assert.True(plan.Degraded);
+        Assert.Equal("primary-model", ModelSelector.SelectAll(plan, Config(), At("2026-12-08T01:00:00Z"))[0].Model);
+    }
+
+    // Test kind: state-based unit test of the query with a fake clock and cache reader.
+    [Fact]
+    public void StaleQueryKeepsExistingExclusionsAndListsPrimaryFirst()
+    {
+        // Arrange
+        var cached = Plan(
+            smart: [Choice("secondary", "secondary-model", "ok", 0)],
+            excluded: [new ExcludedModel("primary", "primary-model", "exhausted")],
+            cached: true,
+            generatedAt: "2026-12-08T00:00:00Z");
+        var query = CachedQuery(cached, "2026-12-08T01:00:00Z");
+
+        // Act
+        var plan = query.Execute(Root);
+
+        // Assert
+        Assert.Equal(
+            [("primary", "exhausted"), ("secondary", "stale_cache")],
+            plan.ExcludedModels.Select(item => (item.Family, item.Reason)));
+    }
+
+    // Test kind: state-based unit test of the query with a fake clock and cache reader.
+    [Fact]
+    public void UnparseableGeneratedAtIsTreatedAsStaleCache()
+    {
+        // Arrange
+        var cached = Plan(
+            smart: [Choice("primary", "primary-model", "ok", 0)],
+            cached: true,
+            generatedAt: "bad");
+        var query = CachedQuery(cached, Now);
+
+        // Act
+        var plan = query.Execute(Root);
+
+        // Assert
+        Assert.Equal([("primary", "stale_cache")], plan.ExcludedModels.Select(item => (item.Family, item.Reason)));
+        Assert.Empty(plan.Smart);
+    }
+
+    // Test kind: state-based unit test of the query with a fake clock and cache reader.
+    [Fact]
+    public void FreshCachedSmartEntriesStayUnchangedAndPrimaryFirst()
+    {
+        // Arrange
+        var cached = Plan(
+            smart: [Choice("primary", "primary-model", "ok", 0), Choice("secondary", "secondary-model", "ok", 0)],
+            cached: true,
+            generatedAt: "2026-12-08T00:09:00Z");
+        var query = CachedQuery(cached, Now);
+
+        // Act
+        var plan = query.Execute(Root);
+
+        // Assert
+        Assert.Equal(["primary", "secondary"], plan.Smart.Select(item => item.Family));
+        Assert.Empty(plan.ExcludedModels);
+    }
+
+    // Test kind: collaboration guardrail; a stale query only reads the cache (it has no write port).
+    [Fact]
+    public void StaleQueryReadsTheCacheOnceAndNeverProbes()
+    {
+        // Arrange
+        var cached = Plan(
+            smart: [Choice("primary", "primary-model", "ok", 0)],
+            cached: true,
+            generatedAt: "2026-12-08T00:00:00Z");
+        var reader = new FakeQuotaPlanCacheReader(cached);
+        var query = CachedQuery(cached, "2026-12-08T01:00:00Z", reader);
+
+        // Act
+        query.Execute(Root);
+
+        // Assert
+        Assert.Single(reader.Reads);
+        Assert.DoesNotContain(
+            typeof(FleetQuotaQuery).GetConstructors()[0].GetParameters(),
+            p => p.ParameterType == typeof(IQuotaPlanCacheWriter) || p.ParameterType == typeof(IQuotaProbeSource));
+    }
+
+    // Test kind: state-based unit test of the pure selector.
+    [Fact]
+    public void UsableSmartPrimaryIsSelectedFirstAndFallbackOnlyWhenBothAreUnavailable()
+    {
+        // Arrange
+        var usable = Plan(smart: [Choice("primary", "primary-model", "ok", 0), Choice("secondary", "secondary-model", "ok", 0)]);
+        var unavailable = Plan(excluded:
+        [
+            new ExcludedModel("primary", "primary-model", "exhausted"),
+            new ExcludedModel("secondary", "secondary-model", "unlisted"),
+        ]);
+
+        // Act
+        var models = (
+            ModelSelector.SelectAll(usable, Config(), At(Now))[0].Model,
+            ModelSelector.SelectAll(unavailable, Config(), At(Now))[0].Model);
+
+        // Assert
+        Assert.Equal(("primary-model", "fallback-model"), models);
+    }
+
     // Test kind: collaboration test of the selector with a fixed clock.
     [Fact]
     public void FreshCachedExhaustionSelectsTheFallback()
