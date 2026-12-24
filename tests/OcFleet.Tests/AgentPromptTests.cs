@@ -136,6 +136,48 @@ public sealed class AgentPromptTests
             StringComparison.Ordinal);
     }
 
+    // Test kind: contract test of prompt text clients rely on.
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void RootAgentPromptOpensClaimLoopWithTheClaimCall(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+        var prompt = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
+        const string heading = "## Mandatory claim loop\n";
+
+        // Act
+        var start = prompt.IndexOf(heading, StringComparison.Ordinal);
+        var section = prompt[(start + heading.Length)..];
+        var firstStep = section[section.IndexOf("\n1. ", StringComparison.Ordinal)..].TrimStart();
+
+        // Assert
+        Assert.True(start >= 0);
+        Assert.StartsWith("1. `fleet_claim_next({ \"owner\": \"fleet-worker\" })`", firstStep, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test of prompt text clients rely on.
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void RootAgentPromptFillsEmptyTouchesAfterClaimInsteadOfSkipping(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("A task with empty `touches` is never skipped for that reason.", prompt, StringComparison.Ordinal);
+        Assert.Contains("fills `touches` after the claim with `fleet_refine`", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("skip a task with empty `touches`", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("empty `touches` overlaps everything", prompt, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void ReviewerPromptKeepsS1ListContiguous()
     {

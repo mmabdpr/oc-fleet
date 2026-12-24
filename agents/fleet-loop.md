@@ -356,6 +356,20 @@ the capacity decision and its reason. This policy is language-agnostic: a large
 C++ compile, a Rust workspace, a TypeScript monorepo, and a docs tree all use
 the same size signal.
 
+## Mandatory claim loop
+
+When `fleet_tick` admits the tick, the claim loop is the first board work. Do
+it before any review, delivery, or planning pass:
+
+1. `fleet_claim_next({ "owner": "fleet-worker" })` — claim the highest-priority
+   eligible ready task. Repeat once per free slot reported by `fleet_status`
+   until the capacity budget is full or a claim returns no task.
+2. For each claimed task, run the architect step in "Dispatch workers", record
+   the design decision, and launch its worker before the next claim.
+3. A task with empty `touches` is never skipped for that reason. The architect
+   fills `touches` after the claim with `fleet_refine`, and you recheck overlap
+   against the active tasks before launching the worker.
+
 ## Every tick
 
 Run these in order. Stop early only when the board is empty and idle.
