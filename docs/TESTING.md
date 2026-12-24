@@ -210,6 +210,39 @@ Checklist for every new or changed test:
 Coverage and Arrange-Act-Assert layout do not show that a test is outcome-based;
 reviewers check the criterion-to-test mapping and the red run instead.
 
+## Red/green phase
+
+Every change that has testable behavior starts with a failing test. The phase
+has three steps:
+
+1. **Red.** Before changing production code, write the red test: a test that
+   asserts the user-observed behavior named in the acceptance criteria. Run it
+   and confirm it fails for the expected reason, not because of a typo or a
+   missing fixture.
+2. **Red evidence.** Record the red test name, the exact command that ran it,
+   and the observed failure reason. The worker includes this in the submission
+   alongside the green run.
+3. **Green.** Make the change, then rerun the same command. The same test now
+   passes, and the rest of the suite stays green.
+
+The red test must assert what a user or caller observes: returned values,
+rendered text, persisted state. A test that only asserts internals or that a mock
+was called can pass without the behavior working, so it does not count as a red
+test.
+
+Exemptions apply to documentation-only changes, mechanical changes (a rename or
+a formatting pass), and changes with no testable behavior. The task brief states
+the exemption and its reason; without a stated exemption the red evidence is
+required.
+
+Consequences when the phase is skipped:
+
+- The orchestrator rejects a worker handoff that has no red evidence unless the
+  task is exempt, and sends the task back to in progress.
+- A reviewer blocks the change request as S1 when red evidence is missing or the
+  red test does not assert the user-observed behavior.
+- A verifier fails a submission whose red evidence does not cite a failing run.
+
 ## Dependency inversion principles
 
 High-level policy does not depend on low-level detail; both depend on
