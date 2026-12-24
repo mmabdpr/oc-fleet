@@ -40,6 +40,17 @@ export class DesktopGuiHostUnavailableError extends Error {
     }
 }
 
+const KEYBOARD_KEYS = {
+    PageUp: 33,
+    PageDown: 34,
+    End: 35,
+    Home: 36,
+    ArrowUp: 38,
+    ArrowDown: 40,
+} as const
+
+export type KeyboardKeyName = keyof typeof KEYBOARD_KEYS
+
 export type DesktopGuiPoint = { x: number; y: number }
 
 export type DesktopGuiHost = {
@@ -57,6 +68,10 @@ export type DesktopGuiHost = {
     clickKey(key: string): Promise<void>
     /** Sends a real mouse-wheel gesture over the element's center (CDP, not a synthetic DOM event). */
     wheelKey(key: string, deltaY: number): Promise<void>
+    /** Moves keyboard focus to the element so the next real key press reaches it. */
+    focusKey(key: string): Promise<void>
+    /** Sends a real keyboard key press (CDP key events, not a synthetic DOM event) to the focused element. */
+    pressKeyboard(name: KeyboardKeyName): Promise<void>
     typeText(text: string): Promise<void>
     close(): Promise<void>
 }
@@ -528,6 +543,17 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
                 const point = await center(key)
                 await mouse("mouseMoved", point, { button: "none", buttons: 0 })
                 await mouse("mouseWheel", point, { deltaX: 0, deltaY })
+            },
+            async focusKey(key) {
+                const focused = await evaluate<boolean>(
+                    `(() => { const el = document.querySelector(${JSON.stringify(selectorFor(key))}); if (!el) return false; el.focus(); return document.activeElement === el })()`,
+                )
+                if (!focused) throw new Error(`browser element cannot take focus: ${key}`)
+            },
+            async pressKeyboard(name) {
+                const event = { key: name, code: name, windowsVirtualKeyCode: KEYBOARD_KEYS[name] }
+                await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...event })
+                await send("Input.dispatchKeyEvent", { type: "keyUp", ...event })
             },
             async typeText(text) {
                 await send("Input.insertText", { text })

@@ -3081,6 +3081,40 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
         expect(wheel).toEqual({ type: "mouseWheel", x: 60, y: 40, deltaX: 0, deltaY: 120 })
     })
 
+    it("focuses an element so a later key press reaches it", async () => {
+        // Arrange
+        const key = "fleet-sort-flip-backlog"
+
+        // Act
+        const focus = host.focusKey(key)
+
+        // Assert
+        await expect(focus).resolves.toBeUndefined()
+    })
+
+    it("rejects focusing an element that is not on the page", async () => {
+        // Arrange
+        const key = "missing-element"
+
+        // Act
+        const focus = host.focusKey(key)
+
+        // Assert
+        await expect(focus).rejects.toThrow("cannot take focus: missing-element")
+    })
+
+    it("dispatches a real key down and key up for pressKeyboard", async () => {
+        // Act
+        await host.pressKeyboard("PageDown")
+        const log = await host.evaluate<Array<{ type: string; key: string; vk: number }>>("__fakeKeyLog")
+
+        // Assert
+        expect(log.slice(-2)).toEqual([
+            { type: "rawKeyDown", key: "PageDown", vk: 34 },
+            { type: "keyUp", key: "PageDown", vk: 34 },
+        ])
+    })
+
     it("inserts text through the browser input path", async () => {
         // Arrange
         const text = "beta"

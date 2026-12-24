@@ -101,6 +101,7 @@
             if (typeof p.radius === "number") s.borderRadius = `${p.radius}px`
             if (p.clip) s.overflow = "hidden"
             if (p.scrollY) s.overflowY = "auto"
+            if (p.focusable) el.tabIndex = 0
             if (p.scrollX) s.overflowX = "auto"
             if (p.wrap) s.flexWrap = "wrap"
             if (typeof p.align === "string") {
@@ -414,9 +415,9 @@
             shell.appendChild(hostPanel)
         }
         if (state.dialog && dialogSpec && !inlineTaskDetail) {
-            if (state.dialog.id === "task") {
+            if (state.dialog.id === "task" || state.dialog.id === "text") {
                 const overlay = document.createElement("div")
-                overlay.dataset.key = "host-dialog-task"
+                overlay.dataset.key = `host-dialog-${state.dialog.id}`
                 overlay.dataset.role = "dialog"
                 overlay.style.position = "fixed"
                 overlay.style.inset = "0"
@@ -427,7 +428,7 @@
                 overlay.style.background = "rgba(0, 0, 0, 0.58)"
                 overlay.style.zIndex = "15"
                 const frame = document.createElement("div")
-                frame.dataset.key = "host-dialog-task-frame"
+                frame.dataset.key = `host-dialog-${state.dialog.id}-frame`
                 frame.style.width = "820px"
                 frame.style.maxWidth = "92vw"
                 // Host large dialogs are a fixed-height frame that neither scrolls nor
@@ -453,6 +454,13 @@
                 hostDialog.style.boxSizing = "border-box"
                 hostDialog.style.padding = "0"
                 hostDialog.style.border = "0"
+                if (params.get("dialogFrame") === "fixed") {
+                    // Host large dialogs are a fixed-height frame that neither scrolls nor grows.
+                    hostDialog.style.height = "86vh"
+                    hostDialog.style.display = "flex"
+                    hostDialog.style.flexDirection = "column"
+                    hostDialog.style.overflow = "hidden"
+                }
                 const node = dialogSpec.render(view, { data: state.dialog.data || {} })
                 if (node) hostDialog.appendChild(node)
                 hostDialog.dataset.delays = activeDelays()
@@ -761,7 +769,7 @@
         },
         Dialog: {
             Open(id, data) {
-                if (id !== "task") state.panelOpen = false
+                if (id !== "task" && id !== "text") state.panelOpen = false
                 state.dialog = { id, data: data || {} }
                 render()
             },
