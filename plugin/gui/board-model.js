@@ -556,6 +556,16 @@ function detailSections(task, tasks) {
     return sections
 }
 
+// Zero-width, format, and control characters (for example U+200B, U+FEFF, and
+// U+2060) have no glyph, so a chip holding only them is an empty rectangle.
+// This mirrors visibleText in src/tui-format.ts; the standalone bundle cannot
+// import TypeScript, and a unit test keeps the two in step.
+const INVISIBLE_CHARACTERS = /[\p{Cf}\p{Cc}]/gu
+
+function visibleText(value) {
+    return typeof value === "string" ? value.replace(INVISIBLE_CHARACTERS, "").trim() : ""
+}
+
 function cardModel(task) {
     const flags = []
     if (task.owner) flags.push(task.owner)
@@ -574,9 +584,9 @@ function cardModel(task) {
     return {
         id: task.id,
         title: task.title,
-        size: task.size,
-        risk: task.risk,
-        riskColor: riskColor(task.risk),
+        size: visibleText(task.size),
+        risk: visibleText(task.risk),
+        riskColor: riskColor(visibleText(task.risk)),
         priority: Number.isFinite(task.priority) ? `P${task.priority}` : "",
         flags: flags.join(" · "),
         blocked: task.blocked_reason
@@ -803,6 +813,7 @@ module.exports = {
     availableTaskActions,
     boardModel,
     cardModel,
+    visibleText,
     columnSort,
     compareTasks,
     coordinatorId,

@@ -294,6 +294,24 @@ function eventFor(key: string): { kind: string; key: string } {
     return { kind: "press", key }
 }
 
+function uiNodes(node: FakeUiNode): FakeUiNode[] {
+    return [node, ...(node.children ?? []).flatMap(uiNodes)]
+}
+
+function badgeTexts(node: FakeUiNode, taskId: string): Record<string, string[]> {
+    const badges = uiNodes(node).filter((item) => String(item.props.key).startsWith("fleet-card-badge-"))
+    return Object.fromEntries(
+        badges
+            .filter((badge) => String(badge.props.key).endsWith(taskId))
+            .map((badge) => [
+                String(badge.props.key),
+                uiNodes(badge)
+                    .map((child) => child.text)
+                    .filter((text): text is string => typeof text === "string"),
+            ]),
+    )
+}
+
 function buttonNodes(node: FakeUiNode): FakeUiNode[] {
     const buttons = node.type === "button" ? [node] : []
     for (const child of node.children ?? []) buttons.push(...buttonNodes(child))
@@ -693,6 +711,31 @@ const cases: ContractCase<BoardUiSubject>[] = [
             )
             assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0103")?.text, "high")
             assert.equal(findUiNode(rendered.node, "fleet-card-risk-T-0103")?.props.color, "var(--text-weak, #888)")
+        },
+    },
+    {
+        name: "renders no chip for blank, invisible, or missing size, risk, and priority",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const invisible = "\u200b\ufeff\u2060"
+            const tasks = [
+                { id: "T-0200", size: invisible, risk: "\u00a0 ", priority: Number.NaN },
+                { id: "T-0201", size: undefined, risk: invisible + "risky", priority: 0 },
+                { id: "T-0202", size: "S", risk: "", priority: undefined },
+            ].map((fields) => ({ ...quietTask, title: "Chips", status: "ready", ...fields }))
+            const model = boardModelFor({ tasks: tasks as never })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            assert.deepEqual(badgeTexts(rendered.node, "T-0200"), {})
+            assert.deepEqual(badgeTexts(rendered.node, "T-0201"), {
+                "fleet-card-badge-risk-T-0201": ["risky"],
+                "fleet-card-badge-priority-T-0201": ["P0"],
+            })
+            assert.deepEqual(badgeTexts(rendered.node, "T-0202"), { "fleet-card-badge-size-T-0202": ["S"] })
         },
     },
     {

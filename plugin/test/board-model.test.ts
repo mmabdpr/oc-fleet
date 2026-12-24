@@ -52,6 +52,7 @@ import {
 
 const model = loadPsychoscript<
     BoardModelModule & {
+        visibleText(value: unknown): string
         deliveryBar(delivery: BoardTask["delivery"], width?: number): string
         deliverySummary(delivery: BoardTask["delivery"]): string
         deliveryView(delivery: BoardTask["delivery"]): Record<string, unknown> | undefined
@@ -1048,6 +1049,16 @@ unitCases("detailMetaGroups", (item: BoardTask) => model.detailMetaGroups(item, 
     },
 ])
 
+unitCases("visibleText", (value: unknown) => model.visibleText(value), [
+    { name: "keeps visible text", input: "  risky ", expected: "risky" },
+    { name: "drops undefined", input: undefined, expected: "" },
+    { name: "drops non-string values", input: 7, expected: "" },
+    { name: "drops whitespace and no-break spaces", input: " \u00a0\t ", expected: "" },
+    { name: "drops zero-width and format characters", input: "\u200b\ufeff\u2060\u200d", expected: "" },
+    { name: "drops control characters", input: "\u0000\u0007", expected: "" },
+    { name: "strips invisible characters around visible text", input: "\u200bS\ufeff", expected: "S" },
+])
+
 unitCases(
     "cardModel",
     (item: BoardTask) => {
@@ -1122,6 +1133,34 @@ unitCases(
                 priority: "P2",
                 riskColor: "var(--text-link, #4da3ff)",
                 flags: "waiting for quota",
+                blocked: "",
+            },
+        },
+        {
+            name: "omits invisible size and risk and a non-finite priority",
+            input: task("T-0005", { size: "\u200b\ufeff" as never, risk: "\u00a0" as never, priority: Number.NaN }),
+            expected: {
+                id: "T-0005",
+                title: "Task T-0005",
+                size: "",
+                risk: "",
+                priority: "",
+                riskColor: "var(--text-weak, #888)",
+                flags: "",
+                blocked: "",
+            },
+        },
+        {
+            name: "keeps a zero priority and strips invisible characters from visible chips",
+            input: task("T-0006", { size: "\u200bS" as never, risk: "risky\ufeff" as never, priority: 0 }),
+            expected: {
+                id: "T-0006",
+                title: "Task T-0006",
+                size: "S",
+                risk: "risky",
+                priority: "P0",
+                riskColor: "var(--text-danger, #e06c75)",
+                flags: "",
                 blocked: "",
             },
         },

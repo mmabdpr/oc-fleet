@@ -284,11 +284,11 @@ test("tickLine renders tick state, reasons, and loop status", () => {
 // legacy GUI theme tokens.
 
 test("hasText accepts only values with visible text", () => {
-    const values = [undefined, null, "", "   ", "L"]
+    const values = [undefined, null, "", "   ", "\u200b", "\ufeff\u2060", "\u00a0", "L"]
 
     const results = values.map((value) => hasText(value))
 
-    assert.deepEqual(results, [false, false, false, false, true])
+    assert.deepEqual(results, [false, false, false, false, false, false, false, true])
 })
 
 test("riskColor maps shared risk roles to GUI theme tones", () => {

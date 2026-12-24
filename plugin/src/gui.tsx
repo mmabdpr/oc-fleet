@@ -68,6 +68,7 @@ import {
     message,
     parseMarkdown,
     hasText,
+    visibleText,
     riskColor,
     statusTone,
     tickLine,
@@ -1074,7 +1075,9 @@ export function Board(props: {
                                                             <div style={s.cardTop}>
                                                                 <span style={s.cardId}>{item.id}</span>
                                                                 {hasText(item.size) ? (
-                                                                    <span style={s.badge}>{item.size}</span>
+                                                                    <span style={s.badge}>
+                                                                        {visibleText(item.size)}
+                                                                    </span>
                                                                 ) : null}
                                                                 {hasText(item.risk) ? (
                                                                     <span
@@ -1083,7 +1086,7 @@ export function Board(props: {
                                                                             color: riskColor(item.risk),
                                                                         }}
                                                                     >
-                                                                        {item.risk}
+                                                                        {visibleText(item.risk)}
                                                                     </span>
                                                                 ) : null}
                                                                 {Number.isFinite(item.priority) ? (

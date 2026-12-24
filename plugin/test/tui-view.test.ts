@@ -630,6 +630,12 @@ test("the card meta line omits blank size, risk, and owner without dangling sepa
     assert.equal(meta, "P5")
 })
 
+test("the card meta line omits invisible-only size and risk", () => {
+    const meta = taskCardMeta({ priority: 5, size: "\u200b", risk: "\ufeff\u2060", owner: undefined })
+
+    assert.equal(meta, "P5")
+})
+
 test("a card with a sync reference or pull request is taller", () => {
     const synced = taskCardHeight(task({ sync_reference: "#7" }))
     const pullRequest = taskCardHeight(task({ delivery: { pull_request_number: 9 } }))
