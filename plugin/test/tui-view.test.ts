@@ -1,5 +1,9 @@
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
+import { dirname, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import test from "node:test"
+import { analyzeTuiLayout } from "./e2e/harness/visual-layout.ts"
 import type { BoardStatus, BoardTask, ReviewRecord, TaskEventRecord, VerificationRecord } from "../src/tui-types.ts"
 import { truncate } from "../src/tui-format.ts"
 import {
@@ -1021,17 +1025,110 @@ test("the tag filter label names the active board tags and is empty when off", (
     assert.deepEqual([tagFilterLabel({ board: ["a", "b"] }), tagFilterLabel({ board: [] })], [": #a #b", ""])
 })
 
-test("a 150x45 popup lets the board columns shrink so the footer stays above the bottom border", () => {
-    const popup = popupSize(150, 45)
+/**
+ * Renders the production popup once through the pinned OpenTUI offscreen
+ * renderer under the bundled Bun, with deterministic in-memory board data, and
+ * returns the settled character frame. The child process is the only place the
+ * Solid-transformed view can load; it prints the frame as JSON on stdout.
+ */
+const POPUP_FRAME_SCRIPT = `
+import { createComponent } from "solid-js"
+import { createMutable } from "solid-js/store"
+import { testRender } from "@opentui/solid"
+import { PluginContextProvider } from "@opencode/plugin/tui"
+import plugin from "./src/tui.tsx"
+import { createBoardDataPort, boardRpcOutput } from "./test/e2e/harness/board-data.ts"
 
-    const basis = popupBoardBasis("popup")
+const [cols, rows, mode] = [Number(process.argv[1]), Number(process.argv[2]), process.argv[3]]
+const port = createBoardDataPort({ state: "populated" })
+const rpc = {
+    call: async (input) => boardRpcOutput(port, "call", input),
+    ensure: async () => port.ensure(),
+    loop: async () => port.loop(),
+    tick: async () => port.tick(),
+    pause: async () => port.pause(),
+    resume: async () => port.resume(),
+    restart_loop: async () => undefined,
+    tui_log: async (input) => ({ accepted: input.records.length }),
+}
+const view = createMutable({ mode })
+const slots = []
+const idle = async () => undefined
+const feedback = { info: { base: "#00ffff" }, error: { base: "#ff0000" }, warning: { base: "#ffff00" }, success: { base: "#00ff00" } }
+const context = {
+    location: { directory: "/repo" },
+    data: { location: { default: () => ({ directory: "/repo" }) } },
+    client: { rpc: () => rpc, session: { inbox: { list: async () => [], cancel: idle } } },
+    storage: {
+        store: (key, options) => [
+            key === "oc-fleet-tui-view" ? view : createMutable({ ...options.initial }),
+            async (mutation) => mutation(view),
+        ],
+    },
+    theme: { background: { base: "#101010" }, text: { base: "#ffffff", muted: "#888888", feedback } },
+    renderer: { width: cols, height: rows },
+    keymap: { layer: () => {} },
+    ui: {
+        toast: { show: () => {} },
+        dialog: { alert: idle, confirm: idle, prompt: idle, select: idle },
+        panel: { open: () => true, close: () => {} },
+        router: { current: () => ({ type: "session", sessionID: "s" }), navigate: () => {} },
+        tabs: { focus: () => true },
+        slot: (claim) => slots.push(claim),
+    },
+}
+await plugin.setup(context)
+const setup = await testRender(
+    () => createComponent(PluginContextProvider, {
+        value: context,
+        get children() { return slots[0].render({ name: "oc-fleet.board", focused: true, width: cols, close: () => {} }) },
+    }),
+    { width: cols, height: rows },
+)
+for (let round = 0; round < 5; round += 1) {
+    await new Promise((settle) => setTimeout(settle, 50))
+    await setup.renderOnce()
+}
+process.stdout.write(JSON.stringify(setup.captureCharFrame()))
+setup.renderer.destroy()
+process.exit(0)
+`
 
-    assert.deepEqual(popup, { width: 140, height: 39 })
-    assert.equal(basis, 0)
+function renderBoardFrame(cols: number, rows: number, mode: "popup" | "panel"): string {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+    const bun = resolve(root, "node_modules", "bun", "bin", "bun.exe")
+    const run = spawnSync(
+        bun,
+        ["--preload", "@opentui/solid/preload", "--eval", POPUP_FRAME_SCRIPT, String(cols), String(rows), mode],
+        { cwd: root, encoding: "utf8", timeout: 60_000 },
+    )
+    assert.equal(run.status, 0, run.stderr)
+    return (JSON.parse(run.stdout) as string)
+        .split("\n")
+        .map((line) => line.trimEnd())
+        .join("\n")
+        .trimEnd()
+}
+
+test("the 150x45 popup keeps its footer above the bottom border with no layout violations", () => {
+    const cols = 150
+    const rows = 45
+
+    const frame = renderBoardFrame(cols, rows, "popup")
+
+    const lines = frame.split("\n")
+    const footerRow = lines.findIndex((line) => line.includes("esc close"))
+    const borderRow = lines.findLastIndex((line) => line.includes("└") && line.includes("┘"))
+    assert.ok(footerRow >= 0, `the popup footer is missing:\n${frame}`)
+    assert.ok(
+        borderRow > footerRow,
+        `footer row ${footerRow} must be above the bottom border row ${borderRow}:\n${frame}`,
+    )
+    assert.deepEqual(analyzeTuiLayout(frame, { cols, rows, viewMode: "popup" }), [], frame)
 })
 
-test("a panel keeps the content-sized board columns", () => {
-    const basis = popupBoardBasis("panel")
+test("a popup board column basis starts from zero while a panel keeps content sizing", () => {
+    const bases = [popupBoardBasis("popup"), popupBoardBasis("panel")]
 
-    assert.equal(basis, undefined)
+    assert.deepEqual(bases, [0, undefined])
 })
