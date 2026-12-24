@@ -183,14 +183,16 @@ public sealed class FleetConfig
     private static string BaseName(string part) =>
         Path.GetFileName(part.Replace('\\', '/'));
 
-    private static bool IsLauncher(string part)
+    private static bool IsInterpreter(string part)
     {
         var name = BaseName(part);
         return name.StartsWith("python", StringComparison.OrdinalIgnoreCase)
                || string.Equals(name, "py", StringComparison.OrdinalIgnoreCase)
-               || string.Equals(name, "py.exe", StringComparison.OrdinalIgnoreCase)
-               || string.Equals(name, "env", StringComparison.OrdinalIgnoreCase);
+               || string.Equals(name, "py.exe", StringComparison.OrdinalIgnoreCase);
     }
+
+    private static bool IsEnvLauncher(string part) =>
+        string.Equals(BaseName(part), "env", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// True only for the retired shape: the script itself as the executable,
@@ -207,12 +209,36 @@ public sealed class FleetConfig
             return true;
         }
 
-        if (!IsLauncher(probe[0]))
+        // The outer env launcher is parsed on its own: its options are
+        // skipped and the next token is the command it runs.
+        var commandIndex = 0;
+        if (IsEnvLauncher(probe[0]))
+        {
+            commandIndex = 1;
+            while (commandIndex < probe.Count && probe[commandIndex].StartsWith('-'))
+            {
+                commandIndex++;
+            }
+
+            if (commandIndex >= probe.Count)
+            {
+                return false;
+            }
+
+            if (IsScript(probe[commandIndex]))
+            {
+                return true;
+            }
+        }
+
+        if (!IsInterpreter(probe[commandIndex]))
         {
             return false;
         }
 
-        var operand = probe.Skip(1).FirstOrDefault(static part => !part.StartsWith('-') && !IsLauncher(part));
+        // Only the interpreter's first script operand counts; later
+        // occurrences of the script name are ordinary arguments.
+        var operand = probe.Skip(commandIndex + 1).FirstOrDefault(static part => !part.StartsWith('-'));
         return operand is not null && IsScript(operand);
     }
 }

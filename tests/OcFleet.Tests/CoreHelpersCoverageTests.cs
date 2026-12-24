@@ -427,6 +427,7 @@ public sealed class FleetConfigCoverageTests
     [InlineData("""{"quota_probe": ["/x/quota-check.py", "--json"]}""")]
     [InlineData("""{"quota_probe": ["python3", "/x/quota-check.py", "--json"]}""")]
     [InlineData("""{"quota_probe": ["/usr/bin/env", "-S", "python3", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["env", "/x/quota-check.py"]}""")]
     [InlineData("""{"quota_probe": ["C:\\scripts\\QUOTA-CHECK.PY"]}""")]
     public void LoadMigratesLegacyScriptProbesToTheBuiltInProbeInMemory(string json)
     {
@@ -449,6 +450,10 @@ public sealed class FleetConfigCoverageTests
     [InlineData("""{"quota_probe": ["probe", "--json"]}""")]
     [InlineData("""{"quota_probe": ["probe", "/x/quota-check.py", "--json"]}""")]
     [InlineData("""{"quota_probe": ["python3", "other.py", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "python_probe.py", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["env", "python3", "python_probe.py", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["env", "-S"]}""")]
+    [InlineData("""{"quota_probe": ["env", "uv", "run", "/x/quota-check.py"]}""")]
     [InlineData("""{"quota_probe": ["python3", "-u"]}""")]
     [InlineData("""{"quota_probe": ["python3"]}""")]
     public void LoadKeepsCustomProbeArgvUnchanged(string json)
