@@ -34,6 +34,11 @@ public sealed class VmRunnerServiceTests
                     return new ProcessResult(0, Encoding.UTF8.GetBytes("/usr/bin/node\n"), []);
                 }
 
+                if (key == "/usr/bin/node --version")
+                {
+                    return new ProcessResult(0, Encoding.UTF8.GetBytes("v26.15.1\n"), []);
+                }
+
                 return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
             };
         }
@@ -158,7 +163,7 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Equal(["check", "verify-isolation", "query-state", "start", "exec", "copy-in", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "path-exists", "path-exists", "path-exists", "exec", "stop"], fixture.Driver.Operations);
+        Assert.Equal(["check", "verify-isolation", "query-state", "start", "exec", "copy-in", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "path-exists", "path-exists", "path-exists", "exec", "stop"], fixture.Driver.Operations);
         var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
         Assert.True(Directory.Exists(Path.Combine(runDirectory, "commands")));
         Assert.True(File.Exists(Path.Combine(runDirectory, "commands/01-install-dependencies.stdout.txt")));
@@ -737,7 +742,7 @@ public sealed class VmRunnerServiceTests
         using var workspace = new TestWorkspace();
         fixture.Driver.ExecuteHandler = command => failure switch
         {
-            "root" when command.Arguments[0] == "id" && command.AsRoot => new ProcessResult(1, [], []),
+            "root" when command.Arguments[0] == "id" && command.AsRoot => new ProcessResult(0, Encoding.UTF8.GetBytes("1000\n"), []),
             "user" when command.Arguments[0] == "id" && !command.AsRoot => new ProcessResult(0, Encoding.UTF8.GetBytes("0\n"), []),
             "node" when command.Arguments.Count >= 3 && command.Arguments[2] == "command -v node" => new ProcessResult(1, [], []),
             "launch" when command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal) => new ProcessResult(1, [], []),
@@ -755,6 +760,118 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(1, exit);
         Assert.Equal("stop", fixture.Driver.Operations[^1]);
         Assert.Contains(failure == "root" ? "requires root access" : failure == "user" ? "must be non-root" : failure == "node" ? "node executable" : failure == "launch" ? "cannot start the guest isolation channel" : failure == "ready" ? "did not become ready" : "proof failed", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    private static bool IsRootProbe(ExecCommand command) =>
+        command.AsRoot && command.Arguments is ["id", "-u"];
+
+    private static bool IsLaunch(ExecCommand command) =>
+        command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal);
+
+    // Test kind: collaboration test for the bounded retry of a transient root probe transport failure.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RunRetriesTransientRootProbeFailuresThenLaunchesWithRootOnEveryChannelExec(bool timedOut)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var attempts = 0;
+        fixture.Driver.ExecuteHandler = command =>
+            IsRootProbe(command) && ++attempts < 3
+                ? new ProcessResult(timedOut ? 1 : 255, [], Encoding.UTF8.GetBytes("PrlJob_GetResult: Invalid argument"), timedOut)
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(3, fixture.Driver.Executes.Count(IsRootProbe));
+        Assert.All(fixture.Driver.Executes.Where(IsLaunch), command => Assert.True(command.AsRoot));
+        Assert.Contains(fixture.Driver.Executes, IsLaunch);
+    }
+
+    // Test kind: collaboration test; a persistent transport failure is reported with exit code and stderr and never launches.
+    [Fact]
+    public void RunReportsPersistentRootProbeTransportFailureWithoutLaunching()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command =>
+            IsRootProbe(command)
+                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("transport down"))
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        var error = fixture.Error.ToString();
+        Assert.Contains("cannot verify guest root access after 3 attempts: exit 255: transport down", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("requires root access", error, StringComparison.Ordinal);
+        Assert.Equal(3, fixture.Driver.Executes.Count(IsRootProbe));
+        Assert.DoesNotContain(fixture.Driver.Executes, IsLaunch);
+    }
+
+    // Test kind: collaboration test; a definite non-transport failure is not retried.
+    [Fact]
+    public void RunDoesNotRetryANonTransportRootProbeFailure()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command =>
+            IsRootProbe(command)
+                ? new ProcessResult(1, [], Encoding.UTF8.GetBytes("sudo: a password is required"))
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("cannot verify guest root access: exit 1: sudo: a password is required", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Single(fixture.Driver.Executes, IsRootProbe);
+        Assert.DoesNotContain(fixture.Driver.Executes, IsLaunch);
+    }
+
+    // Test kind: collaboration test for the guest Node preflight.
+    [Theory]
+    [InlineData("v22.22.1")]
+    [InlineData("v26.3.9")]
+    [InlineData("not a version")]
+    public void RunFailsBeforeLaunchWhenGuestNodeIsOlderThanRequired(string version)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments is ["/usr/bin/node", "--version"]
+                ? new ProcessResult(0, Encoding.UTF8.GetBytes(version + "\n"), [])
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains(
+            $"guest node {version} is older than required {ProvisionCatalog.RequiredNodeVersion}; run provision",
+            fixture.Error.ToString(),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(fixture.Driver.Executes, IsLaunch);
     }
 
     // Test kind: collaboration test for timeout waiting on guest readiness.
@@ -1070,6 +1187,11 @@ public sealed class VmRunnerServiceTests
         if (key == "sh -c command -v node")
         {
             return new ProcessResult(0, Encoding.UTF8.GetBytes("/usr/bin/node\n"), []);
+        }
+
+        if (key == "/usr/bin/node --version")
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes("v26.15.1\n"), []);
         }
 
         return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);

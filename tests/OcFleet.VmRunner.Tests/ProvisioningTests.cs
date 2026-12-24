@@ -372,6 +372,46 @@ public sealed class ProvisioningTests
         }
     }
 
+    // Test kind: state-based unit test of the single Node requirement shared by probe, install, and preflight.
+    [Theory]
+    [InlineData("v26.4.0", true)]
+    [InlineData("v26.15.1\n", true)]
+    [InlineData("v27.0.0-alpha.0.5.0", true)]
+    [InlineData("v26.3.9", false)]
+    [InlineData("v22.22.1", false)]
+    [InlineData("v26", false)]
+    [InlineData("ok", false)]
+    [InlineData("", false)]
+    public void NodeSatisfiesComparesAgainstTheRequiredVersion(string reported, bool expected)
+    {
+        // Arrange
+        // Act
+        var satisfied = ProvisionCatalog.NodeSatisfies(reported);
+
+        // Assert
+        Assert.Equal(expected, satisfied);
+    }
+
+    // Test kind: state-based unit test over the node step text and catalog version.
+    [Fact]
+    public void NodeStepProbesAndInstallsTheSharedRequirementAndBumpsTheCatalogVersion()
+    {
+        // Arrange
+        var step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
+
+        // Act
+        var probe = step.Probe.Arguments[2];
+        var action = step.Action("tester").Arguments[2];
+
+        // Assert
+        Assert.Equal("26.4.0", ProvisionCatalog.RequiredNodeVersion);
+        Assert.True(ProvisionCatalog.NodeSatisfies(ProvisionCatalog.InstalledNodeVersion));
+        Assert.Contains("a>26||(a===26&&b>=4)", probe, StringComparison.Ordinal);
+        Assert.Contains($"v={ProvisionCatalog.InstalledNodeVersion};", action, StringComparison.Ordinal);
+        Assert.Contains(ProvisionCatalog.RequiredNodeVersion, step.Summary, StringComparison.Ordinal);
+        Assert.Equal(5, ProvisionCatalog.Version);
+    }
+
     // Test kind: state-based unit test over the node action text.
     [Fact]
     public void NodeActionInstallsAChecksumVerifiedOfficialBuildWithTypeScriptSupport()
@@ -492,7 +532,7 @@ public sealed class ProvisioningTests
     public void CatalogVersionReflectsTheRevisedPrerequisites()
     {
         // Arrange
-        var expected = 4;
+        var expected = 5;
 
         // Act
         var version = ProvisionCatalog.Version;

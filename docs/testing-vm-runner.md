@@ -166,7 +166,7 @@ or launch; a host invocation fails closed with an isolation message.
 
 ## Provisioning the selected VM
 
-The real UI and coverage suites need Node.js 22.6 or newer built with TypeScript
+The real UI and coverage suites need Node.js 26.4 or newer built with TypeScript
 support (some distribution builds report a new enough version but fail with
 `ERR_NO_TYPESCRIPT`, so the node step installs the checksum-verified official
 build into `/usr/local`), with npm and npx,

@@ -20,14 +20,21 @@ internal sealed record ProvisionStep(
 /// </summary>
 internal static class ProvisionCatalog
 {
-    public const int Version = 4;
+    public const int Version = 5;
+
+    // The single Node.js requirement (the engines range of the TUI toolkit): the provisioning probe, the
+    // install pin, and the pre-launch preflight all derive from these constants.
+    public const int RequiredNodeMajor = 26;
+    public const int RequiredNodeMinor = 4;
+    public const string RequiredNodeVersion = "26.4.0";
+    public const string InstalledNodeVersion = "26.15.1";
 
     private const string AptPrefix = "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends ";
 
     private const string NodeProbe =
         "p=$(command -v node) && case \"$p\" in /*) ;; *) exit 1;; esac"
         + " && command -v npm >/dev/null && command -v npx >/dev/null"
-        + " && node -e 'const [a,b]=process.versions.node.split(\".\").map(Number);process.exit(a>22||(a===22&&b>=6)?0:1)'"
+        + " && node -e 'const [a,b]=process.versions.node.split(\".\").map(Number);process.exit(a>26||(a===26&&b>=4)?0:1)'"
         + " && t=$(mktemp) && mv \"$t\" \"$t.ts\" && echo 'const x: number = 1; process.exit(x - 1)' > \"$t.ts\""
         + " && { node --experimental-strip-types \"$t.ts\" >/dev/null 2>&1; r=$?; rm -f \"$t.ts\"; [ \"$r\" -eq 0 ]; }"
         + " && echo \"node $(node --version) at $p, npm $(npm --version)\"";
@@ -36,7 +43,7 @@ internal static class ProvisionCatalog
     // can report a new enough version yet lack TypeScript support (ERR_NO_TYPESCRIPT), so the node
     // step installs the checksum-verified official build into /usr/local, which precedes /usr/bin.
     private const string NodeAction =
-        "export DEBIAN_FRONTEND=noninteractive; v=22.22.1; set -e;"
+        "export DEBIAN_FRONTEND=noninteractive; v=26.15.1; set -e;"
         + " if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils; fi;"
         + " case \"$(uname -m)\" in aarch64|arm64) a=arm64;; x86_64|amd64) a=x64;; *) echo \"oc-fleet-provision: unsupported architecture\" >&2; exit 1;; esac;"
         + " d=$(mktemp -d); f=node-v$v-linux-$a.tar.xz; u=https://nodejs.org/dist/v$v;"
@@ -108,7 +115,7 @@ internal static class ProvisionCatalog
             _ => Script(AptPrefix + "git ca-certificates")),
         new(
             "node",
-            "Node.js 22.6 or newer with TypeScript support, npm, and npx at absolute paths",
+            $"Node.js {RequiredNodeVersion} or newer with TypeScript support, npm, and npx at absolute paths",
             Probe(NodeProbe),
             _ => Script(NodeAction)),
         new(
@@ -122,6 +129,18 @@ internal static class ProvisionCatalog
             Probe(BrowserProbe),
             _ => Script("export DEBIAN_FRONTEND=noninteractive; apt-get update && (apt-get install -y chromium || apt-get install -y chromium-browser)")),
     ];
+
+    /// <summary>
+    /// True when the output of <c>node --version</c> (for example <c>v26.15.1</c>) names a release at or
+    /// above the required one; anything unparseable does not satisfy it.
+    /// </summary>
+    public static bool NodeSatisfies(string reportedVersion)
+    {
+        var text = reportedVersion.Trim().TrimStart('v');
+        var core = text.Split('-', '+')[0];
+        return System.Version.TryParse(core, out var parsed)
+            && parsed >= new System.Version(RequiredNodeMajor, RequiredNodeMinor);
+    }
 
     private static ExecCommand Probe(string script) =>
         new(["sh", "-c", script], string.Empty, TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds, ReadOnlyProbe: true);
