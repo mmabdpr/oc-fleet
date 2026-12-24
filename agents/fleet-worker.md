@@ -137,7 +137,7 @@ delegate, push, or ask the user.
 - Never invoke `fleetctl`, `fleetd`, the `opencode` CLI, `gh`, `glab`, or
   `sudo`. Never create a session manually: top-level sessions bypass Fleet
   parentage and are not part of the fleet. Use Fleet tools and the proper
-  subagent mechanism only. Never push, force-push, create a PR, or rewrite
+  subagent mechanism only. Never push, force-push, create a change request, or rewrite
   published history.
 - Shell is for building, testing, formatting, and git work inside your worktree.
   Do not use it to ask the user or to work around a board-tool failure.
