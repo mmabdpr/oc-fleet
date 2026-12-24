@@ -437,24 +437,22 @@ public sealed class RootGateTests
         await started.Task.WaitAsync(Patient);
         var exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
         time.Mark();
+        var late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
 
         // Act
         // Only the late query's deadline fires, so the exclusive request keeps
         // the turn and the late query can only fail busy.
-        var error = await Assert.ThrowsAsync<FleetException>(async () =>
-        {
-            var late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
-            Assert.True(time.FireSinceMark() >= 1);
-            await late;
-        });
+        var fired = time.FireSinceMark();
+        var error = await Record.ExceptionAsync(() => late);
         release.SetResult();
         await query;
         var exclusiveResult = await exclusive;
 
         // Assert
+        var busy = Assert.IsType<FleetException>(error);
         Assert.Equal(
-            ("busy", true, 0),
-            (error.Code, error.Message.StartsWith("engine busy running status", StringComparison.Ordinal), exclusiveResult));
+            (true, "busy", true, 0),
+            (fired >= 1, busy.Code, busy.Message.StartsWith("engine busy running status", StringComparison.Ordinal), exclusiveResult));
     }
 
     [Fact]
@@ -468,21 +466,19 @@ public sealed class RootGateTests
         await started.Task.WaitAsync(Patient);
         var exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
         time.Mark();
-        await Assert.ThrowsAsync<FleetException>(async () =>
-        {
-            var late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
-            time.FireSinceMark();
-            await late;
-        });
+        var late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
+        time.FireSinceMark();
+        await Record.ExceptionAsync(() => late);
 
         // Act
         time.FireAll();
-        var error = await Assert.ThrowsAsync<FleetException>(() => exclusive);
+        var error = await Record.ExceptionAsync(() => exclusive);
         release.SetResult();
         await query;
 
         // Assert
-        Assert.Equal(("busy", "engine busy running status"), (error.Code, error.Message));
+        var busy = Assert.IsType<FleetException>(error);
+        Assert.Equal(("busy", "engine busy running status"), (busy.Code, busy.Message));
     }
 
     [Fact]

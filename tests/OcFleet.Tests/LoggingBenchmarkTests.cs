@@ -34,32 +34,25 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
             LoggingPipelineTests.Options(minimumLevel: LogLevel.Fatal));
         var spec = LoggingPipelineTests.FlushSpec();
         var context = LoggingFixtures.Context();
-        for (var warmup = 0; warmup < 10_000; warmup++)
+        WarmUntilAllocationFree(pipeline, spec, context);
+        var noGc = GC.TryStartNoGCRegion(1_000_000);
+
+        // Act
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var start = Stopwatch.GetTimestamp();
+        for (var index = 0; index < 200_000; index++)
         {
             pipeline.TryEmit(spec, context);
         }
 
-        // Act
-        // One-off runtime work (tiered compilation, type loading) can be billed
-        // to the measuring thread once. A real per-call allocation shows in
-        // every attempt, so zero bytes on any attempt proves the path is clean.
-        var allocated = long.MaxValue;
-        var elapsed = TimeSpan.MaxValue;
-        for (var attempt = 1; attempt <= 3 && allocated != 0; attempt++)
+        var elapsedTicks = Stopwatch.GetTimestamp() - start;
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        if (noGc && System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion)
         {
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            var start = Stopwatch.GetTimestamp();
-            for (var index = 0; index < 200_000; index++)
-            {
-                pipeline.TryEmit(spec, context);
-            }
-
-            var elapsedTicks = Stopwatch.GetTimestamp() - start;
-            var attemptBytes = GC.GetAllocatedBytesForCurrentThread() - before;
-            output.WriteLine($"disabled attempt {attempt}: {attemptBytes} bytes");
-            allocated = Math.Min(allocated, attemptBytes);
-            elapsed = TimeSpan.FromSeconds((double)elapsedTicks / Stopwatch.Frequency);
+            GC.EndNoGCRegion();
         }
+
+        var elapsed = TimeSpan.FromSeconds((double)elapsedTicks / Stopwatch.Frequency);
 
         // Assert
         Assert.Equal(0, allocated);
@@ -76,6 +69,26 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
         output.WriteLine(
             $"disabled: {elapsed.TotalMilliseconds * 1000 / 200_000:F3} us/call, " +
             $"{allocated} bytes, strict={strict}");
+    }
+
+    // Runs short passes until two consecutive passes allocate nothing on this
+    // thread (bounded), so one-off runtime work such as tiered compilation is
+    // finished before the single measured pass. It asserts nothing; the measured
+    // pass alone decides the zero-byte gate.
+    private static void WarmUntilAllocationFree(LogPipeline pipeline, LogEventSpec spec, OperationContext context)
+    {
+        var quiet = 0;
+        for (var pass = 0; pass < 50 && quiet < 2; pass++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var call = 0; call < 10_000; call++)
+            {
+                pipeline.TryEmit(spec, context);
+            }
+
+            quiet = GC.GetAllocatedBytesForCurrentThread() == before ? quiet + 1 : 0;
+            Thread.Sleep(5);
+        }
     }
 
     // Test kind: performance benchmark (not a behavioral unit test). Latency
