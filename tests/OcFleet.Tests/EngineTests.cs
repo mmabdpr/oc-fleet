@@ -143,6 +143,107 @@ public sealed partial class EngineTests
         Assert.Equal(["/cwd", "/one", "/two"], harness.Factory.Engines.Select(item => item.Root));
     }
 
+    private static readonly TimeSpan GateTimeout = TimeSpan.FromSeconds(30);
+
+    private sealed class GatedHost
+    {
+        private int _calls;
+
+        public GatedHost()
+        {
+            Harness.Console.Enqueue("{\"id\":\"first\",\"method\":\"ping\"}");
+            Harness.Console.Enqueue("{\"id\":\"second\",\"method\":\"ping\"}");
+            Engine.Handler = (_, _) =>
+            {
+                var call = Interlocked.Increment(ref _calls);
+                ReadsAtCall.Enqueue(Harness.Console.ReadCount);
+                if (call == 1)
+                {
+                    Entered.Set();
+                    if (!Gate.Wait(GateTimeout))
+                    {
+                        throw new TimeoutException("gate was never released");
+                    }
+                }
+
+                return new { ok = true, call };
+            };
+        }
+
+        public HostHarness Harness { get; } = new();
+
+        public FakeEngine Engine => Harness.Factory.EngineFor("/cwd");
+
+        public ManualResetEventSlim Entered { get; } = new(false);
+
+        public ManualResetEventSlim Gate { get; } = new(false);
+
+        public System.Collections.Concurrent.ConcurrentQueue<int> ReadsAtCall { get; } = new();
+
+        public Task<int> Start()
+        {
+            var run = Task.Run(() => Harness.Run());
+            Assert.True(Entered.Wait(GateTimeout), "engine never received the first request");
+            return run;
+        }
+    }
+
+    [Fact]
+    public async Task Host_WhileFirstRequestIsInFlight_DoesNotReadOrServeASecondRequest()
+    {
+        // Arrange
+        var host = new GatedHost();
+        Task<int>? run = null;
+        try
+        {
+            // Act
+            run = host.Start();
+
+            // Assert
+            Assert.Equal(1, host.Harness.Console.ReadCount);
+            Assert.Single(host.Engine.Calls);
+            Assert.Equal(0, host.Harness.Console.Output.Length);
+        }
+        finally
+        {
+            host.Gate.Set();
+            if (run is not null)
+            {
+                await run.WaitAsync(GateTimeout);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Host_AfterFirstRequestReturns_WritesItsResponseBeforeReadingTheSecond()
+    {
+        // Arrange
+        var host = new GatedHost();
+        Task<int>? run = null;
+        var code = -1;
+        try
+        {
+            run = host.Start();
+
+            // Act
+            host.Gate.Set();
+            code = await run.WaitAsync(GateTimeout);
+        }
+        finally
+        {
+            host.Gate.Set();
+        }
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(
+            ["first", "second"],
+            host.Harness.Console.Responses().Select(item => item.GetProperty("id").GetString()));
+        Assert.Equal([1, 2], host.ReadsAtCall);
+        Assert.Equal(0, host.Harness.Console.OutputLengthsAtRead[0]);
+        Assert.True(host.Harness.Console.OutputLengthsAtRead[1] > 0);
+    }
+
     [Fact]
     public async Task Host_RoutesStatusAndBoardTasksToTheirOwnRootEngines()
     {
@@ -7486,7 +7587,18 @@ public sealed partial class EngineTests
 
         public void Enqueue(string line) => _lines.Enqueue(line);
 
-        public string? ReadLine() => _lines.Count == 0 ? null : _lines.Dequeue();
+        private int _readCount;
+
+        public int ReadCount => Volatile.Read(ref _readCount);
+
+        public List<long> OutputLengthsAtRead { get; } = [];
+
+        public string? ReadLine()
+        {
+            OutputLengthsAtRead.Add(Output.Length);
+            Interlocked.Increment(ref _readCount);
+            return _lines.Count == 0 ? null : _lines.Dequeue();
+        }
 
         public Stream OpenOutput()
         {

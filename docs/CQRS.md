@@ -243,6 +243,32 @@ handlers. They map each public operation to exactly one handler and keep reads
 and writes on separate branches. A facade must not reach around a handler to a
 store.
 
+## Engine request concurrency
+
+The command/query split described above is a code-structure boundary, not a
+runtime one: the engine process serves every request, query or command, one at
+a time.
+
+- The engine host reads one request line, dispatches it synchronously, writes
+  its response, and only then reads the next line. A request that arrives while
+  another is running waits unread in the operating-system pipe; it is not
+  started, reordered, or cancelled.
+- Short queries (status, board tasks, loop status, sync status) therefore queue
+  behind a long command (a loop tick, delivery, quota probe, or sync). A client
+  that applies a short read deadline observes a timeout even though the engine
+  is healthy. Responses are always returned in request order.
+- The per-root engine keeps mutable per-request state that is not safe to share
+  between concurrent requests: the lazily opened board handle, the board
+  revision counter, and the pending peak-hour observation. Serving requests
+  concurrently needs that state separated first, so the sequential loop also
+  serves as the single-writer guarantee for the board.
+
+A characterization test in `EngineTests` pins this behavior: with the engine
+blocked inside the first request, the host has read exactly one line, made one
+engine call, and written nothing; after release the first response is written
+before the second line is read. Any change that serves requests concurrently
+must update that test deliberately.
+
 ## Guardrail
 
 `ArchitectureGuardrailTests` enforces the boundary with reflection over the

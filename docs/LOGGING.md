@@ -242,7 +242,9 @@ command is not visible. `queue_wait_ms` is the in-loop time from receipt to the
 start of dispatch. When it exceeds 50 ms, `engine.request.started` also carries
 `busy_method` and `busy_age_ms`: the method of the previous request that held
 the loop and how long ago it started. Both fields are omitted otherwise. Field
-building is skipped when Debug is disabled.
+building is skipped when Debug is disabled. The one-request-at-a-time model
+behind these fields is described in "Engine request concurrency" in
+[CQRS](CQRS.md).
 
 
 The request loop stays asynchronous and non-blocking: `TryEmit` is a bounded
