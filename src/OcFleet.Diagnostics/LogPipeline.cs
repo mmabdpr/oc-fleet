@@ -315,7 +315,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         Volatile.Write(ref stopping, 1);
         queue.Close();
         signal.Pulse();
-        using var deadline = new CancellationTokenSource(options.DrainTimeout);
+        using var deadline = new CancellationTokenSource(options.DrainTimeout, options.DrainTimeProvider);
         var drained = false;
         try
         {

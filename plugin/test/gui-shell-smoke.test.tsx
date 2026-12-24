@@ -800,6 +800,46 @@ describe("gui shell smoke", () => {
             }
         })
 
+        it("keeps the cards and shows a stale line when a later refresh fails", async () => {
+            // Arrange
+            let failBoard = false
+            const harness = createHarness({
+                ensure: () => ({ result: { ok: true, initialized: true } }),
+                board_tasks: () => {
+                    if (failBoard) throw new Error("engine busy with deliver (42s)")
+                    return { result: [boardTask()] }
+                },
+                status: () => ({ result: status() }),
+                loop: () => loopInfo(),
+            })
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            try {
+                await flush()
+                failBoard = true
+
+                // Act
+                button(mounted.container, "board.refresh").click()
+                await flush()
+
+                // Assert
+                expect(mounted.container.textContent).toContain("T-0001")
+                expect(mounted.container.textContent).toContain(
+                    "engine busy with deliver (42s) (see plugin.engine.rpc_failed)",
+                )
+
+                // Act: the engine recovers and the user presses Retry
+                failBoard = false
+                button(mounted.container, "board.retry").click()
+                await flush()
+
+                // Assert: the stale line clears and the cards remain
+                expect(mounted.container.querySelector('[data-testid="board-stale"]')).toBeNull()
+                expect(mounted.container.textContent).toContain("T-0001")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
         it("reports background poll failures", async () => {
             // Arrange
             vi.useFakeTimers()

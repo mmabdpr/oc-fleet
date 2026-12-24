@@ -46,6 +46,13 @@ public sealed record LogPipelineOptions
 
     public TimeSpan DrainTimeout { get; init; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// Clock that starts the shutdown drain deadline. Production uses the
+    /// system clock; tests supply a manual provider so the deadline fires only
+    /// when the test releases it.
+    /// </summary>
+    public TimeProvider DrainTimeProvider { get; init; } = TimeProvider.System;
+
     /// <summary>Creates a new opaque installation identifier for fresh installs.</summary>
     public static string NewInstanceId() => Guid.NewGuid().ToString("n");
 
@@ -112,6 +119,11 @@ public sealed record LogPipelineOptions
             throw new ArgumentOutOfRangeException(
                 nameof(SinkRetryDelay),
                 "the sink retry delay must be shorter than the retry budget");
+        }
+
+        if (DrainTimeProvider is null)
+        {
+            throw new ArgumentNullException(nameof(DrainTimeProvider));
         }
 
         if (DrainTimeout <= TimeSpan.Zero || DrainTimeout > TimeSpan.FromSeconds(5))

@@ -22,6 +22,8 @@ import {
     detailDependencyTasks,
     detailTrail,
     loadLine,
+    STALE_LOG_REF,
+    staleLine,
     message,
     hasText,
     riskColor,
@@ -40,6 +42,7 @@ import {
     type ProjectRule,
     type RefreshPorts,
     type RefreshState,
+    type StaleSnapshot,
     type RulesPorts,
     type RulesState,
     type SetupPorts,
@@ -503,6 +506,7 @@ function refreshHarness() {
         status: null as Status | null,
         loop: null as LoopInfo | null,
         error: null as string | null,
+        stale: null as StaleSnapshot | null,
         loadingStage: "",
     }
     const handlers = new Map<string, (root: string, params: Record<string, unknown>) => unknown>()
@@ -518,6 +522,9 @@ function refreshHarness() {
         },
         setError: (value) => {
             stateValues.error = value
+        },
+        setStale: (value) => {
+            stateValues.stale = value
         },
         setFleetMissing: (value) => {
             stateValues.fleetMissing = value
@@ -2064,4 +2071,90 @@ test("board togglePause warns when the schedule still pauses auto ticks", async 
 
     // Assert
     assert.deepEqual(h.toasts, [{ description: "Manual pause cleared. Auto-ticks remain paused.", variant: "default" }])
+})
+
+// Stale snapshot behavior. Kind: collaboration test of the refresh controller
+// against fake query and state ports.
+test("a failed refresh after a good one keeps the board and reports a stale snapshot", async () => {
+    // Arrange
+    const h = refreshHarness()
+    await h.refresh()
+    h.on("board_tasks", () => {
+        throw new Error("engine busy with deliver (42s)")
+    })
+
+    // Act
+    await h.refresh()
+
+    // Assert
+    assert.equal(h.stateValues.tasks.length, 1)
+    assert.equal(h.stateValues.loaded, true)
+    assert.equal(h.stateValues.error, null)
+    assert.equal(h.stateValues.stale?.reason, "engine busy with deliver (42s)")
+    assert.equal(h.stateValues.stale?.logRef, STALE_LOG_REF)
+})
+
+test("the next successful refresh clears the stale snapshot without user action", async () => {
+    // Arrange
+    const h = refreshHarness()
+    await h.refresh()
+    h.on("board_tasks", () => {
+        throw new Error("timeout")
+    })
+    await h.refresh()
+    h.on("board_tasks", () => [boardTask(), boardTask()])
+
+    // Act
+    await h.refresh({ silent: true })
+
+    // Assert
+    assert.equal(h.stateValues.stale, null)
+    assert.equal(h.stateValues.tasks.length, 2)
+})
+
+test("a background refresh failure marks the loaded board stale and logs to the console", async () => {
+    // Arrange
+    const h = refreshHarness()
+    await h.refresh()
+    h.on("board_tasks", () => {
+        throw new Error("socket closed")
+    })
+
+    // Act
+    await h.refresh({ silent: true })
+
+    // Assert
+    assert.equal(h.stateValues.stale?.reason, "socket closed")
+    assert.deepEqual(h.consoleErrors, ["[oc-fleet] background refresh failed: socket closed"])
+    assert.equal(h.stateValues.tasks.length, 1)
+})
+
+test("a first load failure shows the error because there is no snapshot to keep", async () => {
+    // Arrange
+    const h = refreshHarness()
+    h.on("board_tasks", () => {
+        throw new Error("engine timeout with quota")
+    })
+
+    // Act
+    await h.refresh()
+
+    // Assert
+    assert.equal(h.stateValues.error, "engine timeout with quota")
+    assert.equal(h.stateValues.stale, null)
+})
+
+test("staleLine states the age and the log reference", () => {
+    // Arrange
+    const stale = { reason: "engine busy with deliver", since: 1_000, logRef: STALE_LOG_REF }
+
+    // Act
+    const lines = [staleLine(stale, 43_000), staleLine(stale, 601_000), staleLine(stale, 0)]
+
+    // Assert
+    assert.deepEqual(lines, [
+        "stale 42s: engine busy with deliver (see plugin.engine.rpc_failed)",
+        "stale 10m: engine busy with deliver (see plugin.engine.rpc_failed)",
+        "stale 0s: engine busy with deliver (see plugin.engine.rpc_failed)",
+    ])
 })

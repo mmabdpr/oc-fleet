@@ -436,11 +436,59 @@ v1.1. They are deferred to a separate follow-up collector/spool owner; no
 `board.*` events are defined, and `FatalSpool` and other unused limits remain
 outside the v1.1 logging scope until that owner defines them.
 
+### Transient engine failures: `plugin.engine.rpc_failed`
+
+**Symptom.** The board intermittently showed a generic "RPC call failed" banner,
+and action toasts such as "Sync action failed" repeated it, until the user pressed
+Refresh.
+
+**Root cause.** The engine child serves a request that does not opt in to concurrent
+service one at a time, in order. While a long request (delivery, quota, sync, a loop
+tick, or any other write) was running, short board reads queued behind it, passed the
+10 second read deadline, and failed with a timeout. The host then reduced the
+throwing handler to its generic text, which hid the cause, and the board treated one
+failed read as a reason to show an error instead of the data it already had.
+
+**Behavior now.**
+
+- Reads from a closed allowlist of short query methods are retried up to three
+  times, after 250 ms, 1 s, and 3 s, on a timeout or a `busy` rejection. One read
+  never spends more than 30 seconds across all retries, and identical reads in
+  flight share one request. Writes and long methods are never retried and never
+  sent as concurrent, because a second attempt could repeat a side effect.
+- Allowlisted reads set `concurrent: true` only when the engine's `ping`
+  advertises the `concurrent_requests` capability; an older engine keeps the
+  serial behavior. A long write the engine is already running is still served
+  serially, so a read sent behind it waits or retries until it finishes.
+- A timeout names the long request that held the engine and its age, for example
+  "engine busy with deliver (42s)". The host's generic failure text is replaced by the
+  failing call, the HTTP status, and a pointer to this event.
+- The board keeps the last good snapshot when a refresh fails and shows a stale line
+  with the reason, the age of the snapshot, and `plugin.engine.rpc_failed`. The next
+  successful refresh clears it without user action. This applies to every layout.
+
+**Event.** Every failed engine call emits `plugin.engine.rpc_failed` (warn,
+subsystem `transport`) with closed, bounded attributes and no parameters, paths, or
+secrets:
+
+| Attribute | Meaning |
+| --- | --- |
+| `origin` | `plugin` |
+| `method` | Engine method token |
+| `duration_ms` | Time spent on this attempt, 0 or more |
+| `error_class` | `timeout`, `busy`, `transport`, or `engine` |
+| `attempt` | 1 to 10; the retry number for reads, always 1 for writes |
+| `busy_method` | Method the engine was busy with, when known |
+| `busy_age_ms` | How long that method had been running, when the client observed it |
+
+To find the cause of a stale board, search the log for `plugin.engine.rpc_failed`
+and read `error_class` and `busy_method` around the reported time.
+
 ### Catalog v1.1 closed events
 
 The shared catalog at `spec/logging/catalog.v1.json` and the compiled
 `LogCatalog.CreateCore()` add the approved closed events: `plugin.rpc.call`,
-`plugin.engine.lifecycle`, `plugin.started`, `plugin.tick`, `plugin.port.call` (trace level),
+`plugin.engine.lifecycle`, `plugin.engine.rpc_failed`, `plugin.started`, `plugin.tick`, `plugin.port.call` (trace level),
 `ui.action.invoke`, `ui.view.open`, `ui.error`, and `logging.ingress.dropped`
 with closed `origin`, bounded `reason`, and nonnegative `count` attributes.
 Every field is a closed enum, bounded integer, or bounded token; `origin` is

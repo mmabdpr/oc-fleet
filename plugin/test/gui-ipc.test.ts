@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { Schema } from "effect"
-import { FleetGui, bridgeHttp, callServer, clearInbox } from "../src/gui-ipc.ts"
+import { FleetGui, bridgeHttp, callServer, clearInbox, describeServerFailure } from "../src/gui-ipc.ts"
 import type { BridgeHttp } from "../src/gui-ipc.ts"
 
 // Collaboration/contract tests: gui-ipc receives an injected HTTP/timer port;
@@ -401,4 +401,27 @@ test("FleetGui.log validates closed bounded batches without origin", () => {
     )
     assert.throws(() => Schema.decodeUnknownSync(log)({ root: "/repo" }))
     assert.throws(() => Schema.decodeUnknownSync(log)({ records: [record] }))
+})
+
+test("describeServerFailure replaces the host's generic text with the failing call and a log reference", () => {
+    // Arrange
+    const cases: Array<[string | undefined, string, unknown, number]> = [
+        ["RPC call failed", "call", "board_tasks", 500],
+        ["RPC call failed", "ensure", undefined, 502],
+        ["engine busy with deliver (42s)", "call", "status", 500],
+        [undefined, "call", "status", 503],
+    ]
+
+    // Act
+    const messages = cases.map(([reported, path, method, status]) =>
+        describeServerFailure(reported, path, method, status),
+    )
+
+    // Assert
+    assert.deepEqual(messages, [
+        "fleet call board_tasks failed (HTTP 500, host gave no reason); see plugin.engine.rpc_failed in the log",
+        "fleet ensure failed (HTTP 502, host gave no reason); see plugin.engine.rpc_failed in the log",
+        "engine busy with deliver (42s)",
+        "OpenCode server request failed (503)",
+    ])
 })

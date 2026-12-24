@@ -1179,6 +1179,7 @@ public sealed class LoggingCoreTests
     [InlineData(OptionsCase.RetryDelayEqualsBudget)]
     [InlineData(OptionsCase.ZeroDrainTimeout)]
     [InlineData(OptionsCase.OverlargeDrainTimeout)]
+    [InlineData(OptionsCase.MissingDrainTimeProvider)]
     public void PipelineOptionsRejectInvalidBudgetConfiguration(OptionsCase optionsCase)
     {
         // Arrange
@@ -1342,6 +1343,7 @@ public sealed class LoggingCoreTests
         RetryDelayEqualsBudget,
         ZeroDrainTimeout,
         OverlargeDrainTimeout,
+        MissingDrainTimeProvider,
     }
 
     public enum QueueLimitsCase
@@ -1661,6 +1663,7 @@ public sealed class LoggingCoreTests
             {
                 DrainTimeout = TimeSpan.FromSeconds(6),
             },
+            OptionsCase.MissingDrainTimeProvider => valid with { DrainTimeProvider = null! },
             _ => throw new ArgumentOutOfRangeException(nameof(optionsCase)),
         };
     }

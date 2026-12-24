@@ -914,7 +914,7 @@ export async function rulesMenu(api: ActionApi, refresh?: () => void | Promise<v
         }
         await refresh?.()
     } catch (error) {
-        api.toast(`Rules action failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+        api.toast(actionFailure("Rules", error), "error")
     }
 }
 
@@ -1105,7 +1105,7 @@ export async function maintenanceMenu(api: ActionApi, refresh?: () => void | Pro
         }
         await refresh?.()
     } catch (error) {
-        api.toast(`Maintenance action failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+        api.toast(actionFailure("Maintenance", error), "error")
     }
 }
 
@@ -1405,8 +1405,19 @@ export async function syncMenu(
         api.toast("Board sync enabled", "success")
         await refresh?.()
     } catch (error) {
-        api.toast(`Sync action failed: ${error instanceof Error ? error.message : String(error)}`, "error")
+        api.toast(actionFailure("Sync", error), "error")
     }
+}
+
+/** Engine failures carry the real reason; point them at the log event that records each attempt. */
+const ENGINE_FAILURE = /^(oc-fleet engine|engine (busy|timeout|error|transport)|fleet .* failed \(HTTP)/
+
+/** Toast text for a failed action: the real reason, plus the log reference for engine failures. */
+export function actionFailure(label: string, error: unknown): string {
+    const reason = error instanceof Error ? error.message : String(error)
+    const reference =
+        ENGINE_FAILURE.test(reason) && !reason.includes("rpc_failed") ? " (see plugin.engine.rpc_failed)" : ""
+    return `${label} action failed: ${reason}${reference}`
 }
 
 export function syncStatusLine(status?: SyncStatus): string {

@@ -491,3 +491,55 @@ internal sealed class StalledLogTimeSource : ILogTimeSource
         }
     }
 }
+
+/// <summary>
+/// Test kind: owned clock double for the shutdown drain deadline. A timer it
+/// creates fires only when the test calls <see cref="FireAll"/>, so a deadline
+/// never races real elapsed time.
+/// </summary>
+internal sealed class ManualDrainTimeProvider : TimeProvider
+{
+    private readonly List<ManualTimer> timers = [];
+
+    public override ITimer CreateTimer(
+        TimerCallback callback,
+        object? state,
+        TimeSpan dueTime,
+        TimeSpan period)
+    {
+        var timer = new ManualTimer(callback, state);
+        lock (timers)
+        {
+            timers.Add(timer);
+        }
+
+        return timer;
+    }
+
+    public void FireAll()
+    {
+        ManualTimer[] snapshot;
+        lock (timers)
+        {
+            snapshot = [.. timers];
+        }
+
+        foreach (var timer in snapshot)
+        {
+            timer.Fire();
+        }
+    }
+
+    private sealed class ManualTimer(TimerCallback callback, object? state) : ITimer
+    {
+        public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+        public void Dispose()
+        {
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+        public void Fire() => callback(state);
+    }
+}
