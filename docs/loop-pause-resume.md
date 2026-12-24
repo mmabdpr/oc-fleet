@@ -287,8 +287,9 @@ Behaviour during a peak window:
 
 ## Filling free capacity on every tick
 
-When a tick proceeds, the loop fills every free worker slot in that same tick.
-It reads the free slots from `fleet_status`, then claims one ready task per
+When a tick proceeds, the claim loop is the first board work, ahead of any
+review or delivery pass. The loop fills every free worker slot in that same
+tick. It reads the free slots from `fleet_status`, then claims one ready task per
 slot, runs the design step for it, and launches its worker. It stops when the
 capacity budget is full or a claim returns no task. The loop never postpones a
 ready task to limit load while free slots remain.
