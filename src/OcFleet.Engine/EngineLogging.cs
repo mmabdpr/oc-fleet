@@ -224,6 +224,9 @@ internal interface IEngineLog
     /// <summary>Records a change in the derived peak-hour pause state.</summary>
     void PeakHourDecision(OperationContext operation, bool active, string? window);
 
+    /// <summary>Records a loop stall decision (<c>restart</c>) or its outcome.</summary>
+    void LoopStall(OperationContext operation, LoopStallLogEntry entry);
+
     void LoggingFallback(string reason);
 
     /// <summary>A changed, valid fleet config was published as a new revision.</summary>
@@ -238,6 +241,15 @@ internal interface IEngineLog
 /// engine-owned interface, not on the diagnostics pipeline, queue, sink, or
 /// store, so logging stays an observation at the entry point.
 /// </summary>
+/// <summary>One loop stall watchdog record: a restart request or its outcome.</summary>
+internal sealed record LoopStallLogEntry(
+    string Action,
+    string State,
+    string? Session,
+    int ThresholdMinutes,
+    double ElapsedSeconds,
+    string? Outcome);
+
 internal interface IEngineLogging
 {
     IEngineLog Log { get; }
@@ -408,6 +420,28 @@ internal sealed class EngineLog : IEngineLog
             ? LogFields.From(("state", LogValue.FromText(state)))
             : LogFields.From(("state", LogValue.FromText(state)), ("window", LogValue.FromText(window)));
         Emit(operation, "engine.peak_hours.decision", LogLevel.Info, fields: fields);
+    }
+
+    public void LoopStall(OperationContext operation, LoopStallLogEntry entry)
+    {
+        var fields = new List<(string, LogValue)>
+        {
+            ("action", LogValue.FromText(entry.Action)),
+            ("state", LogValue.FromText(entry.State)),
+            ("threshold_minutes", LogValue.FromInteger(entry.ThresholdMinutes)),
+            ("silent_seconds", LogValue.FromInteger((int)entry.ElapsedSeconds)),
+        };
+        if (entry.Session is not null)
+        {
+            fields.Add(("loop_session", LogValue.FromText(entry.Session)));
+        }
+
+        if (entry.Outcome is not null)
+        {
+            fields.Add(("outcome", LogValue.FromText(entry.Outcome)));
+        }
+
+        Emit(operation, "engine.loop.stall", LogLevel.Warn, fields: LogFields.From([.. fields]));
     }
 
     public void LoggingFallback(string reason) =>
@@ -676,6 +710,10 @@ internal sealed class NullEngineLog : IEngineLog
     }
 
     public void PeakHourDecision(OperationContext operation, bool active, string? window)
+    {
+    }
+
+    public void LoopStall(OperationContext operation, LoopStallLogEntry entry)
     {
     }
 

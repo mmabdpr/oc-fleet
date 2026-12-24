@@ -556,6 +556,15 @@ public sealed partial class EngineCoverageTests
         }
     }
 
+    private sealed class AdjustableClock(DateTimeOffset start) : IClock
+    {
+        public DateTimeOffset Now { get; set; } = start;
+
+        public DateTimeOffset UtcNow => Now;
+
+        public void Sleep(TimeSpan duration) => Now += duration;
+    }
+
     private sealed class Harness : IDisposable
     {
         private readonly FleetEngine _engine;
@@ -612,7 +621,8 @@ public sealed partial class EngineCoverageTests
                 new FleetQuotaPort(TestProcesses.Runner(), clock, TestFiles.FileSystem),
                 Backup,
                 Import);
-            _engine = new FleetEngine(Root, _ports);
+            StallClock = new AdjustableClock(DateTimeOffset.UtcNow);
+            _engine = new FleetEngine(Root, _ports with { Clock = StallClock });
         }
 
         public FleetEngine CreateEngineWithoutBackup() => new(Root, _ports with { Backup = null });
@@ -655,6 +665,9 @@ public sealed partial class EngineCoverageTests
 
         public string Root { get; }
 
+        /// <summary>The engine's own clock; tests advance it to age the stall watchdog.</summary>
+        public AdjustableClock StallClock { get; }
+
         public FleetLoop Loop { get; }
 
         public RecordingBackupPort Backup { get; } = new();
@@ -662,6 +675,8 @@ public sealed partial class EngineCoverageTests
         public RecordingImportPort Import { get; } = new();
 
         public PeakHourObservation? ObservePeakHours() => _engine.ObservePeakHours();
+
+        public LoopStallLogEntry? ObserveLoopStall() => _engine.ObserveLoopStall();
 
         public object Dispatch(string method, string? parameters = null)
         {

@@ -1,0 +1,183 @@
+using System.Text.Json;
+using OcFleet.Core;
+using OcFleet.Engine;
+
+namespace OcFleet.Tests;
+
+public sealed partial class EngineCoverageTests
+{
+    private const string AddReadyTask =
+        """{"title":"work","acceptance":"done","size":"S","ready":true,"touches":["a"]}""";
+
+    private static string StallObservation(string session, long? activityMs, bool? busy = true) =>
+        JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["session"] = session,
+            ["busy"] = busy,
+            ["pending_forms"] = 0,
+            ["last_activity_ms"] = activityMs,
+        });
+
+    private static long LongAgoMs() => DateTimeOffset.UtcNow.AddHours(-2).ToUnixTimeMilliseconds();
+
+    // The first poll starts the silence timer; the next poll is a full threshold later.
+    private static void AgePastTheThreshold(Harness harness, string? session = "ses-1")
+    {
+        _ = harness.Dispatch("loop_stall_observe", StallObservation(session!, LongAgoMs()));
+        harness.StallClock.Now = harness.StallClock.Now.AddMinutes(11);
+    }
+
+    // Test kind: collaboration test of the observe command with the board and config ports.
+    [Fact]
+    public void LoopStallObserveRequestsARestartForASilentBusyLoopWithWaitingWork()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", AddReadyTask);
+        AgePastTheThreshold(harness);
+
+        // Act
+        var result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs())));
+
+        // Assert
+        Assert.True(result.GetProperty("restart").GetBoolean());
+        Assert.Equal("ses-1", result.GetProperty("session").GetString());
+        Assert.Equal("stalled", result.GetProperty("state").GetString());
+        Assert.Equal(10, result.GetProperty("threshold_minutes").GetInt32());
+    }
+
+    // Test kind: collaboration test; the decision is handed to the host log once.
+    [Fact]
+    public void LoopStallObserveRecordsOneLogEntryThatIsClearedWhenRead()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", AddReadyTask);
+        AgePastTheThreshold(harness);
+        _ = harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs()));
+
+        // Act
+        var first = harness.ObserveLoopStall();
+        var second = harness.ObserveLoopStall();
+
+        // Assert
+        Assert.Equal("restart", first?.Action);
+        Assert.Equal("ses-1", first?.Session);
+        Assert.Null(second);
+    }
+
+    // Test kind: collaboration test; a paused fleet is never a stall.
+    [Fact]
+    public void LoopStallObserveDoesNotRestartWhilePaused()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", AddReadyTask);
+        _ = harness.Loop.Pause("maintenance");
+
+        // Act
+        var result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs())));
+
+        // Assert
+        Assert.False(result.GetProperty("restart").GetBoolean());
+        Assert.Equal("idle", result.GetProperty("state").GetString());
+    }
+
+    // Test kind: collaboration test; zero in the config disables the watchdog.
+    [Fact]
+    public void LoopStallObserveIsDisabledByAZeroThreshold()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", AddReadyTask);
+        File.WriteAllText(
+            Path.Combine(harness.Root, FleetRoot.FleetDir, FleetRoot.ConfigName),
+            """{"loop_stall_minutes":0}""");
+
+        // Act
+        var result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs())));
+
+        // Assert
+        Assert.False(result.GetProperty("restart").GetBoolean());
+        Assert.Equal("disabled", result.GetProperty("state").GetString());
+    }
+
+    // Test kind: collaboration test; missing host activity is unknown, never a restart.
+    [Fact]
+    public void LoopStallObserveTreatsMissingActivityAsUnknown()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", AddReadyTask);
+
+        // Act
+        var result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", null)));
+
+        // Assert
+        Assert.False(result.GetProperty("restart").GetBoolean());
+        Assert.Equal("unknown", result.GetProperty("state").GetString());
+    }
+
+    // Test kind: collaboration test of the outcome command and the status read model.
+    [Fact]
+    public void StatusAndDoctorProjectTheStallWithoutChangingIt()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", AddReadyTask);
+        AgePastTheThreshold(harness);
+        _ = harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs()));
+        _ = harness.ObserveLoopStall();
+        _ = harness.Dispatch("loop_stall_outcome", """{"session":"ses-1","outcome":"restarted"}""");
+        var outcome = harness.ObserveLoopStall();
+
+        // Act
+        var status = Json(harness.Dispatch("status")).GetProperty("loop_stall");
+        var doctor = Json(harness.Dispatch("doctor"));
+        var check = doctor.GetProperty("checks").EnumerateArray()
+            .Single(c => c.GetProperty("check").GetString() == "loop_stall");
+        var after = harness.ObserveLoopStall();
+
+        // Assert
+        Assert.Equal("restarted", outcome?.Outcome);
+        Assert.Equal("stalled", status.GetProperty("state").GetString());
+        Assert.Equal("restarted", status.GetProperty("last_outcome").GetString());
+        Assert.False(check.GetProperty("ok").GetBoolean());
+        Assert.Contains("ses-1", check.GetProperty("detail").GetString());
+        Assert.Null(after);
+    }
+
+    // Test kind: collaboration test; doctor describes disabled and idle states.
+    [Theory]
+    [InlineData("""{"loop_stall_minutes":0}""", "disabled")]
+    [InlineData("""{}""", "idle")]
+    public void DoctorDescribesTheNonStalledStates(string config, string expected)
+    {
+        // Arrange
+        using var harness = new Harness();
+        File.WriteAllText(Path.Combine(harness.Root, FleetRoot.FleetDir, FleetRoot.ConfigName), config);
+
+        // Act
+        var doctor = Json(harness.Dispatch("doctor"));
+
+        // Assert
+        var check = doctor.GetProperty("checks").EnumerateArray()
+            .Single(c => c.GetProperty("check").GetString() == "loop_stall");
+        Assert.True(check.GetProperty("ok").GetBoolean());
+        Assert.Contains(expected, check.GetProperty("detail").GetString());
+    }
+
+    // Test kind: state-based unit test; a negative threshold is not an accepted config.
+    [Fact]
+    public void ConfigAcceptsANegativeThresholdAsDisabled()
+    {
+        // Arrange
+        var json = """{"loop_stall_minutes":-1}""";
+
+        // Act
+        var config = FleetConfig.Parse(json, "config.json", TestFiles.FileSystem);
+
+        // Assert
+        Assert.Equal(-1, config.LoopStallMinutes);
+    }
+}

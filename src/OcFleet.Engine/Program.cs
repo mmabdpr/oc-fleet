@@ -138,6 +138,11 @@ internal sealed class EngineHost(
                                 logging.Log.PeakHourDecision(operation, peak.Active, peak.Window);
                             }
 
+                            if (engine.ObserveLoopStall() is { } stall)
+                            {
+                                logging.Log.LoopStall(operation, stall);
+                            }
+
                             RecordDispatch(
                                 logging,
                                 operation,
@@ -451,6 +456,12 @@ internal interface IEngine
     /// read no pause state.
     /// </summary>
     PeakHourObservation? ObservePeakHours();
+
+    /// <summary>
+    /// The loop stall decision or outcome recorded by the last dispatch, or
+    /// null when it recorded none. Reading it clears it.
+    /// </summary>
+    LoopStallLogEntry? ObserveLoopStall();
 }
 
 /// <summary>
@@ -701,6 +712,15 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         return observed;
     }
     private int _boardRevision;
+    private readonly LoopStallWatchdog _stall = new(ports.Clock);
+    private LoopStallLogEntry? _stallEntry;
+
+    public LoopStallLogEntry? ObserveLoopStall()
+    {
+        var observed = _stallEntry;
+        _stallEntry = null;
+        return observed;
+    }
 
     public object Dispatch(string method, JsonElement parameters)
     {
@@ -737,6 +757,8 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         ["needs_tick"] = new(BoardLifecycle.Bound, p => NeedsTick(p)),
         ["loop_preflight"] = new(BoardLifecycle.Exempt, p => LoopPreflight()),
         ["loop_restart_plan"] = new(BoardLifecycle.Exempt, p => LoopRestartPlan(p)),
+        ["loop_stall_observe"] = new(BoardLifecycle.Bound, p => LoopStallObserve(p)),
+        ["loop_stall_outcome"] = new(BoardLifecycle.Bound, p => LoopStallOutcome(p)),
         ["loop_decision"] = new(BoardLifecycle.Bound, p => LoopDecide(p)),
         ["loop_tick"] = new(BoardLifecycle.Bound, p => LoopTick(p)),
         ["loop_status"] = new(BoardLifecycle.Exempt, p => LoopStatus(p)),
@@ -846,6 +868,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
 
         return status with
         {
+            LoopStall = _stall.Snapshot(config.LoopStallMinutes),
             Quota = StatusQuota(),
             Effort = new EffortSettings
             {
@@ -1160,6 +1183,53 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
             config_diagnostic = pause.ConfigDiagnostic,
         };
     }
+
+    /// <summary>
+    /// Command: record one plugin poll of the loop session. The board facts come
+    /// from the engine's own status, so the plugin only reports what the host
+    /// knows (session, busy, forms, last tool activity).
+    /// </summary>
+    private object LoopStallObserve(JsonElement parameters)
+    {
+        var status = EffectiveStatus();
+        var activity = ParamLong(parameters, "last_activity_ms");
+        var observation = new LoopStallObservation(
+            status.NeedsTick,
+            status.InFlight.Count,
+            status.Paused,
+            Param(parameters, "session"),
+            ParamBool(parameters, "busy"),
+            ParamInt(parameters, "pending_forms") ?? 0,
+            activity is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null);
+        var threshold = ports.Configs.Load(_root).LoopStallMinutes;
+        var decision = _stall.Observe(observation, threshold);
+        if (decision.Restart)
+        {
+            _stallEntry = StallEntry("restart", decision.Snapshot, null);
+        }
+
+        return new
+        {
+            restart = decision.Restart,
+            session = decision.Session,
+            state = decision.Snapshot.State,
+            threshold_minutes = decision.Snapshot.ThresholdMinutes,
+            silent_seconds = decision.Snapshot.ElapsedSeconds,
+        };
+    }
+
+    private object LoopStallOutcome(JsonElement parameters)
+    {
+        var session = Required(parameters, "session");
+        var outcome = Required(parameters, "outcome");
+        var threshold = ports.Configs.Load(_root).LoopStallMinutes;
+        _stall.RecordOutcome(session, outcome);
+        _stallEntry = StallEntry("outcome", _stall.Snapshot(threshold), outcome) with { Session = session };
+        return new { recorded = true };
+    }
+
+    private static LoopStallLogEntry StallEntry(string action, LoopStallSnapshot snapshot, string? outcome) =>
+        new(action, snapshot.State, snapshot.Session, snapshot.ThresholdMinutes, snapshot.ElapsedSeconds, outcome);
 
     private object LoopRestartPlan(JsonElement parameters)
     {
@@ -2187,6 +2257,29 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         }
     }
 
+    // An unreadable config is already reported by the model-override check, so the
+    // stall check is omitted rather than failing the whole diagnosis.
+    private int? StallThresholdOrNull()
+    {
+        try
+        {
+            return ports.Configs.Load(_root).LoopStallMinutes;
+        }
+        catch (FleetException)
+        {
+            return null;
+        }
+    }
+
+    private static string DescribeStall(LoopStallSnapshot stall) => stall.State switch
+    {
+        LoopStallStates.Disabled => "loop stall watchdog is disabled (loop_stall_minutes is 0)",
+        LoopStallStates.Stalled =>
+            $"loop session {stall.Session} silent for {(int)stall.ElapsedSeconds}s with work waiting " +
+            $"(threshold {stall.ThresholdMinutes} min); last restart outcome: {stall.LastOutcome ?? "none"}",
+        _ => $"loop stall watchdog {stall.State} (threshold {stall.ThresholdMinutes} min)",
+    };
+
     private DoctorResult Doctor()
     {
         var checks = new List<DoctorCheck>
@@ -2246,6 +2339,17 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
                 ? "no opencode serve --service process detected"
                 : $"{services.Count} service process(es): {string.Join(" | ", services)}",
         });
+
+        if (StallThresholdOrNull() is { } threshold)
+        {
+            var stall = _stall.Snapshot(threshold);
+            checks.Add(new DoctorCheck
+            {
+                Check = "loop_stall",
+                Ok = !stall.Stalled,
+                Detail = DescribeStall(stall),
+            });
+        }
 
         return new DoctorResult
         {
