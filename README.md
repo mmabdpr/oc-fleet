@@ -577,6 +577,13 @@ one on IPv6 at the same port. `fleet_doctor()` reports an
 services should be stopped manually, and any test harness that starts one must
 use a unique data directory and clean it up with a trap.
 
+## Glossary
+
+Each project can keep a ubiquitous language: canonical terms, definitions, and
+the aliases to avoid. It lives in `.fleet/glossary.json`, is seeded empty by
+`fleet_init`, and is injected into worker, architect, reviewer, and verifier
+briefs. See [docs/GLOSSARY.md](docs/GLOSSARY.md).
+
 ## Post-mortems
 
 A major bug is not closed by the code fix alone. The fleet keeps a durable
@@ -718,7 +725,7 @@ An archive is a portable zip with a deterministic manifest:
 - `board.sqlite3` — a consistent SQLite snapshot of the board database.
 - Durable file state under `.fleet/`: `rules.json`, `RULES.md`,
   `rules-review.json`, `board-review.json`, `archives.json`,
-  `deliveries.json`, `postmortems.json`, `POSTMORTEMS.md`, and
+  `deliveries.json`, `postmortems.json`, `POSTMORTEMS.md`, `glossary.json`, and
   `sync/config.json`, `sync/links.json`, `sync/events.jsonl`, and
   `sync/state.json`.
 - `attachments/<task-id>/<attachment-id>` — attachment bytes referenced by the

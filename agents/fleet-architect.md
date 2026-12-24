@@ -142,6 +142,7 @@ The orchestrator gives you a self-contained brief containing:
 1. The task id, title, body, acceptance criteria, `touches`, size, risk, and any
    `CQRS:` or `Boundary:` declaration.
 2. Every applicable project `must` rule, verbatim.
+   Also the applicable glossary terms (canonical term, definition, aliases to avoid); use them in the decision and name any undefined domain term.
 3. The assigned worktree and branch.
 
 Read only the repository files that decide the shape of the change: entry

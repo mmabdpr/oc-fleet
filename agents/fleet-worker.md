@@ -129,7 +129,7 @@ delegate, push, or ask the user.
   If your own worktree contains unexpected uncommitted files, stop and block.
 - You are an implementer, not an orchestrator. Do not create tasks, review
   other tasks, integrate branches, change board policy, or launch subagents.
-- Board changes use only `fleet_show`, `fleet_rules`, `fleet_checkpoint`,
+- Board changes use only `fleet_show`, `fleet_rules`, `fleet_glossary`, `fleet_checkpoint`,
   `fleet_handoff`, `fleet_assume`, `fleet_block`, `fleet_refine`,
   `fleet_attach_file` (screenshot evidence for a `visual` task only), and
   `fleet_submit`. Never edit `.fleet/board.sqlite3`, `.fleet/rules.json`, or
@@ -150,6 +150,9 @@ delegate, push, or ask the user.
 2. Read the durable rules: `fleet_rules({ "touches": [<task touches>] })`.
    Every applicable `must` rule is part of the task. If a rule conflicts with
    the requested change, stop and report `BLOCKED`; do not silently violate it.
+   Also read the glossary: `fleet_glossary({ "touches": [<task touches>] })`.
+   Use the canonical terms in code, tests, commits, and docs; never use a
+   listed alias.
 3. Read the architect decision recorded on the task at its current scope. It
    is the design you implement: constraints, boundaries and ports, CQRS
    read/write split, test kinds, risks, and rollout. A valid decision starts

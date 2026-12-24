@@ -2452,6 +2452,64 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })
 
         editor.add({
+            name: "fleet_glossary",
+            description:
+                "List the project's ubiquitous-language glossary: canonical terms, definitions, and aliases to avoid. Pass touches to get only global terms and terms scoped to those paths. Read-only.",
+            input: schema({
+                touches: { type: "array", items: { type: "string" } },
+                include_archived: { type: "boolean" },
+            }),
+            execute: runTool("fleet_glossary"),
+        })
+
+        editor.add({
+            name: "fleet_glossary_show",
+            description: "Read one glossary term by its canonical name. Read-only.",
+            input: schema({ term: { type: "string" } }, ["term"]),
+            execute: runTool("fleet_glossary_show"),
+        })
+
+        editor.add({
+            name: "fleet_term_add",
+            description:
+                "Add a canonical term to the project glossary. Aliases are the words the project avoids in favor of the term; a term or alias may not collide with another active term.",
+            input: schema(
+                {
+                    term: { type: "string" },
+                    definition: { type: "string" },
+                    aliases: { type: "array", items: { type: "string" } },
+                    scope: { type: "array", items: { type: "string" } },
+                },
+                ["term", "definition"],
+            ),
+            execute: runTool("fleet_term_add"),
+        })
+
+        editor.add({
+            name: "fleet_term_update",
+            description:
+                "Update a glossary term's definition, aliases to avoid, or scope paths. Set active to true to restore an archived term.",
+            input: schema(
+                {
+                    term: { type: "string" },
+                    definition: { type: "string" },
+                    aliases: { type: "array", items: { type: "string" } },
+                    scope: { type: "array", items: { type: "string" } },
+                    active: { type: "boolean" },
+                },
+                ["term"],
+            ),
+            execute: runTool("fleet_term_update"),
+        })
+
+        editor.add({
+            name: "fleet_term_archive",
+            description: "Archive a glossary term that no longer applies. The term is kept for history, never deleted.",
+            input: schema({ term: { type: "string" } }, ["term"]),
+            execute: runTool("fleet_term_archive"),
+        })
+
+        editor.add({
             name: "fleet_rules_review",
             description:
                 "Create or reuse the periodic project-rules review task. Use when rules are due for cleanup and contradiction checks.",

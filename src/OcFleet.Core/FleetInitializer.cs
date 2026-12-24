@@ -72,6 +72,7 @@ public static class FleetInitializer
         config.Save(mainRoot, files);
         AddExcludeEntry(mainRoot, git, files);
         SeedDeliveryBodyRule(mainRoot, clock, files);
+        new FleetGlossary(mainRoot, clock, files).Seed();
 
         var store = stores.Create(mainRoot);
         store.EnsureCreated();
