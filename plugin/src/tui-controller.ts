@@ -2,7 +2,15 @@ import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
 import { FORCE_TICK_PROMPT, TICK_PROMPT } from "./loop-session.ts"
 import { loopRestartToast, type LoopRestartReply, type RestartToastVariant } from "./loop-restart.ts"
 import { resumeNotice } from "./resume-notice.ts"
-import { filterTasks, LANES, type LaneId } from "./tui-format.ts"
+import {
+    effectiveTags,
+    NO_TAG_FILTERS,
+    filterTasks,
+    LANES,
+    withLaneTags,
+    type LaneId,
+    type TagFilters,
+} from "./tui-format.ts"
 import { columnSort, sortTasks, type AttachmentTask, type ColumnSorts } from "./ui-model.ts"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "./tui-types.ts"
 import type { ActionApi, SelectOption } from "./ui-actions.ts"
@@ -734,6 +742,7 @@ export type BoardState = {
     trail: BoardTask[]
     lane: LaneId
     query: string
+    tagFilters: TagFilters
     selectedId: string | null
     loaded: boolean
     loading: boolean
@@ -754,6 +763,7 @@ export function initialBoardState(): BoardState {
         trail: [],
         lane: "all",
         query: "",
+        tagFilters: NO_TAG_FILTERS,
         selectedId: null,
         loaded: false,
         loading: false,
@@ -800,6 +810,8 @@ export type BoardController = {
     moveTask(delta: number): void
     selectTask(id: string | null): void
     applyFilter(value: string): void
+    applyBoardTags(tags: readonly string[]): void
+    applyLaneTags(lane: LaneId, tags: readonly string[]): void
     boardTask(): BoardTask | undefined
     currentTask(): BoardTask | undefined
     openLoop(): void
@@ -808,10 +820,15 @@ export type BoardController = {
     currentSession(): string | undefined
 }
 
-export function visibleTasks(tasks: readonly BoardTask[], query: string, sorts?: ColumnSorts): BoardTask[] {
-    if (!sorts) return filterTasks(tasks, "all", query, false)
+export function visibleTasks(
+    tasks: readonly BoardTask[],
+    query: string,
+    sorts?: ColumnSorts,
+    tags?: TagFilters,
+): BoardTask[] {
+    if (!sorts) return filterTasks(tasks, "all", query, false, effectiveTags(tags, "all"))
     return BOARD_LANES.filter((item) => item.id !== "archived").flatMap((item) =>
-        laneTasksFor(tasks, item.id, query, sorts),
+        laneTasksFor(tasks, item.id, query, sorts, tags),
     )
 }
 
@@ -820,8 +837,12 @@ export function laneTasksFor(
     lane: LaneId,
     query: string,
     sorts?: ColumnSorts,
+    tags?: TagFilters,
 ): BoardTask[] {
-    return sortTasks(filterTasks(tasks, lane, query, lane === "archived"), columnSort(sorts, lane))
+    return sortTasks(
+        filterTasks(tasks, lane, query, lane === "archived", effectiveTags(tags, lane)),
+        columnSort(sorts, lane),
+    )
 }
 
 export function currentTaskFor(
@@ -829,8 +850,9 @@ export function currentTaskFor(
     query: string,
     selectedId: string | null,
     sorts?: ColumnSorts,
+    tags?: TagFilters,
 ): BoardTask | undefined {
-    const items = visibleTasks(tasks, query, sorts)
+    const items = visibleTasks(tasks, query, sorts, tags)
     return items.find((task) => task.id === selectedId) ?? items[0]
 }
 
@@ -839,8 +861,9 @@ export function selectedTaskFor(
     query: string,
     selectedId: string | null,
     sorts?: ColumnSorts,
+    tags?: TagFilters,
 ): BoardTask | undefined {
-    return currentTaskFor(tasks, query, selectedId, sorts)
+    return currentTaskFor(tasks, query, selectedId, sorts, tags)
 }
 
 export function boardTaskFor(
@@ -849,12 +872,13 @@ export function boardTaskFor(
     query: string,
     selectedId: string | null,
     sorts?: ColumnSorts,
+    tags?: TagFilters,
 ): BoardTask | undefined {
     if (lane !== "all") {
-        const items = laneTasksFor(tasks, lane, query, sorts)
+        const items = laneTasksFor(tasks, lane, query, sorts, tags)
         return items.find((task) => task.id === selectedId) ?? items[0]
     }
-    return currentTaskFor(tasks, query, selectedId, sorts)
+    return currentTaskFor(tasks, query, selectedId, sorts, tags)
 }
 
 /** The selection a board reload keeps when it still exists, else the first filtered task. */
@@ -864,9 +888,10 @@ export function nextSelectedAfterRefresh(
     query: string,
     current: string | null,
     sorts?: ColumnSorts,
+    tags?: TagFilters,
 ): string | null {
     if (current && page.some((task) => task.id === current)) return current
-    const items = lane === "all" ? visibleTasks(page, query, sorts) : laneTasksFor(page, lane, query, sorts)
+    const items = lane === "all" ? visibleTasks(page, query, sorts, tags) : laneTasksFor(page, lane, query, sorts, tags)
     return items[0]?.id ?? null
 }
 
@@ -876,8 +901,9 @@ export function focusLaneState(
     query: string,
     selectedId: string | null,
     sorts?: ColumnSorts,
+    tags?: TagFilters,
 ): { lane: LaneId; selectedId: string | null } {
-    const items = laneTasksFor(tasks, lane, query, sorts)
+    const items = laneTasksFor(tasks, lane, query, sorts, tags)
     if (items.length === 0) {
         return { lane, selectedId: null }
     }
@@ -900,10 +926,11 @@ export function moveTaskTarget(
     selectedId: string | null,
     delta: number,
     sorts?: ColumnSorts,
+    tags?: TagFilters,
 ): { lane: LaneId; selectedId: string | null } | null {
     if (lane === "all") {
         const items = BOARD_LANES.filter((item) => item.id !== "archived").flatMap((item) =>
-            laneTasksFor(tasks, item.id, query, sorts),
+            laneTasksFor(tasks, item.id, query, sorts, tags),
         )
         if (items.length === 0) return null
         const current = items.findIndex((task) => task.id === selectedId)
@@ -911,9 +938,9 @@ export function moveTaskTarget(
         const task = items[next]
         return { lane: task.status as LaneId, selectedId: task.id }
     }
-    const items = laneTasksFor(tasks, lane, query, sorts)
+    const items = laneTasksFor(tasks, lane, query, sorts, tags)
     if (items.length === 0) {
-        return focusLaneState(tasks, moveLaneTarget(lane, delta > 0 ? 1 : -1), query, selectedId, sorts)
+        return focusLaneState(tasks, moveLaneTarget(lane, delta > 0 ? 1 : -1), query, selectedId, sorts, tags)
     }
     const current = items.findIndex((task) => task.id === selectedId)
     const next = current < 0 ? (delta > 0 ? 0 : items.length - 1) : (current + delta + items.length) % items.length
@@ -946,8 +973,10 @@ export function filteredSelection(
     query: string,
     selectedId: string | null,
     sorts?: ColumnSorts,
+    tags?: TagFilters,
 ): string | null {
-    const items = lane === "all" ? visibleTasks(tasks, query, sorts) : laneTasksFor(tasks, lane, query, sorts)
+    const items =
+        lane === "all" ? visibleTasks(tasks, query, sorts, tags) : laneTasksFor(tasks, lane, query, sorts, tags)
     if (items.some((task) => task.id === selectedId)) return selectedId
     return items[0]?.id ?? null
 }
@@ -1029,6 +1058,7 @@ export function createBoardController(ports: BoardPorts): BoardController {
                         state.query,
                         state.selectedId,
                         activeSorts(),
+                        state.tagFilters,
                     ),
                 })
             })
@@ -1157,7 +1187,7 @@ export function createBoardController(ports: BoardPorts): BoardController {
     }
 
     const focusLane = (id: LaneId) => {
-        commit(focusLaneState(state.tasks, id, state.query, state.selectedId, activeSorts()))
+        commit(focusLaneState(state.tasks, id, state.query, state.selectedId, activeSorts(), state.tagFilters))
     }
 
     const setLane = (id: LaneId) => {
@@ -1169,7 +1199,15 @@ export function createBoardController(ports: BoardPorts): BoardController {
     }
 
     const moveTask = (delta: number) => {
-        const target = moveTaskTarget(state.tasks, state.lane, state.query, state.selectedId, delta, activeSorts())
+        const target = moveTaskTarget(
+            state.tasks,
+            state.lane,
+            state.query,
+            state.selectedId,
+            delta,
+            activeSorts(),
+            state.tagFilters,
+        )
         if (target) commit(target)
     }
 
@@ -1180,13 +1218,44 @@ export function createBoardController(ports: BoardPorts): BoardController {
     const applyFilter = (value: string) => {
         commit({
             query: value,
-            selectedId: filteredSelection(state.tasks, state.lane, value, state.selectedId, activeSorts()),
+            selectedId: filteredSelection(
+                state.tasks,
+                state.lane,
+                value,
+                state.selectedId,
+                activeSorts(),
+                state.tagFilters,
+            ),
         })
     }
 
-    const boardTask = () => boardTaskFor(state.tasks, state.lane, state.query, state.selectedId, activeSorts())
+    const reselect = (tagFilters: TagFilters) => {
+        commit({
+            tagFilters,
+            selectedId: filteredSelection(
+                state.tasks,
+                state.lane,
+                state.query,
+                state.selectedId,
+                activeSorts(),
+                tagFilters,
+            ),
+        })
+    }
 
-    const currentTask = () => currentTaskFor(state.tasks, state.query, state.selectedId, activeSorts())
+    const applyBoardTags = (tags: readonly string[]) => {
+        reselect({ board: tags, lanes: state.tagFilters.lanes })
+    }
+
+    const applyLaneTags = (lane: LaneId, tags: readonly string[]) => {
+        reselect(withLaneTags(state.tagFilters, lane, tags))
+    }
+
+    const boardTask = () =>
+        boardTaskFor(state.tasks, state.lane, state.query, state.selectedId, activeSorts(), state.tagFilters)
+
+    const currentTask = () =>
+        currentTaskFor(state.tasks, state.query, state.selectedId, activeSorts(), state.tagFilters)
 
     const openLoop = () => {
         const sessionID = state.loop?.session
@@ -1227,6 +1296,8 @@ export function createBoardController(ports: BoardPorts): BoardController {
         moveTask,
         selectTask,
         applyFilter,
+        applyBoardTags,
+        applyLaneTags,
         boardTask,
         currentTask,
         openLoop,

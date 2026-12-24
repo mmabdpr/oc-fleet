@@ -91,6 +91,8 @@ function fakeBoardPorts(calls: string[]): BoardCommandPorts {
         loop: () => calls.push("loop"),
         coordinator: () => calls.push("coordinator"),
         filter: () => calls.push("filter"),
+        boardTags: () => calls.push("boardTags"),
+        laneTags: () => calls.push("laneTags"),
         close: () => calls.push("close"),
         toggleView: () => calls.push("toggleView"),
         help: () => calls.push("help"),
@@ -487,6 +489,8 @@ test("board commands keep their ids and key bindings", () => {
             "oc-fleet.board.loop",
             "oc-fleet.board.coordinator",
             "oc-fleet.board.filter",
+            "oc-fleet.board.tags",
+            "oc-fleet.board.lane-tags",
             "oc-fleet.board.close",
             "oc-fleet.board.view",
             "oc-fleet.board.help",
@@ -494,7 +498,28 @@ test("board commands keep their ids and key bindings", () => {
     )
     assert.deepEqual(
         commands.map((command) => command.bind),
-        ["up", "down", "left", "right", "enter", "a", "r", "t", "p", "s", "d", "y", "l", "c", "/", "escape", "v", "?"],
+        [
+            "up",
+            "down",
+            "left",
+            "right",
+            "enter",
+            "a",
+            "r",
+            "t",
+            "p",
+            "s",
+            "d",
+            "y",
+            "l",
+            "c",
+            "/",
+            "g",
+            "f",
+            "escape",
+            "v",
+            "?",
+        ],
     )
 })
 
@@ -677,4 +702,14 @@ test("question mark opens help", () => {
     command.run()
 
     assert.deepEqual(calls, ["help"])
+})
+
+test("the g key opens the board tag filter and the f key opens the lane tag filter", () => {
+    const calls: string[] = []
+    const commands = boardCommands(fakeBoardPorts(calls))
+
+    commands.find((item) => item.bind === "g")!.run()
+    commands.find((item) => item.bind === "f")!.run()
+
+    assert.deepEqual(calls, ["boardTags", "laneTags"])
 })
