@@ -89,6 +89,19 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
     }
 
     [Fact]
+    public void ProbePropagatesAFailureReadingTheBoardFileLength()
+    {
+        // Arrange
+        var probe = new SqliteBoardTaskProbe(new LengthFailingFileSystem(), TestClocks.Real());
+
+        // Act
+        var error = Record.Exception(() => probe.HasTasks(_root));
+
+        // Assert
+        Assert.IsType<IOException>(error);
+    }
+
+    [Fact]
     public void ProbeSurfacesCorruptArchiveMetadata()
     {
         // Arrange
@@ -118,8 +131,10 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
             _ = FleetInitializer.Initialize(_root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
             _ = TestBoards.Open(replacementHasTasks ? otherRoot : _root)
                 .AddTask(new AddTaskRequest { Title = "other", Acceptance = "done", Size = TaskSize.Xs, Ready = true });
-            var before = probe.HasTasks(_root);
+            // Release the writers' pooled handles so the copied file is complete;
+            // only the probe may hold a handle across the replacement.
             SqliteConnection.ClearAllPools();
+            var before = probe.HasTasks(_root);
             var replacement = FleetRoot.BoardPath(otherRoot);
             File.Copy(replacement, replacement + ".next");
             File.Move(replacement + ".next", FleetRoot.BoardPath(_root), overwrite: true);
@@ -295,9 +310,7 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
 
     private sealed class HoldsPlainSource
     {
-#pragma warning disable CS0169
-        private IBoardSource? _source;
-#pragma warning restore CS0169
+public IBoardSource? Source { get; init; }
     }
 
     [Fact]
@@ -311,6 +324,57 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
 
         // Assert
         Assert.Equal("board_not_bound", Assert.IsType<FleetException>(error).Code);
+    }
+
+    // Test kind: collaboration double. Reports the board file as present and
+    // fails the length precheck; no other file access is expected.
+    private sealed class LengthFailingFileSystem : IFleetFileSystem
+    {
+        public bool FileExists(string path) => true;
+
+        public long GetFileLength(string path) => throw new IOException("length unavailable");
+
+        public bool DirectoryExists(string path) => throw new NotSupportedException();
+
+        public string ReadAllText(string path) => throw new NotSupportedException();
+
+        public string ReadAllText(string path, System.Text.Encoding encoding) => throw new NotSupportedException();
+
+        public void WriteAllText(string path, string contents) => throw new NotSupportedException();
+
+        public void WriteAllText(string path, string contents, System.Text.Encoding encoding) => throw new NotSupportedException();
+
+        public void AppendAllText(string path, string contents, System.Text.Encoding encoding) => throw new NotSupportedException();
+
+        public byte[] ReadAllBytes(string path) => throw new NotSupportedException();
+
+        public void WriteAllBytes(string path, byte[] content) => throw new NotSupportedException();
+
+        public void Move(string source, string destination) => throw new NotSupportedException();
+
+        public void MoveWithoutOverwrite(string source, string destination) => throw new NotSupportedException();
+
+        public void MoveDirectory(string source, string destination) => throw new NotSupportedException();
+
+        public void DeleteFile(string path) => throw new NotSupportedException();
+
+        public void DeleteDirectory(string path, bool recursive) => throw new NotSupportedException();
+
+        public void CreateDirectory(string path) => throw new NotSupportedException();
+
+        public string NewTemporaryPath(string prefix, string extension) => throw new NotSupportedException();
+
+        public IReadOnlyList<string> GetFileSystemEntries(string path) => throw new NotSupportedException();
+
+        public void CreatePrivateDirectory(string path) => throw new NotSupportedException();
+
+        public Stream OpenExclusive(string path) => throw new NotSupportedException();
+
+        public int ProcessId => throw new NotSupportedException();
+
+        public string NewLine => throw new NotSupportedException();
+
+        public string HomeDirectory => throw new NotSupportedException();
     }
 
     private sealed class FixedTaskProbe(bool result) : IBoardTaskProbe
