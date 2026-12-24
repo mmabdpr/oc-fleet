@@ -8,6 +8,7 @@
   "lease_minutes": 90,
   "max_attempts": 3,
   "owner_idle_grace_minutes": 10,
+  "loop_stall_minutes": 10,
   "poll_seconds": 30,
   "tick_minutes": 5,
   "max_tick_minutes": 30,

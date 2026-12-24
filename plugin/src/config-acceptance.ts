@@ -48,6 +48,7 @@ const SHAPE: { [key: string]: Shape } = {
     lease_minutes: "int",
     max_attempts: "int",
     owner_idle_grace_minutes: "int",
+    loop_stall_minutes: "int",
     poll_seconds: "int",
     tick_minutes: "int",
     max_tick_minutes: "int",

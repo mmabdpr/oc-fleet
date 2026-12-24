@@ -3338,3 +3338,101 @@ test("an edit with trailing commas that the engine accepts is adopted", async ()
         h.runCleanup()
     }
 })
+
+// Collaboration test: the poll reports the live loop session to the engine and,
+// on a restart verdict, replaces it through the shared restart path. The engine
+// verdict is the shared double; the session and storage ports are the shared
+// doubles. The engine's own timing is covered by its unit tests.
+function stallVerdict(h: LoopModelHarness, verdict: Record<string, unknown>): void {
+    h.setEngine("loop_stall_observe", () => verdict)
+}
+
+test("the poll replaces a stalled loop once, interrupts its turn, and records the outcome", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        stallVerdict(h, { restart: true, session: "ses_live" })
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        const observed = h.engineCalls.find((call) => call.method === "loop_stall_observe")
+        assert.equal(observed?.params.session, "ses_live")
+        assert.equal(observed?.params.pending_forms, 0)
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_restart_plan").length, 1)
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live"])
+        const outcome = h.engineCalls.find((call) => call.method === "loop_stall_outcome")
+        assert.deepEqual(outcome?.params, { session: "ses_live", outcome: "restarted" })
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the poll leaves a healthy loop alone", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        stallVerdict(h, { restart: false, state: "watching" })
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_restart_plan").length, 0)
+        assert.deepEqual(h.sessionCalls.interrupt, [])
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_stall_outcome").length, 0)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the poll logs an engine failure on the stall observation without breaking the tick", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        h.setEngine("loop_stall_observe", () => {
+            throw new Error("observe refused")
+        })
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.ok(h.logs.warn.some((line) => line.includes("loop stall observation failed")))
+        assert.ok(h.engineCalls.some((call) => call.method === "loop_tick"))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the poll logs a stall watch that rejects instead of leaving it unhandled", async () => {
+    // Arrange: a logger that throws makes the watch itself reject.
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        h.setEngine("loop_stall_observe", () => {
+            throw new Error("observe refused")
+        })
+        h.logs.warn.push = () => {
+            throw new Error("log sink closed")
+        }
+
+        // Act
+        h.interval()
+        await flush()
+
+        // Assert
+        assert.ok(h.logs.error.some((line) => line.includes("loop stall watch: log sink closed")))
+    } finally {
+        h.runCleanup()
+    }
+})
