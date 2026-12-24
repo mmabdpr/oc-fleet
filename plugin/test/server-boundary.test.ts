@@ -436,6 +436,26 @@ test("every registered fleet tool is classified as a query or a command", async 
     }
 })
 
+// Test kind: contract. Clients rely on fleet_deliver accepting base_branch and
+// the description documenting how it retargets a stacked child.
+test("fleet_deliver accepts and documents the base_branch argument", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        // Act
+        const registration = h.registrations.tools.get("fleet_deliver")
+
+        // Assert
+        assert.ok(registration)
+        assert.deepEqual(registration.input.properties.base_branch, { type: "string" })
+        assert.deepEqual(registration.input.required, ["id"])
+        assert.match(registration.description, /base_branch/)
+        assert.match(registration.description, /cancelled/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("every tool's engine method is in the independent engine classification", () => {
     // Arrange
     const overlappingMethods = [...ENGINE_QUERY_METHODS].filter((method) => ENGINE_COMMAND_METHODS.has(method))

@@ -5667,6 +5667,20 @@ public sealed partial class EngineTests
         Assert.True(harness.Board.LastFinishForce);
     }
 
+    // Test kind: collaboration through the recording command port.
+    [Fact]
+    public void Dispatch_Deliver_ForwardsBaseBranch()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("deliver", Parse("{\"id\":\"T-0001\",\"base_branch\":\"main\"}"));
+
+        // Assert
+        Assert.Equal("main", harness.Board.LastDeliverBase);
+    }
+
     [Fact]
     public void Dispatch_Deliver_DefaultsActor()
     {
@@ -8416,9 +8430,12 @@ public sealed partial class EngineTests
             return Task;
         }
 
-        public DeliveryRecord Deliver(string id, string actor, string? body = null)
+        public string? LastDeliverBase { get; private set; }
+
+        public DeliveryRecord Deliver(string id, string actor, string? body = null, string? baseBranchOverride = null)
         {
             Calls.Add("deliver");
+            LastDeliverBase = baseBranchOverride;
             LastId = id;
             LastActor = actor;
             return MakeDelivery();

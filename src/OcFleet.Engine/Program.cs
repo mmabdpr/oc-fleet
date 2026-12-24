@@ -2098,7 +2098,8 @@ internal sealed class FleetEngine(
         Board().Deliver(
             Required(parameters, "id"),
             Param(parameters, "actor") ?? "opencode",
-            Param(parameters, "delivery_body"));
+            Param(parameters, "delivery_body"),
+            Param(parameters, "base_branch"));
 
     private DeliveryRecord Delivery(JsonElement parameters) =>
         Board().RefreshDelivery(
@@ -3217,7 +3218,7 @@ internal interface IEngineBoard
 
     FleetTask Finish(string id, string summary, string? degradedReview, bool force);
 
-    DeliveryRecord Deliver(string id, string actor, string? body = null);
+    DeliveryRecord Deliver(string id, string actor, string? body = null, string? baseBranchOverride = null);
 
     DeliveryRecord RefreshDelivery(string id, string actor);
 
@@ -3658,8 +3659,8 @@ internal sealed class FleetBoardAdapter(
     public FleetTask Finish(string id, string summary, string? degradedReview, bool force) =>
         commands.Finish(id, summary, degradedReview, force);
 
-    public DeliveryRecord Deliver(string id, string actor, string? body = null) =>
-        deliveryCommands.Deliver(id, actor, body);
+    public DeliveryRecord Deliver(string id, string actor, string? body = null, string? baseBranchOverride = null) =>
+        deliveryCommands.Deliver(id, actor, body, baseBranchOverride);
 
     public DeliveryRecord RefreshDelivery(string id, string actor) => deliveryCommands.RefreshDelivery(id, actor);
 

@@ -1605,6 +1605,8 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("delivery_parent_unavailable", error.Code);
         Assert.Contains(parent, error.Message, StringComparison.Ordinal);
         Assert.Contains("no delivery state", error.Message, StringComparison.Ordinal);
+        Assert.Contains("fleet_deliver", error.Message, StringComparison.Ordinal);
+        Assert.Contains("base_branch", error.Message, StringComparison.Ordinal);
         AssertNoParentWrite(harness);
     }
 
@@ -4238,6 +4240,83 @@ public sealed class DeliveryCoverageTests
         Assert.Equal("main", record.BaseBranch);
         Assert.Contains("rebase --onto origin/main cut-point", harness.Process.GitCalls);
         Assert.Contains("--target-branch main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit over the delivery command with an explicit base.
+    [Fact]
+    public void DeliverStoresTheRequestedBaseForAChildOfACancelledParent()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = CancelledParentWithStackedChild(harness);
+        ScriptHeads(harness, "reviewed-head");
+        Script(harness.Process, Ok(GithubFind(9, baseBranch: "fleet/" + parent)), Ok());
+
+        // Act
+        var record = harness.Board.Deliver(child, "fleet", null, "main");
+
+        // Assert
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Equal("main", record.BaseBranchOverride);
+        Assert.Equal("main", harness.Store.Get(child)!.BaseBranchOverride);
+        Assert.Contains("--base main", harness.Process.ProviderCalls[1], StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit over the delivery command with an explicit base.
+    [Fact]
+    public void DeliverRequestsTheBaseBranchForAFirstDeliveryWithNoStoredState()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var id = harness.NewTask(harness.Worktree, branch: null, title: "child");
+        Script(harness.Process, Ok("[]"), Ok("https://github.com/acme/repo/pull/31\n"));
+
+        // Act
+        var record = harness.Board.Deliver(id, "fleet", null, " release ");
+
+        // Assert
+        Assert.Equal("release", record.BaseBranch);
+        Assert.Equal("release", harness.Store.Get(id)!.BaseBranchOverride);
+    }
+
+    // Test kind: state-based unit over the delivery command with a stored base.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public void DeliverKeepsTheStoredBaseWhenNoneIsRequested(string? requested)
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = CancelledParentWithStackedChild(harness);
+        _ = harness.Store.Save(harness.Store.Get(child)! with { BaseBranchOverride = "release" });
+        ScriptHeads(harness, "reviewed-head");
+        Script(harness.Process, Ok(GithubFind(9, baseBranch: "fleet/" + parent)), Ok());
+
+        // Act
+        var record = harness.Board.Deliver(child, "fleet", null, requested);
+
+        // Assert
+        Assert.Equal("release", record.BaseBranch);
+        Assert.Equal("release", harness.Store.Get(child)!.BaseBranchOverride);
+    }
+
+    // Test kind: state-based unit over the delivery command with a stored base.
+    [Fact]
+    public void DeliverReplacesTheStoredBaseWithTheRequestedOne()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = CancelledParentWithStackedChild(harness);
+        _ = harness.Store.Save(harness.Store.Get(child)! with { BaseBranchOverride = "release" });
+        ScriptHeads(harness, "reviewed-head");
+        Script(harness.Process, Ok(GithubFind(9, baseBranch: "fleet/" + parent)), Ok());
+
+        // Act
+        var record = harness.Board.Deliver(child, "fleet", null, "main");
+
+        // Assert
+        Assert.Equal("main", record.BaseBranch);
+        Assert.Equal("main", harness.Store.Get(child)!.BaseBranchOverride);
     }
 
     // Test kind: collaboration through the owned delivery process port.
