@@ -219,6 +219,64 @@ public sealed class TddRecordsTests : IDisposable
     }
 
     [Fact]
+    public void RecordIsRejectedWhenTheTaskLeavesProgressAfterTheHeadRead()
+    {
+        // Arrange
+        var hook = new HeadReadHook();
+        var board = TestBoards.Open(_root, hook);
+        var task = Claimed(board);
+        hook.OnHeadRead = () => _ = TestBoards.Open(_root).Handoff(task.Id, "paused", "resume");
+
+        // Act
+        var error = Assert.Throws<FleetException>(() =>
+            board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" }));
+
+        // Assert
+        Assert.Equal("invalid_state", error.Code);
+        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        Assert.DoesNotContain(events, e => e.Kind.StartsWith("tdd_", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void StatusInFlightEntriesCarryTheTddPhaseOfEachTask()
+    {
+        // Arrange
+        var board = TestBoards.Open(_root);
+        var red = Claimed(board);
+        var green = Claimed(board);
+        var skipped = Claimed(board);
+        var untouched = Claimed(board);
+        _ = board.RecordTdd(red.Id, new TddRecordRequest { Kind = TddKind.Red, Command = "t", Tests = ["A.B"], Reason = "fails" });
+        _ = board.RecordTdd(green.Id, new TddRecordRequest { Kind = TddKind.Red, Command = "t", Tests = ["A.B"], Reason = "fails" });
+        _ = board.RecordTdd(green.Id, new TddRecordRequest { Kind = TddKind.Green, Command = "t" });
+        _ = board.RecordTdd(skipped.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
+
+        // Act
+        var phases = board.StatusSummary().InFlight.ToDictionary(static entry => entry.Id, static entry => entry.TddPhase);
+
+        // Assert
+        Assert.Equal("red", phases[red.Id]);
+        Assert.Equal("green", phases[green.Id]);
+        Assert.Equal("skipped", phases[skipped.Id]);
+        Assert.Equal("none", phases[untouched.Id]);
+    }
+
+    [Fact]
+    public void StatusSerializesTheInFlightTddPhase()
+    {
+        // Arrange
+        var board = TestBoards.Open(_root);
+        var task = Claimed(board);
+        _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
+
+        // Act
+        var json = JsonSerializer.Serialize(board.StatusSummary().InFlight.Single(), FleetJson.Options);
+
+        // Assert
+        Assert.Equal("skipped", JsonElement.Parse(json).GetProperty("tdd_phase").GetString());
+    }
+
+    [Fact]
     public void RecordOnATaskWithoutAWorktreeStoresNoHead()
     {
         // Arrange
@@ -247,6 +305,38 @@ public sealed class TddRecordsTests : IDisposable
 
         // Assert
         Assert.Equal(TaskStatus.Review, submitted.Status);
+    }
+
+    /// <summary>Real git whose head read can run a hook, to model a concurrent change before the write.</summary>
+    private sealed class HeadReadHook : IGit
+    {
+        private readonly SystemGitProbe _inner = new();
+
+        public Action? OnHeadRead { get; set; }
+
+        public GitResult Run(string root, params string[] arguments) => _inner.Run(root, arguments);
+
+        public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null)
+        {
+            var head = _inner.Out(root, arguments, fallback);
+            if (arguments.Count > 0 && arguments[0] == "rev-parse")
+            {
+                OnHeadRead?.Invoke();
+            }
+
+            return head;
+        }
+
+        public bool BranchExists(string root, string branch) => _inner.BranchExists(root, branch);
+
+        public bool RefExists(string root, string reference) => _inner.RefExists(root, reference);
+
+        public string? CurrentBranch(string root) => _inner.CurrentBranch(root);
+
+        public bool IsInsideWorkTree(string root) => _inner.IsInsideWorkTree(root);
+
+        public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
+            _inner.ListPaths(root, sampleLimit, timeoutMilliseconds);
     }
 
     private static FleetTask Claimed(FleetBoard board)
