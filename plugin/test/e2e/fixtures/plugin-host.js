@@ -430,8 +430,12 @@
                 frame.dataset.key = "host-dialog-task-frame"
                 frame.style.width = "820px"
                 frame.style.maxWidth = "92vw"
-                frame.style.maxHeight = "86vh"
-                frame.style.overflowY = "auto"
+                // Host large dialogs are a fixed-height frame that neither scrolls nor
+                // grows: a page must scroll itself or its content is clipped.
+                frame.style.height = "86vh"
+                frame.style.display = "flex"
+                frame.style.flexDirection = "column"
+                frame.style.overflow = "hidden"
                 frame.style.background = "#141414"
                 frame.style.border = "1px solid #3a3a3a"
                 frame.style.borderRadius = "10px"
@@ -704,14 +708,11 @@
                 }
                 const directory = options && typeof options.directory === "string" ? options.directory : ""
                 const query = directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : ""
-                const res = await fetch(
-                    `/api/rpc/${encodeURIComponent(rpcId)}/${encodeURIComponent(method)}${query}`,
-                    {
-                        method: "POST",
-                        headers: { "content-type": "application/json" },
-                        body: JSON.stringify({ input }),
-                    },
-                )
+                const res = await fetch(`/api/rpc/${encodeURIComponent(rpcId)}/${encodeURIComponent(method)}${query}`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ input }),
+                })
                 const text = await res.text()
                 const json = (() => {
                     try {

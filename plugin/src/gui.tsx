@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js"
 import { Schema } from "effect"
 import { Command, MenuItem, Panel, Plugin, TitlebarItem, type Context } from "@opencode/plugin/gui"
+import { DialogBody } from "./gui-dialog-body"
 import { FleetGui, callServer, clearInbox } from "./gui-ipc"
 import { redactSessionIds } from "./loop-session"
 import { versionLabel } from "./version-label"
@@ -456,14 +457,7 @@ export function BoardPopup(props: {
                 </ctx.ui.Button>
             }
         >
-            <div
-                style={{
-                    display: "flex",
-                    "flex-direction": "column",
-                    height: "min(64vh, 540px)",
-                    "min-height": "0",
-                }}
-            >
+            <DialogBody>
                 <Board
                     ctx={props.ctx}
                     session={props.session}
@@ -471,7 +465,7 @@ export function BoardPopup(props: {
                     sortStore={props.sortStore}
                     onSwitchView={props.onSwitchView}
                 />
-            </div>
+            </DialogBody>
         </ctx.ui.Dialog>
     )
 }

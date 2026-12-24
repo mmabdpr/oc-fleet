@@ -251,6 +251,26 @@ test("regression: task detail rendering produces a separate overlay without boar
     assert.equal(findUiNode(detail, "fleet-columns"), undefined)
 })
 
+test("regression: task detail keeps its header pinned outside the scrolling body", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const state = boardState({
+        detail: { id: "T-0001", task: richTask, history: [], loading: false, error: "" },
+    })
+    const model = regressionModel.boardModel(state, 3)
+
+    // Act
+    const detail = viewModule.renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
+    const body = findUiNode(detail, "fleet-detail-body")
+    assert.ok(body)
+    assert.equal(findUiNode(body, "fleet-detail-header"), undefined)
+    assert.ok(findUiNode(body, "fleet-detail-status") ?? findUiNode(body, "fleet-detail-line-description-0"))
+    assert.ok(findUiNode(detail, "fleet-detail-header"))
+})
+
 test("regression: host adapter opens an owned task detail dialog", () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()

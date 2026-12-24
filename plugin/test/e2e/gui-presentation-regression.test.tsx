@@ -126,12 +126,48 @@ function createLongDoneColumnPort(): BoardDataPort {
     }
 }
 
+const LONG_DETAIL_LINES = 80
+
+// Lower element of a long task detail, and the frame that must reveal it.
+const DETAIL_REACH_PROBE = `(() => {
+  const body = document.querySelector('[data-key="fleet-detail-body"]') || document.querySelector('[data-key="fleet-detail"]')
+  const title = document.querySelector('[data-key="fleet-detail-title"]').getBoundingClientRect()
+  const lines = Array.from(document.querySelectorAll('[data-key^="fleet-detail-line-"]'))
+  const last = lines[lines.length - 1]
+  const lastRect = last.getBoundingClientRect()
+  return { lineCount: lines.length, lastKey: last.dataset.key, titleTop: title.top, lastBottom: lastRect.bottom, windowInnerHeight: window.innerHeight, scrollTop: body.scrollTop }
+})()`
+
+type DetailReachProbe = {
+    lineCount: number
+    lastKey: string
+    titleTop: number
+    lastBottom: number
+    windowInnerHeight: number
+    scrollTop: number
+}
+
+/** Populated board whose task detail body is far taller than the dialog. */
+function createLongDetailPort(): BoardDataPort {
+    const base = createBoardDataPort()
+    return {
+        ...base,
+        call(method, params) {
+            const result = base.call(method, params)
+            if (method !== "show" || typeof result !== "object" || result === null) return result
+            const body = Array.from({ length: LONG_DETAIL_LINES }, (_, index) => `Detail line ${index}`).join("\n")
+            return { ...result, body }
+        },
+    }
+}
+
 describe(
     "OpenCode Desktop Fleet GUI presentation regressions",
     () => {
         let populatedServer: PluginHostServer
         let blockedServer: PluginHostServer
         let longColumnServer: PluginHostServer
+        let longDetailServer: PluginHostServer
         let host: DesktopGuiHost
         let shortHost: DesktopGuiHost
 
@@ -139,6 +175,7 @@ describe(
             populatedServer = await startPluginHostServer()
             blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
             longColumnServer = await startPluginHostServer({ boardPort: createLongDoneColumnPort() })
+            longDetailServer = await startPluginHostServer({ boardPort: createLongDetailPort() })
             host = await launchChromeGuiHost({ timeoutMs: timeouts.launchTimeoutMs })
             shortHost = await launchChromeGuiHost({
                 timeoutMs: timeouts.launchTimeoutMs,
@@ -152,6 +189,7 @@ describe(
             if (populatedServer) await populatedServer.close()
             if (blockedServer) await blockedServer.close()
             if (longColumnServer) await longColumnServer.close()
+            if (longDetailServer) await longDetailServer.close()
         })
 
         it("keeps every board column side by side in a horizontally scrollable row", async () => {
@@ -260,6 +298,32 @@ describe(
             expect(await host.exists("fleet-columns")).toBe(true)
             expect(await host.exists("fleet-rules-panel")).toBe(false)
         })
+
+        for (const mode of ["side", "popup", "inbox"] as const) {
+            it(`reaches the end of a long task detail by wheel in the ${mode} layout`, async () => {
+                // Arrange
+                await openPanel(host, `${longDetailServer.url}/?mode=${mode}`)
+                await host.clickKey("fleet-card-T-0101")
+                await host.waitForKey("fleet-detail-title")
+                await host.waitForKey(`fleet-detail-line-description-${LONG_DETAIL_LINES - 1}`)
+                const before = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
+                expect(before, JSON.stringify(before)).toMatchObject({ lineCount: expect.any(Number) })
+                expect(before.lastBottom, JSON.stringify(before)).toBeGreaterThan(before.windowInnerHeight)
+
+                // Act
+                for (let step = 0; step < 40; step += 1) await host.wheelKey("fleet-detail-body", 600)
+
+                // Assert
+                await expect
+                    .poll(async () => {
+                        const probe = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
+                        return probe.lastBottom <= probe.windowInnerHeight
+                    })
+                    .toBe(true)
+                const after = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
+                expect(after.titleTop).toBeGreaterThanOrEqual(0)
+            })
+        }
 
         it("renders standard and risky indicators with distinct semantic colors", async () => {
             // Arrange

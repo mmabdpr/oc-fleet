@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Reviewed GUI/TUI screenshots and card size, risk, and priority tokens. Added and reviewed the missing-board guidance baseline with Check again control, consistent workspace wording, and next-step copy.",
+  "note": "Reviewed GUI/TUI screenshots and card size, risk, and priority tokens. Added and reviewed the missing-board guidance baseline with Check again control, consistent workspace wording, and next-step copy. Task detail dialog now renders a shared scrollable body (fleet-detail-body) between the pinned header and the content; reviewed the two task detail layout baselines.",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -13,7 +13,7 @@
     },
     {
       "path": "gui/gui-inbox-task-detail.json",
-      "sha256": "1b87e455a061cd7fe3f2b9616699c459edac7e6c118c55cbdb1483d9d240f369"
+      "sha256": "27979486f565823b2a288c51c0e052f257f0863b54e42e20c3f80a3b65df60a7"
     },
     {
       "path": "gui/gui-mobile.json",
@@ -53,7 +53,7 @@
     },
     {
       "path": "gui/gui-side-task-detail.json",
-      "sha256": "b54cff41a12ddcaa8d9d8ca1d9ebc0755fbae77e122976c3b73f5dde0a55805e"
+      "sha256": "f71d463f0012d6f91ad9831d60b3f95eb2cffcfc33eec1d678c85cd83b8d9684"
     },
     {
       "path": "gui/gui-sort-dialog.json",

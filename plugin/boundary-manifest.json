@@ -33,6 +33,7 @@
   "adapters": [
     "src/engine.ts",
     "src/gui-attachments.ts",
+    "src/gui-dialog-body.tsx",
     "src/gui-ipc.ts",
     "src/gui-shell.ts",
     "src/gui.tsx",

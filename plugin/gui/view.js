@@ -55,6 +55,26 @@ function btn(ui, view, key, label, variant, disabled, loading, onPress) {
     })
 }
 
+// Shared dialog body: the single vertical scroller for every plugin-owned
+// dialog page. Host dialogs of size large/x-large are a fixed-height frame with
+// no scroll option, so the body must fill the frame (h full, minH 0) and clip
+// and scroll its own overflow. Pages are built through this wrapper so new
+// dialogs scroll by construction.
+function dialogBody(ui, props, children, pinned) {
+    const frame = { w: "full", h: "full", minW: 0, minH: 0, shrink: true, clip: true }
+    if (!pinned) return ui.col({ ...frame, scrollY: true, ...props }, children)
+    // Pinned children (title, actions) stay outside the scroller so they remain
+    // visible while the page content scrolls underneath.
+    const { gap, key, ...outer } = props
+    return ui.col({ ...frame, ...outer, key, gap }, [
+        ...pinned,
+        ui.col(
+            { key: `${key}-body`, w: "full", grow: 1, minH: 0, minW: 0, shrink: true, clip: true, scrollY: true, gap },
+            children,
+        ),
+    ])
+}
+
 function headerRow(ui, model) {
     const children = [
         txt(ui, "fleet-title", "Fleet board", 18, "text-base", { weight: 600 }),
@@ -450,7 +470,7 @@ function rulesNode(ui, view, rules, handlers) {
 }
 
 function detailNode(ui, view, detail, handlers) {
-    const children = [
+    const pinned = [
         ui.row(
             {
                 key: "fleet-detail-header",
@@ -478,6 +498,7 @@ function detailNode(ui, view, detail, handlers) {
             ],
         ),
     ]
+    const children = []
     if (detail.loading) children.push(blockTxt(ui, "fleet-detail-loading", "Loading task…", 12, "text-weak"))
     if (detail.error) children.push(blockTxt(ui, "fleet-detail-error", detail.error, 12, "status-danger"))
     if (detail.statusLine) {
@@ -613,18 +634,17 @@ function detailNode(ui, view, detail, handlers) {
             ),
         )
     }
-    return ui.col(
+    return dialogBody(
+        ui,
         {
             key: "fleet-detail",
-            w: "full",
-            minW: 0,
-            shrink: true,
             gap: 6,
             pad: 10,
             border: "border-weak",
             radius: 6,
         },
         children,
+        pinned,
     )
 }
 
@@ -642,20 +662,7 @@ function renderBoard(ui, view, model, handlers) {
             children.push(columnsNode(ui, view, model, handlers))
         }
         const pad = model.compact ? 8 : 12
-        return ui.col(
-            {
-                key: "fleet-panel",
-                w: "full",
-                h: "full",
-                minW: 0,
-                shrink: true,
-                clip: true,
-                pad,
-                gap: 8,
-                scrollY: true,
-            },
-            children,
-        )
+        return dialogBody(ui, { key: "fleet-panel", pad, gap: 8 }, children)
     })
 }
 
