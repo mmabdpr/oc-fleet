@@ -972,6 +972,93 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("cannot publish run evidence", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test with a crash double: the agent exits at once and its log holds
+    // a stack trace; the redacted tail must reach the error text and run evidence before teardown.
+    [Fact]
+    public void ReadinessTimeoutPreservesTheAgentLogInErrorAndEvidence()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var trace = "SyntaxError: Unexpected token\n    at parse (agent.ts:1)\ntoken=hunter2";
+        fixture.Driver.ExecuteHandler = command => command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal)
+            ? new ProcessResult(1, [], [])
+            : command.Arguments.Count >= 3 && command.Arguments[2].Contains("tail -c", StringComparison.Ordinal)
+                ? new ProcessResult(0, Encoding.UTF8.GetBytes(trace), [])
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        var error = fixture.Error.ToString();
+        Assert.Contains("SyntaxError: Unexpected token | at parse (agent.ts:1) | token=[REDACTED]", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", error, StringComparison.Ordinal);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("agent_log_begin\nSyntaxError: Unexpected token\n    at parse (agent.ts:1)\ntoken=[REDACTED]\nagent_log_end", log, StringComparison.Ordinal);
+        var tailIndex = fixture.Driver.Executes.FindIndex(command => command.Arguments.Count >= 3 && command.Arguments[2].Contains("tail -c", StringComparison.Ordinal));
+        Assert.True(tailIndex >= 0);
+        Assert.True(fixture.Driver.Executes[tailIndex].AsRoot);
+        Assert.True(fixture.Driver.Executes[tailIndex].ReadOnlyProbe);
+    }
+
+    // Test kind: collaboration test for a missing or empty agent log.
+    [Theory]
+    [InlineData(1, "")]
+    [InlineData(0, "  \n")]
+    public void ReadinessTimeoutReportsNoAgentOutputWhenTheLogIsMissingOrEmpty(int tailExit, string tailText)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command => command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal)
+            ? new ProcessResult(1, [], [])
+            : command.Arguments.Count >= 3 && command.Arguments[2].Contains("tail -c", StringComparison.Ordinal)
+                ? new ProcessResult(tailExit, Encoding.UTF8.GetBytes(tailText), [])
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("did not become ready; agent output: no agent output", fixture.Error.ToString(), StringComparison.Ordinal);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("agent_log=no agent output", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that a long log is truncated to its end in the error text.
+    [Fact]
+    public void ReadinessTimeoutTruncatesALongAgentLogInTheErrorText()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var longLog = new string('x', 2000) + "END-MARK";
+        fixture.Driver.ExecuteHandler = command => command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal)
+            ? new ProcessResult(1, [], [])
+            : command.Arguments.Count >= 3 && command.Arguments[2].Contains("tail -c", StringComparison.Ordinal)
+                ? new ProcessResult(0, Encoding.UTF8.GetBytes(longLog), [])
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        var error = fixture.Error.ToString();
+        Assert.Contains("agent output: ...", error, StringComparison.Ordinal);
+        Assert.Contains("END-MARK", error, StringComparison.Ordinal);
+        Assert.True(error.Length < 1000);
+    }
+
     private static ProcessResult DefaultExecute(ExecCommand command)
     {
         var key = string.Join(' ', command.Arguments);

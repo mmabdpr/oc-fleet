@@ -53,6 +53,7 @@ internal sealed class VmRunnerService(
 {
     private const string ChannelDirectory = "/var/run/oc-fleet-ui-isolation";
     private const string ChannelSocket = ChannelDirectory + "/attest.sock";
+    private const int ErrorTailCharacters = 600;
     private const string ChannelReady = ChannelDirectory + "/ready";
     private const string AgentRelativePath = "plugin/test/e2e/harness/isolation-agent.ts";
     private const string BaselinesRelativePath = "plugin/test/e2e/visual/baselines";
@@ -203,7 +204,8 @@ internal sealed class VmRunnerService(
                     lease.MarkAgentInUse(runId);
                     agentLaunched = true;
                 },
-                () => launchProvedNoAgent = true);
+                () => launchProvedNoAgent = true,
+                logLines);
             primaryError = RunSuites(driver, request, repo, guestEnvironment, commandsDirectory, logLines);
             if (primaryError is null && request.UpdateBaselines)
             {
@@ -397,7 +399,8 @@ internal sealed class VmRunnerService(
         string runId,
         IReadOnlyDictionary<string, string> environment,
         Action agentLaunching,
-        Action agentNotStarted)
+        Action agentNotStarted,
+        List<string> logLines)
     {
         var rootId = driver.Execute(new ExecCommand(
             ["id", "-u"],
@@ -477,7 +480,9 @@ internal sealed class VmRunnerService(
 
             if (!ready)
             {
-                throw new DriverUnavailableException("the guest isolation channel did not become ready");
+                throw new DriverUnavailableException(
+                    "the guest isolation channel did not become ready; agent output: "
+                    + DescribeAgentLog(driver, repo, logPath, logLines));
             }
 
             var proof = driver.Execute(new ExecCommand(
@@ -505,6 +510,35 @@ internal sealed class VmRunnerService(
         }
 
         throw new DriverUnavailableException("the guest runner requires root access for the isolation channel");
+    }
+
+    /// <summary>
+    /// Reads the tail of the agent log before teardown removes it. The redacted tail goes into the
+    /// run evidence in full (capped at <see cref="AgentScripts.LogTailBytes"/>) and a shorter,
+    /// single-line form is returned for the error text. An absent, empty, or unreadable log is
+    /// reported as "no agent output".
+    /// </summary>
+    private static string DescribeAgentLog(IVmDriver driver, string repo, string logPath, List<string> logLines)
+    {
+        const string NoOutput = "no agent output";
+        var result = driver.Execute(new ExecCommand(
+            ["sh", "-c", AgentScripts.ReadLogTail(logPath)],
+            repo,
+            AsRoot: true,
+            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+            ReadOnlyProbe: true));
+        var tail = result.Succeeded ? SecretRedactor.Redact(result.StdOut.Trim()) : string.Empty;
+        if (tail.Length == 0)
+        {
+            logLines.Add($"agent_log={NoOutput}");
+            return NoOutput;
+        }
+
+        logLines.Add("agent_log_begin");
+        logLines.Add(tail);
+        logLines.Add("agent_log_end");
+        var singleLine = string.Join(" | ", tail.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return singleLine.Length <= ErrorTailCharacters ? singleLine : "..." + singleLine[^ErrorTailCharacters..];
     }
 
     private static string? RunSuites(
