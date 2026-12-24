@@ -392,7 +392,7 @@ Run these in order. Stop early only when the board is empty and idle.
 10. Blocked-task triage, late pass: triage every task that became blocked since
    the early pass (for example a claim that hit the retry limit), then recheck
    `fleet_status` capacity and dispatch newly eligible work in the same tick,
-   as the bounded loop in the Blocked-task triage section describes.
+   as the loop in the Blocked-task triage section describes.
 11. If no ready work and the backlog is non-empty, refine or split one or two
    backlog tasks just in time with `fleet_refine`. Do not groom the entire
    backlog.
@@ -478,12 +478,15 @@ claim that reaches the retry limit), so after dispatch and before writing the
 tick report, run the late pass over every task that became blocked during this
 tick with the same rules; never leave it for the next tick.
 
-The late pass is a bounded loop, not a single sweep: triage, then dispatch,
-then repeat only while triage released work and free slots remain. After the
+The late pass is a loop, not a single sweep: triage, then dispatch, then
+repeat until no eligible work or no free slot remains. After the
 late triage, recheck `fleet_status` capacity and claim and dispatch the newly
 eligible work in the same tick, so a task released by triage never waits for
 the next tick while a slot is free. Triage any new blocks from those claims
-before reporting. Run at most one extra round, to avoid unbounded looping.
+before reporting. Bound retries of an unchanged task, not the number of rounds:
+never triage-release the same task again if it blocks again with the same cause
+and no change to its scope, dependencies, or configuration; escalate it as a
+split, re-scope, or true user decision instead.
 
 1. True user decision (rare). Only these stay blocked: an irreversible or
    destructive action, a conflict with the user's product intent, spend, or a

@@ -278,16 +278,16 @@ for (const file of promptFiles) {
         assert.equal(early >= 0 && early < dispatch && dispatch < late && late < report, true)
     })
 
-    test(`${file} late triage rechecks capacity and re-dispatches in one bounded extra round`, () => {
+    test(`${file} late triage rechecks capacity and re-dispatches until no eligible work or free slot remains`, () => {
         // Arrange
         const section = blockedTriageSection(readPrompt(file))
 
         // Act
         const phrases = [
-            "triage, then dispatch, then repeat only while triage released work and free slots remain",
+            "repeat until no eligible work or no free slot remains",
             "recheck `fleet_status` capacity and claim and dispatch the newly eligible work in the same tick",
             "Triage any new blocks from those claims before reporting",
-            "Run at most one extra round",
+            "Bound retries of an unchanged task, not the number of rounds",
         ].filter((phrase) => !section.includes(phrase))
 
         // Assert

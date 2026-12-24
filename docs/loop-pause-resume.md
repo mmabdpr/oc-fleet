@@ -171,8 +171,9 @@ cancelled when obsolete. A task blocked by the retry limit is split or
 re-scoped. Quota or model unavailability never blocks a task; it waits in its
 lane. Triage runs before dispatch and again after it, because dispatch can
 block a task (for example at the retry limit); work released by the second pass
-is dispatched in the same tick while slots are free, in at most one extra
-round. While the loop is paused no triage runs, because a paused tick does no
+is dispatched in the same tick while slots are free, and the
+triage and dispatch loop continues until no eligible work or free slot remains.
+Retries of an unchanged task are bounded, not the number of rounds. While the loop is paused no triage runs, because a paused tick does no
 board work. The board shows which tasks are blocked and why.
 
 ## Pausing
