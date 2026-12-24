@@ -6833,6 +6833,22 @@ public sealed partial class EngineTests
     }
 
     [Fact]
+    public void Dispatch_Quota_ReturnsRoleSelectionsFromThePort()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        harness.Quota.ProbeResult = MakeQuota();
+        harness.Quota.RoleSelectionsResult = [new RoleSelection("architect", "primary", "m", "usable")];
+
+        // Act
+        var result = Json(harness.Dispatch("quota"));
+
+        // Assert
+        var selection = result.GetProperty("role_selections")[0];
+        Assert.Equal(("architect", "m", "usable"), (selection.GetProperty("role").GetString(), selection.GetProperty("model").GetString(), selection.GetProperty("reason").GetString()));
+    }
+
+    [Fact]
     public void Dispatch_Quota_ForwardsRefreshAgeAndReviewerSelection()
     {
         // Arrange
@@ -8743,6 +8759,11 @@ public sealed partial class EngineTests
 
             return ProbeResult;
         }
+
+        public IReadOnlyList<RoleSelection> RoleSelectionsResult { get; set; } = [];
+
+        public IReadOnlyList<RoleSelection> SelectRoles(string root, QuotaPlan plan, FleetConfig config) =>
+            RoleSelectionsResult;
 
         public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count)
         {

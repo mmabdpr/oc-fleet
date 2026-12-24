@@ -740,6 +740,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     {
         var quotaCache = new QuotaPlanFileCache(_fileSystem);
         var quotaConfigs = new EngineQuotaConfigReader(_configs);
+        var quotaLog = new EngineQuotaDiagnosticsLog(_fileSystem);
         var quotaPort = new FleetQuotaPort(
             new FleetQuotaProbeCommand(
                 _clock,
@@ -747,8 +748,10 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new QuotaProbeProcessSource(_processRunner),
                 quotaCache,
                 quotaCache,
-                new EngineQuotaDiagnosticsLog(_fileSystem)),
-            new FleetQuotaQuery(_clock, quotaConfigs, quotaCache));
+                quotaLog),
+            new FleetQuotaQuery(_clock, quotaConfigs, quotaCache),
+            _clock,
+            quotaLog);
         var engine = new FleetEngine(
             root,
             new EnginePorts(
@@ -2415,6 +2418,7 @@ internal sealed class FleetEngine(
             ParamBool(parameters, "refresh") ?? false,
             ParamInt(parameters, "max_age"));
         plan = WithOverrideConflicts(plan);
+        plan = WithRoleSelections(plan);
         if (ParamInt(parameters, "for_review") is not { } count)
         {
             return plan;
@@ -2426,6 +2430,20 @@ internal sealed class FleetEngine(
         {
             Selected = taskId is null ? picked : ApplyEffort(parameters, taskId, picked),
         };
+    }
+
+    // An unreadable config leaves the plan without selections; the probe and
+    // override report already surface it.
+    private QuotaPlan WithRoleSelections(QuotaPlan plan)
+    {
+        try
+        {
+            return plan with { RoleSelections = ports.Quota.SelectRoles(_root, plan, ports.Configs.Load(_root)) };
+        }
+        catch (FleetException)
+        {
+            return plan;
+        }
     }
 
     // Effort selection is a pure query over task signals and config; only the
@@ -3933,17 +3951,28 @@ internal interface IEngineQuotaPort
     QuotaPlan Cached(string root);
 
     IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count);
+
+    /// <summary>Chooses the launch model per role from a plan and logs each choice; never writes the cache.</summary>
+    IReadOnlyList<RoleSelection> SelectRoles(string root, QuotaPlan plan, FleetConfig config);
 }
 
 internal sealed class FleetQuotaPort : IEngineQuotaPort
 {
     private readonly FleetQuotaProbeCommand _probe;
     private readonly FleetQuotaQuery _query;
+    private readonly IClock _clock;
+    private readonly IQuotaDiagnosticsLog _log;
 
-    public FleetQuotaPort(FleetQuotaProbeCommand probe, FleetQuotaQuery query)
+    public FleetQuotaPort(
+        FleetQuotaProbeCommand probe,
+        FleetQuotaQuery query,
+        IClock? clock = null,
+        IQuotaDiagnosticsLog? log = null)
     {
         _probe = probe;
         _query = query;
+        _clock = clock ?? new SystemClock();
+        _log = log ?? new NullQuotaDiagnosticsLog();
     }
 
     public FleetQuotaPort(IProcessRunner processes, IClock clock, IFleetFileSystem files)
@@ -3958,6 +3987,8 @@ internal sealed class FleetQuotaPort : IEngineQuotaPort
             cache,
             new NullQuotaDiagnosticsLog());
         _query = new FleetQuotaQuery(clock, configs, cache);
+        _clock = clock;
+        _log = new NullQuotaDiagnosticsLog();
     }
 
     public QuotaPlan Probe(string root, bool refresh, int? maxAgeSeconds) =>
@@ -3967,6 +3998,13 @@ internal sealed class FleetQuotaPort : IEngineQuotaPort
 
     public IReadOnlyList<ReviewerChoice> PickReviewers(QuotaPlan plan, int count) =>
         FleetQuota.PickReviewers(plan, count);
+
+    public IReadOnlyList<RoleSelection> SelectRoles(string root, QuotaPlan plan, FleetConfig config)
+    {
+        var selections = ModelSelector.SelectAll(plan, config, _clock.UtcNow);
+        _log.RecordSelections(root, new QuotaSelectionDiagnostics(plan, selections));
+        return selections;
+    }
 }
 
 internal interface IEngineBackupPort

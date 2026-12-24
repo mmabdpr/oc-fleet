@@ -42,6 +42,9 @@ public sealed record QuotaProbeExecution(
 /// <summary>Bounded diagnostics emitted through the owned quota log port.</summary>
 public sealed record QuotaProbeDiagnostics(QuotaPlan Plan, int Attempts);
 
+/// <summary>Bounded diagnostics for one model selection: the plan and the per-role choices made from it.</summary>
+public sealed record QuotaSelectionDiagnostics(QuotaPlan Plan, IReadOnlyList<RoleSelection> Selections);
+
 /// <summary>Read port for fleet configuration.</summary>
 public interface IQuotaConfigReader
 {
@@ -71,6 +74,9 @@ public interface IQuotaPlanCacheWriter
 public interface IQuotaDiagnosticsLog
 {
     void Record(string root, QuotaProbeDiagnostics diagnostics);
+
+    /// <summary>Records one line per role selection with its reason; never touches the plan cache.</summary>
+    void RecordSelections(string root, QuotaSelectionDiagnostics diagnostics);
 }
 
 /// <summary>Configuration adapter over the owned filesystem port.</summary>
@@ -83,6 +89,10 @@ public sealed class FleetQuotaConfigReader(IFleetFileSystem files) : IQuotaConfi
 public sealed class NullQuotaDiagnosticsLog : IQuotaDiagnosticsLog
 {
     public void Record(string root, QuotaProbeDiagnostics diagnostics)
+    {
+    }
+
+    public void RecordSelections(string root, QuotaSelectionDiagnostics diagnostics)
     {
     }
 }
@@ -183,7 +193,7 @@ public sealed class QuotaProbeProcessSource(IProcessRunner processes) : IQuotaPr
         var models = new Dictionary<string, QuotaProbeModelSnapshot>(StringComparer.Ordinal);
         foreach (var id in request.ModelIds)
         {
-            models[id] = listed.Contains(id)
+            models[id] = listed.Contains(ModelReference.WithoutVariant(id))
                 ? new QuotaProbeModelSnapshot("ok", null, [])
                 : new QuotaProbeModelSnapshot("unlisted", null, []);
         }
@@ -504,7 +514,21 @@ internal static class QuotaPlanBuilder
     {
         var smart = new List<ReviewerChoice>();
         var configErrors = new List<string>();
-        if (report is not null)
+        var excluded = new List<ExcludedModel>();
+        if (report is null)
+        {
+            var probeReason = error is not null && error.Contains("timed out", StringComparison.Ordinal)
+                ? ExclusionReasons.Timeout
+                : ExclusionReasons.ProbeError;
+            foreach (var (family, selectModel, _) in SmartFamilies)
+            {
+                if (selectModel(config.ReviewModels) is { } model && !string.IsNullOrWhiteSpace(model))
+                {
+                    excluded.Add(new ExcludedModel(family, model, probeReason, error));
+                }
+            }
+        }
+        else
         {
             var modelKeys = report.Models.Keys.OrderBy(static key => key, StringComparer.Ordinal).ToArray();
             var availableKeys = modelKeys.Length == 0 ? "none" : string.Join(", ", modelKeys);
@@ -541,6 +565,11 @@ internal static class QuotaPlanBuilder
                 var rank = StatusRank(status, report.KeyedByModelId);
                 if (rank == 2)
                 {
+                    excluded.Add(new ExcludedModel(
+                        family,
+                        model,
+                        status == "unlisted" ? ExclusionReasons.Unlisted : ExclusionReasons.Exhausted,
+                        modelError));
                     continue;
                 }
 
@@ -582,6 +611,7 @@ internal static class QuotaPlanBuilder
             Cached = false,
             ConfigErrors = configErrors,
             ProbeAttempts = attempts,
+            ExcludedModels = excluded,
         };
     }
 
