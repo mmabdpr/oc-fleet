@@ -599,27 +599,38 @@ public sealed class ProcessParallelsTests
         Assert.Equal(600_000, process.Requests[0].TimeoutMilliseconds);
     }
 
-    // Test kind: contract test that a start refused with exit 255 "not stopped" fails, and the following state read sees the running VM through the pinned allowlisted argv.
+    // Test kind: contract test that a start refused with exit 255 "not stopped" fails through the pinned allowlisted argv.
     [Fact]
-    public void ParallelsDriverStartRefusedAsNotStoppedThenStateReadsRunning()
+    public void ParallelsDriverStartRefusedAsNotStoppedSurfacesTheRefusal()
     {
         // Arrange
         var (driver, process) = CreateVerifiedDriver();
-        process.RunHandler = request =>
-            request.Arguments[0] == "start"
-                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to perform the action because the virtual machine is not stopped."))
-                : new ProcessResult(0, Encoding.UTF8.GetBytes("""[{"State":"running"}]"""), []);
+        process.RunHandler = _ => new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to perform the action because the virtual machine is not stopped."));
 
         // Act
         var startError = Assert.ThrowsAny<VmRunnerException>(() => driver.Start());
-        var state = driver.QueryState();
 
         // Assert
         Assert.Contains("not stopped", startError.Message, StringComparison.Ordinal);
-        Assert.Equal(VmPowerState.Running, state);
+        Assert.Single(process.Requests);
         Assert.Equal(["start", SelectedId], process.Requests[0].Arguments);
-        Assert.Equal(["list", "--info", "--json", SelectedId], process.Requests[1].Arguments);
-        Assert.Equal(2, process.Requests.Count);
+    }
+
+    // Test kind: contract test that the state read reports a running VM from the pinned allowlisted listing.
+    [Fact]
+    public void ParallelsDriverQueryStateReadsRunningFromTheListing()
+    {
+        // Arrange
+        var (driver, process) = CreateVerifiedDriver();
+        process.RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes("""[{"State":"running"}]"""), []);
+
+        // Act
+        var state = driver.QueryState();
+
+        // Assert
+        Assert.Equal(VmPowerState.Running, state);
+        Assert.Single(process.Requests);
+        Assert.Equal(["list", "--info", "--json", SelectedId], process.Requests[0].Arguments);
     }
 
     // Test kind: collaboration test for typed stop operation.
