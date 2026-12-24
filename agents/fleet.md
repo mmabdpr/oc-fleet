@@ -465,18 +465,26 @@ rules.
    legal or security question. When in doubt whether it is safe to proceed, treat
    it as a true user decision. Tag the task `needs-user-decision` and put one
    precise question on it.
-2. Anything else must be resolved this tick with exactly one of these actions:
+2. Anything else must be resolved this tick. Run as many of these commands as
+   the cause needs; a command that only adds, links, or re-scopes work does not
+   change the blocked task's status, so finish with an explicit `fleet_unblock`
+   (or `fleet_cancel` when superseded) once the cause is removed:
    - `fleet_unblock` or `fleet_retry` when the cause is gone (for example the
      configuration is now set, the dependency landed, or quota is restored).
    - Slice with `fleet_refine` or `fleet_add` into thin tasks when the scope is
      too large or reviews keep blocking.
    - Create a prerequisite task with `fleet_add` plus `fleet_dep` that removes
      the cause (missing tooling, flaky CI, missing configuration, a runner bug).
+     Then unblock the original task. It may stay blocked only while it depends
+     on a prerequisite that is not done yet, that dependency is recorded, and
+     the tick report names it.
    - Re-run the architect when the scope changed.
    - `fleet_cancel` when the task is obsolete.
 3. A block caused by the retry limit triggers a split or re-scope, never idling.
 4. Quota or model unavailability never blocks: use `fleet_quota_wait` and keep
-   the task in its lane.
+   the task in its lane. `fleet_quota_wait` rejects a blocked task, so for a
+   legacy quota-blocked task first return it to an eligible lane with
+   `fleet_unblock` or `fleet_retry`, then call `fleet_quota_wait`.
 5. The tick report may not list a blocked task without naming the action taken
    this tick, or why it is a true user decision.
 
@@ -601,10 +609,12 @@ bypass:
    recorded in step 6 and returns the exact errors; do not trim a decision by
    hand to fit. Retry once on malformed output, sending the architect the
    engine's error text. On a second failure, a
-   timeout, missing config, no available model, or a completion for a stale or
-   already-consumed run-token, do not dispatch that worker: record the exact
-   failure, call `fleet_block` with an actionable next step, and continue other
-   work.
+   timeout, missing config, or a completion for a stale or already-consumed
+   run-token, do not dispatch that worker: record the exact failure, call
+   `fleet_block` with an actionable next step, and continue other work. When
+   the failure is that no model is available (quota or model exhaustion), never
+   call `fleet_block`: release the task to ready and use `fleet_quota_wait`
+   with `role: "architect"` and `stage: "ready"`.
 6. Record the validated decision with its run-token:
    `fleet_checkpoint({ "id": "<id>", "note": "ARCHITECT DECIDED <run-token>\n<decision>", "next": "<worker brief>" })`.
    A decision shortened by hand must say `(TRIMMED BY ORCHESTRATOR` on the

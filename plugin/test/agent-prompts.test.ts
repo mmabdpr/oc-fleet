@@ -42,7 +42,21 @@ const blockedTriagePhrases: ReadonlyArray<readonly [string, string]> = [
     ["architect rerun on scope change", "Re-run the architect when the scope changed"],
     ["retry limit leads to split or re-scope", "retry limit triggers a split or re-scope, never idling"],
     ["quota wait instead of block", "never blocks: use `fleet_quota_wait`"],
-    ["report must name an action", "may not list a blocked task without naming the action taken this tick"],
+    [
+        "report must name an action or the true-user-decision reason",
+        "The tick report may not list a blocked task without naming the action taken this tick, or why it is a true user decision.",
+    ],
+    ["multiple commands allowed", "Run as many of these commands as the cause needs"],
+    [
+        "explicit unblock after linking or re-scoping",
+        "finish with an explicit `fleet_unblock` (or `fleet_cancel` when superseded)",
+    ],
+    ["recorded named dependency may stay blocked", "that dependency is recorded, and the tick report names it"],
+    ["quota wait rejects blocked tasks", "`fleet_quota_wait` rejects a blocked task"],
+    [
+        "legacy quota-blocked tasks return to a lane first",
+        "first return it to an eligible lane with `fleet_unblock` or `fleet_retry`, then call `fleet_quota_wait`",
+    ],
     ["does not weaken capacity and quota rules", "never weakens, the fill-capacity and quota-wait rules"],
 ]
 
@@ -266,5 +280,20 @@ for (const file of promptFiles) {
 
         // Assert
         assert.equal(found, true)
+    })
+}
+
+for (const file of promptFiles) {
+    test(`${file} routes architect model exhaustion through quota wait, not block`, () => {
+        // Arrange
+        const prompt = readPrompt(file).replace(/\s+/g, " ")
+        const phrase =
+            "When the failure is that no model is available (quota or model exhaustion), never call `fleet_block`: release the task to ready and use `fleet_quota_wait`"
+
+        // Act
+        const found = prompt.includes(phrase)
+
+        // Assert
+        assert.equal(found, true, `missing: ${phrase}`)
     })
 }
