@@ -12,6 +12,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
 import { FleetRpc } from "../src/rpc.ts"
+import { DEPRECATED_TOOL_ALIASES } from "../src/server.ts"
 import { ROOT, flush, harness } from "./support/server-boundary.ts"
 
 type Harness = Awaited<ReturnType<typeof harness>>
@@ -86,6 +87,7 @@ const COMMAND_TOOLS = [
     "fleet_finish",
     "fleet_deliver",
     "fleet_delivery",
+    "fleet_delivery_refresh",
     "fleet_delivery_review",
     "fleet_merge_pr",
     "fleet_integrate",
@@ -113,6 +115,7 @@ const COMMAND_TOOLS = [
     "fleet_refine",
     "fleet_dep",
     "fleet_attach",
+    "fleet_bind_session",
     "fleet_attach_file",
     "fleet_capture_attachment",
     "fleet_remove_attachment",
@@ -125,6 +128,7 @@ const COMMAND_TOOLS = [
     "fleet_retry",
     "fleet_gc",
     "fleet_recover",
+    "fleet_recover_leases",
     "fleet_import",
 ] as const
 
@@ -215,6 +219,10 @@ const ENGINE_COMMAND_METHODS = new Set<string>([
 // `attach_file`.
 const ENGINE_TOOL_METHOD_ALIASES: Record<string, string> = {
     fleet_capture_attachment: "attach_file",
+    // Renamed tools share the engine method of the canonical tool they alias.
+    fleet_delivery_refresh: "delivery",
+    fleet_bind_session: "attach",
+    fleet_recover_leases: "recover",
 }
 
 function engineMethod(tool: string): string {
@@ -651,13 +659,15 @@ for (const name of COMMAND_TOOLS) {
                 assert.equal(recovery.agents_applied, true)
                 assert.equal(h.agentModels.size, 5)
             } else {
-                const method = name.slice("fleet_".length)
+                // Renamed tools reach the engine under their canonical name.
+                const canonical: string = (DEPRECATED_TOOL_ALIASES as Record<string, string>)[name] ?? name
+                const method = canonical.slice("fleet_".length)
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
-                    name === "fleet_recover" ? ["status", "tool"] : ["tool"],
+                    canonical === "fleet_recover" ? ["status", "tool"] : ["tool"],
                 )
                 assert.deepEqual(board.mutations, [method])
-                assert.deepEqual(board.toolCalls, [{ name, input, session: "ses_command" }])
+                assert.deepEqual(board.toolCalls, [{ name: canonical, input, session: "ses_command" }])
                 assert.deepEqual(JSON.parse(result.content), { command: method })
             }
         } finally {

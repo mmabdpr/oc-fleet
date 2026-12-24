@@ -307,6 +307,22 @@ listing or showing a rule projects it in memory and never rewrites
 make the change active, run `./install.sh`, then reload OpenCode. Rolling back
 means reinstalling the previous release.
 
+### Tool rename migration
+
+Three tools have clearer names. The old names remain as deprecated aliases for
+at least one release; both names send the same request to the engine and return
+the same result.
+
+| Old name | New name | Purpose |
+| --- | --- | --- |
+| `fleet_delivery` | `fleet_delivery_refresh` | Refresh change request CI, review, and mergeability state; may rebase and force-push a stacked child |
+| `fleet_attach` | `fleet_bind_session` | Record the session id executing a claimed task |
+| `fleet_recover` | `fleet_recover_leases` | Recover expired leases |
+
+Prefer the new names in agent prompts and scripts. To make the change active,
+run `./install.sh`, then reload OpenCode. Rolling back means reinstalling the
+previous release.
+
 ## Stuck-work check
 
 Every orchestrator tick (`fleet.md` and `fleet-loop.md`) runs a stuck-work check

@@ -189,6 +189,19 @@ use in prose.
   "coordinator" are user-visible and may be bound in user keymaps; they are kept
   as aliases when the internal names and labels change.
 
+### Overloaded tool names
+
+- **Decision:** three public tools were renamed so each name says what it
+  does: `fleet_delivery` is now `fleet_delivery_refresh` (it refreshes the
+  state of a change request and can rebase and force-push a stacked child, so
+  it is a command), `fleet_attach` is now `fleet_bind_session` (it binds a
+  session id to a claimed task and is unrelated to file attachments), and
+  `fleet_recover` is now `fleet_recover_leases` (it recovers expired leases
+  and is unrelated to model recovery).
+- **Compatibility:** the old names remain registered as deprecated aliases for
+  at least one release and call the same handler. See the tool rename note in
+  [INSTALL.md](INSTALL.md).
+
 ### Subagent
 
 - **Decision:** "subagent" is not a separate glossary term. It names a host

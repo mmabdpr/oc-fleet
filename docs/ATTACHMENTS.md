@@ -56,8 +56,8 @@ inject a narrow `IAttachmentFileStore`.
 
 ## Plugin tools
 
-The plugin exposes five attachment tools. They are distinct from `fleet_attach`,
-which only records an OpenCode session id on a task. No tool uploads bytes to a
+The plugin exposes five attachment tools. They are distinct from `fleet_bind_session`
+(formerly `fleet_attach`), which only records an OpenCode session id on a task. No tool uploads bytes to a
 remote service; attachment bytes stay in `.fleet/attachments/` on the board
 machine.
 
