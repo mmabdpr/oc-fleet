@@ -111,7 +111,7 @@ async function launchWithFakes(
     options: {
         cols?: number
         rows?: number
-        state?: "populated" | "empty" | "loading" | "error" | "blocked"
+        state?: "populated" | "empty" | "loading" | "error" | "blocked" | "tagged"
         gracefulExitMs?: number
         forceKillMs?: number
         statePath?: string
@@ -246,6 +246,36 @@ describe("terminal host orchestration (collaboration tests)", () => {
         // Assert
         try {
             expect(spawnOptions?.env.TUI_HOST_STATE).toBe("blocked")
+        } finally {
+            await host.dispose()
+        }
+    })
+
+    it("passes the tagged board fixture state to the terminal host", async () => {
+        // Arrange
+        const fakeProcess = createFakeProcess()
+        const fakeScreen = createFakeScreen()
+        let spawnOptions: TerminalSpawnOptions | undefined
+
+        // Act
+        const host = await launchTuiHost(
+            { state: "tagged" },
+            {
+                spawnProcess: async (options) => {
+                    spawnOptions = options
+                    return fakeProcess.process
+                },
+                createScreen: (_size, writeResponse) => {
+                    fakeScreen.setResponseWriter(writeResponse)
+                    return fakeScreen.screen
+                },
+                uiExecutionGuard: permitUiExecutionGuard,
+            },
+        )
+
+        // Assert
+        try {
+            expect(spawnOptions?.env.TUI_HOST_STATE).toBe("tagged")
         } finally {
             await host.dispose()
         }

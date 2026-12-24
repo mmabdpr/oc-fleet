@@ -32,7 +32,7 @@ export type TuiTerminalHost = {
 export type TuiTerminalHostOptions = {
     cols?: number
     rows?: number
-    state?: "populated" | "empty" | "loading" | "error" | "blocked"
+    state?: "populated" | "empty" | "loading" | "error" | "blocked" | "tagged"
     timeoutMs?: number
     gracefulExitMs?: number
     forceKillMs?: number

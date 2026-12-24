@@ -155,7 +155,7 @@ async function waitForGuiText(host: DesktopGuiHost, key: string, expected: strin
 type TuiCaptureOptions = {
     cols: number
     rows: number
-    state?: "populated" | "empty" | "loading" | "error" | "blocked"
+    state?: "populated" | "empty" | "loading" | "error" | "blocked" | "tagged"
     viewMode: "panel" | "popup"
     overlay?: boolean
 }
@@ -167,7 +167,7 @@ function tuiAnalysisOptions(options: TuiCaptureOptions): TuiLayoutOptions {
         rows: options.rows,
         viewMode: options.viewMode,
         overlay: options.overlay,
-        expectCards: state === "populated" || state === "blocked",
+        expectCards: state === "populated" || state === "blocked" || state === "tagged",
     }
 }
 
@@ -702,6 +702,68 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
 
             // Assert
             await expectTuiBaseline("tui-sort-dialog", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures tag chips and the +N overflow on a tagged board",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, state: "tagged", viewMode: "panel" }
+
+            // Act
+            const frame = await captureTui(options, ["T-0102", "#ui #core"])
+
+            // Assert
+            expect(frame).toMatch(/#ui #core \+\d/)
+            await expectTuiBaseline("tui-tags", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the board-wide tag filter on a tagged board",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, state: "tagged", viewMode: "panel" }
+
+            // Act
+            const frame = await captureTui(options, ["T-0102"], async (host) => {
+                host.write("g")
+                await host.waitForText("Filter board by tags")
+                host.write("docs\r")
+                await host.waitForTextGone("Filter board by tags")
+                await host.waitForTextGone("T-0102")
+            })
+
+            // Assert
+            expect(frame).toContain("T-0203")
+            expect(frame).not.toContain("T-0102")
+            await expectTuiBaseline("tui-tags-board-filter", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the lane tag filter on a tagged board",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = { cols: 150, rows: 45, state: "tagged", viewMode: "panel" }
+
+            // Act
+            const frame = await captureTui(options, ["T-0102"], async (host) => {
+                host.write("f")
+                await host.waitForText("lane by tags")
+                host.write("core\r")
+                await host.waitForTextGone("lane by tags")
+                await host.waitForTextGone("T-0102")
+            })
+
+            // Assert
+            expect(frame).toContain("T-0101")
+            expect(frame).not.toContain("T-0102")
+            await expectTuiBaseline("tui-tags-lane-filter", frame, options)
         },
         TEST_TIMEOUT_MS,
     )

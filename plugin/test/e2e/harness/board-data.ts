@@ -11,7 +11,7 @@ import type {
     SyncStatus,
 } from "../../../src/tui-types.ts"
 
-export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens"
+export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "tagged"
 
 export type BoardDataPortOptions = {
     state?: BoardFixtureState
@@ -284,6 +284,22 @@ const tokenData: BoardFixtureData = {
     },
 }
 
+// Tags only exist under the tagged state so the populated baselines stay stable.
+// Several short tags share one card, one card carries enough tags to overflow
+// into a +N summary, and T-0202 stays untagged.
+const fixtureTags: Record<string, string[]> = {
+    "T-0101": ["ui", "core"],
+    "T-0102": ["ui"],
+    "T-0103": ["ui", "core", "docs", "release", "accessibility", "performance", "terminal"],
+    "T-0201": ["core"],
+    "T-0203": ["docs", "ui"],
+}
+const taggedTasks: BoardTask[] = tasks.map((task) => {
+    const tags = fixtureTags[task.id]
+    return tags ? { ...task, tags } : task
+})
+const taggedData: BoardFixtureData = { ...populatedData, tasks: taggedTasks }
+
 function fixtureData(state: BoardFixtureState): BoardFixtureData {
     switch (state) {
         case "empty":
@@ -292,6 +308,8 @@ function fixtureData(state: BoardFixtureState): BoardFixtureData {
             return blockedData
         case "tokens":
             return tokenData
+        case "tagged":
+            return taggedData
         case "populated":
             return populatedData
     }
