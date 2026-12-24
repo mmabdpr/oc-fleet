@@ -430,6 +430,8 @@ public sealed class FleetConfigCoverageTests
     [InlineData("""{"quota_probe": ["PY.EXE", "/x/quota-check.py"]}""")]
     [InlineData("""{"quota_probe": ["env", "python3", "/x/quota-check.py"]}""")]
     [InlineData("""{"quota_probe": ["/usr/bin/env", "python", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/quota-check.py", "--gate", "intermediate", "--diagnostic", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["/home/u/.miniforge3/bin/python3", "/home/u/.config/opencode/scripts/quota-check.py", "--gate", "intermediate", "--diagnostic", "--json"]}""")]
     public void LoadMigratesLegacyScriptProbesToTheBuiltInProbeInMemory(string json)
     {
         // Arrange
@@ -474,6 +476,12 @@ public sealed class FleetConfigCoverageTests
     [InlineData("""{"quota_probe": ["-x/quota-check.py"]}""")]
     [InlineData("""{"quota_probe": ["-python3", "/x/quota-check.py"]}""")]
     [InlineData("""{"quota_probe": ["-tools/env", "python3", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/quota-check.py", "--gate", "intermediate", "--diagnostic"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/quota-check.py", "--gate", "full", "--diagnostic", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/quota-check.py", "--gate", "intermediate", "--diagnostic", "--json", "--extra"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/other.py", "--gate", "intermediate", "--diagnostic", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["-python3", "/x/quota-check.py", "--gate", "intermediate", "--diagnostic", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "-x/quota-check.py", "--gate", "intermediate", "--diagnostic", "--json"]}""")]
     [InlineData("""{"quota_probe": ["env", "-S"]}""")]
     [InlineData("""{"quota_probe": ["python3"]}""")]
     public void LoadKeepsCustomProbeArgvUnchanged(string json)

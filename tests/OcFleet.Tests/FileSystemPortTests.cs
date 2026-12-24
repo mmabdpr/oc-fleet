@@ -643,13 +643,15 @@ public sealed class FileSystemPortTests
     public void ConfigLoadReadsThroughTheInjectedFileSystem()
     {
         // Arrange
-        using var temp = new TempDirectory();
-        new FleetConfig { ReviewModels = new ReviewModels { Primary = "primary" } }.Save(temp.Root, TestFiles.FileSystem);
-        var files = new RecordingFileSystem();
-        var path = Path.Combine(temp.Root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+        const string root = "/fake/root";
+        var files = new RecordingFileSystem
+        {
+            ReadAllTextOverride = _ => """{"review_models": {"primary": "primary"}}""",
+        };
+        var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
 
         // Act
-        var loaded = FleetConfig.Load(temp.Root, files);
+        var loaded = FleetConfig.Load(root, files);
 
         // Assert
         Assert.Equal("primary", loaded.ReviewModels.Primary);
@@ -663,19 +665,18 @@ public sealed class FileSystemPortTests
     public void QuotaProbeReadsConfigAndWritesCacheThroughTheInjectedFileSystem()
     {
         // Arrange
-        using var temp = new TempDirectory();
-        var files = new RecordingFileSystem();
-        new FleetConfig
+        const string root = "/fake/root";
+        var files = new RecordingFileSystem
         {
-            ReviewModels = new ReviewModels { Primary = "primary" },
-            QuotaProbe = [],
-        }.Save(temp.Root, TestFiles.FileSystem);
-        var configPath = Path.Combine(temp.Root, FleetRoot.FleetDir, FleetRoot.ConfigName);
-        var cachePath = Path.Combine(temp.Root, FleetRoot.FleetDir, "cache", "quota.json");
+            ReadAllTextOverride = _ => """{"review_models": {"primary": "primary"}, "quota_probe": []}""",
+            DiscardWrites = true,
+        };
+        var configPath = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+        var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "quota.json");
 
         // Act
         var plan = FleetQuota.Probe(
-            temp.Root,
+            root,
             TestClocks.Real(),
             TestProcesses.Runner(),
             files,

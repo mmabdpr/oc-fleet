@@ -93,13 +93,15 @@ A custom argv still runs as before and must print the JSON report described by
 
 Configurations that still name the retired `quota-check.py` script are migrated
 to the built-in probe in memory when loaded; the file on disk is never
-rewritten. Exactly these three argv shapes are migrated (script and
+rewritten. Exactly these four argv shapes are migrated (script and
 interpreter names are compared by file name, ignoring case, with either path
 separator):
 
 - `["<path>/quota-check.py"]`;
 - `["<interpreter>", "<path>/quota-check.py"]`;
-- `["env", "<interpreter>", "<path>/quota-check.py"]`.
+- `["env", "<interpreter>", "<path>/quota-check.py"]`;
+- `["<launcher>", "<path>/quota-check.py", "--gate", "intermediate", "--diagnostic", "--json"]`,
+  the exact argv earlier versions of the fleet wrote as the default.
 
 The interpreter is `python`, `python3`, `python3.N` (for example `python3.12`),
 `py`, or `py.exe`. Any other argv is treated as a custom probe and still runs

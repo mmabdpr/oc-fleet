@@ -220,15 +220,18 @@ public sealed class FleetConfig
     }
 
     /// <summary>
-    /// True only for three exact argv shapes, with no option handling:
-    /// <c>[script]</c>, <c>[interpreter, script]</c>, and
-    /// <c>["env", interpreter, script]</c>. Anything else is a custom probe.
+    /// True only for four exact argv shapes, with no option handling:
+    /// <c>[script]</c>, <c>[interpreter, script]</c>,
+    /// <c>["env", interpreter, script]</c>, and the persisted default of earlier
+    /// versions, <c>[launcher, script, "--gate", "intermediate", "--diagnostic", "--json"]</c>. Anything else is a custom probe.
     /// </summary>
     private static bool IsRetiredProbeInvocation(List<string> probe) =>
         probe switch
         {
             [var script] => IsScript(script),
             [var interpreter, var script] => IsInterpreter(interpreter) && IsScript(script),
+            [var launcher, var script, "--gate", "intermediate", "--diagnostic", "--json"] =>
+                IsPlainPath(launcher) && IsScript(script),
             [var launcher, var interpreter, var script] =>
                 IsPlainPath(launcher)
                 && string.Equals(BaseName(launcher), "env", StringComparison.OrdinalIgnoreCase)

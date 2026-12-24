@@ -25,6 +25,9 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
     /// <summary>Supplies file text in memory instead of reading the delegate.</summary>
     public Func<string, string>? ReadAllTextOverride { get; init; }
 
+    /// <summary>Records writes and directory creation without touching the delegate.</summary>
+    public bool DiscardWrites { get; init; }
+
     public bool FileExists(string path)
     {
         Calls.Add($"exists:{path}");
@@ -60,13 +63,21 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
     public void WriteAllText(string path, string contents)
     {
         Calls.Add($"write:{path}");
-        _inner.WriteAllText(path, contents);
+        if (!DiscardWrites)
+        {
+            _inner.WriteAllText(path, contents);
+        }
+
     }
 
     public void WriteAllText(string path, string contents, Encoding encoding)
     {
         Calls.Add($"write:{path}");
-        _inner.WriteAllText(path, contents, encoding);
+        if (!DiscardWrites)
+        {
+            _inner.WriteAllText(path, contents, encoding);
+        }
+
     }
 
     public void AppendAllText(string path, string contents, Encoding encoding)
@@ -120,7 +131,10 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
     public void CreateDirectory(string path)
     {
         Calls.Add($"create-directory:{path}");
-        _inner.CreateDirectory(path);
+        if (!DiscardWrites)
+        {
+            _inner.CreateDirectory(path);
+        }
     }
 
     public string NewTemporaryPath(string prefix, string extension)
