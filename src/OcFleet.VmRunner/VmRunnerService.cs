@@ -181,10 +181,10 @@ internal sealed class VmRunnerService(
                 case VmPowerState.Running:
                     break;
                 case VmPowerState.Stopped:
-                    Dispatch(driver.Start, logLines, ref startDispatched);
+                    Dispatch(driver, driver.Start, logLines, ref startDispatched);
                     break;
                 case VmPowerState.Suspended or VmPowerState.Paused:
-                    Dispatch(driver.Resume, logLines, ref startDispatched);
+                    Dispatch(driver, driver.Resume, logLines, ref startDispatched);
                     break;
                 default:
                     throw new DriverUnavailableException($"the selected VM is in an unsupported power state: {state}");
@@ -315,7 +315,13 @@ internal sealed class VmRunnerService(
         return 0;
     }
 
-    private static void Dispatch(Action power, List<string> logLines, ref bool dispatched)
+    /// <summary>
+    /// Runs one power command. When it fails before being dispatched, the state is re-read once: a VM
+    /// that is now running (for example started by another actor between the first read and the
+    /// command) is reused as is. The runner did not start it, so it never stops it afterwards.
+    /// Any other state keeps the original failure; no second power command is ever issued.
+    /// </summary>
+    private static void Dispatch(IVmDriver driver, Action power, List<string> logLines, ref bool dispatched)
     {
         try
         {
@@ -327,9 +333,26 @@ internal sealed class VmRunnerService(
             logLines.Add("start_dispatched=true");
             throw;
         }
+        catch (VmRunnerException exception) when (exception is not AuditFailedException && IsRunningNow(driver))
+        {
+            logLines.Add("start_recovered=reused_running_vm");
+            return;
+        }
 
         dispatched = true;
         logLines.Add("start_dispatched=true");
+    }
+
+    private static bool IsRunningNow(IVmDriver driver)
+    {
+        try
+        {
+            return driver.QueryState() == VmPowerState.Running;
+        }
+        catch (VmRunnerException)
+        {
+            return false;
+        }
     }
 
     private IVmDriver Prepare(string root, VmPolicy policy, string? runId = null)
