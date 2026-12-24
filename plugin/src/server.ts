@@ -579,17 +579,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
-    const retireSession = async (projectRoot: string, sessionID: string, archive = false) => {
+    const retireSession = async (projectRoot: string, sessionID: string) => {
         // Archive before clearing tracking so a failed archive aborts the caller
         // instead of leaving a live loop behind while a replacement is created.
-        if (archive) {
-            try {
-                await session.update(sessionID, { archived: true })
-            } catch (error) {
-                throw loopSessionArchiveFailure(sessionID, error)
-            }
-        } else {
-            await session.remove(sessionID).catch(() => undefined)
+        try {
+            await session.update(sessionID, { archived: true })
+        } catch (error) {
+            throw loopSessionArchiveFailure(sessionID, error)
         }
         // Only disconnect tracking that still points at the retired session. A
         // replacement created before the old session is retired keeps its own
@@ -1089,7 +1085,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         rememberSession: rememberSession,
         prepareSession: prepareLoopSession,
         retireSession: async (projectRoot, sessionID) => {
-            await retireSession(projectRoot, sessionID, true)
+            await retireSession(projectRoot, sessionID)
         },
         archiveSession: async (sessionID) => {
             await session.update(sessionID, { archived: true })
@@ -1127,7 +1123,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         rememberSession: rememberSession,
         prepareSession: prepareLoopSession,
         retireSession: async (projectRoot, sessionID) => {
-            await retireSession(projectRoot, sessionID, true)
+            await retireSession(projectRoot, sessionID)
         },
         archiveSession: async (sessionID) => {
             await session.update(sessionID, { archived: true })
