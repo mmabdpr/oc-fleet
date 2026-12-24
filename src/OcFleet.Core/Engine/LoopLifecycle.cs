@@ -169,6 +169,16 @@ public sealed class LoopLifecycle
     public bool Release(long expectedGeneration, string id) =>
         Apply(expectedGeneration, current => Matches(current, id) ? current with { PendingCreate = null } : null) is not null;
 
+    /// <summary>
+    /// Drops the replacement candidate only when the live generation still equals
+    /// <paramref name="expectedGeneration"/>. The placement and any unresolved
+    /// create reservation are kept. Nothing is written when the expectation is
+    /// stale or no candidate is stored, so a retry after a reload is idempotent.
+    /// </summary>
+    /// <returns>True when the candidate was cleared and stored; false when stale or already empty.</returns>
+    public bool ClearCandidate(long expectedGeneration) =>
+        Apply(expectedGeneration, current => current.Candidate is null ? null : current with { Candidate = null }) is not null;
+
     private static bool Matches(LoopLifecycleCheckpoint current, string id) =>
         current.PendingCreate is not null && current.PendingCreate == Clean(id);
 
