@@ -1,3 +1,6 @@
+import { mkdirSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { createBoardDataPort, type BoardDataPort } from "./harness/board-data.ts"
 import { desktopGuiTimeouts, launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
@@ -127,6 +130,16 @@ function createLongDoneColumnPort(): BoardDataPort {
 }
 
 const LONG_DETAIL_LINES = 80
+
+/** Keeps a rendered frame as reviewable evidence next to the other e2e artifacts. */
+async function keepFrame(host: DesktopGuiHost, scenario: string, name: string): Promise<void> {
+    const root =
+        process.env.OC_FLEET_E2E_ARTIFACTS ??
+        resolve(dirname(fileURLToPath(import.meta.url)), "../../..", "artifacts", "e2e")
+    const dir = join(root, "dialog-scrolling", scenario)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, `${name}.png`), Buffer.from(await host.screenshot(), "base64"))
+}
 
 // Lower element of a long task detail, and the frame that must reveal it.
 const DETAIL_REACH_PROBE = `(() => {
@@ -310,8 +323,12 @@ describe(
                 expect(before, JSON.stringify(before)).toMatchObject({ lineCount: expect.any(Number) })
                 expect(before.lastBottom, JSON.stringify(before)).toBeGreaterThan(before.windowInnerHeight)
 
+                await keepFrame(host, `task-detail-${mode}`, "opened")
+
                 // Act
                 for (let step = 0; step < 40; step += 1) await host.wheelKey("fleet-detail-body", 600)
+
+                await keepFrame(host, `task-detail-${mode}`, "scrolled")
 
                 // Assert
                 await expect
