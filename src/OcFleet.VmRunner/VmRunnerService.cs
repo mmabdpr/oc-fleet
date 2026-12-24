@@ -278,6 +278,7 @@ internal sealed class VmRunnerService(
 
             started = true;
             WaitForReady(driver);
+            CleanStaleRuns(driver, guestRoot, runId);
             driver.CopyIn(workspace, repo, CopyExcludes);
             StartChannel(
                 driver,
@@ -488,6 +489,19 @@ internal sealed class VmRunnerService(
             TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
             AuditAction: RecoveryActions.AgentVerify,
             ReadOnlyProbe: true)).Succeeded;
+    }
+
+    private static void CleanStaleRuns(IVmDriver driver, string guestRoot, string runId)
+    {
+        var result = driver.Execute(new ExecCommand(
+            ["sh", "-c", AgentScripts.CleanStaleRuns(guestRoot, "/tmp", runId)],
+            "/",
+            AsRoot: true));
+        if (!result.Succeeded)
+        {
+            throw new DriverUnavailableException(
+                $"cannot clean stale guest run directories: exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}: {SecretRedactor.Redact(result.StdErr.Trim())}");
+        }
     }
 
     private static void StopChannelAgent(IVmDriver driver, string runId, bool launchProvedNoAgent)

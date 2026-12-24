@@ -163,7 +163,7 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Equal(["check", "verify-isolation", "query-state", "start", "exec", "copy-in", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "path-exists", "path-exists", "path-exists", "exec", "stop"], fixture.Driver.Operations);
+        Assert.Equal(["check", "verify-isolation", "query-state", "start", "exec", "exec", "copy-in", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "path-exists", "path-exists", "path-exists", "exec", "stop"], fixture.Driver.Operations);
         var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
         Assert.True(Directory.Exists(Path.Combine(runDirectory, "commands")));
         Assert.True(File.Exists(Path.Combine(runDirectory, "commands/01-install-dependencies.stdout.txt")));
@@ -843,6 +843,54 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("cannot verify guest root access: exit 1: sudo: a password is required", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.Single(fixture.Driver.Executes, IsRootProbe);
         Assert.DoesNotContain(fixture.Driver.Executes, IsLaunch);
+    }
+
+    private static bool IsCleanup(ExecCommand command) =>
+        command.Arguments.Count >= 3 && command.Arguments[2].Contains("rm -rf", StringComparison.Ordinal) && command.Arguments[2].StartsWith("for p in ", StringComparison.Ordinal);
+
+    // Test kind: collaboration test that stale guest run directories are removed as root before the copy-in.
+    [Fact]
+    public void RunCleansStaleGuestRunDirectoriesAsRootBeforeCopyingTheWorkspace()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        var cleanup = Assert.Single(fixture.Driver.Executes, IsCleanup);
+        Assert.True(cleanup.AsRoot);
+        Assert.Contains("/tmp/oc-fleet-ui", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains(fixture.RunIds.Value, cleanup.Arguments[2], StringComparison.Ordinal);
+        var cleanupIndex = fixture.Driver.Executes.FindIndex(IsCleanup);
+        var execsBeforeCopyIn = fixture.Driver.Operations.TakeWhile(operation => operation != "copy-in").Count(operation => operation == "exec");
+        Assert.True(cleanupIndex < execsBeforeCopyIn);
+    }
+
+    // Test kind: collaboration test; a failed cleanup stops the run before any workspace copy.
+    [Fact]
+    public void RunFailsBeforeCopyInWhenStaleCleanupFails()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.ExecuteHandler = command =>
+            IsCleanup(command) ? new ProcessResult(1, [], Encoding.UTF8.GetBytes("busy")) : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("cannot clean stale guest run directories: exit 1: busy", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.CopyIns);
     }
 
     // Test kind: collaboration test for the guest Node preflight.

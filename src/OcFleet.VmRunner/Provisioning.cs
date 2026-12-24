@@ -34,6 +34,7 @@ internal static class ProvisionCatalog
     private const string NodeProbe =
         "p=$(command -v node) && case \"$p\" in /*) ;; *) exit 1;; esac"
         + " && command -v npm >/dev/null && command -v npx >/dev/null"
+        + " && npm ls -g --depth=0 >/dev/null 2>&1"
         + " && node -e 'const [a,b]=process.versions.node.split(\".\").map(Number);process.exit(a>26||(a===26&&b>=4)?0:1)'"
         + " && t=$(mktemp) && mv \"$t\" \"$t.ts\" && echo 'const x: number = 1; process.exit(x - 1)' > \"$t.ts\""
         + " && { node --experimental-strip-types \"$t.ts\" >/dev/null 2>&1; r=$?; rm -f \"$t.ts\"; [ \"$r\" -eq 0 ]; }"
@@ -49,6 +50,9 @@ internal static class ProvisionCatalog
         + " d=$(mktemp -d); f=node-v$v-linux-$a.tar.xz; u=https://nodejs.org/dist/v$v;"
         + " curl -fsSL \"$u/$f\" -o \"$d/$f\" && curl -fsSL \"$u/SHASUMS256.txt\" -o \"$d/SHASUMS256.txt\""
         + " && (cd \"$d\" && grep \" $f\\$\" SHASUMS256.txt > SUMS && sha256sum -c SUMS)"
+        // The bundled npm tree is replaced, not overlaid: extracting a new npm over an older one mixes module
+        // versions (for example minipass) and every npm command then fails to load.
+        + " && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/include/node"
         + " && tar -xJf \"$d/$f\" -C /usr/local --strip-components=1 --no-same-owner;"
         + " r=$?; rm -rf \"$d\"; exit $r";
 

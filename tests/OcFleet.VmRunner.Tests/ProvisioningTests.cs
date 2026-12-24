@@ -392,6 +392,22 @@ public sealed class ProvisioningTests
         Assert.Equal(expected, satisfied);
     }
 
+    // Test kind: state-based unit test; the old npm tree is removed before extraction so versions never mix.
+    [Fact]
+    public void NodeActionReplacesTheOldNpmTreeBeforeExtracting()
+    {
+        // Arrange
+        var step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
+
+        // Act
+        var script = step.Action("tester").Arguments[2];
+
+        // Assert
+        var removal = script.IndexOf("rm -rf /usr/local/lib/node_modules/npm", StringComparison.Ordinal);
+        Assert.True(removal >= 0);
+        Assert.True(removal < script.IndexOf("tar -xJf", StringComparison.Ordinal));
+    }
+
     // Test kind: state-based unit test over the node step text and catalog version.
     [Fact]
     public void NodeStepProbesAndInstallsTheSharedRequirementAndBumpsTheCatalogVersion()
@@ -407,6 +423,7 @@ public sealed class ProvisioningTests
         Assert.Equal("26.4.0", ProvisionCatalog.RequiredNodeVersion);
         Assert.True(ProvisionCatalog.NodeSatisfies(ProvisionCatalog.InstalledNodeVersion));
         Assert.Contains("a>26||(a===26&&b>=4)", probe, StringComparison.Ordinal);
+        Assert.Contains("npm ls -g --depth=0", probe, StringComparison.Ordinal);
         Assert.Contains($"v={ProvisionCatalog.InstalledNodeVersion};", action, StringComparison.Ordinal);
         Assert.Contains(ProvisionCatalog.RequiredNodeVersion, step.Summary, StringComparison.Ordinal);
         Assert.Equal(5, ProvisionCatalog.Version);
