@@ -2734,6 +2734,7 @@ public sealed class LifecycleCoverageTests
             }
 
             _ = FleetInitializer.Initialize(Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
+            TddGateSwitch.Off(Root);
         }
 
         public string Root { get; }

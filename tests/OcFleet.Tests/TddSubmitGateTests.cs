@@ -164,6 +164,52 @@ public sealed class TddSubmitGateTests : IDisposable
         Assert.Equal(TaskStatus.Review, submitted.Status);
     }
 
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{\"command\":5,\"tests\":\"x\",\"reason\":null,\"head_sha\":7}")]
+    [InlineData("{not json")]
+    public void ParseTreatsMalformedDataAsEmptyEvidence(string json)
+    {
+        // Arrange
+        var kind = "tdd_red";
+
+        // Act
+        var evidence = TddSubmitGate.Parse(kind, json);
+
+        // Assert
+        Assert.Equal(new TddEvidence(kind, string.Empty, [], string.Empty, null).Head, evidence.Head);
+        Assert.Equal(string.Empty, evidence.Command);
+        Assert.Empty(evidence.Tests);
+        Assert.Equal(string.Empty, evidence.Reason);
+    }
+
+    [Fact]
+    public void ParseKeepsOnlyStringTestNames()
+    {
+        // Arrange
+        var json = "{\"tests\":[\"A\",1,\"B\"]}";
+
+        // Act
+        var evidence = TddSubmitGate.Parse("tdd_red", json);
+
+        // Assert
+        Assert.Equal(["A", "B"], evidence.Tests);
+    }
+
+    [Fact]
+    public void MessageNamesTheTaskForEveryCode()
+    {
+        // Arrange
+        var codes = new[] { TddSubmitGate.RedRequired, TddSubmitGate.GreenRequired, TddSubmitGate.SkipReasonRequired };
+
+        // Act
+        var messages = codes.Select(code => TddSubmitGate.Message("T-1", code)).ToArray();
+
+        // Assert
+        Assert.All(messages, message => Assert.StartsWith("T-1 ", message, StringComparison.Ordinal));
+        Assert.Equal(3, messages.Distinct().Count());
+    }
+
     private (GateGit Git, FleetBoard Board, FleetTask Task) Doing(string scenario)
     {
         var git = new GateGit(Tip);
@@ -218,7 +264,7 @@ public sealed class TddSubmitGateTests : IDisposable
             case "red-without-head":
                 return [Record("tdd_red", "run tests", ["A.B"], "fails", null), green];
             case "malformed-event":
-                return [("tdd_red", "{not json"), green];
+                return [("tdd_red", "[]"), green];
             case "green-missing":
                 return [red];
             case "green-before-red":
@@ -230,7 +276,7 @@ public sealed class TddSubmitGateTests : IDisposable
             case "skip-blank-reason":
                 return [Record("tdd_skip", string.Empty, [], "  ", null)];
             case "skip-malformed":
-                return [red, green, ("tdd_skip", "{not json")];
+                return [red, green, ("tdd_skip", "[]")];
             case "command-match":
                 return [Record("tdd_red", " run tests ", ["A.B"], "fails", RedSha), Record("tdd_green", "run tests", ["Z"], string.Empty, Tip)];
             case "tests-match":
@@ -284,5 +330,19 @@ public sealed class TddSubmitGateTests : IDisposable
 
         public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
             new(0, []);
+    }
+}
+
+/// <summary>
+/// Fixture helper for suites that exercise submit behavior unrelated to the
+/// test-first gate: they run with the switch off, as before the gate existed.
+/// </summary>
+internal static class TddGateSwitch
+{
+    public static void Off(string root)
+    {
+        var config = FleetConfig.Load(root, TestFiles.FileSystem);
+        config.TddEnabled = false;
+        config.Save(root, TestFiles.FileSystem);
     }
 }
