@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using OcFleet.Core;
+using OcFleet.Core.Engine;
 using OcFleet.Core.Logging;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -660,6 +661,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopStallWatchdog> _stalls;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopRefreshTracker> _refreshes;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopLeaseTracker> _leases;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopLifecycle> _lifecycles;
 
     public FleetEngineFactory(
         IEnginePaths paths,
@@ -715,6 +717,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         _stalls = new(EngineHost.RootComparer(environment));
         _refreshes = new(EngineHost.RootComparer(environment));
         _leases = new(EngineHost.RootComparer(environment));
+        _lifecycles = new(EngineHost.RootComparer(environment));
         _paths = paths;
         _git = git;
         _processes = processes;
@@ -784,8 +787,15 @@ internal sealed class FleetEngineFactory : IEngineFactory
             new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()),
             _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)),
             _refreshes.GetOrAdd(root, _ => new LoopRefreshTracker(_clock)),
-            _leases.GetOrAdd(root, _ => new LoopLeaseTracker(_clock, FleetEngine.LoopLeaseTtl)));
+            _leases.GetOrAdd(root, _ => new LoopLeaseTracker(_clock, FleetEngine.LoopLeaseTtl)),
+            _lifecycles.GetOrAdd(root, _ => OpenLifecycle(root)));
         return engine;
+    }
+
+    private LoopLifecycle OpenLifecycle(string root)
+    {
+        var store = new FileLoopLifecycleStore(root, _fileSystem);
+        return new LoopLifecycle(store, store);
     }
 
     internal static IEngineBackupPort CreateBackupPort(string root, IFleetFileSystem? fileSystem = null)
@@ -889,7 +899,8 @@ internal sealed class FleetEngine(
     AttachmentSourceResolver attachmentSources,
     LoopStallWatchdog? sharedStall = null,
     LoopRefreshTracker? sharedRefresh = null,
-    LoopLeaseTracker? sharedLease = null) : IEngine
+    LoopLeaseTracker? sharedLease = null,
+    LoopLifecycle? sharedLifecycle = null) : IEngine
 {
     internal static readonly TimeSpan LoopLeaseTtl = TimeSpan.FromMinutes(2);
     internal const string EngineVersion = "0.8.1";
@@ -918,6 +929,7 @@ internal sealed class FleetEngine(
     private readonly LoopRefreshTracker _refresh = sharedRefresh ?? new(ports.Clock);
     private readonly LoopLeaseTracker _lease = sharedLease ?? new(ports.Clock, LoopLeaseTtl);
     private readonly AttachmentSourceResolver _attachmentSources = attachmentSources;
+    private readonly LoopLifecycle _lifecycle = sharedLifecycle ?? OpenMemoryLifecycle();
     private LoopStallLogEntry? _stallEntry;
 
     public LoopStallLogEntry? ObserveLoopStall()
@@ -967,6 +979,9 @@ internal sealed class FleetEngine(
         ["loop_lease_status"] = new(BoardLifecycle.Exempt, _ => LoopLeaseStatus()),
         ["loop_lease_acquire"] = new(BoardLifecycle.Exempt, p => LoopLeaseAcquire(p)),
         ["loop_lease_release"] = new(BoardLifecycle.Exempt, p => LoopLeaseRelease(p)),
+        ["loop_create_reserve"] = new(BoardLifecycle.Exempt, p => LoopCreateReserve(p)),
+        ["loop_create_resolve"] = new(BoardLifecycle.Exempt, p => LoopCreateResolve(p)),
+        ["loop_create_release"] = new(BoardLifecycle.Exempt, p => LoopCreateRelease(p)),
         ["loop_stall_observe"] = new(BoardLifecycle.Bound, p => LoopStallObserve(p)),
         ["loop_stall_outcome"] = new(BoardLifecycle.Bound, p => LoopStallOutcome(p)),
         ["loop_refresh_observe"] = new(BoardLifecycle.Bound, p => LoopRefreshObserve(p)),
@@ -1515,6 +1530,45 @@ internal sealed class FleetEngine(
 
     private object LoopLeaseRelease(JsonElement parameters) =>
         LeaseReply(_lease.Release(Required(parameters, "owner")));
+
+    /// <summary>
+    /// Fences a host session create: persists the reserved identifier before the
+    /// plugin calls the host. Another unresolved create refuses it and writes
+    /// nothing, so a lease takeover can never start a second create.
+    /// </summary>
+    private object LoopCreateReserve(JsonElement parameters)
+    {
+        var id = Required(parameters, "id");
+        var generation = _lifecycle.Generation;
+        var reserved = _lifecycle.Reserve(generation, id);
+        return reserved is { } after
+            ? new { action = "reserved", generation = after, pending = _lifecycle.PendingCreate }
+            : new { action = "pending", generation = _lifecycle.Generation, pending = _lifecycle.PendingCreate };
+    }
+
+    private object LoopCreateResolve(JsonElement parameters)
+    {
+        var stored = _lifecycle.Resolve(
+            RequiredGeneration(parameters), Required(parameters, "id"), Required(parameters, "session"));
+        return new { action = stored ? "resolved" : "stale", generation = _lifecycle.Generation, pending = _lifecycle.PendingCreate };
+    }
+
+    private object LoopCreateRelease(JsonElement parameters)
+    {
+        var stored = _lifecycle.Release(RequiredGeneration(parameters), Required(parameters, "id"));
+        return new { action = stored ? "released" : "stale", generation = _lifecycle.Generation, pending = _lifecycle.PendingCreate };
+    }
+
+    private static long RequiredGeneration(JsonElement parameters) =>
+        long.TryParse(Required(parameters, "generation"), System.Globalization.CultureInfo.InvariantCulture, out var generation)
+            ? generation
+            : throw new FleetException("invalid generation", "invalid_params");
+
+    private static LoopLifecycle OpenMemoryLifecycle()
+    {
+        var store = new MemoryLoopLifecycleStore();
+        return new LoopLifecycle(store, store);
+    }
 
     private static object LeaseReply(LoopLeaseDecision decision) => new
     {

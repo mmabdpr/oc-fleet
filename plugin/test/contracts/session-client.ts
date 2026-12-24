@@ -568,20 +568,22 @@ const commandCases: readonly ContractCase<SessionContractSubject>[] = [
         },
     },
     {
-        name: "create keeps the reserved id in the title so a later lookup by listing finds exactly one session",
+        // The host create is not idempotent by id, so a reserved id is recoverable
+        // only by lookup: the id carried in the title must find exactly the created
+        // session, and an id that was never created must find nothing.
+        name: "a reserved id in the create title is found by listing for that id and for no other id",
         async run(_t, subject) {
             // Arrange
-            const input = { ...CREATE_INPUT, title: "Fleet loop create_1" }
-            await subject.client.create(input)
+            await subject.client.create({ ...CREATE_INPUT, title: "Fleet loop create_1" })
 
             // Act
             const records = await subject.client.list({ directory: "/repo" })
 
             // Assert
-            assert.deepEqual(
-                records.filter((record) => record.title?.includes("create_1")).map((record) => record.id),
-                [subject.created.id],
-            )
+            const lookup = (id: string) =>
+                records.filter((record) => record.title?.includes(id)).map((record) => record.id)
+            assert.deepEqual(lookup("create_1"), [subject.created.id])
+            assert.deepEqual(lookup("create_2"), [])
         },
     },
     {

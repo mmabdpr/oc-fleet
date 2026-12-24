@@ -80,6 +80,18 @@ public sealed class FileLoopLifecycleStore(string root, IFleetFileSystem files) 
     }
 }
 
+/// <summary>Volatile store for an engine built without a file-backed lifecycle (for example in tests).</summary>
+public sealed class MemoryLoopLifecycleStore : ILoopLifecycleStore
+{
+    private LoopLifecycleCheckpoint _stored = new();
+
+    /// <inheritdoc />
+    public LoopLifecycleCheckpoint Read() => _stored;
+
+    /// <inheritdoc />
+    public void Save(LoopLifecycleCheckpoint checkpoint) => _stored = checkpoint;
+}
+
 /// <summary>
 /// Holds the loop placement and replacement candidate. Construction restores
 /// both from the store without writing or recomputing. Every change is a
