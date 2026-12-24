@@ -71,7 +71,7 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
         FileStream stream;
         try
         {
-            stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            stream = RunLockFiles.OpenExclusive(path);
         }
         catch (IOException error) when (IsContention(error, _platform))
         {
@@ -112,7 +112,7 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
     {
         try
         {
-            using var probe = new FileStream(marker, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var probe = RunLockFiles.OpenMarkerProbe(marker);
             return true;
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
