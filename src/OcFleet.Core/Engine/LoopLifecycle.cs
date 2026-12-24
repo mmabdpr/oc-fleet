@@ -14,7 +14,16 @@ namespace OcFleet.Core.Engine;
 /// a newer record even when the placement has returned to the same session.
 /// A legacy record without it reads as generation zero.
 /// </param>
-public sealed record LoopLifecycleCheckpoint(string? Placement = null, string? Candidate = null, long Generation = 0);
+/// <param name="PendingCreate">
+/// The identifier reserved for a host session create that has started but not
+/// resolved, or null. A legacy record without it reads as null. While set, no
+/// second create may be reserved.
+/// </param>
+public sealed record LoopLifecycleCheckpoint(
+    string? Placement = null,
+    string? Candidate = null,
+    long Generation = 0,
+    string? PendingCreate = null);
 
 /// <summary>Query port for the loop lifecycle checkpoint.</summary>
 public interface ILoopLifecycleReader
@@ -71,6 +80,18 @@ public sealed class FileLoopLifecycleStore(string root, IFleetFileSystem files) 
     }
 }
 
+/// <summary>Volatile store for an engine built without a file-backed lifecycle (for example in tests).</summary>
+public sealed class MemoryLoopLifecycleStore : ILoopLifecycleStore
+{
+    private LoopLifecycleCheckpoint _stored = new();
+
+    /// <inheritdoc />
+    public LoopLifecycleCheckpoint Read() => _stored;
+
+    /// <inheritdoc />
+    public void Save(LoopLifecycleCheckpoint checkpoint) => _stored = checkpoint;
+}
+
 /// <summary>
 /// Holds the loop placement and replacement candidate. Construction restores
 /// both from the store without writing or recomputing. Every change is a
@@ -100,24 +121,75 @@ public sealed class LoopLifecycle
     /// <summary>The pending replacement candidate, or null.</summary>
     public string? Candidate => Snapshot().Candidate;
 
+    /// <summary>The reserved identifier of an unresolved session create, or null.</summary>
+    public string? PendingCreate => Snapshot().PendingCreate;
+
     /// <summary>
     /// Replaces the placement and candidate together when the live generation
-    /// still equals <paramref name="expectedGeneration"/>.
+    /// still equals <paramref name="expectedGeneration"/>. An unresolved create
+    /// reservation is kept.
     /// </summary>
     /// <returns>True when the transition was stored; false when the expectation was stale.</returns>
-    public bool Transition(long expectedGeneration, string? placement, string? candidate)
+    public bool Transition(long expectedGeneration, string? placement, string? candidate) =>
+        Apply(expectedGeneration, current => current with { Placement = Clean(placement), Candidate = Clean(candidate) }) is not null;
+
+    /// <summary>
+    /// Persists the reservation of <paramref name="id"/> before the host create
+    /// is attempted. Refused, writing nothing, when the expectation is stale,
+    /// the identifier is blank, or another create is still unresolved.
+    /// </summary>
+    /// <returns>The generation after the reservation, to pass to resolve or release; null when refused.</returns>
+    public long? Reserve(long expectedGeneration, string id)
+    {
+        var reserved = Clean(id);
+        return reserved is null
+            ? null
+            : Apply(expectedGeneration, current => current.PendingCreate is null ? current with { PendingCreate = reserved } : null);
+    }
+
+    /// <summary>
+    /// Completes the reservation <paramref name="id"/>: records
+    /// <paramref name="candidate"/> and clears the reservation. A delayed
+    /// success whose generation has since advanced is stale and changes nothing,
+    /// so it can neither replace the stored candidate nor drop the reservation.
+    /// </summary>
+    /// <returns>True when stored; false when stale, blank, or the reservation does not match.</returns>
+    public bool Resolve(long expectedGeneration, string id, string candidate)
+    {
+        var created = Clean(candidate);
+        return created is not null && Apply(expectedGeneration, current =>
+            Matches(current, id) ? current with { Candidate = created, PendingCreate = null } : null) is not null;
+    }
+
+    /// <summary>
+    /// Clears the reservation <paramref name="id"/> only on an explicit release;
+    /// a missing session on a probe is not a release.
+    /// </summary>
+    /// <returns>True when stored; false when stale or the reservation does not match.</returns>
+    public bool Release(long expectedGeneration, string id) =>
+        Apply(expectedGeneration, current => Matches(current, id) ? current with { PendingCreate = null } : null) is not null;
+
+    private static bool Matches(LoopLifecycleCheckpoint current, string id) =>
+        current.PendingCreate is not null && current.PendingCreate == Clean(id);
+
+    private long? Apply(long expectedGeneration, Func<LoopLifecycleCheckpoint, LoopLifecycleCheckpoint?> change)
     {
         lock (_gate)
         {
             if (_current.Generation != expectedGeneration)
             {
-                return false;
+                return null;
             }
 
-            var next = new LoopLifecycleCheckpoint(Clean(placement), Clean(candidate), _current.Generation + 1);
+            if (change(_current) is not { } changed)
+            {
+                return null;
+            }
+
+            var next = changed with { Generation = _current.Generation + 1 };
             _writer.Save(next);
             _current = next;
-            return true;
+            return next.Generation;
         }
     }
 
@@ -130,7 +202,7 @@ public sealed class LoopLifecycle
     }
 
     private static LoopLifecycleCheckpoint Normalize(LoopLifecycleCheckpoint stored) =>
-        new(Clean(stored.Placement), Clean(stored.Candidate), stored.Generation);
+        new(Clean(stored.Placement), Clean(stored.Candidate), stored.Generation, Clean(stored.PendingCreate));
 
     private static string? Clean(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

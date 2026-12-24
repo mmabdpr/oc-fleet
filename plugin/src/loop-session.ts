@@ -392,7 +392,7 @@ export type LoopSessionDeps = {
     archiveSession(sessionID: string): Promise<void>
     /** The configured loop model; throws a clear config error when unset or invalid. */
     resolveModel(projectRoot: string): SessionModel
-    createSession(input: LoopSessionCreateInput): Promise<LoopSessionCreated>
+    createSession(input: LoopSessionCreateInput, projectRoot: string): Promise<LoopSessionCreated>
     /**
      * Record the model applied to a loop session and, when the caller applied
      * it, the all-role routing fingerprint that was actually applied.
@@ -517,7 +517,10 @@ async function ensureLoopSessionLeased(
     const model = deps.resolveModel(projectRoot)
     let created: LoopSessionCreated
     try {
-        created = await deps.createSession({ title: LOOP_TITLE, agent: LOOP_AGENT, parentID: parent, model })
+        created = await deps.createSession(
+            { title: LOOP_TITLE, agent: LOOP_AGENT, parentID: parent, model },
+            projectRoot,
+        )
     } catch (error) {
         throw new Error(
             `Fleet loop sessions require agent ${LOOP_AGENT} and a parent fleet session: ${describeError(error)}. ` +
@@ -851,7 +854,7 @@ export type LoopModelRecoveryDeps = LoopModelStatusDeps & {
     archiveSession(sessionID: string): Promise<void>
     rememberAppliedModel(projectRoot: string, model: SessionModel, appliedRouting?: string): Promise<void>
     rememberRoutingFingerprint(projectRoot: string, fingerprint: string): Promise<void>
-    createSession(input: LoopSessionCreateInput): Promise<LoopSessionCreated>
+    createSession(input: LoopSessionCreateInput, projectRoot: string): Promise<LoopSessionCreated>
     logError(message: string): void
 }
 
@@ -1070,12 +1073,15 @@ async function recoverLoopModelLeased(
 
     let created: LoopSessionCreated
     try {
-        created = await deps.createSession({
-            title: LOOP_TITLE,
-            agent: LOOP_AGENT,
-            parentID: parent,
-            model: configured,
-        })
+        created = await deps.createSession(
+            {
+                title: LOOP_TITLE,
+                agent: LOOP_AGENT,
+                parentID: parent,
+                model: configured,
+            },
+            projectRoot,
+        )
     } catch (error) {
         return noLiveLoop(describeError(error))
     }
@@ -1320,12 +1326,15 @@ async function restartLoopSessionLeased(
 
     let created: LoopSessionCreated
     try {
-        created = await deps.createSession({
-            title: LOOP_TITLE,
-            agent: LOOP_AGENT,
-            parentID: parent,
-            model: configured,
-        })
+        created = await deps.createSession(
+            {
+                title: LOOP_TITLE,
+                agent: LOOP_AGENT,
+                parentID: parent,
+                model: configured,
+            },
+            projectRoot,
+        )
     } catch (error) {
         return noLiveLoop(describeError(error))
     }

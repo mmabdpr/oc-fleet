@@ -2757,6 +2757,95 @@ test("fleet_loop_restart reports no live loop when creation fails after retireme
     }
 })
 
+// Collaboration test through the real restart path: the create is fenced, so
+// the engine reservation is persisted before the host create and resolved with
+// the created session afterwards.
+test("fleet_loop_restart reserves the create id before the host create and resolves it afterwards", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        const order: string[] = []
+        h.setEngine("loop_create_reserve", () => (order.push("reserve"), { action: "reserved", generation: 7 }))
+        h.setEngine("loop_create_resolve", () => (order.push("resolve"), { action: "resolved", generation: 8 }))
+        const create = h.behavior.create
+        h.behavior.create = async (input) => {
+            order.push("host-create")
+            return await create(input)
+        }
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "restarted")
+        assert.deepEqual(order, ["reserve", "host-create", "resolve"])
+        const resolve = h.engineCalls.find((call) => call.method === "loop_create_resolve")
+        assert.deepEqual(resolve?.params, { id: "ticker-owner", generation: 7, session: "ses_created" })
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test: an explicit host refusal is the only outcome that
+// releases the reservation.
+test("fleet_loop_restart releases the reservation when the host refuses the create", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.setEngine("loop_create_reserve", () => ({ action: "reserved", generation: 7 }))
+        h.behavior.create = async () => {
+            throw new Error("create denied")
+        }
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "failed")
+        assert.match(String(result.error), /create denied/)
+        const release = h.engineCalls.find((call) => call.method === "loop_create_release")
+        assert.deepEqual(release?.params, { id: "ticker-owner", generation: 7 })
+        assert.equal(
+            h.engineCalls.some((call) => call.method === "loop_create_resolve"),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test: an unresolved earlier create (for example one whose lease
+// was lost) refuses the reservation, so no second host create is admitted.
+test("fleet_loop_restart admits no second host create while an earlier create is unresolved", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.setEngine("loop_create_reserve", () => ({ action: "pending", generation: 3 }))
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "failed")
+        assert.match(String(result.error), /still unresolved/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(
+            h.engineCalls.some(
+                (call) => call.method === "loop_create_release" || call.method === "loop_create_resolve",
+            ),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
 test("fleet_loop_restart archives a parentless replacement after retiring the old loop", async () => {
     // Arrange
     const h = await loopModelHarness()
