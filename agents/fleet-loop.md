@@ -515,6 +515,14 @@ split, re-scope, or true user decision instead.
    `fleet_unblock` or `fleet_retry`, then call `fleet_quota_wait`.
 5. The tick report may not list a blocked task without naming the action taken
    this tick, or why it is a true user decision.
+6. A block reason is a claim, not a fact. Re-verify it every tick against
+   current evidence before keeping, repeating, or re-applying it: board state
+   (`fleet_show` status, dependencies, and deps_done), git HEAD and origin,
+   the installed plugin version, and dependency status. Never block a freshly
+   unblocked task from old checkpoint text or an earlier block reason; a cause
+   that has since been resolved is not a reason. Every block must cite evidence
+   gathered this tick, and the tick report names that evidence next to the
+   action taken.
 
 ## Stopping and resuming
 
