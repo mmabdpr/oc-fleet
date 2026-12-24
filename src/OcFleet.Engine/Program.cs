@@ -982,6 +982,8 @@ internal sealed class FleetEngine(
         ["loop_create_reserve"] = new(BoardLifecycle.Exempt, p => LoopCreateReserve(p)),
         ["loop_create_resolve"] = new(BoardLifecycle.Exempt, p => LoopCreateResolve(p)),
         ["loop_create_release"] = new(BoardLifecycle.Exempt, p => LoopCreateRelease(p)),
+        ["loop_candidate_read"] = new(BoardLifecycle.Exempt, _ => LoopCandidateRead()),
+        ["loop_candidate_clear"] = new(BoardLifecycle.Exempt, p => LoopCandidateClear(p)),
         ["loop_stall_observe"] = new(BoardLifecycle.Bound, p => LoopStallObserve(p)),
         ["loop_stall_outcome"] = new(BoardLifecycle.Bound, p => LoopStallOutcome(p)),
         ["loop_refresh_observe"] = new(BoardLifecycle.Bound, p => LoopRefreshObserve(p)),
@@ -1559,6 +1561,24 @@ internal sealed class FleetEngine(
     {
         var stored = _lifecycle.Release(RequiredGeneration(parameters), Required(parameters, "id"));
         return new { action = stored ? "released" : "stale", generation = _lifecycle.Generation, pending = _lifecycle.PendingCreate };
+    }
+
+    /// <summary>Query: projects the stored candidate, placement and generation without writing.</summary>
+    private object LoopCandidateRead() =>
+        new { candidate = _lifecycle.Candidate, placement = _lifecycle.Placement, generation = _lifecycle.Generation };
+
+    /// <summary>
+    /// Command: clears the candidate only at the expected generation. Replies
+    /// cleared, stale (generation differs) or none (nothing stored); only
+    /// cleared writes.
+    /// </summary>
+    private object LoopCandidateClear(JsonElement parameters)
+    {
+        var expected = RequiredGeneration(parameters);
+        var action = _lifecycle.ClearCandidate(expected)
+            ? "cleared"
+            : _lifecycle.Generation != expected ? "stale" : "none";
+        return new { action, generation = _lifecycle.Generation, candidate = _lifecycle.Candidate };
     }
 
     private static long RequiredGeneration(JsonElement parameters) =>
