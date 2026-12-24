@@ -568,6 +568,23 @@ const commandCases: readonly ContractCase<SessionContractSubject>[] = [
         },
     },
     {
+        name: "create keeps the reserved id in the title so a later lookup by listing finds exactly one session",
+        async run(_t, subject) {
+            // Arrange
+            const input = { ...CREATE_INPUT, title: "Fleet loop create_1" }
+            await subject.client.create(input)
+
+            // Act
+            const records = await subject.client.list({ directory: "/repo" })
+
+            // Assert
+            assert.deepEqual(
+                records.filter((record) => record.title?.includes("create_1")).map((record) => record.id),
+                [subject.created.id],
+            )
+        },
+    },
+    {
         name: "interrupt forwards the session id",
         async run(_t, subject) {
             // Act
