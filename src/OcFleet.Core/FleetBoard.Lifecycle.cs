@@ -737,6 +737,12 @@ public sealed partial class FleetBoard
 
             entity.Status = TaskStatus.Blocked;
             entity.BlockedReason = reason;
+            if (FleetValues.AsksForUserDecision(reason))
+            {
+                entity.TagsJson = FleetMapping.SerializeTags(
+                    FleetValues.WithNeedsUserDecisionTag(FleetMapping.ParseTags(entity.TagsJson)));
+            }
+
             entity.Owner = null;
             entity.OwnerSession = null;
             entity.LeaseUntil = null;
@@ -800,6 +806,8 @@ public sealed partial class FleetBoard
 
             entity.Status = TaskStatus.Ready;
             entity.BlockedReason = null;
+            entity.TagsJson = FleetMapping.SerializeTags(
+                FleetValues.WithoutNeedsUserDecisionTag(FleetMapping.ParseTags(entity.TagsJson)));
             entity.Attempts = 0;
             entity.Owner = null;
             entity.OwnerSession = null;
@@ -831,6 +839,8 @@ public sealed partial class FleetBoard
             entity.Attempts = 0;
             entity.Status = TaskStatus.Ready;
             entity.BlockedReason = null;
+            entity.TagsJson = FleetMapping.SerializeTags(
+                FleetValues.WithoutNeedsUserDecisionTag(FleetMapping.ParseTags(entity.TagsJson)));
             entity.Owner = null;
             entity.OwnerSession = null;
             entity.LeaseUntil = null;
