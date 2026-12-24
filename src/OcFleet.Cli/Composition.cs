@@ -38,7 +38,7 @@ internal static class Composition
             new FleetBoardSource(roots, boards),
             new FleetInitializerAdapter(git, fileSystem, clock),
             new FleetQuotaProbe(processes, clock, fileSystem),
-            new SystemDoctorProbe(git, fileSystem, clock),
+            new SystemDoctorProbe(git, fileSystem, clock, new FileShellPermissionSource(fileSystem)),
             new FleetBackupQueryAdapter(
                 new ExportFleetHandler(
                     new FleetBackupSource(),
