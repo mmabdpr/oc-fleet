@@ -173,6 +173,9 @@ The host records these cataloged events:
 | `engine.query.dispatch`                            | debug | method token, outcome, duration, closed error code                        |
 | `engine.user.action`                               | info  | successful or failed command method token and outcome                     |
 | `engine.request.rejected`                          | warn  | closed request-shape reason and optional method token                     |
+| `engine.request.received`                          | debug | engine-assigned request id and optional method token                     |
+| `engine.request.started`                           | debug | request id, method, queue wait ms, busy method and age when waiting       |
+| `engine.request.finished`                          | debug | request id, method, queue wait, duration, outcome, closed error code      |
 | `engine.logging.fallback`                          | warn  | store busy or store unavailable                                           |
 | `engine.config.reloaded`                           | info  | revision of a changed, valid fleet config that was published              |
 | `engine.config.reload_rejected`                    | warn  | closed reason (`invalid_config`, `unreadable`) for a rejected edit        |
@@ -219,6 +222,28 @@ error domain is rejected at producer admission and redaction revalidation.
 Only request-shape failures (`invalid_request`, `invalid_params`, and
 `unknown_method`) emit `engine.request.rejected`; a domain or internal failure
 is reported once as the dispatch error and keeps the rejection warning narrow.
+
+### Request lifecycle events
+
+Every request except `log_ingest` emits three Debug events:
+`engine.request.received` when the loop has read and parsed the line,
+`engine.request.started` just before the engine dispatches it, and
+`engine.request.finished` exactly once when the request ends, whether it
+succeeded, failed, or was rejected before it started (such a request has no
+started event and no queue wait). Events of one request share the correlation
+context. `request_id` is an engine-assigned per-process sequence (`r1`, `r2`,
+...); the client request id and parameters are never logged. A line that is not
+valid JSON ends the loop and is reported only by `engine.request.rejected`.
+
+Arrival-timestamp semantics: the engine handles one request at a time, so a
+request is timestamped when the loop obtains its line, not when the client
+wrote it. Time a line spent in the operating-system pipe behind a running
+command is not visible. `queue_wait_ms` is the in-loop time from receipt to the
+start of dispatch. When it exceeds 50 ms, `engine.request.started` also carries
+`busy_method` and `busy_age_ms`: the method of the previous request that held
+the loop and how long ago it started. Both fields are omitted otherwise. Field
+building is skipped when Debug is disabled.
+
 
 The request loop stays asynchronous and non-blocking: `TryEmit` is a bounded
 queue admission, and request events are dropped and counted rather than waited

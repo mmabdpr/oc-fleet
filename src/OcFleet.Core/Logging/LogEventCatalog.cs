@@ -500,6 +500,34 @@ public sealed class LogCatalog
                         "engine_error"),
                 ]),
             new LogEventDefinition(
+                "engine.request.received",
+                LogLevel.Debug,
+                LogSubsystem.Method,
+                [LogFieldDefinition.Token("request_id"), LogFieldDefinition.Token("method")]),
+            new LogEventDefinition(
+                "engine.request.started",
+                LogLevel.Debug,
+                LogSubsystem.Method,
+                [
+                    LogFieldDefinition.Token("request_id"),
+                    LogFieldDefinition.Token("method"),
+                    LogFieldDefinition.Number("queue_wait_ms", 0),
+                    LogFieldDefinition.Token("busy_method"),
+                    LogFieldDefinition.Number("busy_age_ms", 0),
+                ]),
+            new LogEventDefinition(
+                "engine.request.finished",
+                LogLevel.Debug,
+                LogSubsystem.Method,
+                [
+                    LogFieldDefinition.Token("request_id"),
+                    LogFieldDefinition.Token("method"),
+                    LogFieldDefinition.Number("queue_wait_ms", 0),
+                    LogFieldDefinition.Number("duration_ms", 0),
+                ],
+                ["invalid_request", "invalid_params", "unknown_method", "fleet_error", "internal_error"],
+                [LogOutcome.Ok, LogOutcome.Error]),
+            new LogEventDefinition(
                 "engine.logging.fallback",
                 LogLevel.Warn,
                 LogSubsystem.Logging,
