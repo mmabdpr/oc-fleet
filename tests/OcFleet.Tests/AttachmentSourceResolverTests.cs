@@ -1,3 +1,6 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 using OcFleet.Core;
 
 #pragma warning disable CA1707 // Test names use underscores as readable separators
@@ -13,10 +16,12 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     private readonly string _base = Path.Combine(Path.GetTempPath(), "oc-fleet-src-" + Guid.NewGuid().ToString("N"));
     private readonly string _root;
     private readonly string _outside;
-    private readonly AttachmentSourceResolver _resolver = new(HostAttachmentFileSystem.CreateDefault());
+    private readonly IAttachmentSourceFileSystem _files = HostAttachmentFileSystem.CreateDefault();
+    private readonly AttachmentSourceResolver _resolver;
 
     public AttachmentSourceResolverTests()
     {
+        _resolver = new AttachmentSourceResolver(_files);
         _root = Path.Combine(_base, "worktree");
         _outside = Path.Combine(_base, "outside");
         Directory.CreateDirectory(_root);
@@ -194,7 +199,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_OversizeFile_IsRejectedByLength()
+    public void Read_FileOverTheCap_IsRejectedAfterBoundedRead()
     {
         // Arrange
         var file = Path.Combine(_root, "big.bin");
@@ -222,458 +227,1689 @@ public sealed class AttachmentSourceResolverTests : IDisposable
 
         // Assert
         Assert.Equal("invalid_attachment_path", exception.Code);
+        Assert.Contains("too many", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void RealPath_SelfReferencingSymlink_ReportsLinkLoop()
+    public void Read_SelfReferencingSymlink_IsReportedAsInvalidPath()
     {
         // Arrange
         var loop = Path.Combine(_root, "self.png");
         File.CreateSymbolicLink(loop, loop);
-        var files = HostAttachmentFileSystem.CreateDefault();
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => files.RealPath(loop));
+        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "self.png"));
 
         // Assert
-        Assert.Equal(AttachmentOpenFailure.LinkLoop, failure.Failure);
+        Assert.Equal("invalid_attachment_path", exception.Code);
     }
 
     [Fact]
-    public void Open_SelfReferencingSymlink_ReportsLinkLoop()
+    public void Read_FileInsideSubdirectoryViaDotDot_ReturnsBytes()
     {
         // Arrange
-        var loop = Path.Combine(_root, "self.png");
-        File.CreateSymbolicLink(loop, loop);
-        var files = HostAttachmentFileSystem.CreateDefault();
+        Directory.CreateDirectory(Path.Combine(_root, "a"));
+        Directory.CreateDirectory(Path.Combine(_root, "b"));
+        File.WriteAllBytes(Path.Combine(_root, "b", "x.bin"), [4]);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => files.Open(loop));
+        var source = _resolver.Read(_root, "a/../b/./x.bin");
 
         // Assert
-        Assert.Equal(AttachmentOpenFailure.LinkLoop, failure.Failure);
+        Assert.Equal(new byte[] { 4 }, source.Content);
     }
 
     [Fact]
-    public void Open_Directory_ReportsDirectory()
+    public void Acquire_RootReplacedAfterwards_StillReadsTheOriginalDirectory()
     {
         // Arrange
-        var files = HostAttachmentFileSystem.CreateDefault();
+        File.WriteAllBytes(Path.Combine(_root, "a.png"), [1]);
+        using var anchor = _files.Acquire(_root);
+        var moved = _root + "-moved";
+        Directory.Move(_root, moved);
+        Directory.CreateDirectory(_root);
+        File.WriteAllBytes(Path.Combine(_root, "a.png"), [2]);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => files.Open(_root));
+        using var file = anchor.OpenFile("a.png");
+        var buffer = new byte[4];
+        var count = file.Read(buffer);
 
         // Assert
-        Assert.Equal(AttachmentOpenFailure.Directory, failure.Failure);
+        Assert.Equal(new byte[] { 1 }, buffer[..count]);
     }
 
     [Fact]
-    public void Open_MissingFile_ReportsMissing()
+    public void Acquire_RootReplacedAfterwards_DoesNotSeeFilesOnlyInTheReplacement()
     {
         // Arrange
-        var files = HostAttachmentFileSystem.CreateDefault();
+        using var anchor = _files.Acquire(_root);
+        Directory.Move(_root, _root + "-moved");
+        Directory.CreateDirectory(_root);
+        File.WriteAllBytes(Path.Combine(_root, "only-new.png"), [2]);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => files.Open(Path.Combine(_root, "none.png")));
+        var failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile("only-new.png"));
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Missing, failure.Failure);
     }
 
     [Fact]
-    public void Open_File_ReportsTheHandleLocation()
+    public void OpenFile_DirectorySwappedForEscapingLinkBeforeOpen_ReturnsNoReplacementBytes()
     {
         // Arrange
-        var file = Path.Combine(_root, "h.png");
-        File.WriteAllBytes(file, [1, 2]);
-        var files = HostAttachmentFileSystem.CreateDefault();
-        var expected = files.RealPath(file);
+        Directory.CreateDirectory(Path.Combine(_root, "sub"));
+        File.WriteAllBytes(Path.Combine(_root, "sub", "x.png"), [1]);
+        File.WriteAllBytes(Path.Combine(_outside, "x.png"), [9]);
+        var swap = new SwappingOps(
+            HostAttachmentFileSystem.CreateOps(),
+            "sub",
+            () =>
+            {
+                Directory.Move(Path.Combine(_root, "sub"), Path.Combine(_root, "sub-old"));
+                Directory.CreateSymbolicLink(Path.Combine(_root, "sub"), _outside);
+            });
+        using var anchor = new AnchoredAttachmentFileSystem(swap).Acquire(_root);
 
         // Act
-        using var opened = files.Open(file);
+        var failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile("sub/x.png"));
 
         // Assert
-        Assert.Equal(expected, opened.Location);
+        Assert.Equal(AttachmentOpenFailure.Escapes, failure.Failure);
     }
 
     [Fact]
-    public void Open_FileReadInChunks_ReturnsEveryByteThenEndOfFile()
+    public void OpenFile_FileSwappedForEscapingLinkBeforeOpen_IsRejected()
     {
         // Arrange
-        var file = Path.Combine(_root, "chunks.bin");
-        File.WriteAllBytes(file, [1, 2, 3]);
-        using var opened = HostAttachmentFileSystem.CreateDefault().Open(file);
-        var first = new byte[2];
-        var second = new byte[2];
-        var third = new byte[2];
+        File.WriteAllBytes(Path.Combine(_root, "x.png"), [1]);
+        File.WriteAllBytes(Path.Combine(_outside, "x.png"), [9]);
+        var swap = new SwappingOps(
+            HostAttachmentFileSystem.CreateOps(),
+            "x.png",
+            () =>
+            {
+                File.Delete(Path.Combine(_root, "x.png"));
+                File.CreateSymbolicLink(Path.Combine(_root, "x.png"), Path.Combine(_outside, "x.png"));
+            });
+        using var anchor = new AnchoredAttachmentFileSystem(swap).Acquire(_root);
 
         // Act
-        var counts = new[] { opened.Read(first), opened.Read(second), opened.Read(third) };
+        var failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile("x.png"));
 
         // Assert
-        Assert.Equal([2, 1, 0], counts);
-        Assert.Equal(new byte[] { 3 }, second[..1]);
+        Assert.Equal(AttachmentOpenFailure.Escapes, failure.Failure);
     }
 
-    [Theory]
-    [InlineData(40, true)]
-    [InlineData(62, true)]
-    [InlineData(unchecked((int)0x80070781), true)]
-    [InlineData(2, false)]
-    public void IsLinkLoop_ClassifiesOnlyLinkLoopCodes(int hresult, bool expected)
+    [Fact]
+    public void Acquire_MissingRoot_ReportsMissing()
     {
         // Act
-        var actual = HostAttachmentFileSystem.IsLinkLoop(hresult);
+        var failure = Assert.Throws<AttachmentOpenException>(() => _files.Acquire(Path.Combine(_base, "nope")));
 
         // Assert
-        Assert.Equal(expected, actual);
+        Assert.Equal(AttachmentOpenFailure.Missing, failure.Failure);
+    }
+
+    [Fact]
+    public void Acquire_RootThatIsAFile_ReportsMissing()
+    {
+        // Arrange
+        var file = Path.Combine(_base, "file.txt");
+        File.WriteAllBytes(file, [1]);
+
+        // Act
+        var failure = Assert.Throws<AttachmentOpenException>(() => _files.Acquire(file));
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Missing, failure.Failure);
+    }
+
+    [Fact]
+    public void OpenFile_RootItself_ReportsDirectory()
+    {
+        // Arrange
+        using var anchor = _files.Acquire(_root);
+
+        // Act
+        var failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile(_root));
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Directory, failure.Failure);
+    }
+
+    [Fact]
+    public void Read_FileUnderAFileComponent_ReportsMissing()
+    {
+        // Arrange
+        File.WriteAllBytes(Path.Combine(_root, "plain"), [1]);
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "plain/inner"));
+
+        // Assert
+        Assert.Equal("attachment_source_missing", exception.Code);
+    }
+
+    private sealed class SwappingOps(IAnchorOps inner, string name, Action swap) : IAnchorOps
+    {
+        public StringComparison PathComparison => inner.PathComparison;
+
+        public IAnchorNode OpenRoot(string path) => inner.OpenRoot(path);
+
+        public ChildOpen OpenChild(IAnchorNode directory, string child, bool wantDirectory)
+        {
+            if (child == name)
+            {
+                swap();
+            }
+
+            return inner.OpenChild(directory, child, wantDirectory);
+        }
+
+        public string? ReadLink(IAnchorNode directory, string child) => inner.ReadLink(directory, child);
     }
 }
 
-/// <summary>
-/// State-based and collaboration tests for the resolver against an owned fake
-/// file system port: no real file system is touched.
-/// </summary>
-public sealed class AttachmentSourceResolverPortTests
+/// <summary>State-based tests for the anchored walker against an in-memory tree: no real file system is touched.</summary>
+public sealed class AnchoredWalkerTests
 {
-    private const string Root = "/wt";
+    private static readonly string Given = Path.Combine(Path.GetTempPath(), "given-wt");
+    private static readonly string Live = Path.Combine(Path.GetTempPath(), "live-wt");
+    private static readonly string Other = Path.Combine(Path.GetTempPath(), "other-wt");
 
-    [Fact]
-    public void Read_FileOfExactlyTheCap_IsReturnedInFull()
+    private readonly FakeTree _tree = new(Live);
+
+    private static byte[] ReadAll(IAttachmentSourceFile file)
     {
-        // Arrange
-        var fake = new FakeAttachmentFiles("/wt/a.bin", AttachmentRules.MaxByteSize, chunk: 4_000_000);
+        var buffer = new byte[16];
+        var count = file.Read(buffer);
+        return buffer[..count];
+    }
 
-        // Act
-        var source = new AttachmentSourceResolver(fake).Read(Root, "a.bin");
+    private IAttachmentSourceFile Open(string path, int maxHops = 3, int maxChanges = 2)
+    {
+        var anchor = new AnchoredAttachmentFileSystem(_tree, maxHops, maxChanges).Acquire(Given);
+        return anchor.OpenFile(path);
+    }
 
-        // Assert
-        Assert.Equal(AttachmentRules.MaxByteSize, source.Content.Length);
+    private AttachmentOpenFailure OpenFails(string path, int maxHops = 3, int maxChanges = 2)
+    {
+        var anchor = new AnchoredAttachmentFileSystem(_tree, maxHops, maxChanges).Acquire(Given);
+        return Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile(path)).Failure;
     }
 
     [Fact]
-    public void Read_FileOneByteOverTheCap_IsRejected()
+    public void OpenFile_NestedRelativePath_ReturnsNameAndBytes()
     {
         // Arrange
-        var fake = new FakeAttachmentFiles("/wt/a.bin", AttachmentRules.MaxByteSize + 1L, chunk: 4_000_000);
+        _tree.Dir("a");
+        _tree.File("a/x.bin", [1, 2]);
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(fake).Read(Root, "a.bin"));
+        using var file = Open("a/x.bin");
 
         // Assert
-        Assert.Equal("attachment_too_large", exception.Code);
-    }
-
-    [Fact]
-    public void Read_FileGrowingWithoutEnd_StopsAfterCapPlusOneBytes()
-    {
-        // Arrange
-        var fake = new FakeAttachmentFiles("/wt/a.bin", long.MaxValue, chunk: 7_000);
-
-        // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(fake).Read(Root, "a.bin"));
-
-        // Assert
-        Assert.Equal("attachment_too_large", exception.Code);
-        Assert.Equal(AttachmentRules.MaxByteSize + 1L, fake.BytesServed);
-    }
-
-    [Fact]
-    public void Read_ShortReads_AreAccumulatedUntilEndOfFile()
-    {
-        // Arrange
-        var fake = new FakeAttachmentFiles("/wt/a.bin", 10, chunk: 3);
-
-        // Act
-        var source = new AttachmentSourceResolver(fake).Read(Root, "a.bin");
-
-        // Assert
-        Assert.Equal(10, source.Content.Length);
-    }
-
-    [Fact]
-    public void Read_EmptyFile_ReturnsNoBytes()
-    {
-        // Arrange
-        var fake = new FakeAttachmentFiles("/wt/a.bin", 0, chunk: 3);
-
-        // Act
-        var source = new AttachmentSourceResolver(fake).Read(Root, "a.bin");
-
-        // Assert
-        Assert.Empty(source.Content);
+        Assert.Equal("x.bin", file.FileName);
+        Assert.Equal(new byte[] { 1, 2 }, ReadAll(file));
     }
 
     [Theory]
-    [InlineData(AttachmentOpenFailure.Missing, "attachment_source_missing")]
-    [InlineData(AttachmentOpenFailure.Directory, "invalid_attachment_path")]
-    [InlineData(AttachmentOpenFailure.LinkLoop, "invalid_attachment_path")]
-    public void Read_OpenFailure_MapsToStableCode(AttachmentOpenFailure failure, string code)
+    [InlineData("given")]
+    [InlineData("live")]
+    public void OpenFile_AbsolutePathUnderEitherRootName_IsRebased(string which)
     {
         // Arrange
-        var fake = new FakeAttachmentFiles("/wt/a.bin", 1, chunk: 1) { OpenFailure = failure };
+        _tree.File("x.bin", [5]);
+        var path = Path.Combine(which == "given" ? Given : Live, "x.bin");
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(fake).Read(Root, "a.bin"));
+        using var file = Open(path);
 
         // Assert
-        Assert.Equal(code, exception.Code);
-    }
-
-    [Fact]
-    public void Read_LinkLoopWhileCanonicalizing_IsInvalidPath()
-    {
-        // Arrange
-        var fake = new FakeAttachmentFiles("/wt/a.bin", 1, chunk: 1) { RealPathFailure = AttachmentOpenFailure.LinkLoop };
-
-        // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(fake).Read(Root, "a.bin"));
-
-        // Assert
-        Assert.Equal("invalid_attachment_path", exception.Code);
-    }
-
-    [Fact]
-    public void Read_OtherIoFailure_PropagatesInsteadOfLookingMissing()
-    {
-        // Arrange
-        var fake = new FakeAttachmentFiles("/wt/a.bin", 1, chunk: 1) { OtherFailure = new IOException("disk") };
-
-        // Act
-        var exception = Assert.Throws<IOException>(() => new AttachmentSourceResolver(fake).Read(Root, "a.bin"));
-
-        // Assert
-        Assert.Equal("disk", exception.Message);
+        Assert.Equal(new byte[] { 5 }, ReadAll(file));
     }
 
     [Theory]
-    [InlineData("/outside/a.bin")]
-    [InlineData("/wt")]
-    [InlineData("")]
-    public void Read_HandleOutsideRootDespiteAllowedPath_IsRejectedWithoutReadingAndDisposed(string location)
+    [InlineData("other")]
+    [InlineData("sibling")]
+    public void OpenFile_AbsolutePathOutsideRoot_Escapes(string which)
     {
         // Arrange
-        var fake = new FakeAttachmentFiles("/wt/a.bin", 5, chunk: 5) { HandleLocation = location };
+        var path = which == "other" ? Path.Combine(Other, "x.bin") : Given + "-evil" + Path.DirectorySeparatorChar + "x.bin";
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(fake).Read(Root, "a.bin"));
+        var failure = OpenFails(path);
 
         // Assert
-        Assert.Equal("invalid_attachment_path", exception.Code);
-        Assert.Equal(0, fake.ReadCalls);
-        Assert.Equal(1, fake.Disposed);
+        Assert.Equal(AttachmentOpenFailure.Escapes, failure);
     }
 
     [Fact]
-    public void Read_PathOutsideRoot_NeverOpensTheFile()
+    public void OpenFile_DotDotWithinTree_ReturnsTargetBytes()
     {
         // Arrange
-        var fake = new FakeAttachmentFiles("/outside/a.bin", 5, chunk: 5);
+        _tree.Dir("a");
+        _tree.File("b.bin", [3]);
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(fake).Read(Root, "/outside/a.bin"));
+        using var file = Open("a/../././b.bin");
 
         // Assert
-        Assert.Equal("invalid_attachment_path", exception.Code);
-        Assert.Equal(0, fake.Opens);
+        Assert.Equal(new byte[] { 3 }, ReadAll(file));
     }
 
     [Fact]
-    public void Read_Success_OpensOnceAndDisposesTheHandle()
+    public void OpenFile_DotDotAboveRoot_Escapes()
     {
-        // Arrange
-        var fake = new FakeAttachmentFiles("/wt/a.bin", 5, chunk: 2);
-
         // Act
-        var source = new AttachmentSourceResolver(fake).Read(Root, "a.bin");
+        var failure = OpenFails("../x.bin");
 
         // Assert
-        Assert.Equal("a.bin", source.FileName);
-        Assert.Equal(1, fake.Opens);
-        Assert.Equal(1, fake.Disposed);
+        Assert.Equal(AttachmentOpenFailure.Escapes, failure);
     }
 
     [Fact]
-    public void Read_BlankPath_IsRejectedBeforeAnyFileSystemAccess()
+    public void OpenFile_RelativeLinkInsideTree_ReturnsTargetNameAndBytes()
     {
         // Arrange
-        var fake = new FakeAttachmentFiles("/wt/a.bin", 1, chunk: 1);
+        _tree.Dir("d");
+        _tree.File("d/real.bin", [7]);
+        _tree.Link("alias.bin", "d/real.bin");
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(fake).Read(Root, " "));
+        using var file = Open("alias.bin");
 
         // Assert
-        Assert.Equal("invalid_attachment_path", exception.Code);
-        Assert.Equal(0, fake.Opens);
+        Assert.Equal("real.bin", file.FileName);
+        Assert.Equal(new byte[] { 7 }, ReadAll(file));
     }
 
-    private sealed class FakeAttachmentFiles(string path, long length, int chunk) : IAttachmentSourceFileSystem
+    [Fact]
+    public void OpenFile_AbsoluteLinkIntoTree_IsRebasedToTheAnchor()
     {
-        public AttachmentOpenFailure? OpenFailure { get; init; }
+        // Arrange
+        _tree.Dir("d");
+        _tree.File("d/real.bin", [8]);
+        _tree.Dir("e");
+        _tree.Link("e/alias.bin", Path.Combine(Given, "d", "real.bin"));
 
-        public AttachmentOpenFailure? RealPathFailure { get; init; }
+        // Act
+        using var file = Open("e/alias.bin");
 
-        public Exception? OtherFailure { get; init; }
+        // Assert
+        Assert.Equal(new byte[] { 8 }, ReadAll(file));
+    }
 
-        public string? HandleLocation { get; init; }
+    [Fact]
+    public void OpenFile_LinkToDirectoryThenFile_FollowsTheRestOfThePath()
+    {
+        // Arrange
+        _tree.Dir("d");
+        _tree.File("d/f.bin", [2]);
+        _tree.Link("dl", "d");
 
-        public int Opens { get; private set; }
+        // Act
+        using var file = Open("dl/f.bin");
 
-        public int Disposed { get; set; }
+        // Assert
+        Assert.Equal(new byte[] { 2 }, ReadAll(file));
+    }
 
-        public int ReadCalls { get; set; }
+    [Theory]
+    [InlineData("/outside/x.bin")]
+    [InlineData("../x.bin")]
+    public void OpenFile_LinkLeavingTheTree_Escapes(string target)
+    {
+        // Arrange
+        var link = Path.IsPathRooted(target) ? Path.Combine(Other, "x.bin") : target;
+        _tree.Link("l", link);
 
-        public long BytesServed { get; set; }
+        // Act
+        var failure = OpenFails("l");
 
-        public long Remaining { get; set; } = length;
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Escapes, failure);
+    }
 
-        public string RealPath(string value) => RealPathFailure is { } failure
-            ? throw new AttachmentOpenException(failure)
-            : Path.GetFullPath(value);
+    [Fact]
+    public void OpenFile_LinkChainBeyondTheHopLimit_ReportsTooManyLinksNotALoop()
+    {
+        // Arrange
+        _tree.Link("a", "b");
+        _tree.Link("b", "a");
 
-        public IAttachmentSourceFile Open(string value)
+        // Act
+        var failure = OpenFails("a");
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.TooManyLinks, failure);
+    }
+
+    [Fact]
+    public void OpenFile_LinkChangedToAFileOnce_RetriesUnderTheSameAnchor()
+    {
+        // Arrange
+        _tree.File("x.bin", [6]);
+        _tree.Phantom("x.bin", 1);
+
+        // Act
+        using var file = Open("x.bin");
+
+        // Assert
+        Assert.Equal(new byte[] { 6 }, ReadAll(file));
+    }
+
+    [Fact]
+    public void OpenFile_LinkKeepsChanging_FailsClosed()
+    {
+        // Arrange
+        _tree.File("x.bin", [6]);
+        _tree.Phantom("x.bin", 100);
+
+        // Act
+        var failure = OpenFails("x.bin", maxHops: 50);
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Changed, failure);
+    }
+
+    [Fact]
+    public void OpenFile_LinkVanishesBetweenOpenAndLookup_ReportsMissing()
+    {
+        // Arrange
+        _tree.Link("l", "x");
+        _tree.Vanishing("l");
+
+        // Act
+        var failure = OpenFails("l");
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Missing, failure);
+    }
+
+    [Fact]
+    public void OpenFile_LinkLookupLoopError_PropagatesAsConfirmedLoop()
+    {
+        // Arrange
+        _tree.Link("l", "x");
+        _tree.LookupFails("l", AttachmentOpenFailure.LinkLoop);
+
+        // Act
+        var failure = OpenFails("l");
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.LinkLoop, failure);
+    }
+
+    [Theory]
+    [InlineData("nope", AttachmentOpenFailure.Missing)]
+    [InlineData("f/inner", AttachmentOpenFailure.Missing)]
+    [InlineData("d", AttachmentOpenFailure.Directory)]
+    [InlineData("pipe", AttachmentOpenFailure.NotRegular)]
+    public void OpenFile_UnusableEntry_ReportsWhy(string path, AttachmentOpenFailure expected)
+    {
+        // Arrange
+        _tree.File("f", [1]);
+        _tree.Dir("d");
+        _tree.Pipe("pipe");
+
+        // Act
+        var failure = OpenFails(path);
+
+        // Assert
+        Assert.Equal(expected, failure);
+    }
+
+    [Fact]
+    public void OpenFile_PathEndingWithoutAFile_ReportsDirectory()
+    {
+        // Arrange
+        var path = ".";
+
+        // Act
+        var failure = OpenFails(path);
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Directory, failure);
+    }
+
+    [Fact]
+    public void OpenFile_LinkResolvingToTheRoot_ReportsDirectory()
+    {
+        // Arrange
+        _tree.Link("up", ".");
+
+        // Act
+        var failure = OpenFails("up");
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Directory, failure);
+    }
+
+    [Theory]
+    [InlineData("outside")]
+    [InlineData("empty")]
+    [InlineData("parent")]
+    public void OpenFile_HandleLocationNotProvablyInside_RejectsWithoutReadingAndDisposes(string lie)
+    {
+        // Arrange
+        _tree.Dir("d");
+        _tree.File("d/x.bin", [1]);
+        _tree.Lie(Path.Combine("d", "x.bin"), lie == "outside" ? Path.Combine(Other, "x.bin") : lie == "empty" ? string.Empty : Path.Combine(Live, "d-other", "x.bin"));
+
+        // Act
+        var failure = OpenFails("d/x.bin");
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Escapes, failure);
+        Assert.Equal(0, _tree.Reads);
+        Assert.Equal(_tree.OpenedNodes - 1, _tree.DisposedNodes);
+    }
+
+    [Fact]
+    public void OpenFile_ParentOutsideRoot_Escapes()
+    {
+        // Arrange
+        _tree.Dir("d");
+        _tree.File("d/x.bin", [1]);
+        _tree.Lie("d", Path.Combine(Other, "d"));
+
+        // Act
+        var failure = OpenFails("d/x.bin");
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Escapes, failure);
+    }
+
+    [Fact]
+    public void OpenFile_RootLocationUnknown_FailsClosed()
+    {
+        // Arrange
+        _tree.File("x.bin", [1]);
+        _tree.Lie(string.Empty, string.Empty);
+
+        // Act
+        var failure = OpenFails("x.bin");
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Escapes, failure);
+    }
+
+    [Fact]
+    public void OpenFile_Success_DisposesDirectoriesButKeepsTheFileOpenUntilDisposed()
+    {
+        // Arrange
+        _tree.Dir("a");
+        _tree.File("a/x.bin", [1]);
+
+        // Act
+        var file = Open("a/x.bin");
+        var disposedWhileOpen = _tree.DisposedNodes;
+        file.Dispose();
+
+        // Assert
+        Assert.Equal(1, disposedWhileOpen);
+        Assert.Equal(2, _tree.DisposedNodes);
+    }
+
+    [Fact]
+    public void Anchor_Disposed_ReleasesTheRootHandle()
+    {
+        // Arrange
+        var anchor = new AnchoredAttachmentFileSystem(_tree).Acquire(Given);
+
+        // Act
+        anchor.Dispose();
+
+        // Assert
+        Assert.Equal(1, _tree.DisposedNodes);
+    }
+
+    private sealed class FakeTree(string live) : IAnchorOps
+    {
+        private readonly Dictionary<string, (char Kind, byte[] Bytes, string Target)> _entries = [];
+        private readonly Dictionary<string, int> _phantoms = [];
+        private readonly Dictionary<string, string> _lies = [];
+        private readonly HashSet<string> _vanishing = [];
+        private readonly Dictionary<string, AttachmentOpenFailure> _lookupFailures = [];
+
+        public StringComparison PathComparison => StringComparison.Ordinal;
+
+        public int Reads { get; set; }
+
+        public int OpenedNodes { get; private set; }
+
+        public int DisposedNodes { get; set; }
+
+        public void Dir(string path) => _entries[Full(path)] = ('d', [], string.Empty);
+
+        public void File(string path, byte[] bytes) => _entries[Full(path)] = ('f', bytes, string.Empty);
+
+        public void Link(string path, string target) => _entries[Full(path)] = ('l', [], target);
+
+        public void Pipe(string path) => _entries[Full(path)] = ('p', [], string.Empty);
+
+        public void Phantom(string path, int times) => _phantoms[Full(path)] = times;
+
+        public void Vanishing(string path) => _vanishing.Add(Full(path));
+
+        public void LookupFails(string path, AttachmentOpenFailure failure) => _lookupFailures[Full(path)] = failure;
+
+        public void Lie(string path, string location) => _lies[Full(path)] = location;
+
+        public IAnchorNode OpenRoot(string path) => Node(live, []);
+
+        public ChildOpen OpenChild(IAnchorNode directory, string name, bool wantDirectory)
         {
-            Opens++;
-            if (OtherFailure is not null)
+            var path = Path.Combine(((FakeNode)directory).Path, name);
+            if (!_entries.TryGetValue(path, out var entry))
             {
-                throw OtherFailure;
+                return new ChildOpen(ChildOutcome.Missing, null);
             }
 
-            return OpenFailure is { } failure
-                ? throw new AttachmentOpenException(failure)
-                : new FakeFile(this, HandleLocation ?? path, chunk);
+            if (entry.Kind == 'l' || _phantoms.TryGetValue(path, out var left) && left-- > 0 && Store(path, left))
+            {
+                return new ChildOpen(ChildOutcome.Link, null);
+            }
+
+            return (wantDirectory, entry.Kind) switch
+            {
+                (true, 'd') or (false, 'f') => new ChildOpen(ChildOutcome.Opened, Node(path, entry.Bytes)),
+                (true, _) => new ChildOpen(ChildOutcome.NotDirectory, null),
+                (false, 'd') => new ChildOpen(ChildOutcome.IsDirectory, null),
+                _ => new ChildOpen(ChildOutcome.NotRegular, null),
+            };
+        }
+
+        public string? ReadLink(IAnchorNode directory, string name)
+        {
+            var path = Path.Combine(((FakeNode)directory).Path, name);
+            if (_lookupFailures.TryGetValue(path, out var failure))
+            {
+                throw new AttachmentOpenException(failure);
+            }
+
+            if (_vanishing.Contains(path))
+            {
+                throw new AttachmentOpenException(AttachmentOpenFailure.Missing);
+            }
+
+            return _entries[path].Kind == 'l' ? _entries[path].Target : null;
+        }
+
+        private bool Store(string path, int left)
+        {
+            _phantoms[path] = left;
+            return true;
+        }
+
+        private string Full(string path) => path.Length == 0 ? live : Path.Combine(live, path.Replace('/', Path.DirectorySeparatorChar));
+
+        private FakeNode Node(string path, byte[] bytes)
+        {
+            OpenedNodes++;
+            return new FakeNode(this, path, _lies.TryGetValue(path, out var lie) ? lie : path, bytes);
         }
     }
 
-    private sealed class FakeFile(FakeAttachmentFiles owner, string location, int chunk) : IAttachmentSourceFile
+    private sealed class FakeNode(FakeTree tree, string path, string location, byte[] bytes) : IAnchorNode
     {
+        public string Path { get; } = path;
+
         public string Location { get; } = location;
 
         public int Read(Span<byte> buffer)
         {
-            owner.ReadCalls++;
-            var count = (int)Math.Min(Math.Min(buffer.Length, chunk), owner.Remaining);
-            owner.Remaining -= count;
-            owner.BytesServed += count;
-            return count;
+            tree.Reads++;
+            bytes.CopyTo(buffer);
+            return bytes.Length;
         }
 
-        public void Dispose() => owner.Disposed++;
+        public void Dispose() => tree.DisposedNodes++;
     }
 }
 
-/// <summary>Contract tests for the handle locators: what each reports and when it stays silent.</summary>
-public sealed class HandleLocatorTests : IDisposable
+/// <summary>Collaboration tests: the resolver against a recording file system port.</summary>
+public sealed class AttachmentSourceResolverPortTests
 {
-    private readonly string _base = Path.Combine(Path.GetTempPath(), "oc-fleet-loc-" + Guid.NewGuid().ToString("N"));
+    private static readonly string Root = Path.Combine(Path.GetTempPath(), "port-wt");
 
-    public HandleLocatorTests() => Directory.CreateDirectory(_base);
-
-    public void Dispose() => Directory.Delete(_base, recursive: true);
-
-    [Fact]
-    public void ProcFd_DescriptorLinkPresent_ReturnsItsTarget()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(AttachmentRules.MaxByteSize)]
+    public void Read_ContentUpToTheCap_IsReturnedInFull(int size)
     {
         // Arrange
-        var file = Path.Combine(_base, "f.bin");
-        File.WriteAllBytes(file, [1]);
-        using var handle = File.OpenHandle(file);
-        var directory = Path.Combine(_base, "fd");
-        Directory.CreateDirectory(directory);
-        File.CreateSymbolicLink(Path.Combine(directory, handle.DangerousGetHandle().ToString(System.Globalization.CultureInfo.InvariantCulture)), file);
+        var port = new RecordingPort(new byte[size]);
 
         // Act
-        var location = new ProcFdHandleLocator(directory).Locate(handle);
+        var source = new AttachmentSourceResolver(port).Read(Root, "a.bin");
 
         // Assert
-        Assert.Equal(file, location);
+        Assert.Equal(size, source.Content.Length);
+        Assert.Equal("a.bin", source.FileName);
+        Assert.Equal(1, port.Opens);
+        Assert.Equal(2, port.Disposals);
+    }
+
+    [Fact]
+    public void Read_ContentOnePastTheCap_IsRejected()
+    {
+        // Arrange
+        var port = new RecordingPort(new byte[AttachmentRules.MaxByteSize + 1]);
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
+
+        // Assert
+        Assert.Equal("attachment_too_large", exception.Code);
+        Assert.Equal(2, port.Disposals);
+    }
+
+    [Fact]
+    public void Read_FileThatKeepsGrowing_StopsAtOneByteOverTheCap()
+    {
+        // Arrange
+        var port = new RecordingPort(null);
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
+
+        // Assert
+        Assert.Equal("attachment_too_large", exception.Code);
+        Assert.Equal(AttachmentRules.MaxByteSize + 1L, port.Served);
+    }
+
+    [Fact]
+    public void Read_ShortReads_AreAssembledIntoTheFullContent()
+    {
+        // Arrange
+        var port = new RecordingPort([1, 2, 3, 4, 5]) { ChunkLimit = 2 };
+
+        // Act
+        var source = new AttachmentSourceResolver(port).Read(Root, "a.bin");
+
+        // Assert
+        Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, source.Content);
+    }
+
+    [Theory]
+    [InlineData(AttachmentOpenFailure.Missing, "attachment_source_missing", "does not exist")]
+    [InlineData(AttachmentOpenFailure.Directory, "invalid_attachment_path", "is a directory")]
+    [InlineData(AttachmentOpenFailure.LinkLoop, "invalid_attachment_path", "symbolic link loop")]
+    [InlineData(AttachmentOpenFailure.TooManyLinks, "invalid_attachment_path", "too many symbolic links")]
+    [InlineData(AttachmentOpenFailure.NotRegular, "invalid_attachment_path", "not a regular file")]
+    [InlineData(AttachmentOpenFailure.Changed, "invalid_attachment_path", "changed while")]
+    [InlineData(AttachmentOpenFailure.Escapes, "invalid_attachment_path", "inside the task worktree")]
+    public void Read_FailureFromThePort_MapsToItsStableCode(AttachmentOpenFailure failure, string code, string message)
+    {
+        // Arrange
+        var port = new RecordingPort([1]) { OpenFailure = new AttachmentOpenException(failure) };
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
+
+        // Assert
+        Assert.Equal(code, exception.Code);
+        Assert.Contains(message, exception.Message, StringComparison.Ordinal);
+        Assert.Equal(1, port.Disposals);
+    }
+
+    [Fact]
+    public void Read_FailureWhileAcquiringTheRoot_IsMapped()
+    {
+        // Arrange
+        var port = new RecordingPort([1]) { AcquireFailure = new AttachmentOpenException(AttachmentOpenFailure.Missing) };
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
+
+        // Assert
+        Assert.Equal("attachment_source_missing", exception.Code);
+    }
+
+    [Fact]
+    public void Read_UnrelatedIoFailure_PropagatesUnchanged()
+    {
+        // Arrange
+        var failure = new IOException("disk on fire");
+        var port = new RecordingPort([1]) { OpenFailure = failure };
+
+        // Act
+        var thrown = Assert.Throws<IOException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
+
+        // Assert
+        Assert.Same(failure, thrown);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Read_BlankPath_IsRejectedBeforeTouchingTheFileSystem(string path)
+    {
+        // Arrange
+        var port = new RecordingPort([1]);
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, path));
+
+        // Assert
+        Assert.Equal("invalid_attachment_path", exception.Code);
+        Assert.Equal(0, port.Acquires);
+    }
+
+    private sealed class RecordingPort(byte[]? content) : IAttachmentSourceFileSystem, IAttachmentRootAnchor, IAttachmentSourceFile
+    {
+        private int _position;
+
+        public int Acquires { get; private set; }
+
+        public int Opens { get; private set; }
+
+        public long Served { get; private set; }
+
+        public int ChunkLimit { get; set; } = int.MaxValue;
+
+        public int Disposals { get; private set; }
+
+        public Exception? AcquireFailure { get; set; }
+
+        public Exception? OpenFailure { get; set; }
+
+        public string FileName => "a.bin";
+
+        public IAttachmentRootAnchor Acquire(string worktreeRoot)
+        {
+            Acquires++;
+            return AcquireFailure is null ? this : throw AcquireFailure;
+        }
+
+        public IAttachmentSourceFile OpenFile(string path)
+        {
+            Opens++;
+            return OpenFailure is null ? this : throw OpenFailure;
+        }
+
+        public int Read(Span<byte> buffer)
+        {
+            var count = Math.Min(buffer.Length, ChunkLimit);
+            if (content is not null)
+            {
+                count = Math.Min(count, content.Length - _position);
+                content.AsSpan(_position, count).CopyTo(buffer);
+                _position += count;
+            }
+
+            Served += count;
+            return count;
+        }
+
+        void IDisposable.Dispose() => Disposals++;
+    }
+}
+
+/// <summary>State-based tests for the native handle locators and platform tables.</summary>
+public sealed class HandleLocatorTests
+{
+    private const int PathOffset = 176;
+
+    private static SafeFileHandle Handle() => new(new IntPtr(3), ownsHandle: false);
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(PathOffset)]
+    public void Vnode_IncompleteNativeResult_ReturnsEmpty(int returned)
+    {
+        // Arrange
+        var locator = new VnodePathHandleLocator((int pid, int fd, int flavor, byte[] buffer, int size) =>
+        {
+            Encoding.UTF8.GetBytes("/tmp/x").CopyTo(buffer, PathOffset);
+            return returned;
+        });
+
+        // Act
+        var location = locator.Locate(Handle());
+
+        // Assert
+        Assert.Equal(string.Empty, location);
+    }
+
+    [Fact]
+    public void Vnode_CompleteTerminatedResult_ReturnsThePath()
+    {
+        // Arrange
+        var locator = new VnodePathHandleLocator((int pid, int fd, int flavor, byte[] buffer, int size) =>
+        {
+            Encoding.UTF8.GetBytes("/tmp/x").CopyTo(buffer, PathOffset);
+            return size;
+        });
+
+        // Act
+        var location = locator.Locate(Handle());
+
+        // Assert
+        Assert.Equal("/tmp/x", location);
+    }
+
+    [Fact]
+    public void Vnode_PathWithoutTerminatorInsideTheReportedBytes_ReturnsEmpty()
+    {
+        // Arrange
+        var locator = new VnodePathHandleLocator((int pid, int fd, int flavor, byte[] buffer, int size) =>
+        {
+            Array.Fill(buffer, (byte)'a', PathOffset, buffer.Length - PathOffset);
+            return size;
+        });
+
+        // Act
+        var location = locator.Locate(Handle());
+
+        // Assert
+        Assert.Equal(string.Empty, location);
+    }
+
+    [Theory]
+    [InlineData(typeof(DllNotFoundException))]
+    [InlineData(typeof(EntryPointNotFoundException))]
+    public void Vnode_MissingNativeLibrary_ReturnsEmpty(Type failure)
+    {
+        // Arrange
+        var locator = new VnodePathHandleLocator((int pid, int fd, int flavor, byte[] buffer, int size) =>
+            throw (Exception)Activator.CreateInstance(failure)!);
+
+        // Act
+        var location = locator.Locate(Handle());
+
+        // Assert
+        Assert.Equal(string.Empty, location);
+    }
+
+    [Fact]
+    public void ProcFd_DescriptorLink_ReturnsItsTarget()
+    {
+        // Arrange
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var directory = Directory.CreateTempSubdirectory("oc-fleet-fd-");
+        try
+        {
+            File.CreateSymbolicLink(Path.Combine(directory.FullName, "3"), "/some/where");
+
+            // Act
+            var location = new ProcFdHandleLocator(directory.FullName).Locate(Handle());
+
+            // Assert
+            Assert.Equal("/some/where", location);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     [Fact]
     public void ProcFd_NoDescriptorLink_ReturnsEmpty()
     {
         // Arrange
-        var file = Path.Combine(_base, "f.bin");
-        File.WriteAllBytes(file, [1]);
-        using var handle = File.OpenHandle(file);
-
-        // Act
-        var location = new ProcFdHandleLocator(Path.Combine(_base, "absent")).Locate(handle);
-
-        // Assert
-        Assert.Equal(string.Empty, location);
-    }
-
-    [Fact]
-    public void Vnode_QueryFillsThePath_ReturnsIt()
-    {
-        // Arrange
-        var file = Path.Combine(_base, "f.bin");
-        File.WriteAllBytes(file, [1]);
-        using var handle = File.OpenHandle(file);
-        var locator = new VnodePathHandleLocator((_, _, _, buffer, _) =>
+        var directory = Directory.CreateTempSubdirectory("oc-fleet-fd-");
+        try
         {
-            System.Text.Encoding.UTF8.GetBytes("/some/where").CopyTo(buffer, 176);
-            return buffer.Length;
-        });
+            // Act
+            var location = new ProcFdHandleLocator(directory.FullName).Locate(Handle());
 
-        // Act
-        var location = locator.Locate(handle);
-
-        // Assert
-        Assert.Equal("/some/where", location);
+            // Assert
+            Assert.Equal(string.Empty, location);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     [Theory]
-    [InlineData(typeof(DllNotFoundException))]
-    [InlineData(typeof(EntryPointNotFoundException))]
-    public void Vnode_LibraryUnavailable_ReturnsEmpty(Type failure)
+    [InlineData(@"\\?\C:\work\a.txt", @"C:\work\a.txt")]
+    [InlineData(@"\\?\UNC\server\share\a.txt", @"\\server\share\a.txt")]
+    [InlineData(@"C:\plain\a.txt", @"C:\plain\a.txt")]
+    public void FinalPath_StripsTheExtendedPrefix(string native, string expected)
     {
         // Arrange
-        var file = Path.Combine(_base, "f.bin");
-        File.WriteAllBytes(file, [1]);
-        using var handle = File.OpenHandle(file);
-        var locator = new VnodePathHandleLocator((_, _, _, _, _) => throw (Exception)Activator.CreateInstance(failure)!);
+        var locator = new FinalPathHandleLocator((SafeFileHandle handle, char[] buffer, int size, int flags) =>
+        {
+            native.CopyTo(0, buffer, 0, native.Length);
+            return native.Length;
+        });
 
         // Act
-        var location = locator.Locate(handle);
+        var location = locator.Locate(Handle());
+
+        // Assert
+        Assert.Equal(expected, location);
+    }
+
+    [Fact]
+    public void FinalPath_ZeroLength_ReturnsEmpty()
+    {
+        // Arrange
+        var locator = new FinalPathHandleLocator((SafeFileHandle handle, char[] buffer, int size, int flags) => 0);
+
+        // Act
+        var location = locator.Locate(Handle());
 
         // Assert
         Assert.Equal(string.Empty, location);
     }
 
     [Fact]
-    public void Host_FirstLocatorThatKnows_Wins()
+    public void FinalPath_PathLongerThanTheFirstBuffer_IsRetriedWithTheNeededSize()
     {
         // Arrange
-        var file = Path.Combine(_base, "f.bin");
-        File.WriteAllBytes(file, [1]);
-        var files = new HostAttachmentFileSystem([new FixedLocator(string.Empty), new FixedLocator("/b"), new FixedLocator("/c")]);
+        var longPath = @"C:\" + new string('a', 2000);
+        var locator = new FinalPathHandleLocator((SafeFileHandle handle, char[] buffer, int size, int flags) =>
+        {
+            if (size <= longPath.Length)
+            {
+                return longPath.Length + 1;
+            }
+
+            longPath.CopyTo(0, buffer, 0, longPath.Length);
+            return longPath.Length;
+        });
 
         // Act
-        using var opened = files.Open(file);
+        var location = locator.Locate(Handle());
 
         // Assert
-        Assert.Equal("/b", opened.Location);
+        Assert.Equal(longPath, location);
+    }
+
+    [Theory]
+    [InlineData(AttachmentPlatform.Linux, 40, true)]
+    [InlineData(AttachmentPlatform.Linux, 62, false)]
+    [InlineData(AttachmentPlatform.MacOs, 62, true)]
+    [InlineData(AttachmentPlatform.MacOs, 40, false)]
+    [InlineData(AttachmentPlatform.Windows, 1921, true)]
+    [InlineData(AttachmentPlatform.Windows, unchecked((int)0x80070781), true)]
+    [InlineData(AttachmentPlatform.Windows, 40, false)]
+    [InlineData(AttachmentPlatform.Windows, 62, false)]
+    [InlineData(AttachmentPlatform.Linux, 1921, false)]
+    public void IsLinkLoop_ClassifiesNativeCodesPerPlatform(AttachmentPlatform platform, int code, bool expected)
+    {
+        // Arrange
+        // (inputs above)
+
+        // Act
+        var result = NativeErrors.IsLinkLoop(platform, code);
+
+        // Assert
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData(AttachmentPlatform.MacOs, Architecture.Arm64, 0x1100000, 0x1000104)]
+    [InlineData(AttachmentPlatform.Linux, Architecture.Arm64, 0x84000, 0x88800)]
+    [InlineData(AttachmentPlatform.Linux, Architecture.Arm, 0x84000, 0x88800)]
+    [InlineData(AttachmentPlatform.Linux, Architecture.X64, 0x90000, 0xA0800)]
+    public void OpenFlags_DifferByPlatformAndArchitecture(AttachmentPlatform platform, Architecture architecture, int root, int child)
+    {
+        // Arrange
+        // (inputs above)
+
+        // Act
+        var flags = UnixOpenFlags.For(platform, architecture);
+
+        // Assert
+        Assert.Equal(root, flags.Root);
+        Assert.Equal(child, flags.Child);
+    }
+
+    [Theory]
+    [InlineData(true, false, AttachmentPlatform.Windows)]
+    [InlineData(true, true, AttachmentPlatform.Windows)]
+    [InlineData(false, true, AttachmentPlatform.MacOs)]
+    [InlineData(false, false, AttachmentPlatform.Linux)]
+    public void Detect_ChoosesThePlatform(bool windows, bool macOs, AttachmentPlatform expected)
+    {
+        // Arrange
+        // (inputs above)
+
+        // Act
+        var platform = HostAttachmentFileSystem.Detect(windows, macOs);
+
+        // Assert
+        Assert.Equal(expected, platform);
+    }
+
+    [Theory]
+    [InlineData(AttachmentPlatform.Windows, typeof(WindowsAnchorOps))]
+    [InlineData(AttachmentPlatform.MacOs, typeof(UnixAnchorOps))]
+    [InlineData(AttachmentPlatform.Linux, typeof(UnixAnchorOps))]
+    public void CreateOps_WiresTheAdapterForThePlatform(AttachmentPlatform platform, Type adapter)
+    {
+        // Arrange
+        // (inputs above)
+
+        // Act
+        var ops = HostAttachmentFileSystem.CreateOps(platform, Architecture.X64);
+
+        // Assert
+        Assert.IsType(adapter, ops);
     }
 
     [Fact]
-    public void Host_NoLocatorKnows_LocationIsEmpty()
+    public void CreateOps_ForTheHost_ComparesPathsAsTheHostDoes()
     {
         // Arrange
-        var file = Path.Combine(_base, "f.bin");
-        File.WriteAllBytes(file, [1]);
-        var files = new HostAttachmentFileSystem([new FixedLocator(string.Empty)]);
+        var expected = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
         // Act
-        using var opened = files.Open(file);
+        var ops = HostAttachmentFileSystem.CreateOps();
 
         // Assert
-        Assert.Equal(string.Empty, opened.Location);
+        Assert.Equal(expected, ops.PathComparison);
+    }
+}
+
+/// <summary>Shared fakes for the platform adapter tests: a locator with scripted answers and real handles on a scratch file.</summary>
+internal sealed class ScratchHandles : IDisposable
+{
+    private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("oc-fleet-handles-");
+
+    public ScratchHandles()
+    {
+        FilePath = Path.Combine(_directory.FullName, "file.bin");
+        File.WriteAllBytes(FilePath, "abcdef"u8.ToArray());
     }
 
-    private sealed class FixedLocator(string location) : IHandleLocator
+    public string FilePath { get; }
+
+    public string DirectoryPath => _directory.FullName;
+
+    public SafeFileHandle OpenFile() => File.OpenHandle(FilePath);
+
+    /// <summary>A raw descriptor the adapter under test takes ownership of.</summary>
+    public int DetachedDescriptor()
     {
-        public string Locate(Microsoft.Win32.SafeHandles.SafeFileHandle handle) => location;
+        return NativeCalls.Open(FilePath, 0);
+    }
+
+    public void Dispose() => _directory.Delete(recursive: true);
+}
+
+internal sealed class FixedLocator(string location) : IHandleLocator
+{
+    public string Locate(SafeFileHandle handle) => location;
+}
+
+internal sealed class StubNode(string location) : IAnchorNode
+{
+    public string Location { get; } = location;
+
+    public int Read(Span<byte> buffer) => 0;
+
+    public void Dispose()
+    {
+    }
+}
+
+/// <summary>State-based tests for handle classification and sequential reads.</summary>
+public sealed class HandleNodeTests : IDisposable
+{
+    private readonly ScratchHandles _scratch = new();
+
+    public void Dispose() => _scratch.Dispose();
+
+    [Fact]
+    public void Read_ConsecutiveCalls_AdvanceThroughTheFile()
+    {
+        // Arrange
+        using var node = new HandleNode(_scratch.OpenFile(), new FixedLocator(_scratch.FilePath));
+        var first = new byte[2];
+        var second = new byte[2];
+
+        // Act
+        var a = node.Read(first);
+        var b = node.Read(second);
+
+        // Assert
+        Assert.Equal((2, 2), (a, b));
+        Assert.Equal("ab"u8.ToArray(), first);
+        Assert.Equal("cd"u8.ToArray(), second);
+    }
+
+    [Fact]
+    public void Classify_UnseekableFile_IsNotRegularAndDisposed()
+    {
+        // Arrange
+        var handle = _scratch.OpenFile();
+        var node = new HandleNode(handle, new FixedLocator(_scratch.FilePath));
+
+        // Act
+        var result = node.Classify(wantDirectory: false, _ => throw new NotSupportedException());
+
+        // Assert
+        Assert.Equal(ChildOutcome.NotRegular, result.Outcome);
+        Assert.True(handle.IsClosed);
+    }
+
+    [Theory]
+    [InlineData(true, true, "Opened")]
+    [InlineData(true, false, "NotDirectory")]
+    [InlineData(false, true, "IsDirectory")]
+    [InlineData(false, false, "Opened")]
+    public void Classify_ByKind_ReportsTheOutcome(bool wantDirectory, bool isDirectory, string expected)
+    {
+        // Arrange
+        var location = isDirectory ? _scratch.DirectoryPath : _scratch.FilePath;
+        var node = new HandleNode(_scratch.OpenFile(), new FixedLocator(location));
+
+        // Act
+        var result = node.Classify(wantDirectory, RandomAccess.GetLength);
+
+        // Assert
+        Assert.Equal(expected, result.Outcome.ToString());
+        Assert.Equal(expected == "Opened", result.Node is not null);
+        result.Node?.Dispose();
+    }
+}
+
+/// <summary>State-based tests for the shared link lookup.</summary>
+public sealed class LinkLookupTests
+{
+    private static readonly string Dir = Path.Combine(Path.GetTempPath(), "lookup-dir");
+
+    [Fact]
+    public void Read_LinkEntry_ReturnsItsTargetFromTheHeldDirectoryLocation()
+    {
+        // Arrange
+        string? asked = null;
+        var lookup = new LinkLookup(AttachmentPlatform.Linux, entry => { asked = entry; return "t"; }, _ => true);
+
+        // Act
+        var target = lookup.Read(new StubNode(Dir), "l");
+
+        // Assert
+        Assert.Equal("t", target);
+        Assert.Equal(Path.Combine(Dir, "l"), asked);
+    }
+
+    [Theory]
+    [InlineData(true, null)]
+    public void Read_ExistingNonLink_ReturnsNull(bool exists, string? expected)
+    {
+        // Arrange
+        var lookup = new LinkLookup(AttachmentPlatform.Linux, _ => null, _ => exists);
+
+        // Act
+        var target = lookup.Read(new StubNode(Dir), "f");
+
+        // Assert
+        Assert.Equal(expected, target);
+    }
+
+    [Fact]
+    public void Read_VanishedEntry_ReportsMissing()
+    {
+        // Arrange
+        var lookup = new LinkLookup(AttachmentPlatform.Linux, _ => null, _ => false);
+
+        // Act
+        var failure = Assert.Throws<AttachmentOpenException>(() => lookup.Read(new StubNode(Dir), "f"));
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Missing, failure.Failure);
+    }
+
+    [Theory]
+    [InlineData(AttachmentPlatform.Linux, 40, true)]
+    [InlineData(AttachmentPlatform.MacOs, 62, true)]
+    [InlineData(AttachmentPlatform.Linux, 62, false)]
+    [InlineData(AttachmentPlatform.MacOs, 40, false)]
+    public void Read_LoopCodeOfThePlatform_IsALoopAndOthersPropagate(AttachmentPlatform platform, int code, bool isLoop)
+    {
+        // Arrange
+        var lookup = new LinkLookup(platform, _ => throw new IOException("native", code), _ => true);
+
+        // Act
+        var thrown = Assert.ThrowsAny<IOException>(() => lookup.Read(new StubNode(Dir), "l"));
+
+        // Assert
+        Assert.Equal(isLoop, thrown is AttachmentOpenException { Failure: AttachmentOpenFailure.LinkLoop });
+    }
+
+    [Fact]
+    public void Read_DirectoryWithUnknownLocation_FailsClosed()
+    {
+        // Arrange
+        var lookup = new LinkLookup(AttachmentPlatform.Linux, _ => "t", _ => true);
+
+        // Act
+        var failure = Assert.Throws<AttachmentOpenException>(() => lookup.Read(new StubNode(string.Empty), "l"));
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Escapes, failure.Failure);
+    }
+
+    [Fact]
+    public void Host_ReadsTheRealFileSystem()
+    {
+        // Arrange
+        using var scratch = new ScratchHandles();
+        var lookup = LinkLookup.Host(AttachmentPlatform.Linux);
+
+        // Act
+        var existing = lookup.Read(new StubNode(scratch.DirectoryPath), "file.bin");
+        var missing = Assert.Throws<AttachmentOpenException>(() => lookup.Read(new StubNode(scratch.DirectoryPath), "nope"));
+
+        // Assert
+        Assert.Null(existing);
+        Assert.Equal(AttachmentOpenFailure.Missing, missing.Failure);
+    }
+}
+
+/// <summary>Collaboration tests for the Unix adapter with scripted native calls; success against the real kernel is covered by the file system tests.</summary>
+public sealed class UnixAnchorOpsTests : IDisposable
+{
+    private readonly ScratchHandles _scratch = new();
+    private readonly UnixOpenFlags _flags = UnixOpenFlags.For(AttachmentPlatform.Linux, Architecture.X64);
+
+    public void Dispose() => _scratch.Dispose();
+
+    private static int Fail(int errno)
+    {
+        Marshal.SetLastPInvokeError(errno);
+        return -1;
+    }
+
+    private UnixAnchorOps Ops(
+        OpenCall? open = null,
+        OpenAtCall? openAt = null,
+        string location = "",
+        AttachmentPlatform platform = AttachmentPlatform.Linux,
+        Func<SafeFileHandle, long>? lengthOf = null) => new(
+        platform,
+        _flags,
+        open ?? ((_, _) => _scratch.DetachedDescriptor()),
+        openAt ?? ((_, _, _) => _scratch.DetachedDescriptor()),
+        new FixedLocator(location),
+        lengthOf ?? RandomAccess.GetLength,
+        new LinkLookup(platform, _ => "target", _ => true));
+
+    [Fact]
+    public void PathComparison_IsOrdinal()
+    {
+        // Arrange
+        var ops = Ops();
+
+        // Act
+        var comparison = ops.PathComparison;
+
+        // Assert
+        Assert.Equal(StringComparison.Ordinal, comparison);
+    }
+
+    [Fact]
+    public void OpenRoot_Success_HoldsTheDescriptorWithItsLocation()
+    {
+        // Arrange
+        var ops = Ops(location: "/live");
+
+        // Act
+        using var node = ops.OpenRoot("/given");
+
+        // Assert
+        Assert.Equal("/live", node.Location);
+    }
+
+    [Theory]
+    [InlineData(AttachmentPlatform.Linux, 2, AttachmentOpenFailure.Missing)]
+    [InlineData(AttachmentPlatform.Linux, 20, AttachmentOpenFailure.Missing)]
+    [InlineData(AttachmentPlatform.Linux, 40, AttachmentOpenFailure.LinkLoop)]
+    [InlineData(AttachmentPlatform.MacOs, 62, AttachmentOpenFailure.LinkLoop)]
+    public void OpenRoot_KnownErrno_MapsToAFailure(AttachmentPlatform platform, int errno, AttachmentOpenFailure expected)
+    {
+        // Arrange
+        var ops = Ops(open: (_, _) => Fail(errno), platform: platform);
+
+        // Act
+        var failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenRoot("/given"));
+
+        // Assert
+        Assert.Equal(expected, failure.Failure);
+    }
+
+    [Theory]
+    [InlineData(AttachmentPlatform.Linux, 62)]
+    [InlineData(AttachmentPlatform.MacOs, 40)]
+    [InlineData(AttachmentPlatform.Linux, 13)]
+    public void OpenRoot_OtherErrno_PropagatesAsAnIoFailure(AttachmentPlatform platform, int errno)
+    {
+        // Arrange
+        var ops = Ops(open: (_, _) => Fail(errno), platform: platform);
+
+        // Act
+        var thrown = Assert.Throws<IOException>(() => ops.OpenRoot("/given"));
+
+        // Assert
+        Assert.IsNotType<AttachmentOpenException>(thrown);
+        Assert.Equal(errno, thrown.HResult);
+    }
+
+    [Fact]
+    public void OpenChild_RegularFile_IsOpenedWithItsLocation()
+    {
+        // Arrange
+        var ops = Ops(location: _scratch.FilePath);
+        using var root = ops.OpenRoot("/given");
+
+        // Act
+        var child = ops.OpenChild(root, "file.bin", wantDirectory: false);
+
+        // Assert
+        Assert.Equal(ChildOutcome.Opened, child.Outcome);
+        Assert.Equal(_scratch.FilePath, child.Node!.Location);
+        child.Node.Dispose();
+    }
+
+    [Fact]
+    public void OpenChild_FileWhereADirectoryIsWanted_IsNotADirectory()
+    {
+        // Arrange
+        var ops = Ops(location: _scratch.FilePath);
+        using var root = ops.OpenRoot("/given");
+
+        // Act
+        var child = ops.OpenChild(root, "file.bin", wantDirectory: true);
+
+        // Assert
+        Assert.Equal(ChildOutcome.NotDirectory, child.Outcome);
+    }
+
+    [Theory]
+    [InlineData(AttachmentPlatform.Linux, 2, "Missing")]
+    [InlineData(AttachmentPlatform.Linux, 20, "Missing")]
+    [InlineData(AttachmentPlatform.Linux, 40, "Link")]
+    [InlineData(AttachmentPlatform.MacOs, 62, "Link")]
+    public void OpenChild_KnownErrno_MapsToAnOutcome(AttachmentPlatform platform, int errno, string expected)
+    {
+        // Arrange
+        var ops = Ops(openAt: (_, _, _) => Fail(errno), platform: platform);
+        using var root = ops.OpenRoot("/given");
+
+        // Act
+        var child = ops.OpenChild(root, "x", wantDirectory: false);
+
+        // Assert
+        Assert.Equal(expected, child.Outcome.ToString());
+        Assert.Null(child.Node);
+    }
+
+    [Theory]
+    [InlineData(AttachmentPlatform.Linux, 62)]
+    [InlineData(AttachmentPlatform.MacOs, 40)]
+    [InlineData(AttachmentPlatform.Linux, 13)]
+    public void OpenChild_OtherErrno_PropagatesAsAnIoFailure(AttachmentPlatform platform, int errno)
+    {
+        // Arrange
+        var ops = Ops(openAt: (_, _, _) => Fail(errno), platform: platform);
+        using var root = ops.OpenRoot("/given");
+
+        // Act
+        var thrown = Assert.Throws<IOException>(() => ops.OpenChild(root, "x", wantDirectory: false));
+
+        // Assert
+        Assert.Equal(errno, thrown.HResult);
+    }
+
+    [Fact]
+    public void ReadLink_UsesTheSharedLookupOnTheHeldDirectory()
+    {
+        // Arrange
+        var ops = Ops(location: _scratch.DirectoryPath);
+        using var root = ops.OpenRoot("/given");
+
+        // Act
+        var target = ops.ReadLink(root, "l");
+
+        // Assert
+        Assert.Equal("target", target);
+    }
+}
+
+/// <summary>Collaboration tests for the Windows adapter with scripted native calls, runnable on any host.</summary>
+public sealed class WindowsAnchorOpsTests : IDisposable
+{
+    private readonly ScratchHandles _scratch = new();
+    private readonly StubNode _directory = new(Path.Combine(Path.GetTempPath(), "win-dir"));
+
+    public void Dispose() => _scratch.Dispose();
+
+    private WindowsAnchorOps Ops(
+        string location = "",
+        CreateFileCall? createFile = null,
+        Func<string, FileAttributes>? attributesOf = null,
+        Func<string, SafeFileHandle>? openRead = null) => new(
+        createFile ?? ((_, _, _, _, _, _, _) => _scratch.OpenFile()),
+        new FixedLocator(location),
+        RandomAccess.GetLength,
+        new LinkLookup(AttachmentPlatform.Windows, _ => "target", _ => true),
+        attributesOf ?? (_ => FileAttributes.Normal),
+        openRead ?? (_ => _scratch.OpenFile()));
+
+    private static SafeFileHandle Invalid(int error)
+    {
+        Marshal.SetLastPInvokeError(error);
+        return new SafeFileHandle(new IntPtr(-1), ownsHandle: false);
+    }
+
+    [Fact]
+    public void PathComparison_IgnoresCase()
+    {
+        // Arrange
+        var ops = Ops();
+
+        // Act
+        var comparison = ops.PathComparison;
+
+        // Assert
+        Assert.Equal(StringComparison.OrdinalIgnoreCase, comparison);
+    }
+
+    [Fact]
+    public void OpenRoot_Directory_IsHeldWithItsLocation()
+    {
+        // Arrange
+        var ops = Ops(location: _scratch.DirectoryPath);
+
+        // Act
+        using var node = ops.OpenRoot("C:\\given");
+
+        // Assert
+        Assert.Equal(_scratch.DirectoryPath, node.Location);
+    }
+
+    [Fact]
+    public void OpenRoot_HandleThatIsNotADirectory_IsMissingAndDisposed()
+    {
+        // Arrange
+        var handle = _scratch.OpenFile();
+        var ops = Ops(location: _scratch.FilePath, createFile: (_, _, _, _, _, _, _) => handle);
+
+        // Act
+        var failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenRoot("C:\\given"));
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.Missing, failure.Failure);
+        Assert.True(handle.IsClosed);
+    }
+
+    [Theory]
+    [InlineData(2, AttachmentOpenFailure.Missing)]
+    [InlineData(3, AttachmentOpenFailure.Missing)]
+    [InlineData(1921, AttachmentOpenFailure.LinkLoop)]
+    [InlineData(unchecked((int)0x80070781), AttachmentOpenFailure.LinkLoop)]
+    public void OpenRoot_KnownCreateFileError_MapsToAFailure(int error, AttachmentOpenFailure expected)
+    {
+        // Arrange
+        var ops = Ops(createFile: (_, _, _, _, _, _, _) => Invalid(error));
+
+        // Act
+        var failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenRoot("C:\\given"));
+
+        // Assert
+        Assert.Equal(expected, failure.Failure);
+    }
+
+    [Fact]
+    public void OpenRoot_OtherCreateFileError_PropagatesAsAnIoFailure()
+    {
+        // Arrange
+        var ops = Ops(createFile: (_, _, _, _, _, _, _) => Invalid(5));
+
+        // Act
+        var thrown = Assert.Throws<IOException>(() => ops.OpenRoot("C:\\given"));
+
+        // Assert
+        Assert.IsNotType<AttachmentOpenException>(thrown);
+        Assert.Equal(5, thrown.HResult);
+    }
+
+    [Theory]
+    [InlineData(typeof(FileNotFoundException))]
+    [InlineData(typeof(DirectoryNotFoundException))]
+    public void OpenChild_EntryGone_IsMissing(Type failure)
+    {
+        // Arrange
+        var ops = Ops(attributesOf: _ => throw (Exception)Activator.CreateInstance(failure)!);
+
+        // Act
+        var child = ops.OpenChild(_directory, "x", wantDirectory: false);
+
+        // Assert
+        Assert.Equal(ChildOutcome.Missing, child.Outcome);
+    }
+
+    [Theory]
+    [InlineData(FileAttributes.ReparsePoint)]
+    [InlineData(FileAttributes.ReparsePoint | FileAttributes.Directory)]
+    public void OpenChild_ReparsePoint_IsALink(FileAttributes attributes)
+    {
+        // Arrange
+        var ops = Ops(attributesOf: _ => attributes);
+
+        // Act
+        var child = ops.OpenChild(_directory, "x", wantDirectory: false);
+
+        // Assert
+        Assert.Equal(ChildOutcome.Link, child.Outcome);
+    }
+
+    [Theory]
+    [InlineData(true, FileAttributes.Normal, "NotDirectory")]
+    [InlineData(false, FileAttributes.Directory, "IsDirectory")]
+    public void OpenChild_WrongKind_IsReported(bool wantDirectory, FileAttributes attributes, string expected)
+    {
+        // Arrange
+        var ops = Ops(attributesOf: _ => attributes);
+
+        // Act
+        var child = ops.OpenChild(_directory, "x", wantDirectory);
+
+        // Assert
+        Assert.Equal(expected, child.Outcome.ToString());
+        Assert.Null(child.Node);
+    }
+
+    [Fact]
+    public void OpenChild_Directory_IsOpenedBeneathTheHeldLocation()
+    {
+        // Arrange
+        string? opened = null;
+        var ops = Ops(
+            location: _scratch.DirectoryPath,
+            attributesOf: _ => FileAttributes.Directory,
+            createFile: (path, _, _, _, _, _, _) => { opened = path; return _scratch.OpenFile(); });
+
+        // Act
+        var child = ops.OpenChild(_directory, "sub", wantDirectory: true);
+
+        // Assert
+        Assert.Equal(ChildOutcome.Opened, child.Outcome);
+        Assert.Equal(Path.Combine(_directory.Location, "sub"), opened);
+        child.Node!.Dispose();
+    }
+
+    [Fact]
+    public void OpenChild_RegularFile_IsOpenedForReading()
+    {
+        // Arrange
+        var ops = Ops(location: _scratch.FilePath);
+
+        // Act
+        var child = ops.OpenChild(_directory, "x", wantDirectory: false);
+
+        // Assert
+        Assert.Equal(ChildOutcome.Opened, child.Outcome);
+        child.Node!.Dispose();
+    }
+
+    [Theory]
+    [InlineData(typeof(FileNotFoundException))]
+    [InlineData(typeof(DirectoryNotFoundException))]
+    public void OpenChild_FileGoneBeforeOpen_IsMissing(Type failure)
+    {
+        // Arrange
+        var ops = Ops(openRead: _ => throw (Exception)Activator.CreateInstance(failure)!);
+
+        // Act
+        var child = ops.OpenChild(_directory, "x", wantDirectory: false);
+
+        // Assert
+        Assert.Equal(ChildOutcome.Missing, child.Outcome);
+    }
+
+    [Fact]
+    public void OpenChild_NativeLoopWhileOpening_IsALoop()
+    {
+        // Arrange
+        var ops = Ops(openRead: _ => throw new IOException("loop", 1921));
+
+        // Act
+        var failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenChild(_directory, "x", wantDirectory: false));
+
+        // Assert
+        Assert.Equal(AttachmentOpenFailure.LinkLoop, failure.Failure);
+    }
+
+    [Fact]
+    public void OpenChild_UnrelatedIoFailureWhileOpening_Propagates()
+    {
+        // Arrange
+        var ops = Ops(openRead: _ => throw new IOException("denied", 5));
+
+        // Act
+        var thrown = Assert.Throws<IOException>(() => ops.OpenChild(_directory, "x", wantDirectory: false));
+
+        // Assert
+        Assert.IsNotType<AttachmentOpenException>(thrown);
+    }
+
+    [Fact]
+    public void ReadLink_UsesTheSharedLookup()
+    {
+        // Arrange
+        var ops = Ops();
+
+        // Act
+        var target = ops.ReadLink(_directory, "l");
+
+        // Assert
+        Assert.Equal("target", target);
     }
 }

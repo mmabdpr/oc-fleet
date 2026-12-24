@@ -781,10 +781,10 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new EngineEffortDecisionLog(_fileSystem, _clock),
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable),
                 _loggingHealth),
+            new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()),
             _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)),
             _refreshes.GetOrAdd(root, _ => new LoopRefreshTracker(_clock)),
-            _leases.GetOrAdd(root, _ => new LoopLeaseTracker(_clock, FleetEngine.LoopLeaseTtl)),
-            new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()));
+            _leases.GetOrAdd(root, _ => new LoopLeaseTracker(_clock, FleetEngine.LoopLeaseTtl)));
         return engine;
     }
 
@@ -886,10 +886,10 @@ internal enum BoardLifecycle
 internal sealed class FleetEngine(
     string root,
     EnginePorts ports,
+    AttachmentSourceResolver attachmentSources,
     LoopStallWatchdog? sharedStall = null,
     LoopRefreshTracker? sharedRefresh = null,
-    LoopLeaseTracker? sharedLease = null,
-    AttachmentSourceResolver? attachmentSources = null) : IEngine
+    LoopLeaseTracker? sharedLease = null) : IEngine
 {
     internal static readonly TimeSpan LoopLeaseTtl = TimeSpan.FromMinutes(2);
     internal const string EngineVersion = "0.8.1";
@@ -917,8 +917,7 @@ internal sealed class FleetEngine(
     private readonly LoopStallWatchdog _stall = sharedStall ?? new(ports.Clock);
     private readonly LoopRefreshTracker _refresh = sharedRefresh ?? new(ports.Clock);
     private readonly LoopLeaseTracker _lease = sharedLease ?? new(ports.Clock, LoopLeaseTtl);
-    private readonly AttachmentSourceResolver _attachmentSources =
-        attachmentSources ?? new(HostAttachmentFileSystem.CreateDefault());
+    private readonly AttachmentSourceResolver _attachmentSources = attachmentSources;
     private LoopStallLogEntry? _stallEntry;
 
     public LoopStallLogEntry? ObserveLoopStall()
