@@ -29,6 +29,71 @@ public sealed class PowerStateTests
         Assert.Equal(Enum.Parse<VmPowerState>(expectedName), state);
     }
 
+    // Test kind: state-based unit test for the field Parallels Desktop actually emits.
+    [Theory]
+    [InlineData("""[{"State":"running"}]""", "Running")]
+    [InlineData("""[{"State":"stopped"}]""", "Stopped")]
+    [InlineData("""[{"State":"suspended"}]""", "Suspended")]
+    [InlineData("""[{"State":"paused"}]""", "Paused")]
+    [InlineData("""[{"State":"resuming"}]""", "Unknown")]
+    [InlineData("""[{"State":3}]""", "Unknown")]
+    [InlineData("""[{"State":3,"Status":"running"}]""", "Unknown")]
+    [InlineData("""[{"State":"stopped","Status":"running"}]""", "Stopped")]
+    [InlineData("""[{"Status":3}]""", "Unknown")]
+    public void ParsePrefersTheStateFieldAndNeverFallsBackPastAMalformedOne(string json, string expectedName)
+    {
+        // Arrange
+        // Act
+        var state = ParallelsState.Parse(json);
+
+        // Assert
+        Assert.Equal(Enum.Parse<VmPowerState>(expectedName), state);
+    }
+
+    // Test kind: contract test that a trimmed real listing (nested lowercase "state" keys included) reads as running.
+    [Fact]
+    public void ParseReadsTheTopLevelStateOfARealListing()
+    {
+        // Arrange
+        const string json = """
+            [
+              {
+                "ID": "00000000-0000-0000-0000-000000000000",
+                "Name": "example",
+                "Type": "VM",
+                "State": "running",
+                "OS": "ubuntu",
+                "Uptime": "231261",
+                "Home path": "\/path\/config.pvs",
+                "GuestTools": { "state": "installed", "version": "27.1.0-58756" },
+                "Network": { "Card0": { "state": "disconnected" } }
+              }
+            ]
+            """;
+
+        // Act
+        var state = ParallelsState.Parse(json);
+
+        // Assert
+        Assert.Equal(VmPowerState.Running, state);
+    }
+
+    // Test kind: collaboration test that QueryState accepts the real listing shape with the argv unchanged.
+    [Fact]
+    public void QueryStateReadsTheStateFieldOfARealListing()
+    {
+        // Arrange
+        var (driver, process) = Verified();
+        process.RunHandler = _ => new ProcessResult(0, System.Text.Encoding.UTF8.GetBytes("""[{"ID":"x","Type":"VM","State":"running","GuestTools":{"state":"installed"}}]"""), []);
+
+        // Act
+        var state = driver.QueryState();
+
+        // Assert
+        Assert.Equal(VmPowerState.Running, state);
+        Assert.Equal(["list", "--info", "--json", SelectedId], process.Requests[^1].Arguments);
+    }
+
     // Test kind: contract test for the query argv against the process port.
     [Fact]
     public void QueryStateListsOnlyThePinnedIdentityAndReturnsStatus()
