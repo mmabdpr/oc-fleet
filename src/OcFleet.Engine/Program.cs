@@ -1950,21 +1950,38 @@ internal sealed class FleetEngine(
 
     private FleetAttachment AttachFile(JsonElement parameters)
     {
-        var encoded = Required(parameters, "content");
-        byte[] content;
-        try
+        var taskId = Required(parameters, "id");
+        var path = Param(parameters, "path");
+        var encoded = Param(parameters, "content");
+        if ((path is null) == (encoded is null))
         {
-            content = Convert.FromBase64String(encoded);
+            throw new FleetException("provide exactly one of content or path", "invalid_params");
         }
-        catch (FormatException)
+
+        var fileName = Param(parameters, "file_name") ?? Param(parameters, "label");
+        byte[] content;
+        if (path is not null)
         {
-            throw new FleetException("content must be base64", "invalid_params");
+            var source = AttachmentSourceResolver.Read(Board().WorktreePath(taskId), path);
+            content = source.Content;
+            fileName ??= source.FileName;
+        }
+        else
+        {
+            try
+            {
+                content = Convert.FromBase64String(encoded!);
+            }
+            catch (FormatException)
+            {
+                throw new FleetException("content must be base64", "invalid_params");
+            }
         }
 
         return Board().AddAttachment(new AddAttachmentRequest
         {
-            TaskId = Required(parameters, "id"),
-            FileName = Required(parameters, "file_name"),
+            TaskId = taskId,
+            FileName = fileName ?? throw new FleetException("missing file_name", "invalid_params"),
             MediaType = Required(parameters, "media_type"),
             Content = content,
             Actor = "opencode",
@@ -3159,6 +3176,9 @@ internal interface IEngineBoard
 
     FleetAttachment AddAttachment(AddAttachmentRequest request);
 
+    /// <summary>Absolute worktree directory of a task; the only root attachment paths may resolve under.</summary>
+    string WorktreePath(string id);
+
     IReadOnlyList<FleetAttachment> ListAttachments(string id);
 
     FleetAttachment GetAttachment(string id, string attachmentId);
@@ -3582,6 +3602,8 @@ internal sealed class FleetBoardAdapter(
     public FleetTask AttachSession(string id, string session) => taskCommands.AttachSession(id, session);
 
     public FleetAttachment AddAttachment(AddAttachmentRequest request) => taskCommands.AddAttachment(request);
+
+    public string WorktreePath(string id) => board.WorktreePath(id);
 
     public IReadOnlyList<FleetAttachment> ListAttachments(string id) => details.Attachments(id);
 

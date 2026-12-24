@@ -5073,6 +5073,130 @@ public sealed partial class EngineTests
     }
 
     [Fact]
+    public void Dispatch_AttachFile_WithPath_ReadsWorktreeFileAndDefaultsName()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var root = Directory.CreateTempSubdirectory("oc-fleet-attach-").FullName;
+        try
+        {
+            File.WriteAllBytes(Path.Combine(root, "shot.png"), [1, 2, 3]);
+            harness.Board.WorktreeRoot = root;
+
+            // Act
+            _ = harness.Dispatch(
+                "attach_file",
+                Parse("""{"id":"T-0001","media_type":"image/png","path":"shot.png"}"""));
+
+            // Assert
+            var request = harness.Board.LastAttachmentRequest!;
+            Assert.Equal("shot.png", request.FileName);
+            Assert.Equal(new byte[] { 1, 2, 3 }, request.Content);
+            Assert.Equal(1, harness.Board.Calls.Count(call => call == "attach_file"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Dispatch_AttachFile_WithPathAndLabel_UsesLabelAsName()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var root = Directory.CreateTempSubdirectory("oc-fleet-attach-").FullName;
+        try
+        {
+            File.WriteAllBytes(Path.Combine(root, "shot.png"), [4]);
+            harness.Board.WorktreeRoot = root;
+
+            // Act
+            _ = harness.Dispatch(
+                "attach_file",
+                Parse("""{"id":"T-0001","media_type":"image/png","path":"shot.png","label":"after.png"}"""));
+
+            // Assert
+            Assert.Equal("after.png", harness.Board.LastAttachmentRequest!.FileName);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Dispatch_AttachFile_WithPathEscape_NeverAddsAttachment()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var root = Directory.CreateTempSubdirectory("oc-fleet-attach-").FullName;
+        try
+        {
+            harness.Board.WorktreeRoot = root;
+
+            // Act
+            var exception = Assert.Throws<FleetException>(() => harness.Dispatch(
+                "attach_file",
+                Parse("""{"id":"T-0001","media_type":"image/png","path":"../x.png"}""")));
+
+            // Assert
+            Assert.Equal("invalid_attachment_path", exception.Code);
+            Assert.DoesNotContain("attach_file", harness.Board.Calls);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"id":"T-0001","file_name":"a.txt","media_type":"text/plain","content":"aGk=","path":"a.txt"}""")]
+    [InlineData("""{"id":"T-0001","file_name":"a.txt","media_type":"text/plain"}""")]
+    public void Dispatch_AttachFile_NeedsExactlyOneSource(string json)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => harness.Dispatch("attach_file", Parse(json)));
+
+        // Assert
+        Assert.Equal("invalid_params", exception.Code);
+        Assert.DoesNotContain("attach_file", harness.Board.Calls);
+    }
+
+    [Fact]
+    public void Dispatch_AttachFile_WithContentAndNoName_IsRejected()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => harness.Dispatch(
+            "attach_file",
+            Parse("""{"id":"T-0001","media_type":"text/plain","content":"aGk="}""")));
+
+        // Assert
+        Assert.Equal("invalid_params", exception.Code);
+    }
+
+    [Fact]
+    public void Dispatch_AttachFile_WithInvalidBase64_IsRejected()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        var exception = Assert.Throws<FleetException>(() => harness.Dispatch(
+            "attach_file",
+            Parse("""{"id":"T-0001","file_name":"a.txt","media_type":"text/plain","content":"!!"}""")));
+
+        // Assert
+        Assert.Equal("content must be base64", exception.Message);
+    }
+
+    [Fact]
     public void Dispatch_Attachments_ForwardsTaskIdAndReturnsMetadata()
     {
         // Arrange
@@ -8108,6 +8232,14 @@ public sealed partial class EngineTests
             LastId = id;
             LastSession = session;
             return Task;
+        }
+
+        public string WorktreeRoot { get; set; } = "/unused";
+
+        public string WorktreePath(string id)
+        {
+            Calls.Add("worktree_path");
+            return WorktreeRoot;
         }
 
         public FleetAttachment AddAttachment(AddAttachmentRequest request)
