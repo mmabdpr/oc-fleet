@@ -12,6 +12,9 @@ only this tool. There is no secondary script runtime and no alternate VM backend
 - `check` reads and validates the local VM policy without booting a VM.
 - `run --suite <e2e|visual|coverage|all|board>` runs the suite inside the
   selected assigned VM with durable evidence under `artifacts/ui-vm/<run-id>/`.
+- `recover` clears the unsafe in-use record that a failed run leaves behind, but
+  only after the guest is proven to hold no live isolation agent (see "Recovering
+  from an unsafe in-use record").
 - `exec -- <command...>` runs one command in the selected VM.
 - `provision [--plan|--dry-run|--apply]` plans (default) or installs the guest
   prerequisites in the selected VM; see "Provisioning the selected VM".
@@ -227,3 +230,33 @@ the last 4 KiB of the agent's output log before teardown removes it. The
 redacted tail is recorded in `run.log` between `agent_log_begin` and
 `agent_log_end` lines (or as `agent_log=no agent output` when the log is
 missing or empty), and a shortened single-line form is part of the error text.
+
+### Recovering from an unsafe in-use record
+
+When a run cannot verify that its guest agent stopped, it keeps an in-use record
+beside the host run lock and every later run refuses to start. Run
+`bash scripts/oc-fleet-vm.sh recover` to resolve it through the runner:
+
+1. It takes the same run lock as `run` and refuses while another run holds it.
+2. With no record it does nothing. Otherwise it reads the run id from the record
+   and rejects a record that does not name a valid run.
+3. A stopped VM cannot hold a live agent, so it counts as verified. A suspended,
+   paused, or unknown VM cannot be verified and keeps the record.
+4. A running VM is checked by a read-only guest script. It sends no signal and
+   writes nothing. It passes only when the recorded process id is confirmed
+   absent (or now belongs to an unrelated process) and no process in the
+   listing carries the run marker, so an agent with a missing pid record is
+   still found. A live agent, an empty, invalid, or unreadable record, a probe
+   error, a timeout, or any driver failure keeps the record and exits nonzero.
+5. Only after a verified verdict is written to the run audit log (action
+   `agent-verify`) is the record cleared.
+
+### Transient failures when starting the channel
+
+`prlctl exec` intermittently fails with exit 255 and `PrlJob_GetResult: Invalid
+argument` (also seen as `PrlJob_GetRetCode: Invalid argument`). The agent launch
+is not a read-only probe, so it is retried only for exactly this failure (exit
+255, not timed out) and only after the same read-only guest check proves that
+this run has no agent and no pid record, with at most three launch attempts.
+Any other failure, an inconclusive check, or exhausted attempts fails the run
+and keeps the in-use record, which `recover` then resolves.
