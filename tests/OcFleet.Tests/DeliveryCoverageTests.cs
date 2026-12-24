@@ -20,6 +20,7 @@ namespace OcFleet.Tests;
 public sealed class DeliveryCoverageTests
 {
     private const string Head = "reviewed-head";
+    private const string NewHead = "advanced-head";
     private const string GithubRemote = "https://github.com/acme/repo.git";
     private const string GitlabRemote = "https://gitlab.com/acme/repo.git";
     private static readonly IReadOnlyDictionary<string, string?> IsolatedGitEnvironment =
@@ -2311,6 +2312,201 @@ public sealed class DeliveryCoverageTests
             call => call.Contains("gh pr edit 9", StringComparison.Ordinal)
                     && call.Contains("--base release", StringComparison.Ordinal));
         Assert.Equal("release", harness.Store.Get(child)!.BaseBranch);
+    }
+
+    // Test kind: collaboration test of the stacked merge against fake provider and git ports.
+    [Fact]
+    public void MergeDeliveryAdvancesTheStackParentTaskHeadToTheMergedRequestHead()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = StackedMergePair(harness);
+        ScriptStackedMerge(harness, merged => Ok(GithubView(headRefOid: merged ? NewHead : Head)));
+
+        // Act
+        var finished = harness.Board.MergeDelivery(child);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        var advanced = harness.Board.GetTask(parent, includeReviews: true);
+        Assert.Equal(NewHead, advanced.HeadSha);
+        Assert.Equal(TaskStatus.Review, advanced.Status);
+        Assert.Contains(advanced.Events!, item => item.Kind == "delivery_head_advanced");
+        Assert.Equal(NewHead, harness.Store.Get(parent)!.HeadSha);
+    }
+
+    // Test kind: collaboration test of the stacked merge against fake provider and git ports.
+    [Fact]
+    public void RecordDeliveryReviewAcceptsTheStackParentAtTheAdvancedHead()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = StackedMergePair(harness);
+        ScriptStackedMerge(harness, merged => Ok(GithubView(headRefOid: merged ? NewHead : Head)));
+        _ = harness.Board.MergeDelivery(child);
+
+        // Act
+        var reviewed = harness.Board.RecordDeliveryReview(parent, ReviewVerdict.Approve, "primary");
+
+        // Assert
+        Assert.Equal("fleet_approved", reviewed.ReviewState);
+        Assert.Equal(NewHead, reviewed.ReviewHeadSha);
+    }
+
+    // Test kind: collaboration test of the read/write split: a query-only refresh never writes the task head.
+    [Fact]
+    public void RefreshDeliveryDoesNotWriteTheStackParentTaskHead()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, _) = StackedMergePair(harness);
+        ScriptStackedMerge(harness, _ => Ok(GithubView(headRefOid: NewHead)));
+
+        // Act
+        var refreshed = harness.Board.RefreshDelivery(parent);
+
+        // Assert
+        Assert.Equal(NewHead, refreshed.HeadSha);
+        Assert.Equal(Head, harness.Board.GetTask(parent).HeadSha);
+    }
+
+    // Test kind: collaboration test of the stale-head rule against fake provider and git ports.
+    [Fact]
+    public void MergeDeliveryLeavesADivergedStackParentTaskHeadAndReviewStillRefusesIt()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = StackedMergePair(harness, parentTaskHead: "diverged-head");
+        ScriptStackedMerge(harness, merged => Ok(GithubView(headRefOid: merged ? NewHead : Head)));
+        _ = harness.Board.MergeDelivery(child);
+
+        // Act
+        var exception = Xunit.Record.Exception(
+            () => harness.Board.RecordDeliveryReview(parent, ReviewVerdict.Approve, "primary"));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("candidate_moved", error.Code);
+        var task = harness.Board.GetTask(parent, includeReviews: true);
+        Assert.Equal("diverged-head", task.HeadSha);
+        Assert.DoesNotContain(task.Events!, item => item.Kind == "delivery_head_advanced");
+    }
+
+    // Test kind: state-based unit test of the unchanged-head branch.
+    [Fact]
+    public void MergeDeliveryDoesNotRewriteAStackParentTaskHeadThatAlreadyMatches()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = StackedMergePair(harness);
+        ScriptStackedMerge(harness, _ => Ok(GithubView(headRefOid: Head)));
+
+        // Act
+        var finished = harness.Board.MergeDelivery(child);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        var task = harness.Board.GetTask(parent, includeReviews: true);
+        Assert.Equal(Head, task.HeadSha);
+        Assert.DoesNotContain(task.Events!, item => item.Kind == "delivery_head_advanced");
+    }
+
+    // Test kind: state-based unit test of the merged-parent skip branch.
+    [Fact]
+    public void MergeDeliverySkipsAStackParentThatMergedBeforeTheHeadSync()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = StackedMergePair(harness);
+        ScriptStackedMerge(
+            harness,
+            merged => Ok(merged ? GithubView(state: "MERGED", headRefOid: NewHead) : GithubView()));
+
+        // Act
+        var finished = harness.Board.MergeDelivery(child);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        Assert.Equal(Head, harness.Board.GetTask(parent).HeadSha);
+    }
+
+    // Test kind: state-based unit test of the missing-parent-delivery skip branch.
+    [Fact]
+    public void MergeDeliverySkipsAStackParentWithoutDeliveryState()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = StackedMergePair(harness, parentDelivery: false);
+        ScriptStackedMerge(harness, _ => throw new InvalidOperationException("parent must not be read"));
+
+        // Act
+        var finished = harness.Board.MergeDelivery(child);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        Assert.Equal(Head, harness.Board.GetTask(parent).HeadSha);
+    }
+
+    // Test kind: collaboration test with a provider crash double (unexpected provider process failure after the merge).
+    [Fact]
+    public void MergeDeliveryStillFinishesWhenTheStackParentReadFailsAfterTheMerge()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var (parent, child) = StackedMergePair(harness);
+        ScriptStackedMerge(
+            harness,
+            merged => merged
+                ? throw new InvalidOperationException("provider crashed")
+                : Ok(GithubView()));
+
+        // Act
+        var finished = harness.Board.MergeDelivery(child);
+
+        // Assert
+        Assert.Equal(TaskStatus.Done, finished.Status);
+        var task = harness.Board.GetTask(parent, includeReviews: true);
+        Assert.Equal(Head, task.HeadSha);
+        Assert.Contains(task.Events!, item => item.Kind == "delivery_head_advance_failed");
+    }
+
+    private static (string Parent, string Child) StackedMergePair(
+        Harness harness,
+        string? parentTaskHead = Head,
+        bool parentDelivery = true)
+    {
+        var parent = harness.NewTask(harness.Worktree, headSha: parentTaskHead, title: "parent");
+        var child = harness.NewTask(harness.Worktree, headSha: null, title: "child", parentId: parent);
+        if (parentDelivery)
+        {
+            _ = harness.Store.Save(Delivery(parent, head: Head));
+        }
+
+        _ = harness.Store.Save(StackedDelivery(child, parent));
+        return (parent, child);
+    }
+
+    private static void ScriptStackedMerge(Harness harness, Func<bool, ProcessResult> parentView)
+    {
+        var merged = false;
+        harness.Process.ProviderHandler = (_, arguments) =>
+        {
+            if (arguments is ["pr", "merge", ..])
+            {
+                merged = true;
+                return Ok();
+            }
+
+            if (arguments is ["pr", "view", "9", ..])
+            {
+                return Ok(GithubView(
+                    state: merged ? "MERGED" : "OPEN",
+                    statusCheckRollup: new object[] { Check("SUCCESS") },
+                    reviewDecision: "APPROVED"));
+            }
+
+            return arguments is ["pr", "view", "7", ..] ? parentView(merged) : Ok();
+        };
     }
 
     [Fact]
