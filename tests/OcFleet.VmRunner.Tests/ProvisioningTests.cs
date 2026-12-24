@@ -322,8 +322,41 @@ public sealed class ProvisioningTests
         }
     }
 
-    // Test kind: contract test running the node probe through a real shell with a stand-in node that
-    // lacks TypeScript support (the distribution build failure that stopped the isolation agent).
+    // Runs the generated probe through an explicit /bin/sh. Fixture tools are non-executable files: the probe's
+    // command discovery is answered from the fixture directory and each tool call is routed through /bin/sh,
+    // so nothing depends on the executable bit or an exec-capable temporary filesystem.
+    private static int RunNodeProbe(IReadOnlyDictionary<string, string> tools)
+    {
+        var dir = Directory.CreateTempSubdirectory("oc-fleet-node-").FullName;
+        try
+        {
+            var prelude = new StringBuilder();
+            prelude.Append("command() { [ \"$1\" = -v ] && [ -f \"").Append(dir).Append("/$2\" ] && echo \"").Append(dir).Append("/$2\"; };");
+            foreach (var (name, body) in tools)
+            {
+                File.WriteAllText(Path.Combine(dir, name), body);
+                prelude.Append(name).Append("() { /bin/sh \"").Append(dir).Append('/').Append(name).Append("\" \"$@\"; };");
+            }
+
+            var probe = ProvisionCatalog.Steps.Single(step => step.Id == "node").Probe.Arguments[2];
+            var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add(prelude + probe);
+            using var process = System.Diagnostics.Process.Start(start)
+                ?? throw new InvalidOperationException("The probe shell process did not start.");
+            process.StandardOutput.ReadToEnd();
+            process.StandardError.ReadToEnd();
+            process.WaitForExit();
+            return process.ExitCode;
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    // Test kind: true external-boundary integration (generated probe through /bin/sh) with a stand-in node that
+    // reports a new enough version but lacks TypeScript support (the distribution build failure).
     [Fact]
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public void NodeProbeRejectsANodeWithoutTypeScriptSupport()
@@ -334,52 +367,28 @@ public sealed class ProvisioningTests
         }
 
         // Arrange
-        var dir = Directory.CreateTempSubdirectory("oc-fleet-node-").FullName;
-        try
+        var tools = new Dictionary<string, string>
         {
-            var bin = Path.Combine(dir, "bin");
-            Directory.CreateDirectory(bin);
-            foreach (var tool in new[] { "npm", "npx" })
-            {
-                File.WriteAllText(Path.Combine(bin, tool), "#!/bin/sh\necho 10.0.0\n");
-                File.SetUnixFileMode(Path.Combine(bin, tool), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
+            ["npm"] = "echo 10.0.0\n",
+            ["npx"] = "echo 10.0.0\n",
+            ["node"] = "case \"$*\" in *--experimental-strip-types*) echo 'ERR_NO_TYPESCRIPT' >&2; exit 1;; esac\nexit 0\n",
+        };
 
-            // A node that reports a new enough version but fails on any TypeScript file.
-            File.WriteAllText(
-                Path.Combine(bin, "node"),
-                "#!/bin/sh\ncase \"$*\" in *--experimental-strip-types*) echo 'ERR_NO_TYPESCRIPT' >&2; exit 1;; esac\nexit 0\n");
-            File.SetUnixFileMode(Path.Combine(bin, "node"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            var probe = ProvisionCatalog.Steps.Single(step => step.Id == "node").Probe.Arguments[2];
-            var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
-            start.ArgumentList.Add("-c");
-            start.ArgumentList.Add(probe);
-            start.Environment["PATH"] = bin + ":/usr/bin:/bin";
+        // Act
+        var exitCode = RunNodeProbe(tools);
 
-            // Act
-            using var process = System.Diagnostics.Process.Start(start)
-                ?? throw new InvalidOperationException("The probe shell process did not start.");
-            process.StandardOutput.ReadToEnd();
-            process.StandardError.ReadToEnd();
-            process.WaitForExit();
-
-            // Assert
-            Assert.NotEqual(0, process.ExitCode);
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        // Assert
+        Assert.NotEqual(0, exitCode);
     }
 
     // Test kind: true external-boundary integration (generated probe through /bin/sh) with a stand-in npm that
     // rejects the global listing (an extraneous global package) but starts and loads commands normally.
     [Theory]
-    [InlineData("", 0)]
-    [InlineData("--version", 1)]
-    [InlineData("root", 1)]
+    [InlineData("", true)]
+    [InlineData("--version", false)]
+    [InlineData("root", false)]
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
-    public void NodeProbeFollowsNpmStartupAndIgnoresGlobalPackageHealth(string failingSubcommand, int expectedExit)
+    public void NodeProbeFollowsNpmStartupAndIgnoresGlobalPackageHealth(string failingSubcommand, bool expectedHealthy)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -387,42 +396,18 @@ public sealed class ProvisioningTests
         }
 
         // Arrange
-        var dir = Directory.CreateTempSubdirectory("oc-fleet-npm-").FullName;
-        try
+        var tools = new Dictionary<string, string>
         {
-            var bin = Path.Combine(dir, "bin");
-            Directory.CreateDirectory(bin);
-            var executable = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-            File.WriteAllText(Path.Combine(bin, "npx"), "#!/bin/sh\nexit 0\n");
-            File.WriteAllText(Path.Combine(bin, "node"), "#!/bin/sh\nexit 0\n");
-            File.WriteAllText(
-                Path.Combine(bin, "npm"),
-                $"#!/bin/sh\ncase \"$1\" in ls) exit 1;; \"{failingSubcommand}\") [ -n \"{failingSubcommand}\" ] && exit 1;; esac\necho 10.0.0\n");
-            foreach (var tool in new[] { "npm", "npx", "node" })
-            {
-                File.SetUnixFileMode(Path.Combine(bin, tool), executable);
-            }
+            ["npx"] = "exit 0\n",
+            ["node"] = "exit 0\n",
+            ["npm"] = $"case \"$1\" in ls) exit 1;; \"{failingSubcommand}\") [ -n \"{failingSubcommand}\" ] && exit 1;; esac\necho 10.0.0\n",
+        };
 
-            var probe = ProvisionCatalog.Steps.Single(step => step.Id == "node").Probe.Arguments[2];
-            var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
-            start.ArgumentList.Add("-c");
-            start.ArgumentList.Add(probe);
-            start.Environment["PATH"] = bin + ":/usr/bin:/bin";
+        // Act
+        var exitCode = RunNodeProbe(tools);
 
-            // Act
-            using var process = System.Diagnostics.Process.Start(start)
-                ?? throw new InvalidOperationException("The probe shell process did not start.");
-            process.StandardOutput.ReadToEnd();
-            process.StandardError.ReadToEnd();
-            process.WaitForExit();
-
-            // Assert
-            Assert.Equal(expectedExit, process.ExitCode == 0 ? 0 : 1);
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        // Assert
+        Assert.Equal(expectedHealthy, exitCode == 0);
     }
 
     // Test kind: state-based unit test; the install pin must satisfy the shared minimum and be interpolated.
@@ -476,24 +461,34 @@ public sealed class ProvisioningTests
         Assert.True(removal < script.IndexOf("tar -xJf", StringComparison.Ordinal));
     }
 
-    // Test kind: state-based unit test over the node step text and catalog version.
+    // Test kind: contract test over the generated node probe text: npm startup checks and the shared minimum.
     [Fact]
-    public void NodeStepProbesAndInstallsTheSharedRequirementAndBumpsTheCatalogVersion()
+    public void NodeProbeChecksNpmStartupAndDerivesTheMinimumFromTheSharedRequirement()
     {
         // Arrange
         var step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
 
         // Act
         var probe = step.Probe.Arguments[2];
-        var action = step.Action("tester").Arguments[2];
 
         // Assert
-        Assert.Equal("26.4.0", ProvisionCatalog.RequiredNodeVersion);
-        Assert.True(ProvisionCatalog.NodeSatisfies(ProvisionCatalog.InstalledNodeVersion));
         Assert.Contains("a>26||(a===26&&b>=4)", probe, StringComparison.Ordinal);
         Assert.Contains("npm --version", probe, StringComparison.Ordinal);
         Assert.Contains("npm root --global", probe, StringComparison.Ordinal);
         Assert.DoesNotContain("npm ls", probe, StringComparison.Ordinal);
+    }
+
+    // Test kind: contract test over the node install action and catalog metadata.
+    [Fact]
+    public void NodeStepInstallsTheEmittedPinAndBumpsTheCatalogVersion()
+    {
+        // Arrange
+        var step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
+
+        // Act
+        var action = step.Action("tester").Arguments[2];
+
+        // Assert
         Assert.Contains($"v={ProvisionCatalog.InstalledNodeVersion};", action, StringComparison.Ordinal);
         Assert.Contains(ProvisionCatalog.RequiredNodeVersion, step.Summary, StringComparison.Ordinal);
         Assert.Equal(5, ProvisionCatalog.Version);
