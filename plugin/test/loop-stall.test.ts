@@ -1,18 +1,33 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { readLoopActivity, watchLoopStall, type LoopStallDeps, type LoopStallVerdict } from "../src/loop-stall.ts"
-import type { SessionRecord } from "../src/ports.ts"
+import {
+    readLoopActivity,
+    refreshObserveParams,
+    watchLoopStall,
+    type LoopActivity,
+    type LoopStallDeps,
+    type LoopStallVerdict,
+} from "../src/loop-stall.ts"
+import type { SessionMessage, SessionRecord } from "../src/ports.ts"
 
 // State-based unit tests: the poll talks only to narrow ports, so each case
 // drives fakes and asserts the observable calls.
 
-type Time = SessionRecord["time"]
+type Time = SessionRecord["time"] & { created?: number }
 
-const query = (time: Time | Error, forms: readonly unknown[] | Error = []) => ({
+const query = (
+    time: Time | Error,
+    forms: readonly unknown[] | Error = [],
+    messages: readonly SessionMessage[] | Error = [],
+) => ({
     get: async (id: string): Promise<SessionRecord> => {
         if (time instanceof Error) throw time
         return { id, time }
+    },
+    context: async (): Promise<readonly SessionMessage[]> => {
+        if (messages instanceof Error) throw messages
+        return messages
     },
     forms: async () => {
         if (forms instanceof Error) throw forms
@@ -28,7 +43,14 @@ test("a busy session reports its last update and open forms", async () => {
     const activity = await readLoopActivity(port, "ses")
 
     // Assert
-    assert.deepEqual(activity, { busy: true, lastActivityMs: 30, pendingForms: 2 })
+    assert.deepEqual(activity, {
+        busy: true,
+        lastActivityMs: 30,
+        pendingForms: 2,
+        toolInFlight: true,
+        contextAgeMs: null,
+        contextTokens: 0,
+    })
 })
 
 test("a session that went idle after busy is not busy", async () => {
@@ -39,7 +61,14 @@ test("a session that went idle after busy is not busy", async () => {
     const activity = await readLoopActivity(port, "ses")
 
     // Assert
-    assert.deepEqual(activity, { busy: false, lastActivityMs: 25, pendingForms: 0 })
+    assert.deepEqual(activity, {
+        busy: false,
+        lastActivityMs: 25,
+        pendingForms: 0,
+        toolInFlight: false,
+        contextAgeMs: null,
+        contextTokens: 0,
+    })
 })
 
 test("a session that never ran is idle and falls back to the busy stamp", async () => {
@@ -50,7 +79,14 @@ test("a session that never ran is idle and falls back to the busy stamp", async 
     const activity = await readLoopActivity(port, "ses")
 
     // Assert
-    assert.deepEqual(activity, { busy: false, lastActivityMs: null, pendingForms: 0 })
+    assert.deepEqual(activity, {
+        busy: false,
+        lastActivityMs: null,
+        pendingForms: 0,
+        toolInFlight: false,
+        contextAgeMs: null,
+        contextTokens: 0,
+    })
 })
 
 test("busy with no idle stamp is busy and uses the busy time as activity", async () => {
@@ -61,7 +97,14 @@ test("busy with no idle stamp is busy and uses the busy time as activity", async
     const activity = await readLoopActivity(port, "ses")
 
     // Assert
-    assert.deepEqual(activity, { busy: true, lastActivityMs: 5, pendingForms: 0 })
+    assert.deepEqual(activity, {
+        busy: true,
+        lastActivityMs: 5,
+        pendingForms: 0,
+        toolInFlight: true,
+        contextAgeMs: null,
+        contextTokens: 0,
+    })
 })
 
 test("a failed session lookup is unknown", async () => {
@@ -72,7 +115,14 @@ test("a failed session lookup is unknown", async () => {
     const activity = await readLoopActivity(port, "ses")
 
     // Assert
-    assert.deepEqual(activity, { busy: null, lastActivityMs: null, pendingForms: 0 })
+    assert.deepEqual(activity, {
+        busy: null,
+        lastActivityMs: null,
+        pendingForms: 0,
+        toolInFlight: null,
+        contextAgeMs: null,
+        contextTokens: null,
+    })
 })
 
 test("an unreadable form list counts as one pending form", async () => {
@@ -86,7 +136,83 @@ test("an unreadable form list counts as one pending form", async () => {
     assert.equal(activity.pendingForms, 1)
 })
 
+test("the context age is the time since creation and the size is the last assistant total", async () => {
+    // Arrange
+    const messages = [
+        { type: "assistant", text: "", tokens: { input: 1, cache: { read: 2 }, output: 3, reasoning: 4 } },
+        { type: "user", text: "next" },
+    ]
+    const port = query({ busy: 5, idle: 9, updated: 9, created: 400 }, [], messages)
+
+    // Act
+    const activity = await readLoopActivity(port, "ses", 1000)
+
+    // Assert
+    assert.equal(activity.contextAgeMs, 600)
+    assert.equal(activity.contextTokens, 10)
+})
+
+test("an assistant message without token fields counts as zero and a clock before creation is age zero", async () => {
+    // Arrange
+    const port = query({ created: 2000 }, [], [{ type: "assistant", text: "", tokens: {} }])
+
+    // Act
+    const activity = await readLoopActivity(port, "ses", 1000)
+
+    // Assert
+    assert.deepEqual([activity.contextAgeMs, activity.contextTokens], [0, 0])
+})
+
+test("an unreadable context leaves the size unknown", async () => {
+    // Arrange
+    const port = query({ busy: 5 }, [], new Error("context down"))
+
+    // Act
+    const activity = await readLoopActivity(port, "ses")
+
+    // Assert
+    assert.equal(activity.contextTokens, null)
+})
+
+const known: LoopActivity = {
+    busy: false,
+    lastActivityMs: 1,
+    pendingForms: 0,
+    toolInFlight: false,
+    contextAgeMs: 90,
+    contextTokens: 7,
+}
+
+// Contract test: the JSON the engine's refresh command reads. An absent field means unknown.
+test("the refresh parameters carry every known fact under the engine's field names", () => {
+    // Arrange
+    const activity = known
+
+    // Act
+    const params = refreshObserveParams("ses", activity)
+
+    // Assert
+    assert.deepEqual(params, { session: "ses", context_age_ms: 90, context_tokens: 7, tool_in_flight: false })
+})
+
+test("the refresh parameters omit every unknown fact instead of guessing", () => {
+    // Arrange
+    const activity: LoopActivity = {
+        ...known,
+        toolInFlight: null,
+        contextAgeMs: null,
+        contextTokens: null,
+    }
+
+    // Act
+    const params = refreshObserveParams("ses", activity)
+
+    // Assert
+    assert.deepEqual(params, { session: "ses" })
+})
+
 type Calls = {
+    refreshes: Record<string, unknown>[]
     observed: Record<string, unknown>[]
     restarts: string[]
     interrupts: string[]
@@ -97,11 +223,23 @@ type Calls = {
 const rig = (
     over: Partial<LoopStallDeps> = {},
     verdict: LoopStallVerdict = { restart: true, session: "ses_old" },
+    refreshVerdict: LoopStallVerdict = { restart: false },
 ): { deps: LoopStallDeps; calls: Calls } => {
-    const calls: Calls = { observed: [], restarts: [], interrupts: [], outcomes: [], warns: [] }
+    const calls: Calls = { refreshes: [], observed: [], restarts: [], interrupts: [], outcomes: [], warns: [] }
     const deps: LoopStallDeps = {
         findLoop: async () => "ses_old",
-        activity: async () => ({ busy: true, lastActivityMs: 7, pendingForms: 0 }),
+        activity: async () => ({
+            busy: true,
+            lastActivityMs: 7,
+            pendingForms: 0,
+            toolInFlight: true,
+            contextAgeMs: 5,
+            contextTokens: 6,
+        }),
+        observeRefresh: async (_root, input) => {
+            calls.refreshes.push(input)
+            return refreshVerdict
+        },
         observe: async (_root, input) => {
             calls.observed.push(input)
             return verdict
@@ -169,7 +307,16 @@ test("a failing loop lookup is treated as no session", async () => {
 test("unknown activity omits busy and the activity stamp", async () => {
     // Arrange
     const { deps, calls } = rig(
-        { activity: async () => ({ busy: null, lastActivityMs: null, pendingForms: 0 }) },
+        {
+            activity: async () => ({
+                busy: null,
+                lastActivityMs: null,
+                pendingForms: 0,
+                toolInFlight: null,
+                contextAgeMs: null,
+                contextTokens: null,
+            }),
+        },
         { restart: false },
     )
 
@@ -287,4 +434,82 @@ test("an outcome recording failure is warned and does not throw", async () => {
 
     // Assert
     assert.match(calls.warns[0] ?? "", /could not record.*rpc closed/)
+})
+
+test("a stall restart skips the refresh question", async () => {
+    // Arrange
+    const { deps, calls } = rig()
+
+    // Act
+    await watchLoopStall("/root", deps)
+
+    // Assert
+    assert.deepEqual(calls.refreshes, [])
+})
+
+test("a healthy loop is asked about a refresh with the host facts and no stall restart", async () => {
+    // Arrange
+    const { deps, calls } = rig({}, { restart: false })
+
+    // Act
+    await watchLoopStall("/root", deps)
+
+    // Assert
+    assert.deepEqual(calls.refreshes, [
+        { session: "ses_old", context_age_ms: 5, context_tokens: 6, tool_in_flight: true },
+    ])
+    assert.deepEqual(calls.restarts, [])
+})
+
+test("a refresh verdict replaces the loop through the shared restart path", async () => {
+    // Arrange
+    const { deps, calls } = rig({}, { restart: false }, { restart: true, session: "ses_old" })
+
+    // Act
+    await watchLoopStall("/root", deps)
+
+    // Assert
+    assert.deepEqual(calls.restarts, ["ses_old"])
+    assert.deepEqual(calls.outcomes, ["restarted"])
+})
+
+test("no session means no refresh question", async () => {
+    // Arrange
+    const { deps, calls } = rig({ findLoop: async () => undefined }, { restart: false })
+
+    // Act
+    await watchLoopStall("/root", deps)
+
+    // Assert
+    assert.deepEqual(calls.refreshes, [])
+})
+
+test("a host without the refresh port still polls the stall watchdog", async () => {
+    // Arrange
+    const { deps, calls } = rig({ observeRefresh: undefined }, { restart: false })
+
+    // Act
+    await watchLoopStall("/root", deps)
+
+    // Assert
+    assert.equal(calls.observed.length, 1)
+})
+
+test("a failed refresh observation is warned and restarts nothing", async () => {
+    // Arrange
+    const { deps, calls } = rig(
+        {
+            observeRefresh: async () => {
+                throw new Error("engine down")
+            },
+        },
+        { restart: false },
+    )
+
+    // Act
+    await watchLoopStall("/root", deps)
+
+    // Assert
+    assert.match(calls.warns[0] ?? "", /refresh observation failed: engine down/)
+    assert.deepEqual(calls.restarts, [])
 })
