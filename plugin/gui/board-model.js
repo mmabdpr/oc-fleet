@@ -671,7 +671,7 @@ function detailModel(detail, tasks) {
         statusLine: task ? `${task.status} · P${task.priority} · ${task.size || "?"}/${task.risk || "?"}` : "",
         reviewSummary: task ? detailReviewSummary(task) : "",
         riskColor: task ? riskColor(task.risk) : "text-base",
-        riskTone: task ? riskTone(task.risk) : "text-base",
+        riskTone: task ? riskTone(visibleText(task.risk)) : "text-base",
         statusColor: task ? statusTone(task.status) : "text-base",
         metaGroups,
         meta: metaGroups.flatMap((group) => group.rows),
