@@ -1147,7 +1147,7 @@ unitCases(
         },
         {
             name: "omits invisible size and risk and a non-finite priority",
-            input: task("T-0005", { size: "\u200b\ufeff" as never, risk: "\u00a0" as never, priority: Number.NaN }),
+            input: task("T-0005", { size: "\u200b\ufeff", risk: "\u00a0", priority: Number.NaN }),
             expected: {
                 id: "T-0005",
                 title: "Task T-0005",
@@ -1161,7 +1161,7 @@ unitCases(
         },
         {
             name: "keeps a zero priority and strips invisible characters from visible chips",
-            input: task("T-0006", { size: "\u200bS" as never, risk: "risky\ufeff" as never, priority: 0 }),
+            input: task("T-0006", { size: "\u200bS", risk: "risky\ufeff", priority: 0 }),
             expected: {
                 id: "T-0006",
                 title: "Task T-0006",

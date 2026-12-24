@@ -718,7 +718,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
                 risk,
                 priority: index,
             }))
-            const model = boardModelFor({ tasks: tasks as never })
+            const model = boardModelFor({ tasks: tasks })
 
             // Act
             const rendered = subject.render(model, handlers)
