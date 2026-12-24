@@ -1041,6 +1041,41 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         },
     }
 
+    // Reserve a stable id in the engine before the host create, then resolve it
+    // with the created session, or release it when the host explicitly refused.
+    // An unresolved reservation (crash, lease loss, lost reply) is never
+    // released here, so a takeover cannot admit a second create.
+    const fencedCreateSession = async (
+        input: Parameters<typeof session.create>[0],
+        projectRoot: string,
+    ): Promise<Awaited<ReturnType<typeof session.create>>> => {
+        const port = enginePort(projectRoot)
+        const id = deps.ids.uuid()
+        const reserved = await port.call<{ action: string; generation: number }>(
+            "loop_create_reserve",
+            { id },
+            projectRoot,
+        )
+        if (reserved.action !== "reserved") {
+            throw new Error(
+                "A previous Fleet loop session create is still unresolved; no second loop session was created.",
+            )
+        }
+        let created: Awaited<ReturnType<typeof session.create>>
+        try {
+            created = await session.create(input)
+        } catch (error) {
+            await port.call("loop_create_release", { id, generation: reserved.generation }, projectRoot)
+            throw error
+        }
+        await port.call(
+            "loop_create_resolve",
+            { id, generation: reserved.generation, session: created.id },
+            projectRoot,
+        )
+        return created
+    }
+
     const loopSessionDeps: LoopSessionDeps = {
         lease: loopLease,
         resolveParent: resolveLoopParent,
@@ -1060,7 +1095,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             await session.update(sessionID, { archived: true })
         },
         resolveModel: (projectRoot) => resolveRouting(projectRoot)["fleet-loop"],
-        createSession: (input) => session.create(input),
+        createSession: fencedCreateSession,
         // Loop creation never resolves or applies routing itself; it records
         // only the fingerprint this instance actually applied for the root.
         rememberAppliedModel: (projectRoot, model) =>
@@ -1099,7 +1134,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         },
         rememberAppliedModel: rememberAppliedModel,
         rememberRoutingFingerprint: rememberRoutingFingerprint,
-        createSession: (input) => session.create(input),
+        createSession: fencedCreateSession,
         logError: (message) => {
             deps.console.error(message)
         },
