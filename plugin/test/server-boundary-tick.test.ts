@@ -281,9 +281,38 @@ test("tick rotates through a new loop session", async () => {
         // Assert
         assert.equal(result.started, true)
         assert.ok(engineMethods(h).includes("loop_reset"))
-        assert.deepEqual(h.sessionCalls.remove, ["ses_created"])
+        assert.deepEqual(
+            h.sessionCalls.update.filter((entry) => entry.archived === true).map((entry) => entry.sessionID),
+            ["ses_created"],
+        )
+        assert.deepEqual(h.sessionCalls.remove, [])
         assert.ok(h.logs.info.some((line) => line.includes("loop rotation: overflow")))
         assert.equal(h.sessionCalls.create.length, 2)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// Test kind: collaboration test between the tick handler and the session host port.
+test("tick creates no replacement when the exhausted loop session cannot be archived", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.update = async () => {
+            throw new Error("archive denied")
+        }
+        h.setEngine("loop_decision", decisionSequence([{ action: "rotate", reason: "overflow" }, { action: "tick" }]))
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /cannot be archived.*archive denied/)
+        assert.equal(h.sessionCalls.create.length, 1)
+        assert.deepEqual(h.sessionCalls.remove, [])
+        assert.equal(h.storage.values.get(loopSessionKey(ROOT)), "ses_created")
     } finally {
         h.runCleanup()
         await flush()
@@ -2404,10 +2433,10 @@ test("tick rotation retires the exhausted loop inside the lease before the next 
         const order: string[] = []
         h.setEngine("loop_lease_acquire", () => (order.push("acquire"), { action: "granted" }))
         h.setEngine("loop_lease_release", () => (order.push("release"), { action: "released" }))
-        const remove = h.behavior.remove
-        h.behavior.remove = async (sessionID) => {
-            order.push(`remove:${sessionID}`)
-            return await remove(sessionID)
+        const update = h.behavior.update
+        h.behavior.update = async (input) => {
+            if (input.archived === true) order.push(`archive:${input.sessionID}`)
+            return await update(input)
         }
         const create = h.behavior.create
         h.behavior.create = async (input) => {
@@ -2420,8 +2449,8 @@ test("tick rotation retires the exhausted loop inside the lease before the next 
         await h.handlers().tick({ root: ROOT })
 
         // Assert
-        const rotation = order.slice(order.indexOf("remove:ses_created") - 1)
-        assert.deepEqual(rotation, ["acquire", "remove:ses_created", "create", "release"])
+        const rotation = order.slice(order.indexOf("archive:ses_created") - 1)
+        assert.deepEqual(rotation, ["acquire", "archive:ses_created", "create", "release"])
     } finally {
         h.runCleanup()
         await flush()
