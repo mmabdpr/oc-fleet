@@ -74,8 +74,9 @@ permissions:
   - action: shell
     resource: "git push*"
     effect: deny
-  # Only the "git -C" form is matched: a broader "git * push *" also matched
-  # commit messages that merely contain the word push.
+  # Only the "git -C <dir> push" and "git --no-pager push" forms are denied by
+  # anchored rules. A broad "git * push *" wildcard is avoided because it also
+  # matches commit messages that merely contain the word push.
   - action: shell
     resource: "git -C * push *"
     effect: deny

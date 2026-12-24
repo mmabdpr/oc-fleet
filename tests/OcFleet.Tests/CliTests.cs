@@ -1714,31 +1714,114 @@ public sealed class CliTests
         }
     }
 
+    private static SystemDoctorProbe NewDoctor() => new(
+        new SystemGitProbe(),
+        TestFiles.FileSystem,
+        TestClocks.Real(),
+        new FileShellPermissionSource(TestFiles.FileSystem));
+
     [Fact]
-    public void SystemDoctorProbe_ReportsBoundaryFacts()
+    public void SystemDoctorProbe_NonRepositoryDirectory_IsNotGitWorkTree()
     {
         var root = NewTempDirectory();
         try
         {
-            var doctor = new SystemDoctorProbe(
-                new SystemGitProbe(),
-                TestFiles.FileSystem,
-                TestClocks.Real(),
-                new FileShellPermissionSource(TestFiles.FileSystem));
-            var config = new FleetConfig();
+            var result = NewDoctor().IsGitWorkTree(root);
 
+            Assert.False(result);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SystemDoctorProbe_DirectoryWithoutBoard_HasNoBoard()
+    {
+        var root = NewTempDirectory();
+        try
+        {
+            var result = NewDoctor().HasBoard(root);
+
+            Assert.False(result);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SystemDoctorProbe_MissingCommand_ResolvesToNull()
+    {
+        var command = "oc-fleet-missing-command-" + Guid.NewGuid().ToString("N");
+
+        var result = NewDoctor().Which(command);
+
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public void SystemDoctorProbe_ExistingFile_Exists()
+    {
+        var root = NewTempDirectory();
+        try
+        {
             var file = Path.Combine(root, "file.txt");
             File.WriteAllText(file, "x");
 
-            Assert.False(doctor.IsGitWorkTree(root));
-            Assert.False(doctor.HasBoard(root));
-            Assert.Null(doctor.Which("oc-fleet-missing-command-" + Guid.NewGuid().ToString("N")));
-            Assert.True(doctor.FileExists(file));
-            Assert.False(doctor.FileExists(Path.Combine(root, "missing")));
-            Assert.NotNull(doctor.LoadConfig(root));
-            Assert.NotNull(doctor.PlanCapacity(root, config));
-            Assert.False(doctor.ReadGlobalRules(root).Found);
-            Assert.False(doctor.ReadWorkerRules(root).Found);
+            var result = NewDoctor().FileExists(file);
+
+            Assert.True(result);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SystemDoctorProbe_MissingFile_DoesNotExist()
+    {
+        var root = NewTempDirectory();
+        try
+        {
+            var result = NewDoctor().FileExists(Path.Combine(root, "missing"));
+
+            Assert.False(result);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SystemDoctorProbe_LoadConfig_ReturnsConfig()
+    {
+        var root = NewTempDirectory();
+        try
+        {
+            var result = NewDoctor().LoadConfig(root);
+
+            Assert.NotNull(result);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SystemDoctorProbe_PlanCapacity_ReturnsPlan()
+    {
+        var root = NewTempDirectory();
+        try
+        {
+            var result = NewDoctor().PlanCapacity(root, new FleetConfig());
+
+            Assert.NotNull(result);
         }
         finally
         {

@@ -184,6 +184,20 @@ public sealed class FileShellPermissionSourceTests : IDisposable
         Assert.Equal(expected, result.Effect);
     }
 
+    [Fact]
+    public void ShippedWorkerAgent_DoctorProbesGitDirectoryCommitWithPushInMessage()
+    {
+        // Arrange
+        const string command = "git -C repo commit -m \"fix: push the retry\"";
+        var rules = ShippedWorkerRules();
+
+        // Act
+        var probes = WorkerShellPolicy.Evaluate([new ShellRule("*", "ask")], rules);
+
+        // Assert
+        Assert.Equal("allow", Assert.Single(probes, probe => probe.Command == command).Effect);
+    }
+
     [Theory]
     [InlineData("git -c user.name=x push origin")]
     [InlineData("git --git-dir=x push origin")]
