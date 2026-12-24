@@ -14,6 +14,12 @@ public sealed class FleetConfig
     public int MaxAttempts { get; set; } = 3;
 
     /// <summary>
+    /// Per-project test-first switch. On by default and written by init; a project
+    /// may set it to false to relax the red/green workflow.
+    /// </summary>
+    public bool TddEnabled { get; set; } = true;
+
+    /// <summary>
     /// Minutes an owner session may sit idle before its in-progress task is
     /// treated as abandoned and requeued.
     /// </summary>

@@ -806,6 +806,9 @@ public sealed class EngineLoggingTests
     [InlineData("show", "{\"id\":\"T-1\"}", "T-1")]
     [InlineData("assume", "{\"task_id\":\"T-2\",\"id\":\"ignored\"}", "T-2")]
     [InlineData("assume", "{\"id\":\"T-2\"}", null)]
+    [InlineData("red", "{\"id\":\"T-2\"}", "T-2")]
+    [InlineData("green", "{\"id\":\"T-2\"}", "T-2")]
+    [InlineData("tdd_skip", "{\"id\":\"T-2\"}", "T-2")]
     public void TaskIdentifierUsesTheTaskScopedParameter(
         string method,
         string json,
