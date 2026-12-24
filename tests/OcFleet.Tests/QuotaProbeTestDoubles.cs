@@ -78,14 +78,14 @@ internal sealed class FakeQuotaProbeSource(params QuotaProbeExecution[] executio
 
     public List<int> Timeouts { get; } = [];
 
-    public List<IReadOnlyList<string>> Commands { get; } = [];
+    public List<QuotaProbeRequest> Commands { get; } = [];
 
     public Action<int>? OnExecute { get; init; }
 
-    public QuotaProbeExecution Execute(string root, IReadOnlyList<string> command, int timeoutMilliseconds)
+    public QuotaProbeExecution Execute(string root, QuotaProbeRequest request, int timeoutMilliseconds)
     {
         Timeouts.Add(timeoutMilliseconds);
-        Commands.Add(command);
+        Commands.Add(request);
         OnExecute?.Invoke(timeoutMilliseconds);
         return _executions.Count > 0
             ? _executions.Dequeue()

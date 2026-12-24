@@ -152,7 +152,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Assert
         Assert.Equal([45_000, 45_000], probe.Timeouts);
         Assert.Equal(2, probe.Commands.Count);
-        Assert.All(probe.Commands, commandLine => Assert.Equal(["mock-probe"], commandLine));
+        Assert.All(probe.Commands, commandLine => Assert.Equal(["mock-probe"], commandLine.Command));
         Assert.Equal(2, plan.ProbeAttempts);
         Assert.True(plan.ProbeOk);
         Assert.Null(plan.ProbeError);

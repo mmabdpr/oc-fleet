@@ -24,7 +24,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, "[]", string.Empty)));
 
         // Act
-        var result = source.Execute(_root, ["probe"], 1_000);
+        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
@@ -45,7 +45,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, ["probe"], 1_000);
+        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
@@ -74,7 +74,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, ["probe"], 1_000);
+        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
@@ -95,7 +95,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, ["probe"], 1_000);
+        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
@@ -118,7 +118,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, ["probe"], 1_000);
+        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.Equal(expectedTransient, result.TransientFailure);
@@ -135,7 +135,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, ["probe"], 1_000);
+        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.False(result.TransientFailure);
@@ -155,7 +155,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, ["probe"], 1_000);
+        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.Null(result.Error);
@@ -178,7 +178,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, ["probe"], 1_000);
+        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
@@ -201,7 +201,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         var source = new QuotaProbeProcessSource(runner);
 
         // Act
-        var result = source.Execute(_root, ["mock-probe", "--json"], 45_000);
+        var result = source.Execute(_root, QuotaProbeRequest.Custom(["mock-probe", "--json"]), 45_000);
 
         // Assert
         var call = Assert.Single(runner.RunCalls);
@@ -225,7 +225,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, ["probe"], 1_000);
+        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
@@ -291,7 +291,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         // Assert
         Assert.Equal([45_000, 45_000], probe.Timeouts);
         Assert.Equal(2, probe.Commands.Count);
-        Assert.All(probe.Commands, item => Assert.Equal(["mock-probe"], item));
+        Assert.All(probe.Commands, item => Assert.Equal(["mock-probe"], item.Command));
         Assert.Equal(2, plan.ProbeAttempts);
         Assert.True(plan.ProbeOk);
         Assert.Null(plan.ProbeError);

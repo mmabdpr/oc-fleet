@@ -29,7 +29,17 @@ public sealed class FleetConfig
     public string WorktreeDir { get; set; } = ".fleet/worktrees";
     public string IntegrationDir { get; set; } = ".fleet/integration";
     public int QuotaCacheSeconds { get; set; } = 300;
-    public List<string> QuotaProbe { get; set; } = [];
+    /// <summary>Reserved selector for the built-in OpenCode model-list probe.</summary>
+    public const string BuiltInQuotaProbe = "builtin";
+
+    /// <summary>Basename of the retired external probe script that is migrated in memory.</summary>
+    private const string LegacyQuotaProbeScript = "quota-check.py";
+
+    /// <summary>
+    /// Quota probe argv. The single reserved element <c>builtin</c> selects the
+    /// built-in probe; an empty list disables probing.
+    /// </summary>
+    public List<string> QuotaProbe { get; set; } = [BuiltInQuotaProbe];
     public QuotaStatusKeys QuotaStatusKeys { get; set; } = new();
     public ReviewModels ReviewModels { get; set; } = new();
     public AgentModels AgentModels { get; set; } = new();
@@ -75,7 +85,7 @@ public sealed class FleetConfig
 
     /// <summary>The config used when no config file exists for a root.</summary>
     public static FleetConfig Defaults(IFleetFileSystem files) =>
-        new() { QuotaProbe = DefaultQuotaProbe(files) };
+        new();
 
     /// <summary>
     /// Parses and validates raw config text. Shared by the file loader and the
@@ -106,11 +116,14 @@ public sealed class FleetConfig
             config.EffortLevels ??= [.. EffortPolicy.DefaultLevels];
             config.EffortPins ??= new EffortPins();
             EffortPolicy.Validate(config.EffortLevels, config.EffortPins, path);
-            config.QuotaProbe ??= [];
-            if (!HasQuotaProbeProperty(json))
+            if (config.QuotaProbe?.Any(static part => part is null) == true)
             {
-                config.QuotaProbe = DefaultQuotaProbe(files);
+                throw new FleetException(
+                    $"invalid fleet config {path}: quota_probe elements must be strings",
+                    "invalid_config");
             }
+
+            config.QuotaProbe = NormalizeQuotaProbe(config.QuotaProbe, HasQuotaProbeProperty(json));
 
             return config;
         }
@@ -152,25 +165,80 @@ public sealed class FleetConfig
         return false;
     }
 
-    private static List<string> DefaultQuotaProbe(IFleetFileSystem files) =>
-        DefaultQuotaProbe(
-            Environment.GetEnvironmentVariable("FLEET_PYTHON"),
-            files.HomeDirectory,
-            files.FileExists);
-
-    internal static List<string> DefaultQuotaProbe(string? python, string home, Func<string, bool> fileExists)
+    internal static List<string> NormalizeQuotaProbe(List<string>? probe, bool present)
     {
-        if (string.IsNullOrWhiteSpace(python))
+        if (!present)
         {
-            var known = Path.Combine(home, ".miniforge3", "bin", "python3");
-            python = fileExists(known) ? known : "python3";
+            return [BuiltInQuotaProbe];
         }
 
-        var script = Path.Combine(home, ".config", "opencode", "scripts", "quota-check.py");
+        if (probe is null || probe.Count == 0)
+        {
+            return [];
+        }
 
-        List<string> probe = [with(capacity: 8), python, script, "--gate", "intermediate", "--diagnostic", "--json"];
-        return probe;
+        return IsRetiredProbeInvocation(probe) ? [BuiltInQuotaProbe] : probe;
     }
+
+    private static string BaseName(string part) =>
+        Path.GetFileName(part.Replace('\\', '/'));
+
+    // A plain path never looks like an option.
+    private static bool IsPlainPath(string part) => !part.StartsWith('-');
+
+    private static bool IsScript(string part) =>
+        IsPlainPath(part)
+        && string.Equals(BaseName(part), LegacyQuotaProbeScript, StringComparison.OrdinalIgnoreCase);
+
+    // An interpreter is a plain path and never an environment assignment.
+    private static bool IsInterpreter(string part)
+    {
+        if (!IsPlainPath(part) || part.Contains('='))
+        {
+            return false;
+        }
+
+        var name = BaseName(part);
+        return name.Equals("python", StringComparison.OrdinalIgnoreCase)
+               || name.Equals("py", StringComparison.OrdinalIgnoreCase)
+               || name.Equals("py.exe", StringComparison.OrdinalIgnoreCase)
+               || IsPythonThree(name);
+    }
+
+    // The interpreter name with an optional dotted numeric minor version.
+    private static bool IsPythonThree(string name)
+    {
+        const string Prefix = "python3";
+        if (!name.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var rest = name.AsSpan(Prefix.Length);
+        return rest.IsEmpty
+               || (rest[0] == '.' && rest.Length > 1 && rest[1..].IndexOfAnyExceptInRange('0', '9') < 0);
+    }
+
+    /// <summary>
+    /// True only for four exact argv shapes, with no option handling:
+    /// <c>[script]</c>, <c>[interpreter, script]</c>,
+    /// <c>["env", interpreter, script]</c>, and the persisted default of earlier
+    /// versions, <c>[launcher, script, "--gate", "intermediate", "--diagnostic", "--json"]</c>. Anything else is a custom probe.
+    /// </summary>
+    private static bool IsRetiredProbeInvocation(List<string> probe) =>
+        probe switch
+        {
+            [var script] => IsScript(script),
+            [var interpreter, var script] => IsInterpreter(interpreter) && IsScript(script),
+            [var launcher, var script, "--gate", "intermediate", "--diagnostic", "--json"] =>
+                IsPlainPath(launcher) && IsScript(script),
+            [var launcher, var interpreter, var script] =>
+                IsPlainPath(launcher)
+                && string.Equals(BaseName(launcher), "env", StringComparison.OrdinalIgnoreCase)
+                && IsInterpreter(interpreter)
+                && IsScript(script),
+            _ => false,
+        };
 }
 
 public sealed class WipConfig

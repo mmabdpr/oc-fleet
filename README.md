@@ -116,7 +116,8 @@ cp config/fleet.example.json .fleet/config.json
 
 `review_models` supplies the `primary`, `secondary`, and `fallback` reviewer
 roles. `quota_status_keys` maps those roles to the keys emitted by your local
-quota probe. `agent_models` is the single source of truth for the `fleet`,
+custom quota probe; it applies only to custom probes, and the built-in probe
+ignores it (see [Reviewer quota probe](docs/INSTALL.md#reviewer-quota-probe)). `agent_models` is the single source of truth for the `fleet`,
 `fleet-loop`, `worker`, `verifier`, and `scout` agents: the plugin passes the
 configured `fleet-loop` model into the background loop session creation and
 applies the other role models to the installed agent definitions. Public agent
