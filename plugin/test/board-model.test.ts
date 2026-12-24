@@ -53,6 +53,7 @@ import {
 const model = loadPsychoscript<
     BoardModelModule & {
         visibleText(value: unknown): string
+        riskTone(risk: string | undefined): string
         deliveryBar(delivery: BoardTask["delivery"], width?: number): string
         deliverySummary(delivery: BoardTask["delivery"]): string
         deliveryView(delivery: BoardTask["delivery"]): Record<string, unknown> | undefined
@@ -705,6 +706,14 @@ unitCases("riskColor", (risk: string | undefined) => model.riskColor(risk), [
     { name: "high", input: "high", expected: "var(--text-weak, #888)" },
     { name: "low", input: "low", expected: "var(--text-weak, #888)" },
     { name: "undefined", input: undefined, expected: "var(--text-weak, #888)" },
+])
+
+unitCases("riskTone", (risk: string | undefined) => model.riskTone(risk), [
+    { name: "risky", input: "risky", expected: "status-danger" },
+    { name: "standard", input: "standard", expected: "status-info" },
+    { name: "trivial", input: "trivial", expected: "status-success" },
+    { name: "unknown", input: "high", expected: "text-weak" },
+    { name: "undefined", input: undefined, expected: "text-weak" },
 ])
 
 unitCases("countsLine", (status: BoardStatus) => model.countsLine(status), [

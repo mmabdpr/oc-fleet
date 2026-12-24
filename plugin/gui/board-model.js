@@ -284,6 +284,23 @@ function riskRole(risk) {
     return "neutral"
 }
 
+// The native host only resolves a semantic token or a #RRGGBB color for text,
+// so riskTone is the value for host text nodes. riskColor below keeps CSS
+// variable strings for the browser-rendered component and is never passed to a
+// host text node: an unresolvable color paints the chip text invisibly.
+function riskTone(risk) {
+    switch (riskRole(risk)) {
+        case "danger":
+            return "status-danger"
+        case "info":
+            return "status-info"
+        case "success":
+            return "status-success"
+        default:
+            return "text-weak"
+    }
+}
+
 // Semantic risk tokens match the pre-rewrite GUI palette: danger, info,
 // success, and neutral each keep a distinct color, with CSS variable fallbacks
 // and fixed fallback values for hosts that resolve raw colors directly.
@@ -587,6 +604,7 @@ function cardModel(task) {
         size: visibleText(task.size),
         risk: visibleText(task.risk),
         riskColor: riskColor(visibleText(task.risk)),
+        riskTone: riskTone(visibleText(task.risk)),
         priority: Number.isFinite(task.priority) ? `P${task.priority}` : "",
         flags: flags.join(" · "),
         blocked: task.blocked_reason
@@ -653,6 +671,7 @@ function detailModel(detail, tasks) {
         statusLine: task ? `${task.status} · P${task.priority} · ${task.size || "?"}/${task.risk || "?"}` : "",
         reviewSummary: task ? detailReviewSummary(task) : "",
         riskColor: task ? riskColor(task.risk) : "text-base",
+        riskTone: task ? riskTone(task.risk) : "text-base",
         statusColor: task ? statusTone(task.status) : "text-base",
         metaGroups,
         meta: metaGroups.flatMap((group) => group.rows),
@@ -841,6 +860,7 @@ module.exports = {
     otherDirection,
     preferredView,
     riskColor,
+    riskTone,
     riskRole,
     rulesModel,
     sortChoiceOptions,
