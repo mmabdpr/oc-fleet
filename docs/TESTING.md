@@ -34,6 +34,8 @@ The short version:
   static mutable state, or inheritance-based reuse.
 - One hundred percent metric coverage is a floor, not a substitute for behavior
   coverage.
+- Tests assert observable outcomes derived from acceptance criteria and must
+  fail when the fix is reverted, not restate the implementation.
 - Real UI, end-to-end, and screenshot tests run only inside the selected assigned
   VM, never on the host.
 
@@ -163,6 +165,50 @@ are in [testing-tui-harness.md](testing-tui-harness.md#coverage-boundaries).
   shims, never hand-written code.
 - Every test follows Arrange-Act-Assert with exactly one Act; split a test that
   needs more than one Act or asserts unrelated behaviors.
+
+## Black-box, outcome-based tests
+
+A test must be able to fail for the defect it exists to prevent. Write it from
+the acceptance criterion and the observable outcome, not from the code that
+implements it. A test that restates the implementation passes before and after a
+fix, and stays green when the defect returns.
+
+An audit of recent changes found three recurring patterns:
+
+- **Style and property checks instead of outcomes.** A fix for a panel that
+  would not scroll shipped tests asserting `overflow-y`, `min-height`, and grid
+  style values on a jsdom element. jsdom does not compute layout, so these tests
+  cannot tell whether content scrolls. Dispatch the real wheel or key event in a
+  real host and assert the scroll position or visible state instead (see
+  [testing-vm-runner.md](testing-vm-runner.md) for where real-UI tests run).
+- **Inputs copied from the guard.** A fix for an empty chip tested blank size
+  and risk, the inputs the new guard handled. The same defect on a missing
+  priority was untested and needed a second fix. Derive inputs from the
+  requirement ("any chip value that is absent or blank renders no chip"), and
+  cover every field it names.
+- **Own-code shape.** Tests asserting render-key order, that a tool is
+  registered, that a prompt contains a literal string, or that an input schema
+  matches a regular expression pin how the code is written, not what a user or
+  caller observes. Keep these only when the shape is itself a published
+  contract, and name that contract in the test.
+
+Checklist for every new or changed test:
+
+1. Map each acceptance criterion to at least one test named after the outcome
+   it protects (for example "task detail scrolls with a mouse wheel").
+2. Write or sketch the test from the criterion before reading the
+   implementation, and exercise public behavior through real rendering, real
+   inputs, or the real boundary.
+3. Assert results a caller or user can observe: returned values, rendered text,
+   scroll position, persisted state. Do not assert style values, internal
+   properties, or call order unless that order is the contract.
+4. Confirm the test fails when the production change is reverted (a red run),
+   and passes with it. Record that run in the submission evidence.
+5. Choose inputs from the requirement's whole domain, including the
+   neighbouring cases the guard does not mention.
+
+Coverage and Arrange-Act-Assert layout do not show that a test is outcome-based;
+reviewers check the criterion-to-test mapping and the red run instead.
 
 ## Dependency inversion principles
 
