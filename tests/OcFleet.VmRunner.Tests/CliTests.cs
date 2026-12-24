@@ -73,6 +73,11 @@ public sealed class CliTests
                 return new ProcessResult(0, Encoding.UTF8.GetBytes("/usr/bin/node\n"), []);
             }
 
+            if (key == "/usr/bin/node --version")
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes("v26.15.1\n"), []);
+            }
+
             return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
         }
 

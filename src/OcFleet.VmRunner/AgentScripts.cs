@@ -17,6 +17,20 @@ internal static class AgentScripts
         $"{channelDirectory}/agent-{runId}.pid";
 
     /// <summary>
+    /// Removes the run directories and agent logs that earlier runs left in the guest (their names
+    /// start with a UTC run id), keeping the current run's. The caller holds the run lock, so no other
+    /// run can be using them; without this the guest tmpfs fills up and dependency installs fail.
+    /// </summary>
+    public static string CleanStaleRuns(string guestRoot, string logDirectory, string currentRunId)
+    {
+        var current = ShellQuote.Quote(currentRunId);
+        return $"for p in {ShellQuote.Quote(guestRoot)}/[0-9]*Z-*; do "
+            + $"[ -d \"$p\" ] && [ \"${{p##*/}}\" != {current} ] && rm -rf \"$p\"; done; "
+            + $"for f in {ShellQuote.Quote(logDirectory)}/oc-fleet-ui-attest-[0-9]*Z-*.log; do "
+            + $"[ -f \"$f\" ] && case \"$f\" in *{current}.log) ;; *) rm -f \"$f\";; esac; done; true";
+    }
+
+    /// <summary>
     /// Finishes all setup synchronously, then backgrounds a wrapper that durably records its own
     /// process id and only then replaces itself with the agent, so the recorded id is the agent's
     /// and the agent never runs unless registration succeeded. An empty pid file marks a launch
