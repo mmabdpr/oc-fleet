@@ -71,7 +71,7 @@ function attachmentBackend() {
                     taskId,
                     String(input.file_name),
                     String(input.media_type),
-                    String(input.content),
+                    typeof input.content === "string" ? input.content : "",
                 )
                 return { content: JSON.stringify(attachment) }
             }
@@ -118,7 +118,9 @@ test("attachment tools are registered without overloading fleet_attach", async (
         // Assert
         assert.deepEqual(session.input.required, ["id", "session"])
         assert.equal(session.input.properties.content, undefined)
-        assert.deepEqual(attachFile.input.required, ["id", "file_name", "media_type", "content"])
+        assert.deepEqual(attachFile.input.required, ["id", "media_type"])
+        assert.ok("path" in attachFile.input.properties)
+        assert.ok("label" in attachFile.input.properties)
         assert.deepEqual(list.input.required, ["id"])
         assert.deepEqual(open.input.required, ["id", "attachment_id"])
         assert.deepEqual(remove.input.required, ["id", "attachment_id"])
@@ -155,6 +157,34 @@ test("fleet_attach_file sends base64 content and stores the attachment", async (
         const attachment = JSON.parse(result.content) as StoredAttachment
         assert.equal(attachment.original_file_name, "notes.txt")
         assert.equal(backend.files.get(attachment.id), content)
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("fleet_attach_file forwards a worktree path and label without inline content", async () => {
+    // Arrange
+    const h = await harness()
+    const backend = attachmentBackend()
+    h.setEngine("tool", backend.handler)
+    try {
+        // Act
+        await h
+            .tool("fleet_attach_file")
+            .execute(
+                { id: "T-1", media_type: "image/png", path: "shots/after.png", label: "after.png" },
+                { sessionID: "ses_worker" },
+            )
+
+        // Assert
+        const call = h.engineCalls.findLast((entry) => entry.method === "tool")
+        assert.deepEqual(call?.params.input, {
+            id: "T-1",
+            media_type: "image/png",
+            path: "shots/after.png",
+            label: "after.png",
+        })
     } finally {
         h.runCleanup()
         await flush()

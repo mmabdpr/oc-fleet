@@ -402,6 +402,21 @@ public sealed class BoardCommandCoverageTests
     }
 
     [Fact]
+    public void EngineAdapterWorktreePathResolvesTheBoardManagedWorktree()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var adapter = EngineAdapter(repo, new FakeWritePort());
+        var board = TestBoards.Open(repo.Root);
+
+        // Act
+        var path = adapter.WorktreePath("T-0019");
+
+        // Assert
+        Assert.Equal(board.WorktreePath("T-0019"), path);
+    }
+
+    [Fact]
     public void EngineAdapterFinishDelegatesToInjectedCommandHandler()
     {
         // Arrange

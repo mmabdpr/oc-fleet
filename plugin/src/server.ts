@@ -2677,15 +2677,17 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         editor.add({
             name: "fleet_attach_file",
             description:
-                "Attach a file to a task from base64-encoded content. Bytes are stored locally in the board and never uploaded to a remote.",
+                "Attach a file to a task. Provide exactly one of path (a file inside the task worktree, absolute or worktree-relative; preferred for screenshots) or content (base64). file_name or label names the attachment; with path it defaults to the file name. Bytes are size-capped, hashed, stored locally in the board and never uploaded to a remote.",
             input: schema(
                 {
                     id: { type: "string" },
                     file_name: { type: "string" },
+                    label: { type: "string" },
                     media_type: { type: "string" },
                     content: { type: "string" },
+                    path: { type: "string" },
                 },
-                ["id", "file_name", "media_type", "content"],
+                ["id", "media_type"],
             ),
             execute: runTool("fleet_attach_file"),
         })
