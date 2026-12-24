@@ -335,4 +335,87 @@ public sealed class ArchitectReplyValidatorTests
         // Assert
         Assert.Equal(["the last line must be exactly 'STATUS: DONE'"], errors);
     }
+
+    [Theory]
+    [InlineData("src/OcFleet.Core/")]
+    [InlineData("src/OcFleet.Core")]
+    [InlineData("plugin/test")]
+    [InlineData("agents")]
+    [InlineData("a.cs, plugin/test")]
+    [InlineData("`src/OcFleet.Core`")]
+    public void BareDirectoryTouchIsRejected(string touches)
+    {
+        // Arrange
+        var note = Header + ValidDesign.Replace("STATUS: DONE", "TOUCHES: " + touches + "\nSTATUS: DONE", StringComparison.Ordinal);
+
+        // Act
+        var errors = ArchitectReplyValidator.Validate(note);
+
+        // Assert
+        var error = Assert.Single(errors);
+        Assert.Contains("bare directory", error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("src/OcFleet.Engine/ArchitectReplyValidator.cs")]
+    [InlineData("src/a.cs, tests/b.cs.")]
+    [InlineData("Makefile, Dockerfile, LICENSE, README")]
+    [InlineData("src/*.cs")]
+    [InlineData("plugin/test/**")]
+    [InlineData("none")]
+    [InlineData("n/a")]
+    [InlineData("the validator and its test")]
+    [InlineData("")]
+    public void FileLevelAndProseTouchesAreAccepted(string touches)
+    {
+        // Arrange
+        var note = Header + ValidDesign.Replace("STATUS: DONE", "TOUCHES: " + touches + "\nSTATUS: DONE", StringComparison.Ordinal);
+
+        // Act
+        var errors = ArchitectReplyValidator.Validate(note);
+
+        // Assert
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void BulletedMultiLineTouchesAreJudgedPerEntry()
+    {
+        // Arrange
+        var note = Header + ValidDesign.Replace("STATUS: DONE", "TOUCHES:\n- src/a.cs\n- tests\nSTATUS: DONE", StringComparison.Ordinal);
+
+        // Act
+        var errors = ArchitectReplyValidator.Validate(note);
+
+        // Assert
+        Assert.Contains("'tests'", Assert.Single(errors), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NoDesignNeededAlsoRejectsBareDirectoryTouch()
+    {
+        // Arrange
+        var note = Header + "DECISION: NO_DESIGN_NEEDED\nWHY: A one-line doc fix.\nTOUCHES: docs/\nSTATUS: DONE";
+
+        // Act
+        var errors = ArchitectReplyValidator.Validate(note);
+
+        // Assert
+        Assert.Single(errors);
+    }
+
+    [Theory]
+    [InlineData("SPLIT")]
+    [InlineData("NEEDS_DECISION")]
+    public void ExemptTokensMayListBareDirectories(string token)
+    {
+        // Arrange
+        var note = Header + $"DECISION: {token}\nWHY: Too big.\nTOUCHES: src/OcFleet.Core\nSTATUS: DONE";
+
+        // Act
+        var errors = ArchitectReplyValidator.Validate(note);
+
+        // Assert
+        Assert.Empty(errors);
+    }
 }
