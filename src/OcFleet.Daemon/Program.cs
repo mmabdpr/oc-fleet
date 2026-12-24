@@ -968,7 +968,14 @@ internal sealed class FleetBoardStatusSource(
         var pause = new FleetLoop(root, clock, boards, new SqliteBoardProbe(files), files).PauseState();
         if (!pause.Paused)
         {
-            return status;
+            // A bad peak-hour setting fails open (ticks keep running) but is
+            // surfaced so the operator can see why scheduling is not applied.
+            return pause.ConfigDiagnostic is { } diagnostic
+                ? status with
+                {
+                    Reasons = status.Reasons.Append($"peak-hour config invalid: {diagnostic}").ToArray(),
+                }
+                : status;
         }
 
         return status with

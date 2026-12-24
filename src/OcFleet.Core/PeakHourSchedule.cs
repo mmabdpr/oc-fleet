@@ -40,6 +40,14 @@ public sealed class PeakHourPauseConfig
     /// </summary>
     [JsonIgnore]
     public string? ShapeError { get; set; }
+
+    /// <summary>
+    /// The original JSON text of a value that could not be read. Saving the
+    /// config writes it back verbatim so a rejected setting is never rewritten
+    /// as an enabled schedule.
+    /// </summary>
+    [JsonIgnore]
+    public string? RawJson { get; set; }
 }
 
 /// <summary>
@@ -67,23 +75,39 @@ public sealed class PeakHourPauseConfigConverter : JsonConverter<PeakHourPauseCo
                 }
                 catch (JsonException exception)
                 {
-                    return Malformed($"has an invalid shape: {exception.Message}");
+                    return Malformed($"has an invalid shape: {exception.Message}", element);
                 }
 
             default:
-                reader.Skip();
-                return Malformed("must be true, false, or an object");
+                return Malformed("must be true, false, or an object", JsonElement.ParseValue(ref reader));
         }
     }
 
-    private static PeakHourPauseConfig Malformed(string detail) =>
-        new() { Enabled = true, ShapeError = detail };
+    private static PeakHourPauseConfig Malformed(string detail, JsonElement raw) =>
+        new() { Enabled = true, ShapeError = detail, RawJson = raw.GetRawText() };
 
     public override void Write(
         Utf8JsonWriter writer,
         PeakHourPauseConfig value,
         JsonSerializerOptions options)
     {
+        if (value.ShapeError is not null)
+        {
+            // A rejected setting is preserved, never rewritten as enabled. Without
+            // the original text, null is written: it reads back as disabled
+            // and is never mistaken for the enabled default schedule.
+            if (value.RawJson is { } raw)
+            {
+                writer.WriteRawValue(raw);
+            }
+            else
+            {
+                writer.WriteNullValue();
+            }
+
+            return;
+        }
+
         if (value.Days is null && value.Windows is null)
         {
             writer.WriteBooleanValue(value.Enabled);
