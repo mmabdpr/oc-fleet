@@ -60,6 +60,33 @@ internal static class AgentScripts
     }
 
     /// <summary>
+    /// Read-only check that no agent for this run is alive. It sends no signal and writes no file.
+    /// It exits 0 only when the recorded process id is confirmed absent (or was reused by a
+    /// process that does not carry the run marker) or there is no record, and no process in the
+    /// full process listing carries the run marker, so an agent whose record is missing is still
+    /// found. A live agent, an empty or invalid or unreadable record, a probe error, and a failing
+    /// process listing all exit 1 with a reason on stderr. The run marker is matched as the agent
+    /// argument pair "--run MARKER", assembled at run time so this script's own command line
+    /// never matches itself.
+    /// </summary>
+    public static string Verify(string pidPath, string marker)
+    {
+        var pidFile = ShellQuote.Quote(pidPath);
+        return $"marker={ShellQuote.Quote(marker)}; needle=\"--run $marker\"; "
+            + "probe() { out=\"$(ps -ww -p \"$pid\" -o args= 2>&1)\"; rc=$?; "
+            + "if [ \"$rc\" -eq 0 ] && [ -n \"$out\" ]; then case \"$out\" in *\"$marker\"*) return 0;; *) return 3;; esac; "
+            + "elif [ \"$rc\" -eq 1 ] && [ -z \"$out\" ]; then return 1; fi; return 2; }; "
+            + $"if [ -e {pidFile} ]; then "
+            + $"pid=\"$(cat {pidFile})\" || {{ echo \"cannot read the agent pid record\" >&2; exit 1; }}; "
+            + "case \"$pid\" in ''|*[!0-9]*) echo \"agent pid record is empty or invalid\" >&2; exit 1;; esac; "
+            + "probe; state=$?; "
+            + "case \"$state\" in 1|3) ;; 0) echo \"agent $pid is still running\" >&2; exit 1;; "
+            + "*) echo \"agent $pid state could not be verified: $out\" >&2; exit 1;; esac; fi; "
+            + "all=\"$(ps -ww -A -o args= 2>&1)\" || { echo \"cannot list processes: $all\" >&2; exit 1; }; "
+            + "case \"$all\" in *\"$needle\"*) echo \"an agent for run $marker is still running\" >&2; exit 1;; esac";
+    }
+
+    /// <summary>
     /// Stops the agent recorded for this run. Each probe of the recorded process id has three
     /// outcomes: confirmed absent, confirmed alive (owned when its command line carries the run
     /// marker, otherwise the id was reused by an unrelated process), or an unverifiable probe

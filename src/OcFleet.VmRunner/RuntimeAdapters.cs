@@ -54,7 +54,11 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
             _ => error.HResult == 11,
         };
 
-    public IRunLease Acquire(string vmId)
+    public IRunLease Acquire(string vmId) => Open(vmId, refuseWhenInUse: true);
+
+    public IRunLease Recover(string vmId) => Open(vmId, refuseWhenInUse: false);
+
+    private Lease Open(string vmId, bool refuseWhenInUse)
     {
         var name = new string([.. vmId.Select(character => char.IsAsciiLetterOrDigit(character) || character == '-' ? character : '_')]);
         var path = Path.Combine(directory, $"vm-{name}.lock");
@@ -94,11 +98,11 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
             throw Unavailable(error);
         }
 
-        if (inUse)
+        if (inUse && refuseWhenInUse)
         {
             stream.Dispose();
             throw new RunLockUnavailableException(
-                $"a previous run could not verify that its guest agent stopped; verify the guest, then remove {marker} to continue");
+                $"a previous run could not verify that its guest agent stopped; run the recover command to verify the guest and clear the record ({marker}) once no agent is alive");
         }
 
         return new Lease(stream, marker);
@@ -136,6 +140,25 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
             {
                 throw new RunLockUnavailableException(
                     $"cannot record that the guest agent is in use, so it will not be launched: {error.Message}");
+            }
+        }
+
+        public string? AgentInUseReason
+        {
+            get
+            {
+                try
+                {
+                    return File.ReadAllText(marker);
+                }
+                catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    return null;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    throw Unavailable(error);
+                }
             }
         }
 
