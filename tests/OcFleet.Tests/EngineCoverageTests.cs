@@ -629,6 +629,7 @@ public sealed partial class EngineCoverageTests
                     TestFiles.FileSystem),
                 new FleetRulesPort(Root, clock, TestFiles.FileSystem),
                 new FleetPostmortemsPort(Root, clock, TestFiles.FileSystem),
+                new FleetGlossaryPort(Root, clock, TestFiles.FileSystem),
                 new FleetRuleReviewsPort(Root, clock, TestFiles.FileSystem),
                 new FleetBoardReviewsPort(
                     Root,

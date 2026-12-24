@@ -768,6 +768,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new FleetSyncPort(root, _clock, _boardGit, _processRunner, _fileSystem),
                 new FleetRulesPort(root, _clock, _fileSystem),
                 new FleetPostmortemsPort(root, _clock, _fileSystem),
+                new FleetGlossaryPort(root, _clock, _fileSystem),
                 new FleetRuleReviewsPort(root, _clock, _fileSystem),
                 new FleetBoardReviewsPort(root, _clock, _fileSystem, new SqliteBoardTaskProbe(_fileSystem, _clock)),
                 new FleetInitializerPort(_stores, _boardGitProbe, _fileSystem, _clock),
@@ -845,6 +846,7 @@ internal sealed record EnginePorts(
     IEngineSyncPort Sync,
     IEngineRulesPort Rules,
     IEnginePostmortemsPort Postmortems,
+    IEngineGlossaryPort Glossary,
     IEngineRuleReviewsPort RuleReviews,
     IEngineBoardReviewsPort BoardReviews,
     IEngineInitializerPort Initializer,
@@ -1014,6 +1016,11 @@ internal sealed class FleetEngine(
         ["postmortem_add"] = new(BoardLifecycle.Exempt, p => PostmortemAdd(p)),
         ["postmortem_update"] = new(BoardLifecycle.Exempt, p => PostmortemEdit(p)),
         ["postmortem_close"] = new(BoardLifecycle.Exempt, p => PostmortemClose(p)),
+        ["glossary"] = new(BoardLifecycle.Exempt, p => Glossary(p)),
+        ["glossary_show"] = new(BoardLifecycle.Exempt, p => GlossaryShow(p)),
+        ["term_add"] = new(BoardLifecycle.Exempt, p => TermAdd(p)),
+        ["term_update"] = new(BoardLifecycle.Exempt, p => TermUpdate(p)),
+        ["term_archive"] = new(BoardLifecycle.Exempt, p => TermArchive(p)),
         ["rules_review"] = new(BoardLifecycle.Bound, p => RuleReview(p)),
         ["rules_review_status"] = new(BoardLifecycle.Exempt, p => RuleReviewStatus(p)),
         ["rules_review_complete"] = new(BoardLifecycle.Exempt, p => RuleReviewComplete(p)),
@@ -2264,6 +2271,38 @@ internal sealed class FleetEngine(
 
     private Postmortem PostmortemClose(JsonElement parameters) =>
         ports.Postmortems.Update(Required(parameters, "id"), new PostmortemUpdate { Status = "closed" });
+
+    private object Glossary(JsonElement parameters)
+    {
+        var list = ports.Glossary.List(
+            ParamBool(parameters, "include_archived") ?? false,
+            ParamStrings(parameters, "touches"));
+        return new { count = list.Count, terms = list };
+    }
+
+    private GlossaryTerm GlossaryShow(JsonElement parameters) =>
+        ports.Glossary.Get(Required(parameters, "term"));
+
+    private GlossaryTerm TermAdd(JsonElement parameters) =>
+        ports.Glossary.Add(
+            Required(parameters, "term"),
+            Required(parameters, "definition"),
+            ParamStrings(parameters, "aliases") ?? [],
+            ParamStrings(parameters, "scope") ?? []);
+
+    private GlossaryTerm TermUpdate(JsonElement parameters) =>
+        ports.Glossary.Update(
+            Required(parameters, "term"),
+            new GlossaryUpdate
+            {
+                Definition = Has(parameters, "definition") ? Param(parameters, "definition") : null,
+                Aliases = Has(parameters, "aliases") ? ParamStrings(parameters, "aliases") ?? [] : null,
+                Scope = Has(parameters, "scope") ? ParamStrings(parameters, "scope") ?? [] : null,
+                Active = ParamBool(parameters, "active"),
+            });
+
+    private GlossaryTerm TermArchive(JsonElement parameters) =>
+        ports.Glossary.Archive(Required(parameters, "term"));
 
     private object RuleReview(JsonElement parameters)
     {
@@ -3672,6 +3711,38 @@ internal sealed class FleetRulesPort(
         new FleetRules(root, clock, files).Update(id, update);
 
     public ProjectRule Archive(string id) => new FleetRules(root, clock, files).Archive(id);
+}
+
+internal interface IEngineGlossaryPort
+{
+    IReadOnlyList<GlossaryTerm> List(bool includeArchived, IReadOnlyList<string>? touches);
+
+    GlossaryTerm Get(string term);
+
+    GlossaryTerm Add(string term, string definition, IReadOnlyList<string> aliases, IReadOnlyList<string> scope);
+
+    GlossaryTerm Update(string term, GlossaryUpdate update);
+
+    GlossaryTerm Archive(string term);
+}
+
+internal sealed class FleetGlossaryPort(
+    string root,
+    IClock clock,
+    IFleetFileSystem files) : IEngineGlossaryPort
+{
+    public IReadOnlyList<GlossaryTerm> List(bool includeArchived, IReadOnlyList<string>? touches) =>
+        new FleetGlossary(root, clock, files).List(includeArchived, touches);
+
+    public GlossaryTerm Get(string term) => new FleetGlossary(root, clock, files).Get(term);
+
+    public GlossaryTerm Add(string term, string definition, IReadOnlyList<string> aliases, IReadOnlyList<string> scope) =>
+        new FleetGlossary(root, clock, files).Add(term, definition, aliases, scope);
+
+    public GlossaryTerm Update(string term, GlossaryUpdate update) =>
+        new FleetGlossary(root, clock, files).Update(term, update);
+
+    public GlossaryTerm Archive(string term) => new FleetGlossary(root, clock, files).Archive(term);
 }
 
 internal interface IEnginePostmortemsPort

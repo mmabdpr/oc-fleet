@@ -46,6 +46,8 @@ internal static class EngineMethods
         "rule_show",
         "postmortems",
         "postmortem_show",
+        "glossary",
+        "glossary_show",
         "rules_review_status",
         "board_review_status",
         "delivery_status",

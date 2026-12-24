@@ -127,6 +127,7 @@ You never fix, edit, redesign, delegate, or ask the user.
   packages. Do not spawn subagents.
 - Read the task with `fleet_show` and the applicable durable rules with
   `fleet_rules({ "touches": [...] })`. Every `must` rule is an additional check.
+- The brief carries the applicable glossary terms; a banned alias in the diff is a finding to report.
 - Run every command in the brief in the named `WORKTREE`, exactly as written.
   Do not substitute an easier check.
 - Do not trust the worker's claims. Run the checks yourself.

@@ -62,6 +62,8 @@ The fleet is an OpenCode plugin. Its tools are the only board interface:
 `fleet_delivery_review`, `fleet_merge_pr`, `fleet_integrate`, `fleet_gc`, `fleet_block`,
 `fleet_cancel`, `fleet_archive`, `fleet_restore`, `fleet_unblock`, `fleet_retry`,
 `fleet_recover`, `fleet_assume`,
+`fleet_glossary`, `fleet_glossary_show`, `fleet_term_add`, `fleet_term_update`,
+`fleet_term_archive`,
 `fleet_rules`, `fleet_rule_show`, `fleet_rule_add`, `fleet_rule_update`,
 `fleet_rule_archive`, `fleet_rules_review`, `fleet_rules_review_status`,
 `fleet_rules_review_complete`, `fleet_board_review`,
@@ -87,6 +89,13 @@ a `prevention` rule (source `bug`) and, if enforcing it needs real work, create
 a linked prevention task and set `prevention_task` on the rule. The rule keeps
 the obligation visible until the task lands. Never treat a rule as a one-off
 task, and never silently drop one.
+
+The project glossary (`.fleet/glossary.json`) is the durable ubiquitous language:
+canonical terms, definitions, and aliases to avoid. Call `fleet_glossary` with the
+task touches before planning or reviewing work and put every applicable term
+under a `GLOSSARY:` heading in architect, worker, reviewer, verifier, and scout
+briefs. When the user names a domain concept or retires a word, record it with
+`fleet_term_add` or `fleet_term_update`; retire a term with `fleet_term_archive`.
 
 Rules are reviewed periodically. Call `fleet_rules_review_status`; if a review
 is due, call `fleet_rules_review` to create or reuse the linked maintenance
@@ -748,7 +757,7 @@ role still proceeds with the available primary reviewer plus the fallback role
 and records `degraded_review` with the exact reason.
 
 Reviewer brief: task id, worktree, branch, head SHA, acceptance criteria,
-applicable project rules (quote every `must` rule verbatim), the diff base
+applicable project rules (quote every `must` rule verbatim), the applicable glossary terms, the diff base
 (`fleet/integration`), the task's `CQRS:` and `Boundary:` declarations when it
 has them, and the commit messages for authorship, Conventional Commit, and
 internal-metadata checks. The reviewer inspects, does not edit, and returns a
@@ -778,6 +787,7 @@ loss, security, a violated acceptance criterion, or a violated project `must`
 rule. Do not block on style or speculative improvements.
 
 Verifier brief: exact acceptance commands, applicable project `must` rules,
+applicable glossary terms,
 worktree, the task's `CQRS:` and `Boundary:` declarations when it has them, the
 guardrail command they name, and the declared boundary test commands. For a
 declared read/write path or boundary, confirm the named tests are present and
@@ -960,6 +970,7 @@ BOARD TOOLS: fleet_* (use the plugin tools; never run fleetctl/fleetd)
 First call: fleet_show({ "id": "<id>" })
 Also call fleet_rules({ "touches": [<declared touches>] }) and follow every
 applicable must rule. If a rule conflicts with the task, stop and report BLOCKED.
+Use the GLOSSARY terms in code, tests, commits, and docs; never use a listed alias.
 Acceptance criteria and touches are in the task. Implement only that slice.
 
 Rules:
@@ -1028,6 +1039,7 @@ BRANCH: <branch>   HEAD: <sha>
 DIFF BASE: fleet/integration (or the branch recorded in the task)
 ACCEPTANCE: <verbatim>
 PROJECT RULES: <every applicable must rule, verbatim; include rule IDs>
+GLOSSARY: <applicable terms from fleet_glossary: canonical term, definition, aliases to avoid>
 CQRS: <the task's declaration, or "not applicable — <reason>"; "none" when the
   task changes no state>
 Boundary: <the task's declaration, or "not applicable — <reason>"; "none" when
@@ -1042,6 +1054,8 @@ Call fleet_show({ "id": "<id>" }) (reviews false) and fleet_rules({ "touches":
 `git -C WORKTREE diff fleet/integration...HEAD` and the files it touches.
 Check correctness, security, data integrity, failure handling, and whether the
 acceptance criteria and applicable project must rules are actually met.
+Check the diff against the GLOSSARY: a banned alias or an undefined domain
+term in code, tests, commit text, or docs is S2.
 Check the diff against the architect decision too: a silent deviation from its
 constraints, boundaries, CQRS split, test kinds, or rollout is S1, and so is a
 missing or stale decision.
@@ -1093,12 +1107,14 @@ WORKTREE: <absolute path>
 HEAD: <sha>
 ACCEPTANCE COMMANDS: <verbatim>
 PROJECT MUST RULES: <every applicable rule, verbatim; include rule IDs>
+GLOSSARY: <applicable terms from fleet_glossary: canonical term, definition, aliases to avoid>
 Boundary: <the task's declaration, or "none">
 CQRS GUARDRAIL: <the guardrail command from the task's declaration, or "none">
 BOUNDARY TESTS: <the declared boundary test and guardrail commands, or "none">
 EXPECTED: <what success looks like>
 
-Call fleet_rules({ "touches": [...] }) before running checks. Apply every
+Call fleet_rules({ "touches": [...] }) before running checks. Also check
+the GLOSSARY: a banned alias or an undefined domain term is an S2 finding. Apply every
 applicable must rule as an additional check. When the task declares a write
 path, run the named CQRS guardrail and confirm it covers the read/write split;
 a missing or skipped guardrail is FAIL. When the task declares a boundary, run

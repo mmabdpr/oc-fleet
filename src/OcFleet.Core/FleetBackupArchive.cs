@@ -491,6 +491,7 @@ public sealed class FleetBackupSource : IBackupSource
         AddPath(entries, FleetRoot.DeliveriesName, FleetRoot.DeliveriesPath(root));
         AddPath(entries, FleetRoot.PostmortemsName, FleetRoot.PostmortemsPath(root));
         AddPath(entries, FleetRoot.PostmortemsMarkdownName, FleetRoot.PostmortemsMarkdownPath(root));
+        AddPath(entries, FleetRoot.GlossaryName, FleetRoot.GlossaryPath(root));
         AddPath(entries, $"{FleetRoot.SyncDirName}/{FleetRoot.SyncConfigName}", FleetRoot.SyncConfigPath(root));
         AddPath(entries, $"{FleetRoot.SyncDirName}/{FleetRoot.SyncLinksName}", FleetRoot.SyncLinksPath(root));
         AddPath(entries, $"{FleetRoot.SyncDirName}/{FleetRoot.SyncEventsName}", FleetRoot.SyncEventsPath(root));

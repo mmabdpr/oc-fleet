@@ -173,6 +173,8 @@ angle. Do not assume another reviewer covers anything.
 - Do not write the board. Do not call `fleet_review`; the orchestrator records
   your verdict. Use `fleet_show` only to read task text and `fleet_rules` to
   read applicable project rules.
+- The brief carries the applicable glossary terms. A banned alias or an
+  undefined domain term in code, tests, commit text, or docs is an S2 finding.
 - Do not launch subagents, ask the user, or read other reviews/verification
   records. Do not inspect `.fleet/board.sqlite3`.
 - If a shell permission is denied, do not retry it or probe alternatives. Use
