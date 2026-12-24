@@ -228,6 +228,9 @@ The VM runner queries the selected VM power state (read-only) before booting:
 - A running VM is reused as-is and left running afterwards.
 - A stopped VM is started, and a suspended or paused VM is resumed. The runner
   stops only a VM it started or resumed itself.
+- If the start or resume command fails but a fresh read-only state query shows
+  the VM running (it was started by someone else in between), the runner reuses
+  it and never stops it; any other state surfaces the original failure.
 - Any other or unrecognized state fails closed, naming the state.
 
 Only one run may use the VM at a time, even across separate checkouts that
