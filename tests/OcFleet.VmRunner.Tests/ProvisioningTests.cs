@@ -269,6 +269,12 @@ public sealed class ProvisioningTests
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public void BrowserProbeSkipsAnInvalidOverrideAndSelectsTheNextExecutableFile(string invalid)
     {
+        // The fixture needs POSIX file modes and /bin/sh; skip before any setup on Windows.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         // Arrange
         var dir = Directory.CreateTempSubdirectory("oc-fleet-probe-").FullName;
         try
