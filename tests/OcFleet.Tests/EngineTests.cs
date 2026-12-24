@@ -8488,6 +8488,63 @@ public sealed partial class EngineTests
         }
     }
 
+    private sealed class FakeGlossary : IEngineGlossaryPort
+    {
+        public static GlossaryTerm Term { get; } = new()
+        {
+            Term = "Order",
+            Definition = "A purchase",
+            CreatedAt = "2026-01-01T00:00:00Z",
+            UpdatedAt = "2026-01-01T00:00:00Z",
+        };
+
+        public bool? LastIncludeArchived { get; private set; }
+
+        public IReadOnlyList<string>? LastTouches { get; private set; }
+
+        public string? LastTerm { get; private set; }
+
+        public IReadOnlyList<string>? LastAliases { get; private set; }
+
+        public IReadOnlyList<string>? LastScope { get; private set; }
+
+        public GlossaryUpdate? LastUpdate { get; private set; }
+
+        public IReadOnlyList<GlossaryTerm> List(bool includeArchived, IReadOnlyList<string>? touches)
+        {
+            LastIncludeArchived = includeArchived;
+            LastTouches = touches;
+            return [Term];
+        }
+
+        public GlossaryTerm Get(string term)
+        {
+            LastTerm = term;
+            return Term;
+        }
+
+        public GlossaryTerm Add(string term, string definition, IReadOnlyList<string> aliases, IReadOnlyList<string> scope)
+        {
+            LastTerm = term;
+            LastAliases = aliases;
+            LastScope = scope;
+            return Term;
+        }
+
+        public GlossaryTerm Update(string term, GlossaryUpdate update)
+        {
+            LastTerm = term;
+            LastUpdate = update;
+            return Term;
+        }
+
+        public GlossaryTerm Archive(string term)
+        {
+            LastTerm = term;
+            return Term;
+        }
+    }
+
     private sealed class FakeRuleReviews : IEngineRuleReviewsPort
     {
         public Queue<RuleReviewStatus> Statuses { get; } = new();
@@ -8899,6 +8956,8 @@ public sealed partial class EngineTests
 
         public FakePostmortems Postmortems { get; } = new();
 
+        public FakeGlossary Glossary { get; } = new();
+
         public FakeRuleReviews RuleReviews { get; } = new();
 
         public FakeBoardReviews BoardReviews { get; } = new();
@@ -8930,6 +8989,7 @@ public sealed partial class EngineTests
                 Sync,
                 Rules,
                 Postmortems,
+                Glossary,
                 RuleReviews,
                 BoardReviews,
                 Initializer,
@@ -8954,6 +9014,7 @@ public sealed partial class EngineTests
                 Sync,
                 Rules,
                 Postmortems,
+                Glossary,
                 RuleReviews,
                 BoardReviews,
                 Initializer,

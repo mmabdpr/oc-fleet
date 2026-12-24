@@ -42,6 +42,41 @@ public sealed class AgentPromptTests
         "almost always should delegate product work",
     ];
 
+    // Test kind: contract test of prompt text clients rely on.
+    [Theory]
+    [InlineData("agents/fleet.md", "GLOSSARY:")]
+    [InlineData("agents/fleet-loop.md", "GLOSSARY:")]
+    [InlineData("agents/fleet-worker.md", "fleet_glossary")]
+    [InlineData("agents/fleet-architect.md", "glossary terms")]
+    [InlineData("agents/fleet-reviewer.md", "is an S2 finding")]
+    [InlineData("agents/fleet-verifier.md", "glossary terms")]
+    public void AgentPromptsLoadTheGlossary(string relativePath, string expected)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(expected, prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("agents/fleet.md")]
+    [InlineData("agents/fleet-loop.md")]
+    public void RootPromptsMakeAliasUseAnS2ReviewFinding(string relativePath)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("a banned alias or an undefined domain term in code, tests, commit text, or docs is S2", prompt, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("agents/fleet.md")]
     [InlineData("agents/fleet-loop.md")]

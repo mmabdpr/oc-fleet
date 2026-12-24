@@ -18,7 +18,7 @@ public sealed partial class EngineTests
         "loop_status", "loop_reset", "loop_pause", "loop_resume", "loop_ticker",
         "sync_enable", "sync_status", "sync_disable", "tool", "rules", "rule_show",
         "rule_add", "rule_update", "rule_archive", "postmortems", "postmortem_show", "postmortem_add",
-        "postmortem_update", "postmortem_close", "rules_review_status", "rules_review_complete",
+        "postmortem_update", "postmortem_close", "glossary", "glossary_show", "term_add", "term_update", "term_archive", "rules_review_status", "rules_review_complete",
         "board_review_complete", "export", "doctor",
     ];
 

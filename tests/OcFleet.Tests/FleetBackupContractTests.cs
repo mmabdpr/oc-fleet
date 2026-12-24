@@ -61,6 +61,7 @@ public sealed class FleetBackupContractTests
             "deliveries.json",
             "postmortems.json",
             "POSTMORTEMS.md",
+            "glossary.json",
             "sync/config.json",
             "sync/links.json",
             "sync/events.jsonl",

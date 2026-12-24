@@ -17,6 +17,8 @@ public static class FleetRoot
     public const string DeliveriesLockName = "deliveries.lock";
     public const string PostmortemsName = "postmortems.json";
     public const string PostmortemsMarkdownName = "POSTMORTEMS.md";
+    public const string GlossaryName = "glossary.json";
+    public const string GlossaryLockName = "glossary.lock";
     public const string LoopStateName = "state.json";
     public const string PauseName = "paused";
     public const string TickerName = "ticker.json";
@@ -279,6 +281,8 @@ public static class FleetRoot
     public static string PostmortemsPath(string root) => Path.Combine(root, FleetDir, PostmortemsName);
 
     public static string PostmortemsMarkdownPath(string root) => Path.Combine(root, FleetDir, PostmortemsMarkdownName);
+
+    public static string GlossaryPath(string root) => Path.Combine(root, FleetDir, GlossaryName);
 
     public static string LoopDir(string root) => Path.Combine(root, FleetDir, "loop");
 

@@ -23,6 +23,7 @@ public static class FleetBackupFormat
         FleetRoot.DeliveriesName,
         FleetRoot.PostmortemsName,
         FleetRoot.PostmortemsMarkdownName,
+        FleetRoot.GlossaryName,
         $"{FleetRoot.SyncDirName}/{FleetRoot.SyncConfigName}",
         $"{FleetRoot.SyncDirName}/{FleetRoot.SyncLinksName}",
         $"{FleetRoot.SyncDirName}/{FleetRoot.SyncEventsName}",
