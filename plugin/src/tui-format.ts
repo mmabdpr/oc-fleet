@@ -221,9 +221,14 @@ export function laneCounts(tasks: readonly BoardTask[]): Record<LaneId, number> 
 export function taskMatches(task: BoardTask, query: string): boolean {
     const needle = query.trim().toLowerCase()
     if (needle.length === 0) return true
-    return [task.id, task.title, task.owner ?? "", task.sync_reference ?? "", ...(task.touches ?? [])].some((value) =>
-        value.toLowerCase().includes(needle),
-    )
+    return [
+        task.id,
+        task.title,
+        task.owner ?? "",
+        task.sync_reference ?? "",
+        ...(task.touches ?? []),
+        ...taskTags(task),
+    ].some((value) => value.toLowerCase().includes(needle))
 }
 
 export function filterTasks(
@@ -231,12 +236,13 @@ export function filterTasks(
     lane: LaneId,
     query: string,
     includeArchived = false,
+    tags: readonly string[] = [],
 ): BoardTask[] {
     return tasks.filter((task) => {
         if (!includeArchived && lane !== "archived" && task.archived_at) return false
         if (lane === "archived" && !task.archived_at) return false
         if (lane !== "all" && lane !== "archived" && task.status !== lane) return false
-        return taskMatches(task, query)
+        return tagsMatch(task, tags) && taskMatches(task, query)
     })
 }
 
@@ -373,4 +379,51 @@ export function parseMarkdown(text: string): MarkdownBlock[] {
     }
     if (code && code.length > 0) blocks.push({ kind: "code", text: code.join("\n") })
     return blocks
+}
+
+/**
+ * Tag filters for the board. `board` applies to every lane; `lanes` holds an
+ * extra filter per lane. A card must carry every tag of both applicable
+ * filters, so the two combine with AND. Filters are view state only.
+ */
+export type TagFilters = {
+    board: readonly string[]
+    lanes: Partial<Record<LaneId, readonly string[]>>
+}
+
+export const NO_TAG_FILTERS: TagFilters = { board: [], lanes: {} }
+
+/** The tags on a card; payloads from older engines carry none. */
+export function taskTags(task: Pick<BoardTask, "tags">): string[] {
+    return task.tags ?? []
+}
+
+/** Normalize a typed tag list: split on commas or spaces, drop `#`, lowercase, de-duplicate. */
+export function parseTagInput(value: string): string[] {
+    const tags = value
+        .split(/[\s,]+/)
+        .map((part) => part.replace(/^#+/, "").toLowerCase())
+        .filter((part) => part.length > 0)
+    return [...new Set(tags)]
+}
+
+/** True when the card carries every wanted tag, compared case-insensitively. An empty filter matches all cards. */
+export function tagsMatch(task: Pick<BoardTask, "tags">, wanted: readonly string[]): boolean {
+    if (wanted.length === 0) return true
+    const have = new Set(taskTags(task).map((tag) => tag.toLowerCase()))
+    return wanted.every((tag) => have.has(tag.toLowerCase()))
+}
+
+/** The board-wide filter followed by the lane filter for one lane. */
+export function effectiveTags(filters: TagFilters | undefined, lane: LaneId): readonly string[] {
+    if (!filters) return []
+    return [...filters.board, ...(filters.lanes[lane] ?? [])]
+}
+
+/** A new filter set with the lane filter replaced; an empty list removes the entry. */
+export function withLaneTags(filters: TagFilters, lane: LaneId, tags: readonly string[]): TagFilters {
+    const lanes: Partial<Record<LaneId, readonly string[]>> = { ...filters.lanes }
+    if (tags.length > 0) lanes[lane] = tags
+    else delete lanes[lane]
+    return { board: filters.board, lanes }
 }

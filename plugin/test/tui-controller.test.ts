@@ -2472,3 +2472,63 @@ test("board togglePause warns when the schedule keeps auto-ticks paused", async 
         variant: "warning",
     })
 })
+
+async function taggedController() {
+    const tasks = [
+        task({ id: "T-1", status: "ready", tags: ["ui", "core"] }),
+        task({ id: "T-2", status: "ready", tags: ["ui"] }),
+        task({ id: "T-3", status: "doing" }),
+    ]
+    const harness = boardPorts({
+        call: async (method) => (method === "list" ? tasks : method === "status" ? status() : {}),
+    })
+    const controller = createBoardController(harness.ports)
+    await controller.refresh()
+    return { controller, rec: harness.rec }
+}
+
+test("a board-wide tag filter hides cards without the tags and moves the selection onto a visible card", async () => {
+    const { controller } = await taggedController()
+    controller.selectTask("T-3")
+
+    controller.applyBoardTags(["core"])
+
+    assert.equal(controller.state().selectedId, "T-1")
+    assert.deepEqual(controller.state().tagFilters, { board: ["core"], lanes: {} })
+})
+
+test("board and lane tag filters combine with AND and clamp navigation to the matches", async () => {
+    const { controller } = await taggedController()
+    controller.applyBoardTags(["ui"])
+
+    controller.applyLaneTags("ready", ["core"])
+    controller.setLane("ready")
+    controller.moveTask(1)
+
+    assert.equal(controller.state().selectedId, "T-1")
+    assert.equal(controller.boardTask()?.id, "T-1")
+})
+
+test("clearing a lane tag filter restores the lane cards", async () => {
+    const { controller } = await taggedController()
+    controller.applyLaneTags("ready", ["core"])
+
+    controller.applyLaneTags("ready", [])
+    controller.setLane("ready")
+    controller.selectTask("T-2")
+
+    assert.equal(controller.boardTask()?.id, "T-2")
+    assert.deepEqual(controller.state().tagFilters.lanes, {})
+})
+
+test("changing a tag filter leaves the free-text query alone and issues no engine calls", async () => {
+    const { controller, rec } = await taggedController()
+    controller.applyFilter("T-")
+    const before = rec.calls.length
+
+    controller.applyBoardTags(["ui"])
+    controller.applyLaneTags("doing", ["x"])
+
+    assert.equal(controller.state().query, "T-")
+    assert.equal(rec.calls.length, before)
+})

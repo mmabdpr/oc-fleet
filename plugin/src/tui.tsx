@@ -27,6 +27,8 @@ import {
     statusTone,
     truncate,
     type LaneId,
+    taskTags,
+    type TagFilters,
 } from "./tui-format"
 import {
     chooseFleetCommand,
@@ -107,6 +109,8 @@ import {
     sectionHeading,
     selectedCardScrollTop,
     sortLaneFor,
+    tagChipLine,
+    tagFilterLabel,
     taskCardMeta,
     taskFlagLine,
     throughputLine,
@@ -488,10 +492,19 @@ function BoardPanel(props: {
                 placeholder: "id, title, owner, touch, or sync reference",
                 value,
             }),
+        promptTags: (title, value) =>
+            dialog.prompt({
+                title,
+                placeholder: "space or comma separated tags; empty clears",
+                value,
+            }),
+        tagLane: () => sortLaneFor(controller.state().lane, controller.boardTask()),
         openTask: controller.openTask,
         refresh: controller.refresh,
         forgetDetail: controller.forgetDetail,
         applyFilter: controller.applyFilter,
+        applyBoardTags: controller.applyBoardTags,
+        applyLaneTags: controller.applyLaneTags,
         chooseAction: chooseTaskAction,
         runAction: runTaskAction,
     })
@@ -561,6 +574,8 @@ function BoardPanel(props: {
             loop: () => void openLoop(),
             coordinator: () => void openCoordinator(),
             filter: () => void panel.filter(),
+            boardTags: () => void panel.boardTags(),
+            laneTags: () => void panel.laneTags(),
             close: props.onClose,
             toggleView: props.onToggleView,
             help: () => props.onHelp?.(),
@@ -569,7 +584,8 @@ function BoardPanel(props: {
 
     const counts = () => board().status!.counts
     const laneCount = () => laneCounts(board().tasks)
-    const selectedTask = () => selectedTaskFor(board().tasks, board().query, board().selectedId, sortState().columns)
+    const selectedTask = () =>
+        selectedTaskFor(board().tasks, board().query, board().selectedId, sortState().columns, board().tagFilters)
     const currentTask = () => selectedTask()
     const wip = () => board().status?.wip
     const deliveryPending = () => board().status?.delivery_pending
@@ -764,6 +780,9 @@ function BoardPanel(props: {
                         <text fg={muted} onMouseUp={() => void panel.filter()}>
                             {line(`[ filter${board().query ? `: ${truncate(board().query, 24)}` : ""} ]`)}
                         </text>
+                        <text fg={muted} onMouseUp={() => void panel.boardTags()}>
+                            {line(`[ tags${tagFilterLabel(board().tagFilters)} ]`)}
+                        </text>
                         <text
                             fg={muted}
                             onMouseUp={() => {
@@ -796,6 +815,7 @@ function BoardPanel(props: {
                     <BoardColumns
                         tasks={board().tasks}
                         query={board().query}
+                        tagFilters={board().tagFilters}
                         selectedId={board().selectedId}
                         focusLane={board().lane}
                         sorts={sortState().columns}
@@ -811,6 +831,7 @@ function BoardPanel(props: {
                         <text fg={muted}>{line("↑↓ task · ←→ lane · enter open · a actions")}</text>
                         <text fg={muted}>{line("r refresh/check again · / filter · v view · esc close")}</text>
                         <text fg={muted}>{line("/fleet maintenance · /fleet sync")}</text>
+                        <text fg={muted}>{line("g board tags · f lane tags")}</text>
                         <text fg={muted}>{line("t tick · p pause/resume · s sort · d direction · y link sorts")}</text>
                         <text fg={muted}>{line("l loop · c coordinator · click/wheel work")}</text>
                         <text fg={muted} onMouseDown={props.onClose}>
@@ -826,6 +847,7 @@ function BoardPanel(props: {
 function BoardColumns(props: {
     tasks: readonly BoardTask[]
     query: string
+    tagFilters: TagFilters
     selectedId: string | null
     focusLane: LaneId
     sorts: ColumnSorts
@@ -849,7 +871,7 @@ function BoardColumns(props: {
         const selected = props.tasks.find((item) => item.id === props.selectedId)
         const lane = selected ? sortLaneFor("all", selected) : undefined
         if (!lane) return
-        const items = laneTasksFor(props.tasks, lane, props.query, props.sorts)
+        const items = laneTasksFor(props.tasks, lane, props.query, props.sorts, props.tagFilters)
         const top = selectedCardScrollTop(
             items,
             props.selectedId,
@@ -873,7 +895,8 @@ function BoardColumns(props: {
                 <For each={BOARD_LANES}>
                     {(lane) => {
                         const sort = () => columnSort(props.sorts, lane.id)
-                        const items = () => laneTasksFor(props.tasks, lane.id, props.query, props.sorts)
+                        const items = () =>
+                            laneTasksFor(props.tasks, lane.id, props.query, props.sorts, props.tagFilters)
                         const color = () => (lane.id === "archived" ? muted : statusTone(lane.id))
                         return (
                             <box
@@ -916,6 +939,7 @@ function BoardColumns(props: {
                                         const selected = () => props.selectedId === task.id
                                         const titleLine = () => fitLine(`${task.id}  ${task.title}`, CARD_CONTENT_WIDTH)
                                         const reference = () => fitLine(referenceFor(task), CARD_CONTENT_WIDTH)
+                                        const tagLine = () => tagChipLine(taskTags(task), CARD_CONTENT_WIDTH)
                                         return (
                                             <box
                                                 flexDirection="column"
@@ -929,6 +953,9 @@ function BoardColumns(props: {
                                                 <text fg={muted}>
                                                     {fitLine(taskCardMeta(task), CARD_CONTENT_WIDTH)}
                                                 </text>
+                                                <Show when={tagLine()}>
+                                                    <text fg={accent}>{tagLine()}</text>
+                                                </Show>
                                                 <Show when={reference()}>
                                                     <text fg={accent}>{reference()}</text>
                                                 </Show>

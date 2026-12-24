@@ -6,19 +6,24 @@ import {
     clamp,
     deliveryBar,
     deliverySummary,
+    effectiveTags,
     filterTasks,
     formatMinutes,
     formatWhen,
     laneCounts,
     parseMarkdown,
+    parseTagInput,
     percent,
     riskTone,
     sparkline,
     statusTone,
     taskFlags,
     taskMatches,
+    tagsMatch,
     truncate,
     verdictTone,
+    withLaneTags,
+    type TagFilters,
 } from "../src/tui-format.ts"
 
 function task(overrides: Partial<BoardTask> = {}): BoardTask {
@@ -333,4 +338,61 @@ test("markdown fences keep inner content and close correctly", () => {
     assert.deepEqual(parseMarkdown("  ```\ncode at eof"), [{ kind: "code", text: "code at eof" }])
     assert.deepEqual(parseMarkdown("```\n```"), [{ kind: "code", text: "" }])
     assert.deepEqual(parseMarkdown("```"), [])
+})
+
+test("tag matching requires every wanted tag, ignores case, and treats a missing tag list as untagged", () => {
+    const cases: Array<[string, Partial<BoardTask>, string[], boolean]> = [
+        ["empty filter matches untagged", {}, [], true],
+        ["non-empty filter rejects untagged", {}, ["ui"], false],
+        ["single tag present", { tags: ["UI", "core"] }, ["ui"], true],
+        ["all tags present", { tags: ["ui", "core"] }, ["core", "ui"], true],
+        ["one tag missing", { tags: ["ui"] }, ["ui", "core"], false],
+    ]
+    for (const [name, overrides, wanted, expected] of cases) {
+        assert.equal(tagsMatch(task(overrides), wanted), expected, name)
+    }
+})
+
+test("tag input is split on commas and spaces, stripped of hashes, lowercased, and de-duplicated", () => {
+    const parsed = parseTagInput(" #UI, core  ui,, ##x ")
+
+    assert.deepEqual(parsed, ["ui", "core", "x"])
+})
+
+test("effective tags join the board filter and the lane filter and tolerate no filters", () => {
+    const filters: TagFilters = { board: ["a"], lanes: { ready: ["b"] } }
+
+    assert.deepEqual(
+        [effectiveTags(filters, "ready"), effectiveTags(filters, "doing"), effectiveTags(undefined, "ready")],
+        [["a", "b"], ["a"], []],
+    )
+})
+
+test("replacing a lane tag filter sets, overwrites, and removes the entry", () => {
+    const start: TagFilters = { board: ["a"], lanes: { ready: ["x"] } }
+
+    const set = withLaneTags(start, "doing", ["d"])
+    const overwritten = withLaneTags(set, "ready", ["y"])
+    const cleared = withLaneTags(overwritten, "ready", [])
+
+    assert.deepEqual(cleared, { board: ["a"], lanes: { doing: ["d"] } })
+    assert.deepEqual(start, { board: ["a"], lanes: { ready: ["x"] } })
+})
+
+test("filterTasks applies the tag filter together with the query and finds cards by tag text", () => {
+    const tasks = [task({ id: "T-1", tags: ["ui"] }), task({ id: "T-2", tags: ["ui", "core"] }), task({ id: "T-3" })]
+
+    const tagged = filterTasks(tasks, "all", "", false, ["ui", "core"]).map((item) => item.id)
+    const byQuery = filterTasks(tasks, "all", "core", false).map((item) => item.id)
+    const both = filterTasks(tasks, "all", "T-1", false, ["core"]).map((item) => item.id)
+
+    assert.deepEqual([tagged, byQuery, both], [["T-2"], ["T-2"], []])
+})
+
+test("tui-format stays free of host and RPC imports", async () => {
+    const { readFile } = await import("node:fs/promises")
+
+    const source = await readFile(new URL("../src/tui-format.ts", import.meta.url), "utf8")
+
+    assert.deepEqual(source.match(/^import .*$/gm), ['import type { BoardTask, Delivery } from "./tui-types"'])
 })

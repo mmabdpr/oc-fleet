@@ -7,9 +7,20 @@ import type {
     VerificationRecord,
 } from "./tui-types.ts"
 import { attachmentSize, type AttachmentMetadata } from "./ui-model.ts"
-import { bar, formatWhen, sparkline, taskFlags, truncate, type LaneId, type MarkdownBlock } from "./tui-format.ts"
+import {
+    bar,
+    displayWidth,
+    formatWhen,
+    sparkline,
+    taskFlags,
+    taskTags,
+    truncate,
+    type LaneId,
+    type MarkdownBlock,
+    type TagFilters,
+} from "./tui-format.ts"
 
-export { displayWidth } from "./tui-format.ts"
+export { displayWidth }
 
 export type WipFields = {
     doing?: number
@@ -157,9 +168,9 @@ export function taskFlagLine(task: BoardTask): string {
     return fitLine(taskFlags(task).slice(0, 2).join(" · ") || task.status, CARD_CONTENT_WIDTH)
 }
 
-/** Rows a board card occupies: border, title, meta, flags, and optional reference. */
-export function taskCardHeight(task: Pick<BoardTask, "sync_reference" | "delivery">): number {
-    return referenceFor(task) ? 6 : 5
+/** Rows a board card occupies: border, title, meta, flags, and optional tags and reference. */
+export function taskCardHeight(task: Pick<BoardTask, "sync_reference" | "delivery" | "tags">): number {
+    return 5 + (referenceFor(task) ? 1 : 0) + (taskTags(task).length > 0 ? 1 : 0)
 }
 
 /**
@@ -271,4 +282,30 @@ export function verificationLine(item: VerificationRecord): string {
 
 export function eventLine(item: TaskEventRecord): string {
     return `  ${formatWhen(item.at)} ${item.kind}${item.actor ? ` · ${item.actor}` : ""}`
+}
+
+/**
+ * One card row of tag chips (`#tag`) that fits the width. Tags that do not fit
+ * are summarized as `+N`; a first tag wider than the row is truncated.
+ */
+export function tagChipLine(tags: readonly string[], width: number): string {
+    const chips = tags.map((tag) => `#${tag}`)
+    let line = ""
+    for (const [index, chip] of chips.entries()) {
+        const rest = chips.length - index - 1
+        const suffix = rest > 0 ? ` +${rest}` : ""
+        const next = line ? `${line} ${chip}` : chip
+        if (displayWidth(next + suffix) <= width) {
+            line = next
+            continue
+        }
+        if (line) return `${line} +${chips.length - index}`
+        return truncate(chip, Math.max(1, width - displayWidth(suffix))) + suffix
+    }
+    return line
+}
+
+/** Button suffix naming the active board-wide tag filter, or nothing when it is off. */
+export function tagFilterLabel(filters: Pick<TagFilters, "board">): string {
+    return filters.board.length > 0 ? `: ${truncate(filters.board.map((tag) => `#${tag}`).join(" "), 24)}` : ""
 }
