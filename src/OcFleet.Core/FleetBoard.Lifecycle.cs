@@ -737,7 +737,7 @@ public sealed partial class FleetBoard
 
             entity.Status = TaskStatus.Blocked;
             entity.BlockedReason = reason;
-            if (FleetValues.AsksForUserDecision(reason))
+            if (!integrationBlock && FleetValues.AsksForUserDecision(reason))
             {
                 entity.TagsJson = FleetMapping.SerializeTags(
                     FleetValues.WithNeedsUserDecisionTag(FleetMapping.ParseTags(entity.TagsJson)));

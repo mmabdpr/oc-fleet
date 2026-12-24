@@ -403,6 +403,21 @@ public sealed class TaskTagsTests : IDisposable
     }
 
     [Fact]
+    public void IntegrationBlockMentioningUserDecisionFileAddsNoTag()
+    {
+        var board = OpenBoard();
+        var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
+        using (var connection = Open(BoardPath()))
+        {
+            Exec(connection, $"UPDATE tasks SET status = 'done' WHERE id = '{id}'");
+        }
+
+        var blocked = board.BlockTask(id, "merge conflict: docs/user decision.md");
+
+        Assert.Equal(["one"], blocked.Tags);
+    }
+
+    [Fact]
     public void BlockingForUserDecisionAtTagCapDoesNotThrowOrAddTag()
     {
         var board = OpenBoard();
