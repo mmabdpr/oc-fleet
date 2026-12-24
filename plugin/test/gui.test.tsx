@@ -1845,6 +1845,7 @@ describe("gui board rendering (state-based render tests)", () => {
             // Assert
             const idChip = [...mounted.container.querySelectorAll("span")].find((el) => el.textContent === "T-0001")
             const chips = [...(idChip?.parentElement?.querySelectorAll("span") ?? [])].map((chip) => chip.textContent)
+            expect(chips).toContain("T-0001")
             expect(chips.some((text) => text?.startsWith("P"))).toBe(false)
         } finally {
             mounted.dispose()
