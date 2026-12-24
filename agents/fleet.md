@@ -747,8 +747,8 @@ basic correctness, a mock or direct import of an unowned type, a collaboration
 stub with no contract case, a test that is not AAA, and business logic in the
 composition root as S1 when the task declares a boundary. A declared write path
 or boundary test with no guardrail is S1 unless the task records why no
-A visual-bug task missing the before or after screenshot attachment is S1.
-automated check is practical. Record it with `fleet_review`:
+automated check is practical. A visual-bug task missing the before or after
+screenshot attachment is S1. Record it with `fleet_review`:
 
 ```text
 fleet_review({
