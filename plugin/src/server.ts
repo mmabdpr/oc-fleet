@@ -37,6 +37,7 @@ import {
     applyAgentModels,
     describeLoopModel,
     ensureLoopSession,
+    rotateLoopSession,
     findLoopSession,
     isLoopParentEligible,
     loopModelMarkerKey,
@@ -998,6 +999,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 release: async () => {
                     await port.call("loop_lease_release", { owner }, projectRoot)
                 },
+                // Re-acquiring with the same owner token extends the engine lease.
+                renew: async () => {
+                    await port.call("loop_lease_acquire", { owner }, projectRoot)
+                },
             }
         },
     }
@@ -1335,9 +1340,17 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
             if (step.kind === "rotate") {
                 deps.console.info(`[oc-fleet] engine requested loop rotation: ${step.reason}`)
-                await retireSession(projectRoot, sessionID)
+                const exhausted = sessionID
                 try {
-                    sessionID = await ensureLoopSessionFor(projectRoot, parentSessionID)
+                    // Retire and recreate under one lease hold so no other caller
+                    // can create a loop between the two steps.
+                    resolveRouting(projectRoot)
+                    sessionID = await rotateLoopSession(
+                        projectRoot,
+                        parentSessionID,
+                        () => retireSession(projectRoot, exhausted),
+                        loopSessionDeps,
+                    )
                 } catch (error) {
                     return fail(message(error))
                 }

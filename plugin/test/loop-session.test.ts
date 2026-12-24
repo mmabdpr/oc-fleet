@@ -25,6 +25,7 @@ import {
     recoverLoopModel,
     refuseParentlessLoopSession,
     restartLoopSession,
+    rotateLoopSession,
     resolveAgentModels,
     routingFingerprint,
     sameModel,
@@ -622,6 +623,7 @@ function leaseFixture() {
                     if (state.holder === token) state.holder = undefined
                     state.released += 1
                 },
+                renew: async () => undefined,
             }
         },
     }
@@ -1829,8 +1831,8 @@ test("recovery recreates the loop with the configured model when retargeting is 
             model: CONFIGURED_LOOP_MODEL,
         },
     ])
-    assert.ok(fixture.calls.indexOf("remember:ses_new") < fixture.calls.indexOf("retire:ses_loop"))
-    assert.ok(fixture.calls.indexOf("retire:ses_loop") < fixture.calls.indexOf("prepare:ses_new:ses_parent"))
+    assert.ok(fixture.calls.indexOf("retire:ses_loop") < fixture.calls.indexOf("create:ses_parent"))
+    assert.ok(fixture.calls.indexOf("remember:ses_new") < fixture.calls.indexOf("prepare:ses_new:ses_parent"))
     assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
 })
 
@@ -2118,98 +2120,6 @@ test("recovery uses the resolved parent when the live loop has none", async () =
     assert.equal(fixture.created[0]?.parentID, "ses_parent")
 })
 
-test("recovery reports a replacement create failure and keeps the old loop", async () => {
-    // Arrange
-    const fixture = modelRecoveryFixture({
-        createSession: async () => {
-            throw new Error("agent is unavailable")
-        },
-    })
-
-    // Act
-    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
-
-    // Assert
-    assert.equal(result.ok, false)
-    assert.equal(result.action, "failed")
-    assert.equal(result.error, "agent is unavailable")
-    assert.match(result.next_step, /left unchanged/)
-    assert.ok(!fixture.calls.includes("remember:ses_new"))
-})
-
-test("recovery archives a parentless replacement and keeps the old loop", async () => {
-    // Arrange
-    const fixture = modelRecoveryFixture({
-        createSession: async (input) => ({ id: "ses_new", agent: input.agent, title: input.title }),
-    })
-
-    // Act
-    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
-
-    // Assert
-    assert.equal(result.ok, false)
-    assert.equal(result.action, "failed")
-    assert.equal(result.session, "ses_loop")
-    assert.match(result.error ?? "", /without a parent/)
-    assert.ok(fixture.calls.includes("archive:ses_new"))
-    assert.ok(!fixture.calls.includes("remember:ses_new"))
-    assert.ok(fixture.calls.some((call) => call.startsWith("error:") && !call.includes("ses_new")))
-    assert.ok(fixture.calls.some((call) => call.startsWith("error:")))
-})
-
-test("recovery reports a retirement failure with the replacement tracked and prepared", async () => {
-    // Arrange
-    const fixture = modelRecoveryFixture({
-        retireSession: async () => {
-            throw new Error("archive denied")
-        },
-    })
-
-    // Act
-    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
-
-    // Assert
-    assert.equal(result.ok, false)
-    assert.equal(result.action, "recreated")
-    assert.equal(result.retirement_failed, true)
-    assert.equal(result.session, "ses_new")
-    assert.equal(result.matches, true)
-    assert.match(result.error ?? "", /archive denied/)
-    assert.match(result.next_step, /ses_new/)
-    assert.match(result.next_step, /ses_loop/)
-    assert.ok(fixture.calls.includes("remember:ses_new"))
-    assert.ok(fixture.calls.includes("prepare:ses_new:ses_parent"))
-})
-
-test("recovery reports a retirement and preparation failure together", async () => {
-    // Arrange
-    const fixture = modelRecoveryFixture({
-        retireSession: async () => {
-            throw new Error("archive denied")
-        },
-        prepareSession: async () => {
-            throw new Error("parent storage unavailable")
-        },
-    })
-
-    // Act
-    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
-
-    // Assert
-    assert.equal(result.action, "recreated")
-    assert.equal(result.retirement_failed, true)
-    assert.match(result.error ?? "", /archive denied/)
-    assert.match(result.error ?? "", /parent storage unavailable/)
-    assert.match(result.next_step, /retire the previous session/)
-    assert.ok(
-        fixture.calls.some(
-            (call) =>
-                call.startsWith("error:") &&
-                call.includes(`could not prepare replacement session ${sessionRef("ses_new")}:`),
-        ),
-    )
-})
-
 test("recovery catches an in-place retarget marker failure and reports it", async () => {
     // Arrange
     const fixture = modelRecoveryFixture({
@@ -2259,182 +2169,6 @@ test("recovery logs a routing fingerprint write failure and continues", async ()
     assert.ok(fixture.calls.some((call) => call.startsWith("error:") && call.includes("agent routing fingerprint")))
 })
 
-test("recovery archives a replacement whose session tracking fails and restores the old tracking", async () => {
-    // Arrange
-    const trackingAttempts: string[] = []
-    const fixture = modelRecoveryFixture({
-        rememberSession: async (_projectRoot, sessionID) => {
-            trackingAttempts.push(sessionID)
-            if (sessionID === "ses_new") {
-                throw new Error("storage unavailable")
-            }
-        },
-    })
-
-    // Act
-    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
-
-    // Assert
-    assert.equal(result.ok, false)
-    assert.equal(result.action, "failed")
-    assert.equal(result.tracking_failed, true)
-    assert.equal(result.session, "ses_loop")
-    assert.match(result.error ?? "", /ses_new/)
-    assert.match(result.error ?? "", /ses_loop/)
-    assert.match(result.error ?? "", /storage unavailable/)
-    assert.match(result.next_step, /Fix the session storage failure/)
-    assert.deepEqual(trackingAttempts, ["ses_new", "ses_loop"])
-    assert.ok(fixture.calls.includes("archive:ses_new"))
-    assert.ok(!fixture.calls.some((call) => call.startsWith("retire:")))
-    assert.deepEqual(fixture.markers, [])
-})
-
-test("recovery archives a replacement whose applied-model write fails and restores the old tracking", async () => {
-    // Arrange
-    const fixture = modelRecoveryFixture({
-        rememberAppliedModel: async () => {
-            throw new Error("marker storage unavailable")
-        },
-    })
-
-    // Act
-    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
-
-    // Assert
-    assert.equal(result.ok, false)
-    assert.equal(result.action, "failed")
-    assert.equal(result.tracking_failed, true)
-    assert.equal(result.session, "ses_loop")
-    assert.match(result.error ?? "", /marker storage unavailable/)
-    assert.ok(fixture.calls.includes("remember:ses_new"))
-    assert.ok(fixture.calls.includes("remember:ses_loop"))
-    assert.ok(fixture.calls.includes("archive:ses_new"))
-    assert.ok(!fixture.calls.some((call) => call.startsWith("retire:")))
-})
-
-test("recovery reports when restoring the old tracking fails after rolling back a replacement", async () => {
-    // Arrange
-    const fixture = modelRecoveryFixture({
-        rememberSession: async (_projectRoot, sessionID) => {
-            throw new Error(`cannot track ${sessionID}`)
-        },
-        rememberAppliedModel: async () => {
-            throw new Error("marker storage unavailable")
-        },
-    })
-
-    // Act
-    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
-
-    // Assert
-    assert.equal(result.ok, false)
-    assert.equal(result.action, "failed")
-    assert.equal(result.tracking_failed, true)
-    assert.match(result.error ?? "", /Restoring tracking to ses_loop failed/)
-    assert.match(result.next_step, /run fleet_model_recover again/)
-})
-
-test("recovery adopts a tracked replacement when archiving it fails", async () => {
-    // Arrange
-    let trackingAttempts = 0
-    const fixture = modelRecoveryFixture({
-        rememberSession: async (_projectRoot, sessionID) => {
-            if (sessionID === "ses_new") {
-                trackingAttempts += 1
-                if (trackingAttempts === 1) {
-                    throw new Error("storage unavailable")
-                }
-            }
-        },
-        archiveSession: async () => {
-            throw new Error("archive denied")
-        },
-    })
-
-    // Act
-    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
-
-    // Assert
-    assert.equal(result.action, "recreated")
-    assert.equal(result.ok, false)
-    assert.equal(result.tracking_failed, true)
-    assert.equal(result.session, "ses_new")
-    assert.equal(result.matches, true)
-    assert.equal(result.retirement_failed, undefined)
-    assert.deepEqual(result.current_model, CONFIGURED_LOOP_MODEL)
-    assert.match(result.error ?? "", /storage unavailable/)
-    assert.match(result.error ?? "", /archive denied/)
-    assert.match(result.next_step, /run fleet_models to confirm/)
-    assert.equal(trackingAttempts, 2)
-    assert.ok(fixture.calls.includes("retire:ses_loop"))
-    assert.ok(fixture.calls.includes("prepare:ses_new:ses_parent"))
-    assert.deepEqual(fixture.markers, [CONFIGURED_LOOP_MODEL])
-})
-
-test("recovery adopts a replacement after a marker failure when archiving fails", async () => {
-    // Arrange
-    const fixture = modelRecoveryFixture({
-        rememberAppliedModel: async () => {
-            throw new Error("marker storage unavailable")
-        },
-        archiveSession: async () => {
-            throw new Error("archive denied")
-        },
-        retireSession: async () => {
-            throw new Error("retirement denied")
-        },
-    })
-
-    // Act
-    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
-
-    // Assert
-    assert.equal(result.action, "recreated")
-    assert.equal(result.ok, false)
-    assert.equal(result.tracking_failed, true)
-    assert.equal(result.retirement_failed, true)
-    assert.equal(result.marker_failed, true)
-    assert.match(result.error ?? "", /marker storage unavailable/)
-    assert.match(result.error ?? "", /retirement denied/)
-    assert.match(result.error ?? "", /Recording the applied model failed/)
-    assert.match(result.next_step, /retire the previous session ses_loop manually/)
-})
-
-test("recovery adopts a replacement with a prepare failure when archiving fails", async () => {
-    // Arrange
-    let trackingAttempts = 0
-    const fixture = modelRecoveryFixture({
-        rememberSession: async () => {
-            trackingAttempts += 1
-            if (trackingAttempts === 1) {
-                throw new Error("storage unavailable")
-            }
-        },
-        archiveSession: async () => {
-            throw new Error("archive denied")
-        },
-        prepareSession: async () => {
-            throw new Error("parent storage unavailable")
-        },
-    })
-
-    // Act
-    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
-
-    // Assert
-    assert.equal(result.action, "recreated")
-    assert.equal(result.tracking_failed, true)
-    assert.equal(trackingAttempts, 2)
-    assert.match(result.error ?? "", /Preparing the replacement session failed/)
-    assert.ok(
-        fixture.calls.some(
-            (call) =>
-                call.startsWith("error:") &&
-                call.includes(`could not prepare replacement session ${sessionRef("ses_new")}:`),
-        ),
-    )
-})
-
 test("recovery reports a preparation failure after a successful replacement", async () => {
     // Arrange
     const fixture = modelRecoveryFixture({
@@ -2463,34 +2197,6 @@ test("recovery reports a preparation failure after a successful replacement", as
                 call.includes(`could not prepare replacement session ${sessionRef("ses_new")}:`),
         ),
     )
-})
-
-test("recovery reports an untracked replacement when archive and tracking retry both fail", async () => {
-    // Arrange
-    const fixture = modelRecoveryFixture({
-        rememberSession: async () => {
-            throw new Error("storage unavailable")
-        },
-        archiveSession: async () => {
-            throw new Error("archive denied")
-        },
-    })
-
-    // Act
-    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
-
-    // Assert
-    assert.equal(result.action, "failed")
-    assert.equal(result.ok, false)
-    assert.equal(result.tracking_failed, true)
-    assert.equal(result.session, "ses_new")
-    assert.match(result.error ?? "", /is live but its tracking write failed/)
-    assert.match(result.error ?? "", /storage unavailable/)
-    assert.match(result.error ?? "", /archive denied/)
-    assert.match(result.next_step, /Archive session ses_new manually/)
-    assert.match(result.next_step, /then run fleet_model_recover after storage recovers/)
-    assert.ok(!fixture.calls.some((call) => call.startsWith("retire:")))
-    assert.deepEqual(fixture.markers, [])
 })
 
 // Contract tests: the optional host session model capability behind the owned
@@ -2698,4 +2404,212 @@ test("a restart reports busy and creates nothing while the lease is held", async
     // Assert
     assert.equal(result.action, "busy")
     assert.deepEqual(fixture.created, [])
+})
+
+// Retire-first ordering: the old loop session is archived under the lease
+// before any replacement is created, so a failed retirement can never leave
+// two live loop sessions. Test kind: collaboration (fake host ports).
+function restartDeps(fixture: ReturnType<typeof modelRecoveryFixture>) {
+    return { ...fixture.deps, planRestart: async () => ({ action: "needs_session" as const }) }
+}
+
+test("a restart retires the old session before creating the replacement", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+
+    // Act
+    await restartLoopSession(LOOP_ROOT, undefined, undefined, restartDeps(fixture))
+
+    // Assert
+    assert.ok(fixture.calls.indexOf("retire:ses_loop") >= 0)
+    assert.ok(fixture.calls.indexOf("retire:ses_loop") < fixture.calls.indexOf("create:ses_parent"))
+})
+
+test("a restart whose retirement fails creates nothing and keeps the old session", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        retireSession: async () => {
+            throw new Error("archive denied")
+        },
+    })
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, restartDeps(fixture))
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.retirement_failed, true)
+    assert.deepEqual(fixture.created, [])
+})
+
+test("model recovery retires the old session before creating the replacement", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+
+    // Act
+    await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.ok(fixture.calls.indexOf("retire:ses_loop") >= 0)
+    assert.ok(fixture.calls.indexOf("retire:ses_loop") < fixture.calls.indexOf("create:ses_parent"))
+})
+
+test("model recovery whose retirement fails creates nothing", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        retireSession: async () => {
+            throw new Error("archive denied")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.retirement_failed, true)
+    assert.deepEqual(fixture.created, [])
+})
+
+test("a rotation retires the exhausted session under the lease before creating the next", async () => {
+    // Arrange
+    const fixture = loopSessionFixture()
+
+    // Act
+    await rotateLoopSession(LOOP_ROOT, undefined, async () => void fixture.calls.push("retire:ses_old"), fixture.deps)
+
+    // Assert
+    assert.ok(fixture.calls.indexOf("retire:ses_old") < fixture.calls.indexOf("create:ses_parent"))
+    assert.equal(fixture.lease.holder, undefined)
+})
+
+test("a rotation does not retire anything while another operation holds the lease", async () => {
+    // Arrange
+    const fixture = loopSessionFixture({ lease: { acquire: async () => undefined } })
+
+    // Act
+    const error = await rotateLoopSession(
+        LOOP_ROOT,
+        undefined,
+        async () => void fixture.calls.push("retire:ses_old"),
+        fixture.deps,
+    ).catch((reason: unknown) => reason)
+
+    // Assert
+    assert.ok(error instanceof LoopLeaseHeldError)
+    assert.deepEqual(fixture.calls, [])
+})
+
+test("a tick that overlaps a lease holder reuses the live session without touching it", async () => {
+    // Arrange
+    const fixture = loopSessionFixture({ lease: { acquire: async () => undefined } })
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+
+    // Act
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(sessionID, "ses_live")
+    assert.deepEqual(fixture.calls, [])
+})
+
+test("a lease holder that keeps renewing is renewed while the operation runs", async () => {
+    // Arrange
+    const renewals: string[] = []
+    const fixture = loopSessionFixture({
+        lease: {
+            acquire: async () => ({
+                release: async () => void renewals.push("release"),
+                renew: async () => void renewals.push("renew"),
+            }),
+        },
+        createSession: async (input) => {
+            await new Promise((resolve) => setTimeout(resolve, 30))
+            return { id: "ses_created", parentID: input.parentID, agent: input.agent, title: input.title }
+        },
+    })
+
+    // Act
+    await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps, { renewEveryMs: 5 })
+
+    // Assert
+    assert.ok(renewals.includes("renew"))
+    assert.equal(renewals.at(-1), "release")
+})
+
+// Recovery after the old loop was retired: no replacement may be left live
+// unless it is tracked, and the next tick starts a loop when none is live.
+test("recovery reports no live loop when the replacement cannot be created after retirement", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        createSession: async () => {
+            throw new Error("agent is unavailable")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.ok, false)
+    assert.equal(result.action, "failed")
+    assert.equal(result.error, "agent is unavailable")
+    assert.match(result.next_step, /no replacement is live/)
+})
+
+test("recovery archives a parentless replacement after retiring the old loop", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        createSession: async (input) => ({ id: "ses_new", agent: input.agent, title: input.title }),
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.match(result.error ?? "", /without a parent/)
+    assert.ok(fixture.calls.includes("archive:ses_new"))
+    assert.ok(!fixture.calls.includes("remember:ses_new"))
+    assert.ok(fixture.calls.some((call) => call.startsWith("error:") && !call.includes("ses_new")))
+})
+
+test("recovery archives a replacement whose tracking write fails", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        rememberSession: async () => {
+            throw new Error("storage unavailable")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.tracking_failed, true)
+    assert.match(result.error ?? "", /storage unavailable/)
+    assert.ok(fixture.calls.includes("archive:ses_new"))
+})
+
+test("recovery keeps a live replacement tracked when archiving it fails after a tracking failure", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture({
+        rememberAppliedModel: async () => {
+            throw new Error("marker storage unavailable")
+        },
+        archiveSession: async () => {
+            throw new Error("archive denied")
+        },
+    })
+
+    // Act
+    const result = await recoverLoopModel(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "recreated")
+    assert.equal(result.tracking_failed, true)
+    assert.equal(result.session, "ses_new")
+    assert.match(result.error ?? "", /archive denied/)
+    assert.match(result.next_step, /Archive session ses_new manually/)
 })
