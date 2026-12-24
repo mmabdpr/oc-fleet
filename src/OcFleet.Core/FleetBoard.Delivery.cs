@@ -93,18 +93,19 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             plan,
             RecordedParentCancelled(previous));
         var reviewedTips = new[] { task.HeadSha, previous?.HeadSha, previous?.PendingRetargetHeadSha, head };
-        if (retarget)
-        {
-            head = RebaseRetargetOrResume(task, previous!, plan, worktree, head);
-        }
-
-        // The remote-tip guard runs first so a refused push never costs a
-        // provider lookup.
-        var pushArguments = PushArguments(worktree, branch, retarget, [.. reviewedTips, head]);
+        // The remote-tip guard and the required lookup run before the retarget
+        // rebase so a refused push or failed lookup leaves the worktree and
+        // the saved delivery state untouched. The lease stays pinned to the
+        // remote tip read here; a retarget only rewrites the local head.
+        var pushArguments = PushArguments(worktree, branch, retarget, reviewedTips);
         var existing = provider == "github"
             ? FindGithubPullRequest(branch, required: true)
             : FindGitlabMergeRequest(branch, required: true);
         RequireExplanation(prose, DeliveryTitles(task, storedDelivery?.RequestTitle, existing?.RequestTitle));
+        if (retarget)
+        {
+            head = RebaseRetargetOrResume(task, previous!, plan, worktree, head);
+        }
 
         var push = _deliveryProcess.Git(worktree, pushArguments);
         if (push.ExitCode != 0)

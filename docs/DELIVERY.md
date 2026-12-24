@@ -43,8 +43,10 @@ does not count toward that minimum. The validated body is published unchanged
 as the squash commit body, with the title as the separate subject; the generated
 Summary/Changes template is used only when the gate is disabled and no body
 exists. `fleet_deliver` also reads the live title of an existing request before
-it pushes; if that lookup fails, delivery fails closed with
-`delivery_lookup_failed` and no push. The squash
+it pushes; if the provider command exits non-zero, delivery fails closed with
+`delivery_lookup_failed`, before any push, retarget rebase, or saved-state
+change. Malformed provider output reports `provider_failed` and also prevents
+the push. The squash
 subject is normalized to a Conventional Commit, and a body carrying a
 placeholder or internal metadata is never published. The rejection reason says
 how to fix it;

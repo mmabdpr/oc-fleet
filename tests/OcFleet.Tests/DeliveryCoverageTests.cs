@@ -602,6 +602,38 @@ public sealed class DeliveryCoverageTests
         Assert.Null(harness.Store.Get(id));
     }
 
+    // Test kind: collaboration. A lookup failure for a stacked child awaiting
+    // a retarget must abort before the rebase, push, or any saved-state change.
+    [Fact]
+    public void DeliverLeavesAStackedChildRecordUnchangedWhenTheLookupFails()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var child = StackedChildAwaitingRetarget(harness);
+        harness.Approve(child);
+        var before = harness.Store.Get(child);
+        harness.Process.GitOutputHandler = (_, arguments) => arguments[0] switch
+        {
+            "remote" => GithubRemote,
+            "rev-parse" => "reviewed-head",
+            _ => null,
+        };
+        Script(harness.Process, Fail("provider unavailable"));
+
+        // Act
+        var exception = Xunit.Record.Exception(() => harness.Board.Deliver(child));
+
+        // Assert
+        var error = Assert.IsType<FleetException>(exception);
+        Assert.Equal("delivery_lookup_failed", error.Code);
+        Assert.Equal(before, harness.Store.Get(child));
+        Assert.DoesNotContain(
+            harness.Process.GitCalls,
+            git => git.Contains("rebase", StringComparison.Ordinal)
+                || git.Contains("push", StringComparison.Ordinal));
+        Assert.Equal(0, RetargetEvents(harness, child));
+    }
+
     // Test kind: collaboration. Discovery keeps the null lookup contract.
     [Theory]
     [InlineData("github")]
@@ -1300,6 +1332,7 @@ public sealed class DeliveryCoverageTests
     {
         // Arrange
         using var harness = new Harness();
+        Script(harness.Process, Ok("[]"));
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Cancelled, title: "parent");
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
         _ = harness.Store.Save(StackedDelivery(child, parent));
@@ -1580,6 +1613,7 @@ public sealed class DeliveryCoverageTests
     {
         using var harness = new Harness();
         var child = StackedChildAwaitingRetarget(harness);
+        Script(harness.Process, Ok("[]"));
         harness.Process.GitHandler = (_, arguments) =>
             arguments[0] == "rebase" && arguments[1] != "--abort"
                 ? new GitResult(1, string.Empty, "conflict")
@@ -3665,6 +3699,7 @@ public sealed class DeliveryCoverageTests
     {
         // Arrange
         using var harness = new Harness();
+        Script(harness.Process, Ok("[]"));
         var parent = harness.NewTask(harness.Worktree, status: TaskStatus.Done, title: "parent");
         var child = harness.NewTask(harness.Worktree, branch: null, title: "child", parentId: parent);
         _ = harness.Store.Save(
@@ -4043,6 +4078,7 @@ public sealed class DeliveryCoverageTests
     {
         // Arrange
         using var harness = new Harness();
+        Script(harness.Process, Ok("[]"));
         var (_, child) = CancelledParentWithStackedChild(harness);
         ScriptHeads(harness, "reviewed-head");
         harness.Process.GitHandler = (_, arguments) =>
@@ -4059,7 +4095,9 @@ public sealed class DeliveryCoverageTests
             harness.Process.GitCalls,
             call => call.StartsWith("rebase", StringComparison.Ordinal)
                     || call.StartsWith("push", StringComparison.Ordinal));
-        Assert.Empty(harness.Process.ProviderCalls);
+        Assert.All(
+            harness.Process.ProviderCalls,
+            call => Assert.Contains("pr list", call, StringComparison.Ordinal));
     }
 
     // Test kind: collaboration through the owned delivery process port.
