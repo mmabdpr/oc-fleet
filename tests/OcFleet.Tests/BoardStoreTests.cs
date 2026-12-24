@@ -227,7 +227,8 @@ public sealed class BoardStoreTests : IDisposable
             new OcFleet.Engine.FleetRootPaths(TestFiles.FileSystem),
             source,
             TestClocks.Real(),
-            TestFiles.FileSystem);
+            TestFiles.FileSystem,
+            new SystemGitProbe());
 
         var board = engine.Open(_root);
 
@@ -245,7 +246,8 @@ public sealed class BoardStoreTests : IDisposable
             new OcFleet.Engine.FleetRootPaths(TestFiles.FileSystem),
             new FixedSource(core),
             TestClocks.Real(),
-            TestFiles.FileSystem).Open(_root)!;
+            TestFiles.FileSystem,
+            new SystemGitProbe()).Open(_root)!;
         var edited = new FleetConfig { MaxAttempts = 9 };
 
         // Act

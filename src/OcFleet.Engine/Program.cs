@@ -760,7 +760,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         var engine = new FleetEngine(
             root,
             new EnginePorts(
-                new FleetBoardSource(_paths, boards, _clock, _fileSystem),
+                new FleetBoardSource(_paths, boards, _clock, _fileSystem, _boardGit),
                 _paths,
                 _environment,
                 _git,
@@ -3187,17 +3187,20 @@ internal sealed class FleetBoardSource : IEngineBoardSource
     private readonly IBoardSource _boards;
     private readonly IClock _clock;
     private readonly IFleetFileSystem _files;
+    private readonly IGit _git;
 
     public FleetBoardSource(
         IEnginePaths paths,
         IBoardSource boards,
         IClock clock,
-        IFleetFileSystem files)
+        IFleetFileSystem files,
+        IGit git)
     {
         _paths = paths;
         _boards = boards;
         _clock = clock;
         _files = files;
+        _git = git;
     }
 
     public IEngineBoard? Open(string root)
@@ -3210,10 +3213,16 @@ internal sealed class FleetBoardSource : IEngineBoardSource
         var board = _boards.Open(root);
         var deliveryQueries = new DeliveryQueryHandler(new FleetDeliveries(root, _clock, _files));
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
+        var aliasGate = new GlossaryAliasGate(
+            new FleetBoardGlossaryAliasSource(board, new FleetGlossary(root, _clock, _files)),
+            new GitGlossaryDiffSource(_git, root, board.ResolveBaseRef),
+            new GlossaryAliasWarningLines(Console.Error.WriteLine));
         var commands = new BoardCommandHandler(
-            new VisualEvidenceBoardWritePort(
-                new FleetBoardWriteAdapter(board),
-                new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))));
+            new GlossaryAliasBoardWritePort(
+                new VisualEvidenceBoardWritePort(
+                    new FleetBoardWriteAdapter(board),
+                    new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))),
+                aliasGate));
         var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));
         var details = new BoardDetailQueryHandler(new FleetBoardDetailReadAdapter(board));
         return new FleetBoardAdapter(
@@ -3221,9 +3230,11 @@ internal sealed class FleetBoardSource : IEngineBoardSource
             queries,
             commands,
             new DeliveryCommandHandler(
-                new VisualEvidenceDeliveryPort(
-                    board,
-                    new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board)))),
+                new GlossaryAliasDeliveryPort(
+                    new VisualEvidenceDeliveryPort(
+                        board,
+                        new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))),
+                    aliasGate)),
             deliveryQueries,
             taskCommands,
             details);
