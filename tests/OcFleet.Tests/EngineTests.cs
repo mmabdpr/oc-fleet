@@ -7229,7 +7229,8 @@ public sealed partial class EngineTests
         harness.Git.InsideWorkTree = true;
         var engine = new FleetEngine(
             harness.Root,
-            harness.CreateEngineWith(new InvalidConfigs()));
+            harness.CreateEngineWith(new InvalidConfigs()),
+            new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()));
 
         // Act
         var result = Json(engine.Dispatch("doctor", default));
@@ -7292,7 +7293,10 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
-        var engine = new FleetEngine(harness.Root, harness.CreateEngineWith(new InvalidConfigs()));
+        var engine = new FleetEngine(
+            harness.Root,
+            harness.CreateEngineWith(new InvalidConfigs()),
+            new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()));
 
         // Act
         var result = Json(engine.Dispatch("quota", default));
@@ -9270,7 +9274,8 @@ public sealed partial class EngineTests
                 EffortSupport: EffortSupport,
                 EffortLog: EffortLog,
                 Overrides: Overrides,
-                LoggingHealth: LoggingHealth));
+                LoggingHealth: LoggingHealth),
+            new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()));
 
         public IOpenCodeOverrideReader? Overrides { get; set; }
 
