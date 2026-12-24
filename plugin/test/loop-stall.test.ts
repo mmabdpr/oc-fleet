@@ -163,6 +163,17 @@ test("an assistant message without token fields counts as zero and a clock befor
     assert.deepEqual([activity.contextAgeMs, activity.contextTokens], [0, 0])
 })
 
+test("without a clock the context age is unknown", async () => {
+    // Arrange
+    const port = query({ busy: 5, created: 400 })
+
+    // Act
+    const activity = await readLoopActivity(port, "ses")
+
+    // Assert
+    assert.equal(activity.contextAgeMs, null)
+})
+
 test("an unreadable context leaves the size unknown", async () => {
     // Arrange
     const port = query({ busy: 5 }, [], new Error("context down"))

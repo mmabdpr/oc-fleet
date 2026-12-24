@@ -452,6 +452,10 @@ with a fresh one. On each poll the plugin sends `loop_refresh_observe` with the
 facts only the host knows: `context_age_ms`, `context_tokens`, and
 `tool_in_flight`. A field the plugin cannot read is left out and counts as
 unknown, never as zero or false. The engine adds the board facts itself.
+The one exception is `architects_in_flight`: the plugin does not report it,
+because architects run as in-progress tasks and are already counted in the
+worker total. The engine therefore treats an absent value as zero, and a
+reported value is used as given.
 
 The decision has three outcomes:
 

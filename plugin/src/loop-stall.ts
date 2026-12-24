@@ -36,7 +36,7 @@ export type LoopActivityQuery = Pick<SessionQuery, "get" | "forms" | "context">
 export async function readLoopActivity(
     query: LoopActivityQuery,
     sessionID: string,
-    nowMs: number = Date.now(),
+    nowMs: number | null = null,
 ): Promise<LoopActivity> {
     let record: SessionRecord
     try {
@@ -62,7 +62,7 @@ export async function readLoopActivity(
         lastActivityMs,
         pendingForms,
         toolInFlight: busy,
-        contextAgeMs: created === null ? null : Math.max(0, nowMs - created),
+        contextAgeMs: created === null || nowMs === null ? null : Math.max(0, nowMs - created),
         contextTokens,
     }
 }
