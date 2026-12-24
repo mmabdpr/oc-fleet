@@ -57,6 +57,8 @@ import {
     createBoardActionsController,
     createDetailController,
     createRefreshController,
+    staleLine,
+    type StaleSnapshot,
     createRulesController,
     createSetupController,
     detailChildTasks,
@@ -509,6 +511,8 @@ export function Board(props: {
     const [loadingStage, setLoadingStage] = createSignal("")
     const [spinner, setSpinner] = createSignal("⠋")
     const [error, setError] = createSignal<string | null>(null)
+    const [stale, setStale] = createSignal<StaleSnapshot | null>(null)
+    const [staleNow, setStaleNow] = createSignal(Date.now())
     const [detailState, setDetailState] = createSignal<DetailState>(EMPTY_DETAIL_STATE)
     const [rulesState, setRulesState] = createSignal<RulesState>(EMPTY_RULES_STATE)
     const storedSort = (): SortState | undefined => {
@@ -559,6 +563,10 @@ export function Board(props: {
             fleetMissing,
             setRefreshing,
             setError,
+            setStale: (value) => {
+                setStaleNow(Date.now())
+                setStale(value)
+            },
             setFleetMissing,
             setLoadingStage,
             setTasks,
@@ -725,7 +733,10 @@ export function Board(props: {
                 clearStatus: () => setStatus(null),
                 clearTasks: () => setTasks([]),
                 clearLoop: () => setLoop(null),
-                clearError: () => setError(null),
+                clearError: () => {
+                    setError(null)
+                    setStale(null)
+                },
                 clearFleetMissing: () => setFleetMissing(false),
                 clearLoaded: () => setLoaded(false),
                 closeDetail,
@@ -970,6 +981,19 @@ export function Board(props: {
                         <div style={s.loadingRow}>
                             <span>{spinner()}</span>
                             <span>{loadingStage() || ctx.t("board.loading")}</span>
+                        </div>
+                    </Show>
+
+                    <Show when={stale()}>
+                        <div style={s.errorRow} data-testid="board-stale">
+                            <span style={s.muted}>{staleLine(stale()!, staleNow())}</span>
+                            <ctx.ui.Button
+                                size="small"
+                                variant="ghost"
+                                onClick={() => void refresh(props.session.directory, true)}
+                            >
+                                {ctx.t("board.retry")}
+                            </ctx.ui.Button>
                         </div>
                     </Show>
 

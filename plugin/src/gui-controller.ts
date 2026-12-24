@@ -437,6 +437,25 @@ export function createDetailController(ports: DetailPorts): DetailController {
     }
 }
 
+/** Why the board on screen is the last good snapshot instead of a fresh one. */
+export type StaleSnapshot = {
+    reason: string
+    /** Epoch milliseconds of the last successful refresh. */
+    since: number
+    /** Structured log event that records each failed attempt. */
+    logRef: string
+}
+
+/** Log event a stale banner points to so the failure can be looked up. */
+export const STALE_LOG_REF = "plugin.engine.rpc_failed"
+
+/** Human text for the stale indicator, e.g. "stale 42s: engine busy with deliver (see plugin.engine.rpc_failed)". */
+export function staleLine(stale: StaleSnapshot, now: number): string {
+    const seconds = Math.max(0, Math.round((now - stale.since) / 1_000))
+    const age = seconds >= 120 ? `${Math.round(seconds / 60)}m` : `${seconds}s`
+    return `stale ${age}: ${stale.reason} (see ${stale.logRef})`
+}
+
 export type RefreshState = {
     refreshing(): boolean
     loaded(): boolean
@@ -449,6 +468,7 @@ export type RefreshState = {
     setLoaded(value: boolean): void
     setStatus(value: Status | null): void
     setLoop(value: LoopInfo | null): void
+    setStale(value: StaleSnapshot | null): void
 }
 
 export type RefreshPorts = {
@@ -473,8 +493,10 @@ export type RefreshController = {
 
 export function createRefreshController(state: RefreshState, ports: RefreshPorts): RefreshController {
     let refreshSeq = 0
+    let lastGoodAt: number | null = null
 
     const markFleetMissing = () => {
+        state.setStale(null)
         state.setFleetMissing(true)
         state.setLoaded(false)
         state.setTasks([])
@@ -617,12 +639,20 @@ export function createRefreshController(state: RefreshState, ports: RefreshPorts
                 }
                 throw loopResult.reason
             }
+            lastGoodAt = ports.now()
+            state.setStale(null)
         } catch (cause) {
             refreshError = message(cause)
             if (ticket === refreshSeq) {
                 if (quiet) {
                     ports.error(`[oc-fleet] background refresh failed: ${message(cause)}`)
-                } else {
+                }
+                if (state.loaded() && lastGoodAt !== null) {
+                    // Keep the last good snapshot on screen and say how old it is;
+                    // the next successful refresh clears the indicator by itself.
+                    state.setError(null)
+                    state.setStale({ reason: message(cause), since: lastGoodAt, logRef: STALE_LOG_REF })
+                } else if (!quiet) {
                     state.setError(message(cause))
                 }
             }
