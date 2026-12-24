@@ -79,9 +79,11 @@ internal sealed class EngineHost(
             var enginesByRoot = new Dictionary<string, IEngine>(
                 environment.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             var output = console.OpenOutput();
+            var lifecycleTracker = new RequestLifecycleTracker();
             string? line;
             while ((line = console.ReadLine()) is not null)
             {
+                var receivedAt = Stopwatch.GetTimestamp();
                 if (string.IsNullOrWhiteSpace(line))
                 {
                     continue;
@@ -112,6 +114,7 @@ internal sealed class EngineHost(
                     }
                     else
                     {
+                        var lifecycle = lifecycleTracker.Begin(receivedAt);
                         OperationContext? operation = null;
                         string? method = null;
                         string? logMethod = null;
@@ -135,7 +138,9 @@ internal sealed class EngineHost(
                                 requestRoot,
                                 EngineMethods.TaskIdentifier(logMethod, loggingParameters),
                                 EngineMethods.SessionIdentifier(method, parameters, loggingParameters));
+                            lifecycle.Received(logging.Log, operation, logMethod);
                             var engine = EngineFor(enginesByRoot, engines, requestRoot);
+                            lifecycle.Started(logging.Log, operation, logMethod, Stopwatch.GetTimestamp());
                             var result = engine.Dispatch(method, parameters);
                             if (engine.ObservePeakHours() is { } peak
                                 && PeakTransitions.Record(peakStates, requestRoot, peak))
@@ -150,6 +155,7 @@ internal sealed class EngineHost(
 
                             RecordDispatch(
                                 logging,
+                                lifecycle,
                                 operation,
                                 kind,
                                 logMethod,
@@ -162,6 +168,7 @@ internal sealed class EngineHost(
                         {
                             RecordFailure(
                                 logging,
+                                lifecycle,
                                 operation ??= logging.Log.NewOperation(),
                                 method,
                                 logMethod,
@@ -177,6 +184,7 @@ internal sealed class EngineHost(
                         {
                             RecordFailure(
                                 logging,
+                                lifecycle,
                                 operation ??= logging.Log.NewOperation(),
                                 method,
                                 logMethod,
@@ -200,6 +208,7 @@ internal sealed class EngineHost(
                         {
                             RecordFailure(
                                 logging,
+                                lifecycle,
                                 operation ??= logging.Log.NewOperation(),
                                 method,
                                 logMethod,
@@ -235,6 +244,7 @@ internal sealed class EngineHost(
     /// </summary>
     private static void RecordFailure(
         IEngineLogging logging,
+        RequestLifecycle lifecycle,
         OperationContext operation,
         string? method,
         string? logMethod,
@@ -248,11 +258,19 @@ internal sealed class EngineHost(
                 operation,
                 null,
                 EngineLog.RejectionReason(errorCode));
+            lifecycle.Finished(
+                logging.Log,
+                operation,
+                null,
+                LogOutcome.Error,
+                errorCode,
+                Stopwatch.GetTimestamp());
             return;
         }
 
         RecordDispatch(
             logging,
+            lifecycle,
             operation,
             kind,
             logMethod!,
@@ -267,6 +285,7 @@ internal sealed class EngineHost(
 
     private static void RecordDispatch(
         IEngineLogging logging,
+        RequestLifecycle lifecycle,
         OperationContext operation,
         EngineDispatchKind kind,
         string method,
@@ -285,6 +304,14 @@ internal sealed class EngineHost(
         {
             logging.Log.UserAction(operation, method, outcome);
         }
+
+        lifecycle.Finished(
+            logging.Log,
+            operation,
+            method,
+            outcome,
+            errorCode,
+            Stopwatch.GetTimestamp());
     }
 
     private static bool IsLogIngestRequest(JsonElement request) =>

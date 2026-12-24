@@ -173,6 +173,9 @@ The host records these cataloged events:
 | `engine.query.dispatch`                            | debug | method token, outcome, duration, closed error code                        |
 | `engine.user.action`                               | info  | successful or failed command method token and outcome                     |
 | `engine.request.rejected`                          | warn  | closed request-shape reason and optional method token                     |
+| `engine.request.received`                          | debug | engine-assigned request id and optional method token                     |
+| `engine.request.started`                           | debug | request id, method, queue wait ms, busy method and age when waiting       |
+| `engine.request.finished`                          | debug | request id, method, queue wait, duration, outcome, closed error code      |
 | `engine.logging.fallback`                          | warn  | store busy or store unavailable                                           |
 | `engine.config.reloaded`                           | info  | revision of a changed, valid fleet config that was published              |
 | `engine.config.reload_rejected`                    | warn  | closed reason (`invalid_config`, `unreadable`) for a rejected edit        |
@@ -219,6 +222,7 @@ error domain is rejected at producer admission and redaction revalidation.
 Only request-shape failures (`invalid_request`, `invalid_params`, and
 `unknown_method`) emit `engine.request.rejected`; a domain or internal failure
 is reported once as the dispatch error and keeps the rejection warning narrow.
+
 
 The request loop stays asynchronous and non-blocking: `TryEmit` is a bounded
 queue admission, and request events are dropped and counted rather than waited

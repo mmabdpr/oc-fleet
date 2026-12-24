@@ -221,6 +221,28 @@ internal interface IEngineLog
 
     void UserAction(OperationContext operation, string method, LogOutcome outcome);
 
+    /// <summary>Debug: a request line was read and parsed (log ingest excluded).</summary>
+    void RequestReceived(OperationContext operation, string requestId, string? method);
+
+    /// <summary>Debug: dispatch is about to start; carries queue wait and busy fields.</summary>
+    void RequestStarted(
+        OperationContext operation,
+        string requestId,
+        string method,
+        long queueWaitMs,
+        string? busyMethod,
+        long? busyAgeMs);
+
+    /// <summary>Debug: the request finished, exactly once per received request.</summary>
+    void RequestFinished(
+        OperationContext operation,
+        string requestId,
+        string? method,
+        long? queueWaitMs,
+        long durationMs,
+        LogOutcome outcome,
+        string? errorCode);
+
     /// <summary>Records a change in the derived peak-hour pause state.</summary>
     void PeakHourDecision(OperationContext operation, bool active, string? window);
 
@@ -427,6 +449,89 @@ internal sealed class EngineLog : IEngineLog
             LogLevel.Info,
             outcome,
             fields: LogFields.From(("method", LogValue.FromText(method))));
+
+    public void RequestReceived(OperationContext operation, string requestId, string? method)
+    {
+        if (!write.IsEnabled(LogLevel.Debug))
+        {
+            return;
+        }
+
+        var fields = new List<(string, LogValue)> { ("request_id", LogValue.FromText(requestId)) };
+        AddMethod(fields, method);
+        Emit(operation, "engine.request.received", LogLevel.Debug, fields: LogFields.From([.. fields]));
+    }
+
+    public void RequestStarted(
+        OperationContext operation,
+        string requestId,
+        string method,
+        long queueWaitMs,
+        string? busyMethod,
+        long? busyAgeMs)
+    {
+        if (!write.IsEnabled(LogLevel.Debug))
+        {
+            return;
+        }
+
+        var fields = new List<(string, LogValue)>
+        {
+            ("request_id", LogValue.FromText(requestId)),
+            ("method", LogValue.FromText(method)),
+            ("queue_wait_ms", LogValue.FromInteger(queueWaitMs)),
+        };
+        if (busyMethod is not null && busyAgeMs is { } age)
+        {
+            fields.Add(("busy_method", LogValue.FromText(busyMethod)));
+            fields.Add(("busy_age_ms", LogValue.FromInteger(age)));
+        }
+
+        Emit(operation, "engine.request.started", LogLevel.Debug, fields: LogFields.From([.. fields]));
+    }
+
+    public void RequestFinished(
+        OperationContext operation,
+        string requestId,
+        string? method,
+        long? queueWaitMs,
+        long durationMs,
+        LogOutcome outcome,
+        string? errorCode)
+    {
+        if (!write.IsEnabled(LogLevel.Debug))
+        {
+            return;
+        }
+
+        var fields = new List<(string, LogValue)>
+        {
+            ("request_id", LogValue.FromText(requestId)),
+            ("duration_ms", LogValue.FromInteger(durationMs)),
+        };
+        AddMethod(fields, method);
+        if (queueWaitMs is { } wait)
+        {
+            fields.Add(("queue_wait_ms", LogValue.FromInteger(wait)));
+        }
+
+        Emit(
+            operation,
+            "engine.request.finished",
+            LogLevel.Debug,
+            outcome,
+            durationMs * 1000,
+            NormalizeDispatchError(errorCode),
+            LogFields.From([.. fields]));
+    }
+
+    private static void AddMethod(List<(string, LogValue)> fields, string? method)
+    {
+        if (method is not null)
+        {
+            fields.Add(("method", LogValue.FromText(method)));
+        }
+    }
 
     public void PeakHourDecision(OperationContext operation, bool active, string? window)
     {
@@ -721,6 +826,31 @@ internal sealed class NullEngineLog : IEngineLog
     }
 
     public void UserAction(OperationContext operation, string method, LogOutcome outcome)
+    {
+    }
+
+    public void RequestReceived(OperationContext operation, string requestId, string? method)
+    {
+    }
+
+    public void RequestStarted(
+        OperationContext operation,
+        string requestId,
+        string method,
+        long queueWaitMs,
+        string? busyMethod,
+        long? busyAgeMs)
+    {
+    }
+
+    public void RequestFinished(
+        OperationContext operation,
+        string requestId,
+        string? method,
+        long? queueWaitMs,
+        long durationMs,
+        LogOutcome outcome,
+        string? errorCode)
     {
     }
 

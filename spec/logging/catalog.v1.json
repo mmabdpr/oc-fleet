@@ -317,6 +317,90 @@
       ]
     },
     {
+      "code": "engine.request.received",
+      "default_level": "debug",
+      "subsystem": "method",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "request_id",
+          "kind": "token"
+        },
+        {
+          "name": "method",
+          "kind": "token"
+        }
+      ]
+    },
+    {
+      "code": "engine.request.started",
+      "default_level": "debug",
+      "subsystem": "method",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "request_id",
+          "kind": "token"
+        },
+        {
+          "name": "method",
+          "kind": "token"
+        },
+        {
+          "name": "queue_wait_ms",
+          "kind": "number",
+          "minimum": 0
+        },
+        {
+          "name": "busy_method",
+          "kind": "token"
+        },
+        {
+          "name": "busy_age_ms",
+          "kind": "number",
+          "minimum": 0
+        }
+      ]
+    },
+    {
+      "code": "engine.request.finished",
+      "default_level": "debug",
+      "subsystem": "method",
+      "allowed_errors": [
+        "invalid_request",
+        "invalid_params",
+        "unknown_method",
+        "fleet_error",
+        "internal_error"
+      ],
+      "outcomes": [
+        "ok",
+        "error"
+      ],
+      "fields": [
+        {
+          "name": "request_id",
+          "kind": "token"
+        },
+        {
+          "name": "method",
+          "kind": "token"
+        },
+        {
+          "name": "queue_wait_ms",
+          "kind": "number",
+          "minimum": 0
+        },
+        {
+          "name": "duration_ms",
+          "kind": "number",
+          "minimum": 0
+        }
+      ]
+    },
+    {
       "code": "engine.logging.fallback",
       "default_level": "warn",
       "subsystem": "logging",

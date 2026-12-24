@@ -17,6 +17,9 @@ export const LOG_EVENT_CODES = [
     "engine.user.action",
     "engine.peak_hours.decision",
     "engine.request.rejected",
+    "engine.request.received",
+    "engine.request.started",
+    "engine.request.finished",
     "engine.logging.fallback",
     "engine.config.reloaded",
     "engine.config.reload_rejected",
@@ -314,6 +317,81 @@ export const LOG_EVENTS: Readonly<Record<LogEventCode, LogEventSchema>> = {
             },
         ],
     },
+    "engine.request.received": {
+        code: "engine.request.received",
+        defaultLevel: "debug",
+        subsystem: "method",
+        allowedErrors: [],
+        outcomes: [],
+        fields: [
+            {
+                name: "request_id",
+                kind: "token",
+            },
+            {
+                name: "method",
+                kind: "token",
+            },
+        ],
+    },
+    "engine.request.started": {
+        code: "engine.request.started",
+        defaultLevel: "debug",
+        subsystem: "method",
+        allowedErrors: [],
+        outcomes: [],
+        fields: [
+            {
+                name: "request_id",
+                kind: "token",
+            },
+            {
+                name: "method",
+                kind: "token",
+            },
+            {
+                name: "queue_wait_ms",
+                kind: "number",
+                minimum: 0,
+            },
+            {
+                name: "busy_method",
+                kind: "token",
+            },
+            {
+                name: "busy_age_ms",
+                kind: "number",
+                minimum: 0,
+            },
+        ],
+    },
+    "engine.request.finished": {
+        code: "engine.request.finished",
+        defaultLevel: "debug",
+        subsystem: "method",
+        allowedErrors: ["invalid_request", "invalid_params", "unknown_method", "fleet_error", "internal_error"],
+        outcomes: ["ok", "error"],
+        fields: [
+            {
+                name: "request_id",
+                kind: "token",
+            },
+            {
+                name: "method",
+                kind: "token",
+            },
+            {
+                name: "queue_wait_ms",
+                kind: "number",
+                minimum: 0,
+            },
+            {
+                name: "duration_ms",
+                kind: "number",
+                minimum: 0,
+            },
+        ],
+    },
     "engine.logging.fallback": {
         code: "engine.logging.fallback",
         defaultLevel: "warn",
@@ -608,6 +686,28 @@ export const LOG_ATTR_PROPERTIES: Readonly<Record<string, Record<string, unknown
         type: "string",
         pattern: "^[a-z0-9][a-z0-9_.:-]*$",
         maxLength: 64,
+    },
+    request_id: {
+        type: "string",
+        pattern: "^[a-z0-9][a-z0-9_.:-]*$",
+        maxLength: 64,
+    },
+    queue_wait_ms: {
+        type: "integer",
+        minimum: 0,
+    },
+    busy_method: {
+        type: "string",
+        pattern: "^[a-z0-9][a-z0-9_.:-]*$",
+        maxLength: 64,
+    },
+    busy_age_ms: {
+        type: "integer",
+        minimum: 0,
+    },
+    duration_ms: {
+        type: "integer",
+        minimum: 0,
     },
     revision: {
         type: "integer",
