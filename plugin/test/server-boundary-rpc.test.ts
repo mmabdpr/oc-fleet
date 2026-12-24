@@ -3683,7 +3683,10 @@ test("an overlapping renewal tick is skipped while one is still pending", async 
         const run = slowRestart(h)
         await flush()
         let settle: () => void = () => undefined
-        h.setEngine("loop_lease_acquire", () => new Promise((resolve) => (settle = () => resolve({ action: "granted" }))))
+        h.setEngine(
+            "loop_lease_acquire",
+            () => new Promise((resolve) => (settle = () => resolve({ action: "granted" }))),
+        )
         h.renewLease()
         await flush()
 
@@ -3708,7 +3711,10 @@ test("the lease release waits for a pending renewal so the renewal cannot re-gra
         const run = slowRestart(h)
         await flush()
         let settle: () => void = () => undefined
-        h.setEngine("loop_lease_acquire", () => new Promise((resolve) => (settle = () => resolve({ action: "granted" }))))
+        h.setEngine(
+            "loop_lease_acquire",
+            () => new Promise((resolve) => (settle = () => resolve({ action: "granted" }))),
+        )
         h.renewLease()
         await flush()
         run.open()
