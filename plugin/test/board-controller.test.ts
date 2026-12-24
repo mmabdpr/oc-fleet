@@ -3735,6 +3735,22 @@ test("rulesMenu adds a rule", async () => {
     assert.deepEqual(harness.calls.notify.at(-1), { text: "Rule added", variant: "success" })
 })
 
+test("rulesMenu offers exactly the engine rule kinds", async () => {
+    // Arrange
+    const engineKinds = ["convention", "policy", "prevention", "requirement"]
+    const harness = await readyHarness({
+        prompts: ["Rule title", "Rule text"],
+        selects: ["add", "policy", "must"],
+    })
+
+    // Act
+    await harness.controller.rulesMenu()
+
+    // Assert
+    const offered = (harness.calls.selects[1]?.options ?? []).map((option: { value: string }) => option.value)
+    assert.deepEqual([...offered].sort(), engineKinds)
+})
+
 test("rulesMenu delegates review", async () => {
     // Arrange
     const harness = await readyHarness({
