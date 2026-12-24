@@ -47,7 +47,8 @@ internal sealed record ExecCommand(
     string WorkingDirectory,
     IReadOnlyDictionary<string, string>? Environment = null,
     bool AsRoot = false,
-    int TimeoutMilliseconds = ProcessTimeouts.CommandMilliseconds);
+    int TimeoutMilliseconds = ProcessTimeouts.CommandMilliseconds,
+    string? AuditAction = null);
 
 internal sealed record AuditRecord(
     string TimestampUtc,
@@ -67,6 +68,15 @@ internal sealed record AuditResult(
     string? Output,
     string? Failure);
 
+internal enum VmPowerState
+{
+    Unknown,
+    Running,
+    Stopped,
+    Suspended,
+    Paused,
+}
+
 internal abstract class VmRunnerException(string code, string message) : Exception(message)
 {
     public string Code { get; } = code;
@@ -74,6 +84,12 @@ internal abstract class VmRunnerException(string code, string message) : Excepti
 
 internal sealed class PolicyDeniedException(string message)
     : VmRunnerException("policy_denied", message);
+
+internal sealed class RunLockHeldException(string message)
+    : VmRunnerException("run_lock_held", message);
+
+internal sealed class RunLockUnavailableException(string message)
+    : VmRunnerException("run_lock_unavailable", message);
 
 internal sealed class DriverUnavailableException(string message)
     : VmRunnerException("driver_unavailable", message);

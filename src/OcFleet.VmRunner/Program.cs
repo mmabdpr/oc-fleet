@@ -29,6 +29,9 @@ internal static class Program
             runIds,
             new FileVmPolicyStore(),
             waiter,
+            new FileRunLock(FileRunLock.DefaultDirectory(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Path.GetTempPath())),
             guard,
             null,
             Console.Out,

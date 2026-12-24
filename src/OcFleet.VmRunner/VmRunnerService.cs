@@ -43,6 +43,7 @@ internal sealed class VmRunnerService(
     PolicyGuard policyGuard,
     Func<VmPolicy, string, IAuditLog, IVmDriver> driverFactory,
     Func<string, IAuditLog> auditFactory,
+    IRunLock runLock,
     IRunIdSource runIds,
     IWaiter waiter,
     TextWriter output,
@@ -123,6 +124,7 @@ internal sealed class VmRunnerService(
     public int Run(VmRunRequest request)
     {
         var policy = policyGuard.Require(request.Root);
+        using var lease = runLock.Acquire(policy.SelectedId);
         var runId = runIds.Next();
         var runDirectory = Path.Combine(request.ArtifactsRoot, runId);
         if (Directory.Exists(runDirectory))
@@ -147,6 +149,8 @@ internal sealed class VmRunnerService(
         var verified = false;
         var startDispatched = false;
         var started = false;
+        var agentLaunched = false;
+        var launchProvedNoAgent = false;
         var logLines = new List<string>
         {
             $"run_id={runId}",
@@ -170,23 +174,36 @@ internal sealed class VmRunnerService(
                 null,
                 null));
             logLines.Add("recovery=reserved");
-            try
+            var state = driver.QueryState();
+            logLines.Add($"vm_state={state}");
+            switch (state)
             {
-                driver.Start();
-            }
-            catch (AuditFailedException exception) when (exception.Dispatched)
-            {
-                startDispatched = true;
-                logLines.Add("start_dispatched=true");
-                throw;
+                case VmPowerState.Running:
+                    break;
+                case VmPowerState.Stopped:
+                    Dispatch(driver.Start, logLines, ref startDispatched);
+                    break;
+                case VmPowerState.Suspended or VmPowerState.Paused:
+                    Dispatch(driver.Resume, logLines, ref startDispatched);
+                    break;
+                default:
+                    throw new DriverUnavailableException($"the selected VM is in an unsupported power state: {state}");
             }
 
-            startDispatched = true;
-            logLines.Add("start_dispatched=true");
             started = true;
             WaitForReady(driver);
             driver.CopyIn(workspace, repo, CopyExcludes);
-            StartChannel(driver, repo, runId, guestEnvironment);
+            StartChannel(
+                driver,
+                repo,
+                runId,
+                guestEnvironment,
+                () =>
+                {
+                    lease.MarkAgentInUse(runId);
+                    agentLaunched = true;
+                },
+                () => launchProvedNoAgent = true);
             primaryError = RunSuites(driver, request, repo, guestEnvironment, commandsDirectory, logLines);
             if (primaryError is null && request.UpdateBaselines)
             {
@@ -226,20 +243,41 @@ internal sealed class VmRunnerService(
             }
             finally
             {
-                if (startDispatched && !request.Keep)
+                try
                 {
-                    logLines.Add("cleanup=stop");
-                    try
+                    if (agentLaunched)
                     {
-                        driver.Stop();
+                        // The in-use record stays in place unless the agent exit is verified, so any
+                        // failure here (including an unexpected exception) keeps the VM blocked.
+                        StopChannelAgent(driver, runId, launchProvedNoAgent);
+                        lease.ClearAgentInUse();
                     }
-                    catch (VmRunnerException exception)
+                }
+                catch (VmRunnerException exception)
+                {
+                    teardownError = exception.Message;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    teardownError = exception.Message;
+                }
+                finally
+                {
+                    if (startDispatched && !request.Keep)
                     {
-                        teardownError = exception.Message;
-                    }
-                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                    {
-                        teardownError = exception.Message;
+                        logLines.Add("cleanup=stop");
+                        try
+                        {
+                            driver.Stop();
+                        }
+                        catch (VmRunnerException exception)
+                        {
+                            teardownError = exception.Message;
+                        }
+                        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                        {
+                            teardownError = exception.Message;
+                        }
                     }
                 }
             }
@@ -277,6 +315,23 @@ internal sealed class VmRunnerService(
         return 0;
     }
 
+    private static void Dispatch(Action power, List<string> logLines, ref bool dispatched)
+    {
+        try
+        {
+            power();
+        }
+        catch (AuditFailedException exception) when (exception.Dispatched)
+        {
+            dispatched = true;
+            logLines.Add("start_dispatched=true");
+            throw;
+        }
+
+        dispatched = true;
+        logLines.Add("start_dispatched=true");
+    }
+
     private IVmDriver Prepare(string root, VmPolicy policy, string? runId = null)
     {
         var actualRunId = runId ?? runIds.Next();
@@ -303,7 +358,23 @@ internal sealed class VmRunnerService(
         throw new DriverUnavailableException("the selected VM did not become ready");
     }
 
-    private void StartChannel(IVmDriver driver, string repo, string runId, IReadOnlyDictionary<string, string> environment)
+    private static void StopChannelAgent(IVmDriver driver, string runId, bool launchProvedNoAgent)
+    {
+        var script = AgentScripts.Stop(ChannelSocket, ChannelReady, AgentScripts.PidPath(ChannelDirectory, runId), runId, launchProvedNoAgent);
+        var result = driver.Execute(new ExecCommand(["sh", "-c", script], "/", AsRoot: true, AuditAction: RecoveryActions.AgentStop));
+        if (!result.Succeeded)
+        {
+            throw new DriverUnavailableException($"cannot stop the guest isolation channel agent: exit {result.ExitCode}");
+        }
+    }
+
+    private void StartChannel(
+        IVmDriver driver,
+        string repo,
+        string runId,
+        IReadOnlyDictionary<string, string> environment,
+        Action agentLaunching,
+        Action agentNotStarted)
     {
         var rootId = driver.Execute(new ExecCommand(
             ["id", "-u"],
@@ -332,16 +403,34 @@ internal sealed class VmRunnerService(
             }
 
             var logPath = $"/tmp/oc-fleet-ui-attest-{runId}.log";
-            var launchScript =
-                $"mkdir -p {ShellQuote.Quote(ChannelDirectory)} && chmod 0755 {ShellQuote.Quote(ChannelDirectory)} "
-                + $"&& rm -f {ShellQuote.Quote(ChannelSocket)} {ShellQuote.Quote(ChannelReady)} "
-                + $"&& nohup {ShellQuote.Quote(nodePath)} --experimental-strip-types "
-                + $"{ShellQuote.Quote($"{repo}/{AgentRelativePath}")} --socket {ShellQuote.Quote(ChannelSocket)} "
-                + $"--run {ShellQuote.Quote(runId)} --repo {ShellQuote.Quote(repo)} "
-                + $"--ready {ShellQuote.Quote(ChannelReady)} > {ShellQuote.Quote(logPath)} 2>&1 &";
+            var launchScript = AgentScripts.Launch(
+                ChannelDirectory,
+                ChannelSocket,
+                ChannelReady,
+                AgentScripts.PidPath(ChannelDirectory, runId),
+                logPath,
+                [
+                    nodePath,
+                    "--experimental-strip-types",
+                    $"{repo}/{AgentRelativePath}",
+                    "--socket",
+                    ChannelSocket,
+                    "--run",
+                    runId,
+                    "--repo",
+                    repo,
+                    "--ready",
+                    ChannelReady,
+                ]);
+            agentLaunching();
             var launch = driver.Execute(new ExecCommand(["sh", "-c", launchScript], repo, AsRoot: true));
             if (!launch.Succeeded)
             {
+                if (!launch.TimedOut && launch.StdErr.Contains(AgentScripts.RegistrationFailedMessage, StringComparison.Ordinal))
+                {
+                    agentNotStarted();
+                }
+
                 throw new DriverUnavailableException($"cannot start the guest isolation channel: exit {launch.ExitCode}");
             }
 

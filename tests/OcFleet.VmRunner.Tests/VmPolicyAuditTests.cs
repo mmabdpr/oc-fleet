@@ -489,6 +489,23 @@ public sealed class VmPolicyAuditTests
         Assert.Equal([record], recovery.Records);
     }
 
+    // Test kind: state-based unit test for recovery audit fallback of the agent teardown action.
+    [Fact]
+    public void RecoveryAuditLogWritesAgentStopRecordsToRecoveryWhenPrimaryFails()
+    {
+        // Arrange
+        var primary = new FakeAuditLog { AppendError = new AuditFailedException("primary down") };
+        var recovery = new FakeAuditLog();
+        var log = new RecoveryAuditLog(primary, recovery);
+        var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "agent-stop", "sh -c stop", null, null, null, null);
+
+        // Act
+        log.Append(record);
+
+        // Assert
+        Assert.Equal([record], recovery.Records);
+    }
+
     // Test kind: state-based unit test for recovery audit propagation on non-stop failure.
     [Fact]
     public void RecoveryAuditLogPropagatesPrimaryFailureForNonStopRecords()

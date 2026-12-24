@@ -119,7 +119,11 @@ Evidence goes to a fresh `artifacts/ui-vm/<run-id>/` with `run.log`,
 per-command `.stdout.txt`/`.stderr.txt` under `commands/`, and available copies
 of `artifacts/e2e`, `plugin/coverage`, `plugin/test/e2e/visual/artifacts`, and
 `artifacts/board-prototype`. Reusing an evidence directory is refused. Teardown
-still stops the VM after suite, collection, or log failures.
+stops only a VM the runner started or resumed itself (a VM that was already
+running is left running), and only unless `--keep` is set; it does so after
+suite, collection, or log failures. The guest attestation agent is stopped first; an in-use marker beside the host
+ run lock stays in place until its exit is verified, and later runs refuse the VM
+ until an operator checks the guest and removes the marker named in the error.
 
 Reviewed visual baseline updates run only through
 `bash scripts/oc-fleet-vm.sh run --update-baselines --review-note "..."` with a

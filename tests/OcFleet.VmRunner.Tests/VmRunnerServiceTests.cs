@@ -4,7 +4,7 @@ namespace OcFleet.VmRunner.Tests;
 
 public sealed class VmRunnerServiceTests
 {
-    private sealed class ServiceFixture
+    internal sealed class ServiceFixture
     {
         public FakeVmDriver Driver { get; } = new();
         public FakeAuditLog Audit { get; } = new();
@@ -38,7 +38,11 @@ public sealed class VmRunnerServiceTests
             };
         }
 
-        public string Root { get; } = "/main-root";
+        public string Root { get; init; } = "/main-root";
+
+        public IRunLock? Lock { get; init; }
+
+        public FakeRunLock RunLock { get; } = new();
 
         public VmRunnerService Build(int readyAttempts = 5, int channelAttempts = 5)
         {
@@ -51,6 +55,7 @@ public sealed class VmRunnerServiceTests
                     return new TestAuditedVmDriver(Driver, audit, runId, seen.Selected);
                 },
                 path => Path.GetFileName(path) == "recovery-audit.jsonl" ? RecoveryAudit : Audit,
+                Lock ?? RunLock,
                 RunIds,
                 Waiter,
                 Output,
@@ -70,6 +75,7 @@ public sealed class VmRunnerServiceTests
                     return new TestAuditedVmDriver(Driver, audit, runId, seen.Selected);
                 },
                 path => Path.GetFileName(path) == "recovery-audit.jsonl" ? RecoveryAudit : Audit,
+                Lock ?? RunLock,
                 RunIds,
                 Waiter,
                 Output,
@@ -152,7 +158,7 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Equal(["check", "verify-isolation", "start", "exec", "copy-in", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "path-exists", "path-exists", "path-exists", "stop"], fixture.Driver.Operations);
+        Assert.Equal(["check", "verify-isolation", "query-state", "start", "exec", "copy-in", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "path-exists", "path-exists", "path-exists", "exec", "stop"], fixture.Driver.Operations);
         var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
         Assert.True(Directory.Exists(Path.Combine(runDirectory, "commands")));
         Assert.True(File.Exists(Path.Combine(runDirectory, "commands/01-install-dependencies.stdout.txt")));
@@ -370,7 +376,7 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.Equal(["check", "verify-isolation", "start", "stop"], fixture.Driver.Operations);
+        Assert.Equal(["check", "verify-isolation", "query-state", "start", "stop"], fixture.Driver.Operations);
         Assert.Contains("start result audit failed", fixture.Error.ToString(), StringComparison.Ordinal);
         var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
         Assert.Contains("start_dispatched=true", log, StringComparison.Ordinal);
@@ -395,7 +401,7 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.Equal(["check", "verify-isolation", "start", "stop"], fixture.Driver.Operations);
+        Assert.Equal(["check", "verify-isolation", "query-state", "start", "stop"], fixture.Driver.Operations);
         Assert.Contains("transient audit failure", fixture.Error.ToString(), StringComparison.Ordinal);
         var stopIntent = fixture.Audit.Records.FindIndex(record =>
             record.Phase == "intent" && record.Action == "stop");
@@ -425,7 +431,7 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.Equal(["check", "verify-isolation", "start", "stop"], fixture.Driver.Operations);
+        Assert.Equal(["check", "verify-isolation", "query-state", "start", "stop"], fixture.Driver.Operations);
         Assert.Equal(1, recoveryCountAtStart);
         Assert.Equal(3, fixture.RecoveryAudit.Records.Count);
         Assert.Equal("recovery", fixture.RecoveryAudit.Records[0].Phase);
@@ -485,7 +491,7 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.Equal(["check", "verify-isolation"], fixture.Driver.Operations);
+        Assert.Equal(["check", "verify-isolation", "query-state"], fixture.Driver.Operations);
         Assert.Single(fixture.RecoveryAudit.Records);
         Assert.Contains("audit unavailable", fixture.Error.ToString(), StringComparison.Ordinal);
         var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
@@ -892,6 +898,7 @@ public sealed class VmRunnerServiceTests
             new PolicyGuard(new FakePolicyStore(PolicyResult.Denied("policy missing"))),
             (seen, _, _) => { fixture.SeenPolicies.Add(seen); return fixture.Driver; },
             _ => fixture.Audit,
+            fixture.RunLock,
             fixture.RunIds,
             fixture.Waiter,
             fixture.Output,
