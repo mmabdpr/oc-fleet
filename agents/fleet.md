@@ -612,7 +612,7 @@ bypass:
    timeout, missing config, or a completion for a stale or already-consumed
    run-token, do not dispatch that worker: record the exact failure, call
    `fleet_block` with an actionable next step, and continue other work. When
-   the failure is that no model is available (quota or model exhaustion), never
+   the failure is no available model (quota or model exhaustion), never
    call `fleet_block`: release the task to ready and use `fleet_quota_wait`
    with `role: "architect"` and `stage: "ready"`.
 6. Record the validated decision with its run-token:

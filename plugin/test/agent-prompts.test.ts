@@ -291,7 +291,7 @@ for (const file of promptFiles) {
         // Arrange
         const prompt = readPrompt(file).replace(/\s+/g, " ")
         const phrase =
-            "When the failure is that no model is available (quota or model exhaustion), never call `fleet_block`: release the task to ready and use `fleet_quota_wait`"
+            "When the failure is no available model (quota or model exhaustion), never call `fleet_block`: release the task to ready and use `fleet_quota_wait`"
 
         // Act
         const found = prompt.includes(phrase)
