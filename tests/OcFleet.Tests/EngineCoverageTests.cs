@@ -641,12 +641,12 @@ public sealed partial class EngineCoverageTests
                 Backup,
                 Import);
             StallClock = new AdjustableClock(DateTimeOffset.UtcNow);
-            _engine = new FleetEngine(Root, _ports with { Clock = StallClock });
+            _engine = new FleetEngine(Root, _ports with { Clock = StallClock }, Attachments);
         }
 
-        public FleetEngine CreateEngineWithoutBackup() => new(Root, _ports with { Backup = null });
+        public FleetEngine CreateEngineWithoutBackup() => new(Root, _ports with { Backup = null }, Attachments);
 
-        public FleetEngine CreateEngineWithoutImport() => new(Root, _ports with { Import = null });
+        public FleetEngine CreateEngineWithoutImport() => new(Root, _ports with { Import = null }, Attachments);
 
         public IEngine CreateEngine(
             Func<string, IEngineBackupPort>? backupPorts = null,
@@ -693,6 +693,8 @@ public sealed partial class EngineCoverageTests
 
         /// <summary>The engine's own clock; tests advance it to age the stall watchdog.</summary>
         public AdjustableClock StallClock { get; }
+
+        private static AttachmentSourceResolver Attachments => new(HostAttachmentFileSystem.CreateDefault());
 
         public FleetLoop Loop { get; }
 

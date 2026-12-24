@@ -781,6 +781,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new EngineEffortDecisionLog(_fileSystem, _clock),
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable),
                 _loggingHealth),
+            new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()),
             _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)),
             _refreshes.GetOrAdd(root, _ => new LoopRefreshTracker(_clock)),
             _leases.GetOrAdd(root, _ => new LoopLeaseTracker(_clock, FleetEngine.LoopLeaseTtl)));
@@ -885,6 +886,7 @@ internal enum BoardLifecycle
 internal sealed class FleetEngine(
     string root,
     EnginePorts ports,
+    AttachmentSourceResolver attachmentSources,
     LoopStallWatchdog? sharedStall = null,
     LoopRefreshTracker? sharedRefresh = null,
     LoopLeaseTracker? sharedLease = null) : IEngine
@@ -915,6 +917,7 @@ internal sealed class FleetEngine(
     private readonly LoopStallWatchdog _stall = sharedStall ?? new(ports.Clock);
     private readonly LoopRefreshTracker _refresh = sharedRefresh ?? new(ports.Clock);
     private readonly LoopLeaseTracker _lease = sharedLease ?? new(ports.Clock, LoopLeaseTtl);
+    private readonly AttachmentSourceResolver _attachmentSources = attachmentSources;
     private LoopStallLogEntry? _stallEntry;
 
     public LoopStallLogEntry? ObserveLoopStall()
@@ -1962,7 +1965,7 @@ internal sealed class FleetEngine(
         byte[] content;
         if (path is not null)
         {
-            var source = AttachmentSourceResolver.Read(Board().WorktreePath(taskId), path);
+            var source = _attachmentSources.Read(Board().WorktreePath(taskId), path);
             content = source.Content;
             fileName ??= source.FileName;
         }
