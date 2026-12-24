@@ -230,7 +230,8 @@ public sealed class FleetConfig
             [var script] => IsScript(script),
             [var interpreter, var script] => IsInterpreter(interpreter) && IsScript(script),
             [var launcher, var interpreter, var script] =>
-                string.Equals(BaseName(launcher), "env", StringComparison.OrdinalIgnoreCase)
+                IsPlainPath(launcher)
+                && string.Equals(BaseName(launcher), "env", StringComparison.OrdinalIgnoreCase)
                 && IsInterpreter(interpreter)
                 && IsScript(script),
             _ => false,

@@ -22,6 +22,9 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
     /// <summary>Runs before the read is delegated, to simulate a racing delete.</summary>
     public Action<string>? BeforeReadAllText { get; init; }
 
+    /// <summary>Supplies file text in memory instead of reading the delegate.</summary>
+    public Func<string, string>? ReadAllTextOverride { get; init; }
+
     public bool FileExists(string path)
     {
         Calls.Add($"exists:{path}");
@@ -38,7 +41,7 @@ internal sealed class RecordingFileSystem : IFleetFileSystem
     {
         Calls.Add($"read:{path}");
         BeforeReadAllText?.Invoke(path);
-        return _inner.ReadAllText(path);
+        return ReadAllTextOverride is { } supply ? supply(path) : _inner.ReadAllText(path);
     }
 
     public string ReadAllText(string path, Encoding encoding)
