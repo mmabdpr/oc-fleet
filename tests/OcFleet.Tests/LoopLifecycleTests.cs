@@ -524,3 +524,70 @@ public sealed class LoopLifecycleLegacyRecordTests : IDisposable
         Assert.Equal("create_1", store.Read().PendingCreate);
     }
 }
+
+/// <summary>State-based unit tests for clearing the replacement candidate under the generation fence.</summary>
+public sealed class LoopLifecycleClearCandidateTests
+{
+    [Fact]
+    public void ClearAtTheMatchingGenerationDropsOnlyTheCandidateAndAdvancesTheGeneration()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 3, "create_1"));
+        var lifecycle = store.Open();
+
+        // Act
+        var cleared = lifecycle.ClearCandidate(3);
+
+        // Assert
+        Assert.True(cleared);
+        Assert.Equal([new LoopLifecycleCheckpoint("ses_a", null, 4, "create_1")], store.Saves);
+        Assert.Equal(("ses_a", null, 4L, "create_1"), (lifecycle.Placement, lifecycle.Candidate, lifecycle.Generation, lifecycle.PendingCreate));
+    }
+
+    [Fact]
+    public void ClearAtAStaleGenerationChangesAndWritesNothing()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 3));
+        var lifecycle = store.Open();
+
+        // Act
+        var cleared = lifecycle.ClearCandidate(2);
+
+        // Assert
+        Assert.False(cleared);
+        Assert.Empty(store.Saves);
+        Assert.Equal(("ses_b", 3L), (lifecycle.Candidate, lifecycle.Generation));
+    }
+
+    [Fact]
+    public void ClearWithoutAStoredCandidateChangesAndWritesNothing()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 3));
+        var lifecycle = store.Open();
+
+        // Act
+        var cleared = lifecycle.ClearCandidate(3);
+
+        // Assert
+        Assert.False(cleared);
+        Assert.Empty(store.Saves);
+        Assert.Equal(3L, lifecycle.Generation);
+    }
+
+    [Fact]
+    public void ARestoredLifecycleShowsTheClearedCandidate()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 1));
+        _ = store.Open().ClearCandidate(1);
+        var saved = Assert.Single(store.Saves);
+
+        // Act
+        var restored = new RecordingLifecycleStore(saved).Open();
+
+        // Assert
+        Assert.Equal((null, 2L), (restored.Candidate, restored.Generation));
+    }
+}
