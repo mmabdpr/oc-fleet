@@ -318,8 +318,60 @@ export type LoopSessionCreateInput = {
 
 export type LoopSessionCreated = LoopSessionInfo
 
+/** A held single-owner loop lease; releasing it lets the next caller create or replace the loop. */
+export type LoopLeaseHandle = {
+    /**
+     * Stop renewing and give the lease up. The port renews a live holder on its
+     * own schedule; a holder that crashes stops renewing and lapses.
+     */
+    release(): Promise<void>
+}
+
+/**
+ * Port to the engine-owned single-owner loop lease. Only the holder may create
+ * or replace the loop session, so concurrent tick admission, restart, model
+ * recovery, and watchdog or refresh replacement cannot each start one.
+ */
+export type LoopLeasePort = {
+    /** The lease handle, or undefined when another live owner holds the lease. */
+    acquire(projectRoot: string): Promise<LoopLeaseHandle | undefined>
+}
+
+/** Thrown when another operation holds the loop lease, so no session may be created now. */
+export class LoopLeaseHeldError extends Error {
+    constructor() {
+        super(
+            "Another Fleet loop operation holds the loop lease; no loop session was created. " +
+                "Retry once it finishes (run fleet_models to check the result).",
+        )
+        this.name = "LoopLeaseHeldError"
+    }
+}
+
+/**
+ * Run `run` while holding the loop lease and release it afterwards even when
+ * `run` throws. When the lease is held elsewhere, `run` never starts and
+ * `whenHeld` supplies the result.
+ */
+export async function withLoopLease<T>(
+    projectRoot: string,
+    lease: LoopLeasePort,
+    whenHeld: () => T | Promise<T>,
+    run: () => Promise<T>,
+): Promise<T> {
+    const handle = await lease.acquire(projectRoot)
+    if (!handle) return whenHeld()
+    try {
+        return await run()
+    } finally {
+        await handle.release()
+    }
+}
+
 /** Narrow ports the server wires to the OpenCode session host. */
 export type LoopSessionDeps = {
+    /** Engine-owned single-owner lease that must be held before any loop session is created. */
+    readonly lease: LoopLeasePort
     /** Resolve the root fleet session that must own the loop; undefined means none exists. */
     resolveParent(projectRoot: string, parentSessionID?: string): Promise<string | undefined>
     /** Loop session id tracked in memory for this project root, if any. */
@@ -360,7 +412,56 @@ function requireLoopParent(): never {
  * create a top-level loop: fail when no parent resolves or when the created
  * session comes back without a parent.
  */
-export async function ensureLoopSession(
+export function ensureLoopSession(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    deps: LoopSessionDeps,
+): Promise<string> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        () => reuseLiveLoopReadOnly(projectRoot, deps),
+        () => ensureLoopSessionLeased(projectRoot, parentSessionID, deps),
+    )
+}
+
+/**
+ * Another operation holds the lease: a tick may still use the live loop
+ * session read-only, but must never create, retire, or prepare anything. With
+ * no live parented session the caller is told to retry.
+ */
+async function reuseLiveLoopReadOnly(projectRoot: string, deps: LoopSessionDeps): Promise<string> {
+    const live = deps.liveSession(projectRoot)
+    const info = live ? await deps.sessionInfo(live) : undefined
+    if (live && info?.parentID && info.location?.directory === projectRoot) return live
+    throw new LoopLeaseHeldError()
+}
+
+/**
+ * Rotate an exhausted loop: retire it and create the next one inside a single
+ * lease hold, so no other caller can create a session between the two steps.
+ * When the lease is held elsewhere nothing is retired.
+ */
+export function rotateLoopSession(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    retire: () => Promise<void>,
+    deps: LoopSessionDeps,
+): Promise<string> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        () => {
+            throw new LoopLeaseHeldError()
+        },
+        async () => {
+            await retire()
+            return ensureLoopSessionLeased(projectRoot, parentSessionID, deps)
+        },
+    )
+}
+
+async function ensureLoopSessionLeased(
     projectRoot: string,
     parentSessionID: string | undefined,
     deps: LoopSessionDeps,
@@ -739,6 +840,8 @@ export type LoopModelRecoveryResult = {
 
 /** Read and write ports the recovery command needs. */
 export type LoopModelRecoveryDeps = LoopModelStatusDeps & {
+    /** Engine-owned single-owner lease held for the whole recovery or restart. */
+    readonly lease: LoopLeasePort
     retargetModel(sessionID: string, model: SessionModel): Promise<boolean>
     applyAgentModels(routing: AgentModelRouting): Promise<void>
     resolveParent(projectRoot: string, parentSessionID?: string): Promise<string | undefined>
@@ -759,7 +862,30 @@ export type LoopModelRecoveryDeps = LoopModelStatusDeps & {
  * it; otherwise a replacement is created, tracked, and the old session is
  * archived. Configuration errors fail closed before any session change.
  */
-export async function recoverLoopModel(
+export function recoverLoopModel(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    deps: LoopModelRecoveryDeps,
+): Promise<LoopModelRecoveryResult> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): LoopModelRecoveryResult => ({
+            ok: false,
+            action: "busy",
+            state: "unknown",
+            matches: false,
+            agents_applied: false,
+            reload_required: false,
+            next_step:
+                "Another Fleet loop operation holds the loop lease; run fleet_models to check the result or retry fleet_model_recover.",
+            error: new LoopLeaseHeldError().message,
+        }),
+        () => recoverLoopModelLeased(projectRoot, parentSessionID, deps),
+    )
+}
+
+async function recoverLoopModelLeased(
     projectRoot: string,
     parentSessionID: string | undefined,
     deps: LoopModelRecoveryDeps,
@@ -910,6 +1036,38 @@ export async function recoverLoopModel(
         }
     }
 
+    // Retire first: the old loop is archived before any replacement exists, so a
+    // failed archive can never leave two live loop sessions.
+    try {
+        await deps.retireSession(projectRoot, found.id)
+    } catch (error) {
+        return {
+            ...base,
+            ok: false,
+            action: "failed",
+            matches: false,
+            session: found.id,
+            retirement_failed: true,
+            error: describeError(error),
+            next_step: withReload(
+                `Archiving the live loop session ${found.id} failed, so no replacement was created; ` +
+                    "archive it manually or run fleet_model_recover again.",
+            ),
+        }
+    }
+    const noLiveLoop = (error: string, extra: Partial<LoopModelRecoveryResult> = {}): LoopModelRecoveryResult => ({
+        ...base,
+        ok: false,
+        action: "failed",
+        matches: false,
+        error,
+        ...extra,
+        next_step: withReload(
+            "The previous loop session was retired and no replacement is live; " +
+                "run fleet_tick to start one with the configured model.",
+        ),
+    })
+
     let created: LoopSessionCreated
     try {
         created = await deps.createSession({
@@ -919,17 +1077,7 @@ export async function recoverLoopModel(
             model: configured,
         })
     } catch (error) {
-        return {
-            ...base,
-            ok: false,
-            action: "failed",
-            matches: false,
-            session: found.id,
-            error: describeError(error),
-            next_step: withReload(
-                "The live loop session was left unchanged; fix the session creation error and run fleet_model_recover again.",
-            ),
-        }
+        return noLiveLoop(describeError(error))
     }
     if (!created.parentID) {
         const error = await refuseParentlessLoopSession(created.id, {
@@ -938,171 +1086,39 @@ export async function recoverLoopModel(
             },
         })
         deps.logError(`[oc-fleet] ${redactSessionIds(error.message, created.id)}`)
-        return {
-            ...base,
-            ok: false,
-            action: "failed",
-            matches: false,
-            session: found.id,
-            error: error.message,
-            next_step: withReload(
-                `The replacement session was archived; the live loop session ${found.id} was left unchanged. ` +
-                    "Fix the parent session and run fleet_model_recover again.",
-            ),
-        }
+        return noLiveLoop(error.message)
     }
 
-    // Track the replacement before retiring the old loop. A storage failure
-    // here must never leave the new session live and untracked: roll it back by
-    // archiving it and restore the old tracking when that write had landed.
-    // When the rollback archive fails, adopt the replacement (keep it tracked,
-    // retire the old loop) so a retry finds one tracked session instead of
-    // creating another duplicate.
-    let tracked = false
     try {
         await deps.rememberSession(projectRoot, created.id)
-        tracked = true
         await deps.rememberAppliedModel(projectRoot, configured, appliedRouting)
     } catch (error) {
         const trackingError = describeError(error)
-        let archived = false
-        let archiveError: unknown
         try {
             await deps.archiveSession(created.id)
-            archived = true
-        } catch (failure) {
-            archiveError = failure
-        }
-        if (archived) {
-            let restoreError: unknown
-            try {
-                await deps.rememberSession(projectRoot, found.id)
-            } catch (failure) {
-                restoreError = failure
-            }
-            const details = [
-                `The replacement session ${created.id} was archived after its tracking write failed: ${trackingError}.`,
-                `The live loop session ${found.id} was left unchanged.`,
-                ...(restoreError ? [`Restoring tracking to ${found.id} failed: ${describeError(restoreError)}.`] : []),
-            ]
+        } catch (archiveError) {
+            // Keep the live replacement tracked so a retry finds one session.
+            await deps.rememberSession(projectRoot, created.id).catch(() => undefined)
             return {
                 ...base,
                 ok: false,
-                action: "failed",
-                matches: false,
-                session: found.id,
-                tracking_failed: true,
-                error: details.join(" "),
-                next_step: withReload("Fix the session storage failure, then run fleet_model_recover again."),
-            }
-        }
-        let adopted = tracked
-        let adoptError: unknown
-        if (!adopted) {
-            try {
-                await deps.rememberSession(projectRoot, created.id)
-                adopted = true
-            } catch (failure) {
-                adoptError = failure
-            }
-        }
-        if (!adopted) {
-            return {
-                ...base,
-                ok: false,
-                action: "failed",
-                matches: false,
+                action: "recreated",
+                matches: true,
                 session: created.id,
+                current_model: configured,
                 tracking_failed: true,
                 error:
                     `The replacement session ${created.id} is live but its tracking write failed: ${trackingError}. ` +
-                    `Archiving it failed (${describeError(archiveError)}), and retrying tracking failed ` +
-                    `(${describeError(adoptError)}). The previous loop session ${found.id} was left unchanged.`,
+                    `Archiving it failed too (${describeError(archiveError)}).`,
                 next_step: withReload(
-                    `Archive session ${created.id} manually first, then run fleet_model_recover after storage ` +
-                        "recovers; retrying while it is live would create another replacement.",
+                    `Archive session ${created.id} manually or fix session storage, then run fleet_model_recover.`,
                 ),
             }
         }
-        let retireError: unknown
-        try {
-            await deps.retireSession(projectRoot, found.id)
-        } catch (failure) {
-            retireError = failure
-        }
-        let markerError: unknown
-        try {
-            await deps.rememberAppliedModel(projectRoot, configured, appliedRouting)
-        } catch (failure) {
-            markerError = failure
-        }
-        let prepareError: unknown
-        try {
-            await deps.prepareSession(projectRoot, created, parent)
-        } catch (failure) {
-            prepareError = failure
-        }
-        if (prepareError) {
-            deps.logError(
-                `[oc-fleet] could not prepare replacement session ${sessionRef(created.id)}: ${logText(prepareError, created.id)}`,
-            )
-        }
-        const details = [
-            `The replacement session ${created.id} could not be archived after its tracking write failed: ` +
-                `${trackingError} (${describeError(archiveError)}). It is now tracked.`,
-            retireError
-                ? `Archiving the previous loop session ${found.id} failed: ${describeError(retireError)}.`
-                : `The previous loop session ${found.id} was retired.`,
-            ...(markerError ? [`Recording the applied model failed: ${describeError(markerError)}.`] : []),
-            ...(prepareError ? [`Preparing the replacement session failed: ${describeError(prepareError)}.`] : []),
-        ]
-        return {
-            ...base,
-            ok: false,
-            action: "recreated",
-            matches: true,
-            session: created.id,
-            current_model: configured,
-            tracking_failed: true,
-            ...(retireError ? { retirement_failed: true } : {}),
-            ...(markerError ? { marker_failed: true } : {}),
-            error: details.join(" "),
-            next_step: withReload(
-                retireError
-                    ? `The loop now uses session ${created.id}; retire the previous session ${found.id} ` +
-                          "manually before it runs another tick."
-                    : `The loop now uses session ${created.id}; run fleet_models to confirm the recovery status.`,
-            ),
-        }
-    }
-    try {
-        await deps.retireSession(projectRoot, found.id)
-    } catch (error) {
-        let prepareError: unknown
-        try {
-            await deps.prepareSession(projectRoot, created, parent)
-        } catch (failure) {
-            prepareError = failure
-            deps.logError(
-                `[oc-fleet] could not prepare replacement session ${sessionRef(created.id)}: ${logText(failure, created.id)}`,
-            )
-        }
-        return {
-            ...base,
-            ok: false,
-            action: "recreated",
-            matches: true,
-            session: created.id,
-            current_model: configured,
-            retirement_failed: true,
-            error: prepareError
-                ? `${describeError(error)} Preparing session ${created.id} failed: ${describeError(prepareError)}.`
-                : describeError(error),
-            next_step: withReload(
-                `The loop now uses session ${created.id}; retire the previous session ${found.id} ` +
-                    "manually before it runs another tick.",
-            ),
-        }
+        return noLiveLoop(
+            `The replacement session ${created.id} was archived after its tracking write failed: ${trackingError}.`,
+            { tracking_failed: true },
+        )
     }
     let prepareError: unknown
     try {
@@ -1168,6 +1184,7 @@ export type LoopRestartResult = {
 export type LoopRestartDeps = LoopSessionLookupDeps &
     Pick<
         LoopModelRecoveryDeps,
+        | "lease"
         | "resolveRouting"
         | "resolveParent"
         | "rememberSession"
@@ -1188,7 +1205,27 @@ export type LoopRestartDeps = LoopSessionLookupDeps &
  * one is created and tracked, so a creation failure leaves the old session
  * live. Board state, leases, workers, and the pause marker are never touched.
  */
-export async function restartLoopSession(
+export function restartLoopSession(
+    projectRoot: string,
+    parentSessionID: string | undefined,
+    expectedSession: string | undefined,
+    deps: LoopRestartDeps,
+): Promise<LoopRestartResult> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): LoopRestartResult => ({
+            ok: false,
+            action: "busy",
+            error: new LoopLeaseHeldError().message,
+            next_step:
+                "Another Fleet loop operation holds the loop lease; run fleet_models to check the result or retry fleet_loop_restart.",
+        }),
+        () => restartLoopSessionLeased(projectRoot, parentSessionID, expectedSession, deps),
+    )
+}
+
+async function restartLoopSessionLeased(
     projectRoot: string,
     parentSessionID: string | undefined,
     expectedSession: string | undefined,
@@ -1258,6 +1295,29 @@ export async function restartLoopSession(
             "open a Fleet session in this project and run fleet_loop_restart again.",
         )
     }
+    // Retire first: the old loop is archived before any replacement exists, so a
+    // failed archive can never leave two live loop sessions.
+    try {
+        await deps.retireSession(projectRoot, found.id)
+    } catch (error) {
+        return {
+            ...unchanged(
+                describeError(error),
+                "no replacement was created; archive it manually or run fleet_loop_restart again.",
+            ),
+            retirement_failed: true,
+        }
+    }
+    const noLiveLoop = (error: string): LoopRestartResult => ({
+        ok: false,
+        action: "failed",
+        paused,
+        previous_session: found.id,
+        error,
+        next_step:
+            "The previous loop session was retired and no replacement is live; run fleet_tick to start one with empty context.",
+    })
+
     let created: LoopSessionCreated
     try {
         created = await deps.createSession({
@@ -1267,7 +1327,7 @@ export async function restartLoopSession(
             model: configured,
         })
     } catch (error) {
-        return unchanged(describeError(error), "fix the session creation error and run fleet_loop_restart again.")
+        return noLiveLoop(describeError(error))
     }
     if (!created.parentID) {
         const refusal = await refuseParentlessLoopSession(created.id, {
@@ -1276,10 +1336,7 @@ export async function restartLoopSession(
             },
         })
         deps.logError(`[oc-fleet] ${redactSessionIds(refusal.message, created.id)}`)
-        return unchanged(
-            refusal.message,
-            "the replacement was archived; fix the parent session and run fleet_loop_restart again.",
-        )
+        return noLiveLoop(refusal.message)
     }
 
     try {
@@ -1287,29 +1344,22 @@ export async function restartLoopSession(
         await deps.rememberAppliedModel(projectRoot, configured)
     } catch (error) {
         const trackingError = describeError(error)
-        let archived = true
         try {
             await deps.archiveSession(created.id)
         } catch {
-            archived = false
+            return {
+                ok: false,
+                action: "failed",
+                session: created.id,
+                previous_session: found.id,
+                paused,
+                error: `Tracking the replacement session ${created.id} failed: ${trackingError}. Archiving it failed too; archive ${created.id} manually.`,
+                next_step: `The loop uses session ${created.id}; fix the session storage failure and run fleet_models to confirm.`,
+            }
         }
-        await deps.rememberSession(projectRoot, found.id).catch(() => undefined)
-        return {
-            ...unchanged(
-                `Tracking the replacement session ${created.id} failed: ${trackingError}.` +
-                    (archived ? "" : ` Archiving it failed too; archive ${created.id} manually.`),
-                "fix the session storage failure and run fleet_loop_restart again.",
-            ),
-            action: "failed",
-        }
+        return noLiveLoop(`Tracking the replacement session ${created.id} failed: ${trackingError}.`)
     }
 
-    let retireError: unknown
-    try {
-        await deps.retireSession(projectRoot, found.id)
-    } catch (error) {
-        retireError = error
-    }
     let prepareError: unknown
     try {
         await deps.prepareSession(projectRoot, created, parent)
@@ -1319,22 +1369,16 @@ export async function restartLoopSession(
             `[oc-fleet] could not prepare replacement session ${sessionRef(created.id)}: ${logText(error, created.id)}`,
         )
     }
-    const problems = [
-        ...(retireError ? [`Archiving the previous session ${found.id} failed: ${describeError(retireError)}.`] : []),
-        ...(prepareError ? [`Preparing session ${created.id} failed: ${describeError(prepareError)}.`] : []),
-    ]
     return {
-        ok: problems.length === 0,
+        ok: prepareError === undefined,
         action: "restarted",
         session: created.id,
         previous_session: found.id,
         paused,
-        ...(retireError ? { retirement_failed: true } : {}),
-        ...(problems.length > 0 ? { error: problems.join(" ") } : {}),
-        next_step:
-            problems.length === 0
-                ? `The loop now runs in fresh session ${created.id}.`
-                : `The loop now uses session ${created.id}; resolve the problem above (archive ${found.id} manually if needed) and run fleet_models to confirm.`,
+        ...(prepareError ? { error: `Preparing session ${created.id} failed: ${describeError(prepareError)}.` } : {}),
+        next_step: prepareError
+            ? `The loop now uses session ${created.id}; resolve the problem above and run fleet_models to confirm.`
+            : `The loop now runs in fresh session ${created.id}.`,
     }
 }
 
