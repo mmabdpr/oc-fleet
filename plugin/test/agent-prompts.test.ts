@@ -60,6 +60,11 @@ const blockedTriagePhrases: ReadonlyArray<readonly [string, string]> = [
         "legacy quota-blocked tasks return to a lane first",
         "first return it to an eligible lane with `fleet_unblock` or `fleet_retry`, then call `fleet_quota_wait`",
     ],
+    ["early pass before dispatch", "The early pass is the one above, before dispatch."],
+    [
+        "post-dispatch triage of newly blocked tasks before the report",
+        "after dispatch and before writing the tick report, triage every task that became blocked during this tick",
+    ],
     ["does not weaken capacity and quota rules", "never weakens, the fill-capacity and quota-wait rules"],
 ]
 
@@ -246,6 +251,22 @@ test("fleet and fleet-loop prompts carry identical blocked-task triage sections"
     assert.notEqual(loop, "", "fleet-loop prompt has a Blocked-task triage section")
     assert.equal(foreground, loop)
 })
+
+for (const file of promptFiles) {
+    test(`${file} orders early triage, dispatch, then triage of newly blocked tasks before the report`, () => {
+        // Arrange
+        const section = blockedTriageSection(readPrompt(file))
+
+        // Act
+        const early = section.indexOf("right after the Stuck-work check and before deciding the tick is idle")
+        const dispatch = section.indexOf("The early pass is the one above, before dispatch.")
+        const late = section.indexOf("after dispatch and before writing the tick report")
+        const report = section.indexOf("The tick report may not list a blocked task")
+
+        // Assert
+        assert.equal(early >= 0 && early < dispatch && dispatch < late && late < report, true)
+    })
+}
 
 for (const file of promptFiles) {
     for (const [label, phrase] of blockedTriagePhrases) {

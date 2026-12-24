@@ -460,6 +460,12 @@ each blocked task with `fleet_list` and `fleet_show`, then classify its reason.
 This is in addition to, and never weakens, the fill-capacity and quota-wait
 rules.
 
+Triage runs in two passes. The early pass is the one above, before dispatch.
+Dispatch can block a task too (for example a claim that reaches the retry
+limit), so after dispatch and before writing the tick report, triage every task
+that became blocked during this tick with the same rules; never leave it for the
+next tick.
+
 1. True user decision (rare). Only these stay blocked: an irreversible or
    destructive action, a conflict with the user's product intent, spend, or a
    legal or security question. When in doubt whether it is safe to proceed, treat
