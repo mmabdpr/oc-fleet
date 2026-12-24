@@ -4,7 +4,7 @@ namespace OcFleet.VmRunner.Tests;
 
 public sealed class AgentScriptsTests
 {
-    private const string Marker = "run-marker-1";
+    private readonly string Marker = $"run-{Guid.NewGuid():N}"[..16];
 
     // A long-lived agent whose command line keeps the run marker, like the real agent does.
     private const string Idle = "exec sh -c 'while :; do sleep 1; done' agent \"$@\"";
@@ -470,7 +470,7 @@ public sealed class AgentScriptsTests
     private static string Pid(Process process) =>
         process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-    private static string Launch(ScriptPaths paths, string agentBody) =>
+    private string Launch(ScriptPaths paths, string agentBody) =>
         AgentScripts.Launch(
             paths.Directory,
             paths.Socket,
@@ -479,7 +479,7 @@ public sealed class AgentScriptsTests
             paths.Log,
             ["/bin/sh", "-c", agentBody, "agent", "--run", Marker]);
 
-    private static string Stop(ScriptPaths paths) =>
+    private string Stop(ScriptPaths paths) =>
         AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, Marker);
 
     // Test kind: true external-boundary test reading the log tail through a real shell; this is
