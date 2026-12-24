@@ -307,6 +307,24 @@ public sealed class DeliveryQueryCoverageTests
         Assert.Equal(("T-0001", "worker"), port.DeliverCall);
     }
 
+    // Test kind: collaboration through a recording command port.
+    [Fact]
+    public void EngineAdapterDeliverForwardsTheBaseBranchOverrideToTheCommandPort()
+    {
+        // Arrange
+        using var temp = new TempDir();
+        _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
+        var board = TestBoards.Open(temp.Root);
+        var port = new FakeCommandPort();
+        var adapter = EngineAdapter(board, port, new FakeReadPort());
+
+        // Act
+        _ = adapter.Deliver("T-0001", "worker", null, "main");
+
+        // Assert
+        Assert.Equal("main", port.DeliverBase);
+    }
+
     [Fact]
     public void EngineAdapterRefreshDeliveryDelegatesToCommandHandler()
     {
@@ -467,9 +485,16 @@ public sealed class DeliveryQueryCoverageTests
 
         public (string TaskId, string Actor) MergeCall { get; private set; }
 
-        public DeliveryRecord Deliver(string taskId, string actor, string? body = null)
+        public string? DeliverBase { get; private set; }
+
+        public DeliveryRecord Deliver(
+            string taskId,
+            string actor,
+            string? body = null,
+            string? baseBranchOverride = null)
         {
             DeliverCall = (taskId, actor);
+            DeliverBase = baseBranchOverride;
             return Delivered;
         }
 

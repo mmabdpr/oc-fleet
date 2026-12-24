@@ -135,10 +135,14 @@ public sealed class VisualEvidenceBoardWritePort(IBoardWritePort inner, IVisualE
 /// <summary>Delivery-port decorator: Deliver is checked before the push; other commands pass through.</summary>
 public sealed class VisualEvidenceDeliveryPort(IDeliveryCommandPort inner, IVisualEvidenceGate gate) : IDeliveryCommandPort
 {
-    public DeliveryRecord Deliver(string taskId, string actor, string? body = null)
+    public DeliveryRecord Deliver(
+        string taskId,
+        string actor,
+        string? body = null,
+        string? baseBranchOverride = null)
     {
         gate.Require(taskId);
-        return inner.Deliver(taskId, actor, body);
+        return inner.Deliver(taskId, actor, body, baseBranchOverride);
     }
 
     public DeliveryRecord RefreshDelivery(string taskId, string actor) => inner.RefreshDelivery(taskId, actor);
