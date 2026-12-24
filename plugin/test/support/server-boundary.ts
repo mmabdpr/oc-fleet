@@ -282,7 +282,9 @@ export function createHarness(options: HarnessOptions = {}) {
     }
     const agentModels = new Map<string, SessionModel | null | undefined>()
     let intervalCallback: (() => void) | undefined
+    const leaseRenewals: Array<() => void> = []
     const intervalHandle = 1 as unknown as ReturnType<typeof setInterval>
+    const leaseHandle = 2 as unknown as ReturnType<typeof setInterval>
     const clearIntervalCalls: Array<ReturnType<typeof setInterval>> = []
     const deferredCallbacks: Array<() => void> = []
 
@@ -432,12 +434,17 @@ export function createHarness(options: HarnessOptions = {}) {
         ids: { uuid: () => "ticker-owner" },
         clock: { now: () => 1234 },
         pid: 4242,
-        setInterval: (callback) => {
+        setInterval: (callback, ms) => {
+            // The loop lease renews on its own 30s timer; keep it apart from the ticker.
+            if (ms === 30_000) {
+                leaseRenewals.push(callback)
+                return leaseHandle
+            }
             intervalCallback = callback
             return intervalHandle
         },
         clearInterval: (handle) => {
-            clearIntervalCalls.push(handle)
+            if (handle !== leaseHandle) clearIntervalCalls.push(handle)
         },
         defer: (callback) => {
             deferredCallbacks.push(callback)
@@ -498,6 +505,9 @@ export function createHarness(options: HarnessOptions = {}) {
         async ready() {
             await setup
             return this
+        },
+        renewLease() {
+            for (const callback of leaseRenewals) callback()
         },
         interval() {
             assert.ok(intervalCallback, "ticker interval was registered")

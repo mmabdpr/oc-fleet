@@ -320,9 +320,11 @@ export type LoopSessionCreated = LoopSessionInfo
 
 /** A held single-owner loop lease; releasing it lets the next caller create or replace the loop. */
 export type LoopLeaseHandle = {
+    /**
+     * Stop renewing and give the lease up. The port renews a live holder on its
+     * own schedule; a holder that crashes stops renewing and lapses.
+     */
     release(): Promise<void>
-    /** Extend the lease while the holder is still running; a holder that stops renewing lapses. */
-    renew(): Promise<void>
 }
 
 /**
@@ -356,29 +358,14 @@ export async function withLoopLease<T>(
     lease: LoopLeasePort,
     whenHeld: () => T | Promise<T>,
     run: () => Promise<T>,
-    options: LoopLeaseOptions = {},
 ): Promise<T> {
     const handle = await lease.acquire(projectRoot)
     if (!handle) return whenHeld()
-    // Renew while the holder runs so a slow host call never lets the lease lapse
-    // under a live holder; only a holder that stops renewing (a crash) lapses.
-    const timer = setInterval(() => {
-        handle.renew().catch(() => undefined)
-    }, options.renewEveryMs ?? LOOP_LEASE_RENEW_MS)
     try {
         return await run()
     } finally {
-        clearInterval(timer)
         await handle.release()
     }
-}
-
-/** How often a lease holder renews while it runs; well under the engine's lease lifetime. */
-export const LOOP_LEASE_RENEW_MS = 30_000
-
-export type LoopLeaseOptions = {
-    /** Renewal period override, in milliseconds. */
-    readonly renewEveryMs?: number
 }
 
 /** Narrow ports the server wires to the OpenCode session host. */
@@ -429,14 +416,12 @@ export function ensureLoopSession(
     projectRoot: string,
     parentSessionID: string | undefined,
     deps: LoopSessionDeps,
-    options: LoopLeaseOptions = {},
 ): Promise<string> {
     return withLoopLease(
         projectRoot,
         deps.lease,
         () => reuseLiveLoopReadOnly(projectRoot, deps),
         () => ensureLoopSessionLeased(projectRoot, parentSessionID, deps),
-        options,
     )
 }
 

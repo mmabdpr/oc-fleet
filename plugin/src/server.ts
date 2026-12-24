@@ -188,6 +188,9 @@ export type FleetPluginLog = {
     enqueue(origin: PluginLogOrigin, record: unknown, root: string): boolean
 }
 
+/** How often a loop lease holder renews while it runs; well under the engine lease lifetime. */
+const LOOP_LEASE_RENEW_MS = 30_000
+
 type FleetInterval = ReturnType<typeof setInterval>
 
 /** Narrow cross-instance lease that serializes loop compaction per root. */
@@ -995,13 +998,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             const port = enginePort(projectRoot)
             const reply = await port.call<{ action: string }>("loop_lease_acquire", { owner }, projectRoot)
             if (reply.action !== "granted") return undefined
+            // Renew while the holder runs so a slow host call never lets the lease
+            // lapse under a live holder; re-acquiring with the same owner token
+            // extends the engine lease. Only a holder that stops renewing lapses.
+            const timer = deps.setInterval(() => {
+                port.call("loop_lease_acquire", { owner }, projectRoot).catch(() => undefined)
+            }, LOOP_LEASE_RENEW_MS)
             return {
                 release: async () => {
+                    deps.clearInterval(timer)
                     await port.call("loop_lease_release", { owner }, projectRoot)
-                },
-                // Re-acquiring with the same owner token extends the engine lease.
-                renew: async () => {
-                    await port.call("loop_lease_acquire", { owner }, projectRoot)
                 },
             }
         },

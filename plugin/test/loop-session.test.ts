@@ -623,7 +623,6 @@ function leaseFixture() {
                     if (state.holder === token) state.holder = undefined
                     state.released += 1
                 },
-                renew: async () => undefined,
             }
         },
     }
@@ -2511,30 +2510,6 @@ test("a tick that overlaps a lease holder reuses the live session without touchi
     // Assert
     assert.equal(sessionID, "ses_live")
     assert.deepEqual(fixture.calls, [])
-})
-
-test("a lease holder that keeps renewing is renewed while the operation runs", async () => {
-    // Arrange
-    const renewals: string[] = []
-    const fixture = loopSessionFixture({
-        lease: {
-            acquire: async () => ({
-                release: async () => void renewals.push("release"),
-                renew: async () => void renewals.push("renew"),
-            }),
-        },
-        createSession: async (input) => {
-            await new Promise((resolve) => setTimeout(resolve, 30))
-            return { id: "ses_created", parentID: input.parentID, agent: input.agent, title: input.title }
-        },
-    })
-
-    // Act
-    await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps, { renewEveryMs: 5 })
-
-    // Assert
-    assert.ok(renewals.includes("renew"))
-    assert.equal(renewals.at(-1), "release")
 })
 
 // Recovery after the old loop was retired: no replacement may be left live

@@ -3554,9 +3554,8 @@ test("a restart whose old session cannot be archived creates no replacement", as
     }
 })
 
-test("a slow restart renews the engine lease with the same owner while it runs", async (t) => {
+test("a slow restart renews the engine lease with the same owner while it runs", async () => {
     // Arrange
-    t.mock.timers.enable({ apis: ["setInterval"] })
     const h = await loopModelHarness()
     try {
         liveLoop(h)
@@ -3574,7 +3573,7 @@ test("a slow restart renews the engine lease with the same owner while it runs",
         await flush()
 
         // Act
-        t.mock.timers.tick(30_000)
+        h.renewLease()
         await flush()
         open()
         await pending
