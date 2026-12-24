@@ -26,10 +26,22 @@ public sealed class SqliteBoardStore : IBoardStore
 {
     private readonly FleetDbContextFactory _factory;
 
-    public SqliteBoardStore(string root, bool create = false)
+    /// <summary>Opens the board database under a fleet root.</summary>
+    /// <param name="root">The fleet root that owns the board database.</param>
+    /// <param name="create">Whether the database may be created.</param>
+    /// <param name="upgradeSchema">
+    /// Whether opening applies the additive schema upgrade. The upgrade takes
+    /// the database write lock, so a reader that must never wait on a writer
+    /// opens with <see langword="false"/> after a writable open has already
+    /// upgraded the board.
+    /// </param>
+    public SqliteBoardStore(string root, bool create = false, bool upgradeSchema = true)
     {
         _factory = new FleetDbContextFactory(root, create);
-        _factory.EnsureSchemaUpgraded();
+        if (upgradeSchema)
+        {
+            _factory.EnsureSchemaUpgraded();
+        }
     }
 
     public string DatabasePath => _factory.DatabasePath;
@@ -149,6 +161,7 @@ public sealed class SqliteBoardSource : IBoardSource
     private readonly IFleetFileSystem _fileSystem;
     private readonly IClock _clock;
     private readonly Func<string, FleetConfig> _loadConfig;
+    private readonly bool _upgradeSchema;
 
     public SqliteBoardSource(
         IGit git,
@@ -157,7 +170,20 @@ public sealed class SqliteBoardSource : IBoardSource
         IFleetFileSystem fileSystem,
         IClock clock,
         Func<string, FleetConfig>? loadConfig = null)
+        : this(git, processes, deliveryProcess, fileSystem, clock, loadConfig, upgradeSchema: true)
     {
+    }
+
+    private SqliteBoardSource(
+        IGit git,
+        IProcessRunner processes,
+        IDeliveryProcess deliveryProcess,
+        IFleetFileSystem fileSystem,
+        IClock clock,
+        Func<string, FleetConfig>? loadConfig,
+        bool upgradeSchema)
+    {
+        _upgradeSchema = upgradeSchema;
         _loadConfig = loadConfig ?? (root => FleetConfig.Load(root, fileSystem));
         _git = git;
         _processes = processes;
@@ -166,12 +192,20 @@ public sealed class SqliteBoardSource : IBoardSource
         _clock = clock;
     }
 
+    /// <summary>
+    /// A source over the same collaborators whose opens skip the schema
+    /// upgrade (and so never take the database write lock). Use it only for a
+    /// board a writable open has already upgraded.
+    /// </summary>
+    public SqliteBoardSource WithoutSchemaUpgrade() =>
+        new(_git, _processes, _deliveryProcess, _fileSystem, _clock, _loadConfig, upgradeSchema: false);
+
     public FleetBoard Open(string root)
     {
         var deliveries = new FleetDeliveries(root, _clock, _fileSystem);
         return new(
             root,
-            new SqliteBoardStore(root),
+            new SqliteBoardStore(root, upgradeSchema: _upgradeSchema),
             _clock,
             _loadConfig(root),
             new FileSystemAttachmentStore(root),

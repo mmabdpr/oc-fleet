@@ -340,6 +340,24 @@ public sealed partial class EngineCoverageTests
         Assert.Equal(targetRoot, TestBoards.Open(targetRoot).StatusSummary().Root);
     }
 
+    // Test kind: true external-boundary integration test at the engine composition root.
+    [Fact]
+    public void CompositionQueryEngineReadsAnInitializedBoardAfterPreparingIt()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var factory = Composition.CreateHost().Factory;
+        factory.Create(harness.Root).PrepareBoard();
+        var queryEngine = factory.CreateQuery(harness.Root);
+        using var parameters = JsonDocument.Parse("{}");
+
+        // Act
+        var result = Json(queryEngine.Dispatch("status", parameters.RootElement));
+
+        // Assert
+        Assert.Equal(harness.Root, result.GetProperty("root").GetString());
+    }
+
     // Test kind: collaboration test.
     [Fact]
     public void ImportDispatchesArchiveToImportPort()

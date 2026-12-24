@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -27,17 +28,16 @@ internal sealed class EngineHost(
     IEngineEnvironment environment,
     IEnginePaths paths,
     IEngineFactory engines,
-    IEngineLogging logging)
+    IEngineLogging logging,
+    IRootGate gate)
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(FleetJson.Options)
-    {
-        WriteIndented = false,
-    };
-
     private static readonly Regex CorrelationIdPattern =
         new(@"\A[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
 
     internal IEngineFactory Factory => engines;
+
+    internal static StringComparer RootComparer(IEngineEnvironment environment) =>
+        environment.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     internal async Task<int> RunAsync(string[] args)
     {
@@ -72,16 +72,17 @@ internal sealed class EngineHost(
             console.WriteErrorLine($"oc-fleet-engine: logging not writing ({probeFailure})");
         }
 
+        var inFlight = new List<Task>();
         try
         {
             var defaultRoot = paths.Resolve(root ?? environment.CurrentDirectory);
-            var peakStates = new Dictionary<string, PeakHourObservation>(StringComparer.Ordinal);
-            var enginesByRoot = new Dictionary<string, IEngine>(
-                environment.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-            var output = console.OpenOutput();
-            var lifecycleTracker = new RequestLifecycleTracker();
+            var state = new HostState(
+                defaultRoot,
+                new ResponseWriter(console.OpenOutput()),
+                new Dictionary<string, IEngine>(
+                    EngineHost.RootComparer(environment)));
             string? line;
-            while ((line = console.ReadLine()) is not null)
+            while ((line = await Task.Run(console.ReadLine).ConfigureAwait(false)) is not null)
             {
                 var receivedAt = Stopwatch.GetTimestamp();
                 if (string.IsNullOrWhiteSpace(line))
@@ -104,137 +105,236 @@ internal sealed class EngineHost(
                     throw;
                 }
 
-                using (request)
+                if (IsConcurrent(request.RootElement))
                 {
-                    var id = ReadId(request.RootElement);
-                    if (IsLogIngestRequest(request.RootElement))
-                    {
-                        await HandleLogIngestAsync(output, id, request.RootElement, defaultRoot)
-                            .ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        var lifecycle = lifecycleTracker.Begin(receivedAt);
-                        OperationContext? operation = null;
-                        string? method = null;
-                        string? logMethod = null;
-                        var kind = EngineDispatchKind.Command;
-                        var dispatchStarted = Stopwatch.GetTimestamp();
-                        try
-                        {
-                            var correlationId = ReadCorrelationId(request.RootElement);
-                            method = RequiredString(request.RootElement, "method");
-                            logMethod = method;
-                            var parameters = request.RootElement.TryGetProperty("params", out var value)
-                                ? value
-                                : default;
-                            var dispatchClass = EngineMethods.ClassifyRequest(method, parameters);
-                            kind = dispatchClass.Kind;
-                            logMethod = dispatchClass.Method;
-                            var requestRoot = ResolveRequestRoot(paths, request.RootElement, parameters, defaultRoot);
-                            var loggingParameters = EngineMethods.LoggingParameters(method, parameters);
-                            operation = logging.Log.NewOperation(
-                                correlationId,
-                                requestRoot,
-                                EngineMethods.TaskIdentifier(logMethod, loggingParameters),
-                                EngineMethods.SessionIdentifier(method, parameters, loggingParameters));
-                            lifecycle.Received(logging.Log, operation, logMethod);
-                            var engine = EngineFor(enginesByRoot, engines, requestRoot);
-                            lifecycle.Started(logging.Log, operation, logMethod, Stopwatch.GetTimestamp());
-                            var result = engine.Dispatch(method, parameters);
-                            if (engine.ObservePeakHours() is { } peak
-                                && PeakTransitions.Record(peakStates, requestRoot, peak))
-                            {
-                                logging.Log.PeakHourDecision(operation, peak.Active, peak.Window);
-                            }
-
-                            if (engine.ObserveLoopStall() is { } stall)
-                            {
-                                logging.Log.LoopStall(operation, stall);
-                            }
-
-                            RecordDispatch(
-                                logging,
-                                lifecycle,
-                                operation,
-                                kind,
-                                logMethod,
-                                LogOutcome.Ok,
-                                null,
-                                dispatchStarted);
-                            await WriteAsync(output, new { id, result }).ConfigureAwait(false);
-                        }
-                        catch (FleetException exception)
-                        {
-                            RecordFailure(
-                                logging,
-                                lifecycle,
-                                operation ??= logging.Log.NewOperation(),
-                                method,
-                                logMethod,
-                                kind,
-                                exception.Code,
-                                dispatchStarted);
-                            await WriteAsync(
-                                output,
-                                new { id, error = new { message = exception.Message, code = exception.Code } })
-                                .ConfigureAwait(false);
-                        }
-                        catch (JsonException exception)
-                        {
-                            RecordFailure(
-                                logging,
-                                lifecycle,
-                                operation ??= logging.Log.NewOperation(),
-                                method,
-                                logMethod,
-                                kind,
-                                "invalid_request",
-                                dispatchStarted);
-                            await WriteAsync(
-                                output,
-                                new
-                                {
-                                    id,
-                                    error = new
-                                    {
-                                        message = $"invalid request: {exception.Message}",
-                                        code = "invalid_request",
-                                    },
-                                })
-                                .ConfigureAwait(false);
-                        }
-                        catch (Exception exception)
-                        {
-                            RecordFailure(
-                                logging,
-                                lifecycle,
-                                operation ??= logging.Log.NewOperation(),
-                                method,
-                                logMethod,
-                                kind,
-                                "internal_error",
-                                dispatchStarted);
-                            await WriteAsync(
-                                output,
-                                new { id, error = new { message = exception.Message, code = "engine_error" } })
-                                .ConfigureAwait(false);
-                        }
-                    }
+                    inFlight.RemoveAll(static task => task.IsCompleted);
+                    inFlight.Add(Task.Run(() => ServeAsync(state, request, receivedAt)));
                 }
-
-                logging.ReportDrops();
+                else
+                {
+                    // A client that did not opt in expects responses in request
+                    // order, so everything before it finishes first and it runs
+                    // alone.
+                    await Task.WhenAll(inFlight).ConfigureAwait(false);
+                    inFlight.Clear();
+                    await ServeAsync(state, request, receivedAt).ConfigureAwait(false);
+                }
             }
 
             return 0;
         }
         finally
         {
+            await Task.WhenAll(inFlight).ConfigureAwait(false);
             await logging.StopAsync(
                     FleetEngine.EngineProtocol,
                     Stopwatch.GetElapsedTime(started))
                 .ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// A request opts in to concurrent service with <c>"concurrent": true</c>.
+    /// Without it the host keeps the original one-at-a-time, in-order behavior.
+    /// </summary>
+    private static bool IsConcurrent(JsonElement request) =>
+        request.TryGetProperty("concurrent", out var flag) && flag.ValueKind == JsonValueKind.True;
+
+    private async Task ServeAsync(HostState state, JsonDocument request, long receivedAt)
+    {
+        using (request)
+        {
+            var id = ReadId(request.RootElement);
+            try
+            {
+                await HandleAsync(state, request.RootElement, id, receivedAt).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                await state.Output.WriteAsync(
+                    new { id, error = new { message = exception.Message, code = "engine_error" } })
+                    .ConfigureAwait(false);
+            }
+
+            lock (state.LogGate)
+            {
+                logging.ReportDrops();
+            }
+        }
+    }
+
+    private async Task HandleAsync(HostState state, JsonElement request, string? id, long receivedAt)
+    {
+        if (IsLogIngestRequest(request))
+        {
+            await HandleLogIngestAsync(state, id, request).ConfigureAwait(false);
+            return;
+        }
+
+        var lifecycle = state.Lifecycles.Begin(receivedAt);
+        OperationContext? operation = null;
+        string? method = null;
+        string? logMethod = null;
+        var kind = EngineDispatchKind.Command;
+        var dispatchStarted = Stopwatch.GetTimestamp();
+        try
+        {
+            var correlationId = ReadCorrelationId(request);
+            method = RequiredString(request, "method");
+            logMethod = method;
+            var parameters = request.TryGetProperty("params", out var value) ? value : default;
+            var dispatchClass = EngineMethods.ClassifyRequest(method, parameters);
+            kind = dispatchClass.Kind;
+            logMethod = dispatchClass.Method;
+            var requestRoot = ResolveRequestRoot(paths, request, parameters, state.DefaultRoot);
+            var loggingParameters = EngineMethods.LoggingParameters(method, parameters);
+            var op = logging.Log.NewOperation(
+                correlationId,
+                requestRoot,
+                EngineMethods.TaskIdentifier(logMethod, loggingParameters),
+                EngineMethods.SessionIdentifier(method, parameters, loggingParameters));
+            operation = op;
+            lifecycle.Received(logging.Log, op, logMethod);
+            var toolMethod = method;
+            var wrapped = logMethod;
+            DispatchOutcome Run(IEngine engine)
+            {
+                lifecycle.Started(logging.Log, op, wrapped, Stopwatch.GetTimestamp());
+                var result = engine.Dispatch(toolMethod, parameters);
+                return new DispatchOutcome(result, engine.ObservePeakHours(), engine.ObserveLoopStall());
+            }
+
+            DispatchOutcome outcome;
+            if (kind == EngineDispatchKind.Query)
+            {
+                outcome = await gate.RunQueryAsync(
+                    requestRoot,
+                    wrapped,
+                    () => EngineFor(state, requestRoot).PrepareBoard(),
+                    () => Run(engines.CreateQuery(requestRoot))).ConfigureAwait(false);
+            }
+            else if (ExclusiveMethods.Contains(wrapped))
+            {
+                outcome = await gate.RunExclusiveAsync(
+                    requestRoot,
+                    wrapped,
+                    () => Run(EngineFor(state, requestRoot))).ConfigureAwait(false);
+            }
+            else
+            {
+                outcome = await gate.RunCommandAsync(
+                    requestRoot,
+                    wrapped,
+                    () => Run(EngineFor(state, requestRoot))).ConfigureAwait(false);
+            }
+
+            bool logPeak;
+            lock (state.Peaks)
+            {
+                logPeak = outcome.Peak is { } peak
+                    && PeakTransitions.Record(state.Peaks, requestRoot, peak);
+            }
+
+            if (logPeak)
+            {
+                logging.Log.PeakHourDecision(op, outcome.Peak!.Active, outcome.Peak.Window);
+            }
+
+            if (outcome.Stall is { } stall)
+            {
+                logging.Log.LoopStall(op, stall);
+            }
+
+            RecordDispatch(
+                logging,
+                lifecycle,
+                op,
+                kind,
+                logMethod,
+                LogOutcome.Ok,
+                null,
+                dispatchStarted);
+            await state.Output.WriteAsync(new { id, result = outcome.Result }).ConfigureAwait(false);
+        }
+        catch (FleetException exception)
+        {
+            RecordFailure(
+                logging,
+                lifecycle,
+                operation ??= logging.Log.NewOperation(),
+                method,
+                logMethod,
+                kind,
+                exception.Code,
+                dispatchStarted);
+            await state.Output.WriteAsync(
+                new { id, error = new { message = exception.Message, code = exception.Code } })
+                .ConfigureAwait(false);
+        }
+        catch (JsonException exception)
+        {
+            RecordFailure(
+                logging,
+                lifecycle,
+                operation ??= logging.Log.NewOperation(),
+                method,
+                logMethod,
+                kind,
+                "invalid_request",
+                dispatchStarted);
+            await state.Output.WriteAsync(
+                new
+                {
+                    id,
+                    error = new
+                    {
+                        message = $"invalid request: {exception.Message}",
+                        code = "invalid_request",
+                    },
+                })
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            RecordFailure(
+                logging,
+                lifecycle,
+                operation ??= logging.Log.NewOperation(),
+                method,
+                logMethod,
+                kind,
+                "internal_error",
+                dispatchStarted);
+            await state.Output.WriteAsync(
+                new { id, error = new { message = exception.Message, code = "engine_error" } })
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static readonly FrozenSet<string> ExclusiveMethods =
+        new[] { "restore", "import" }.ToFrozenSet(StringComparer.Ordinal);
+
+    private sealed record DispatchOutcome(
+        object Result,
+        PeakHourObservation? Peak,
+        LoopStallLogEntry? Stall);
+
+    private sealed class HostState(
+        string defaultRoot,
+        ResponseWriter output,
+        Dictionary<string, IEngine> commandEngines)
+    {
+        internal string DefaultRoot { get; } = defaultRoot;
+
+        internal ResponseWriter Output { get; } = output;
+
+        internal Dictionary<string, IEngine> CommandEngines { get; } = commandEngines;
+
+        internal Dictionary<string, PeakHourObservation> Peaks { get; } = new(StringComparer.Ordinal);
+
+        internal RequestLifecycleTracker Lifecycles { get; } = new();
+
+        internal object LogGate { get; } = new();
     }
 
     /// <summary>
@@ -319,30 +419,29 @@ internal sealed class EngineHost(
         && method.ValueKind == JsonValueKind.String
         && string.Equals(method.GetString(), "log_ingest", StringComparison.Ordinal);
 
-    private async Task HandleLogIngestAsync(
-        Stream output,
-        string? id,
-        JsonElement request,
-        string defaultRoot)
+    private async Task HandleLogIngestAsync(HostState state, string? id, JsonElement request)
     {
         try
         {
             var parameters = request.TryGetProperty("params", out var value) ? value : default;
-            var requestRoot = ResolveRequestRoot(paths, request, parameters, defaultRoot);
-            var acknowledgment = logging.Ingest(parameters, requestRoot);
-            await WriteAsync(output, new { id, result = acknowledgment }).ConfigureAwait(false);
+            var requestRoot = ResolveRequestRoot(paths, request, parameters, state.DefaultRoot);
+            EngineLogIngressResult acknowledgment;
+            lock (state.LogGate)
+            {
+                acknowledgment = logging.Ingest(parameters, requestRoot);
+            }
+
+            await state.Output.WriteAsync(new { id, result = acknowledgment }).ConfigureAwait(false);
         }
         catch (FleetException exception)
         {
-            await WriteAsync(
-                output,
+            await state.Output.WriteAsync(
                 new { id, error = new { message = exception.Message, code = exception.Code } })
                 .ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            await WriteAsync(
-                output,
+            await state.Output.WriteAsync(
                 new { id, error = new { message = exception.Message, code = "engine_error" } })
                 .ConfigureAwait(false);
         }
@@ -371,18 +470,18 @@ internal sealed class EngineHost(
         return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     }
 
-    private static IEngine EngineFor(
-        Dictionary<string, IEngine> enginesByRoot,
-        IEngineFactory factory,
-        string root)
+    private IEngine EngineFor(HostState state, string root)
     {
-        if (!enginesByRoot.TryGetValue(root, out var engine))
+        lock (state.CommandEngines)
         {
-            engine = factory.Create(root);
-            enginesByRoot[root] = engine;
-        }
+            if (!state.CommandEngines.TryGetValue(root, out var engine))
+            {
+                engine = engines.Create(root);
+                state.CommandEngines[root] = engine;
+            }
 
-        return engine;
+            return engine;
+        }
     }
 
     private static JsonDocument Parse(string line)
@@ -442,12 +541,36 @@ internal sealed class EngineHost(
 
         return property.GetString()!;
     }
+}
 
-    private static async Task WriteAsync(Stream output, object payload)
+/// <summary>
+/// The one place that writes responses. Writes from concurrent requests and log
+/// ingest are serialized so every response is a whole line on the output.
+/// </summary>
+internal sealed class ResponseWriter(Stream output) : IDisposable
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(FleetJson.Options)
     {
-        await JsonSerializer.SerializeAsync(output, payload, JsonOptions).ConfigureAwait(false);
-        output.WriteByte((byte)'\n');
-        await output.FlushAsync().ConfigureAwait(false);
+        WriteIndented = false,
+    };
+
+    private readonly SemaphoreSlim gate = new(1, 1);
+
+    public void Dispose() => gate.Dispose();
+
+    internal async Task WriteAsync(object payload)
+    {
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await JsonSerializer.SerializeAsync(output, payload, JsonOptions).ConfigureAwait(false);
+            output.WriteByte((byte)'\n');
+            await output.FlushAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 }
 
@@ -475,12 +598,26 @@ internal static class PeakTransitions
 
 internal interface IEngineFactory
 {
+    /// <summary>The long-lived engine that serves a root's commands.</summary>
     IEngine Create(string root);
+
+    /// <summary>
+    /// A short-lived engine for one read-only request. It shares nothing
+    /// mutable with other engines and opens the board without the write lock.
+    /// </summary>
+    IEngine CreateQuery(string root);
 }
 
 internal interface IEngine
 {
     object Dispatch(string method, JsonElement parameters);
+
+    /// <summary>
+    /// Opens (and, when needed, upgrades) the root's board once, so read-only
+    /// engines can open it without write access. A root with no board is left
+    /// as it is.
+    /// </summary>
+    void PrepareBoard();
 
     /// <summary>
     /// The peak-hour pause state captured by the pause read that served the last
@@ -510,6 +647,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly IEngineConfigPort _configs;
     private readonly IClock _clock;
     private readonly IBoardSource _boards;
+    private readonly IBoardSource _queryBoards;
     private readonly IBoardStoreFactory _stores;
     private readonly IBoardProbe _probe;
     private readonly IGit _boardGit;
@@ -579,6 +717,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         _configs = configs;
         _clock = clock;
         _boards = boards;
+        _queryBoards = boards is SqliteBoardSource sqlite ? sqlite.WithoutSchemaUpgrade() : boards;
         _stores = stores;
         _probe = probe;
         _boardGit = boardGit;
@@ -589,7 +728,11 @@ internal sealed class FleetEngineFactory : IEngineFactory
         _importPorts = importPorts;
     }
 
-    public IEngine Create(string root)
+    public IEngine Create(string root) => Build(root, _boards);
+
+    public IEngine CreateQuery(string root) => Build(root, _queryBoards);
+
+    private FleetEngine Build(string root, IBoardSource boards)
     {
         var quotaCache = new QuotaPlanFileCache(_fileSystem);
         var quotaConfigs = new EngineQuotaConfigReader(_configs);
@@ -605,7 +748,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         var engine = new FleetEngine(
             root,
             new EnginePorts(
-                new FleetBoardSource(_paths, _boards, _clock, _fileSystem),
+                new FleetBoardSource(_paths, boards, _clock, _fileSystem),
                 _paths,
                 _environment,
                 _git,
@@ -759,6 +902,8 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         return observed;
     }
 
+    public void PrepareBoard() => OpenBoard();
+
     public object Dispatch(string method, JsonElement parameters)
     {
         // One request sees one config revision, so a mid-request edit cannot
@@ -876,7 +1021,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports) : IEngine
         initialized = ports.Paths.HasBoard(_root),
         version = EngineVersion,
         protocol = EngineProtocol,
-        capabilities = new[] { "log_ingest", "task_tags" },
+        capabilities = new[] { "log_ingest", "task_tags", "concurrent_requests" },
     };
 
     private InitResult Init(JsonElement parameters)

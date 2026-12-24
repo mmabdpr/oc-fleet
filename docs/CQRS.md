@@ -245,29 +245,43 @@ store.
 
 ## Engine request concurrency
 
-The command/query split described above is a code-structure boundary, not a
-runtime one: the engine process serves every request, query or command, one at
-a time.
+The engine host serves queries concurrently and serializes commands. The split
+follows the command/query boundary described above.
 
-- The engine host reads one request line, dispatches it synchronously, writes
-  its response, and only then reads the next line. A request that arrives while
-  another is running waits unread in the operating-system pipe; it is not
-  started, reordered, or cancelled.
-- Short queries (status, board tasks, loop status, sync status) therefore queue
-  behind a long command (a loop tick, delivery, quota probe, or sync). A client
-  that applies a short read deadline observes a timeout even though the engine
-  is healthy. Responses are always returned in request order.
-- The per-root engine keeps mutable per-request state that is not safe to share
-  between concurrent requests: the lazily opened board handle, the board
-  revision counter, and the pending peak-hour observation. Serving requests
-  concurrently needs that state separated first, so the sequential loop also
-  serves as the single-writer guarantee for the board.
+- **Opt-in.** A request that carries `"concurrent":true` is served on its own
+  task. A request without the flag is a barrier: the host first waits for every
+  in-flight request, then serves it inline, so a client that predates the flag
+  keeps strict first-in, first-out behavior. The `ping` reply advertises the
+  `concurrent_requests` capability next to the existing capabilities; the
+  protocol number is unchanged.
+- **Queries are lock-free.** Every method that `EngineMethods.ClassifyRequest`
+  classifies as a query, including `open_attachment`, runs on a fresh,
+  short-lived engine from `IEngineFactory.CreateQuery`. That engine owns its
+  board handle, revision counter, and peak-hour state, so nothing is shared
+  between concurrent queries and the engine needs no locking. Its board is
+  opened without a schema upgrade, so a query never takes a write lock; the
+  first query for a root waits once, through the command lock, for the command
+  engine to initialize the board.
+- **Commands are serialized.** Commands and unknown methods hold a per-root
+  lock (`RootGate`) and share one cached engine per root. `restore` and
+  `import` run exclusively: they wait for in-flight queries and commands and
+  block new ones until they finish. A command that cannot get the lock within
+  the bounded wait fails with a `busy` error that names the method currently
+  running.
+- **One writer for output.** A `ResponseWriter` serializes stdout, so each
+  response is one whole line even when responses complete out of order. Each
+  response carries the request id, and clients match on it. Log ingest and the
+  lifecycle tracker use the same gate or thread-safe counters. An unhandled
+  exception in a request task still writes an error response, and on end of
+  input the host drains in-flight requests before logging stops.
 
-A characterization test in `EngineTests` pins this behavior: with the engine
-blocked inside the first request, the host has read exactly one line, made one
-engine call, and written nothing; after release the first response is written
-before the second line is read. Any change that serves requests concurrently
-must update that test deliberately.
+The guardrail tests live in `EngineTests.Concurrency.cs` and `RootGateTests.cs`:
+a recording gate proves queries never take the lock and commands always do, a
+slow command does not delay parallel queries, responses are whole and one per
+id, restore and import wait for queries, and an unflagged request keeps
+sequential behavior. `ReadOnlyBoardOpenTests` opens a board without a schema
+upgrade beside a held write connection. A change that alters this routing must
+update those tests deliberately.
 
 ## Guardrail
 

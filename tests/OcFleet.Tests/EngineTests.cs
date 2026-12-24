@@ -3186,7 +3186,7 @@ public sealed partial class EngineTests
         Assert.Equal("0.8.1", result.GetProperty("version").GetString());
         Assert.Equal(12, result.GetProperty("protocol").GetInt32());
         Assert.Equal(
-            ["log_ingest", "task_tags"],
+            ["log_ingest", "task_tags", "concurrent_requests"],
             result.GetProperty("capabilities").EnumerateArray().Select(item => item.GetString()!).ToArray());
     }
 
@@ -7566,7 +7566,10 @@ public sealed partial class EngineTests
 
         public FakeEngineFactory Factory { get; } = new();
 
-        public EngineHost Host => new(Console, Environment, Paths, Factory, Logging);
+        public IRootGate Gate { get; set; } =
+            new RootGate(StringComparer.Ordinal, TimeSpan.FromSeconds(30));
+
+        public EngineHost Host => new(Console, Environment, Paths, Factory, Logging, Gate);
 
         public IEngineLogging Logging { get; set; } = new NullEngineLogging();
 
@@ -7656,6 +7659,14 @@ public sealed partial class EngineTests
 
         public List<FakeEngine> Engines { get; } = [];
 
+        public System.Collections.Concurrent.ConcurrentQueue<string> QueryCreated { get; } = new();
+
+        public IEngine CreateQuery(string root)
+        {
+            QueryCreated.Enqueue(root);
+            return EngineFor(root);
+        }
+
         public FakeEngine EngineFor(string root)
         {
             if (!_engines.TryGetValue(root, out var engine))
@@ -7692,9 +7703,17 @@ public sealed partial class EngineTests
 
         public List<(string Method, JsonElement Parameters)> Calls { get; } = [];
 
+        public int Prepared;
+
+        public void PrepareBoard() => Interlocked.Increment(ref Prepared);
+
         public object Dispatch(string method, JsonElement parameters)
         {
-            Calls.Add((method, parameters.ValueKind == JsonValueKind.Undefined ? default : parameters.Clone()));
+            lock (Calls)
+            {
+                Calls.Add((method, parameters.ValueKind == JsonValueKind.Undefined ? default : parameters.Clone()));
+            }
+
             return Handler?.Invoke(method, parameters) ?? new { ok = true, root = Root };
         }
     }
@@ -9072,12 +9091,21 @@ public sealed partial class EngineTests
             OperationRequests
         { get; } = [];
 
+        /// <summary>When set, an operation requested with no context at all throws it.</summary>
+        public Exception? BareOperationFailure { get; set; }
+
         public OperationContext NewOperation(
             string? correlationId = null,
             string? workspace = null,
             string? taskId = null,
             string? sessionId = null)
         {
+            if (BareOperationFailure is { } failure
+                && correlationId is null && workspace is null && taskId is null && sessionId is null)
+            {
+                throw failure;
+            }
+
             OperationRequests.Add((correlationId, workspace, taskId, sessionId));
             var operation = string.IsNullOrWhiteSpace(correlationId)
                 ? LogCorrelation.NewRoot()
