@@ -2195,6 +2195,23 @@ public sealed partial class EngineTests
     }
 
     [Fact]
+    public void BoardAdapter_RecordTdd_StoresTheRecordThroughTheTaskCommandPort()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var core = TestBoards.Open(repo.Root);
+        var added = core.AddTask(new AddTaskRequest { Title = "work", Acceptance = "done", Ready = true });
+        _ = core.ClaimTask(added.Id);
+        var board = BoardAdapter(core);
+
+        // Act
+        var task = board.RecordTdd(added.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
+
+        // Assert
+        Assert.Equal("skipped", task.TddPhase);
+    }
+
+    [Fact]
     public void BoardAdapter_AddAssumption_ReturnsRecord()
     {
         // Arrange
@@ -5205,6 +5222,45 @@ public sealed partial class EngineTests
         Assert.Equal(10, harness.Board.LastMinutes);
     }
 
+    [Theory]
+    [InlineData("red", TddKind.Red)]
+    [InlineData("green", TddKind.Green)]
+    [InlineData("tdd_skip", TddKind.Skip)]
+    public void Dispatch_TddRecords_ForwardPayloadToTheBoard(string method, TddKind kind)
+    {
+        // Arrange
+        var harness = new EngineHarness();
+        var parameters = Parse(
+            "{\"id\":\"T-0001\",\"command\":\"dotnet test\",\"tests\":[\"A.B\"],\"reason\":\"why\",\"actor\":\"w2\"}");
+
+        // Act
+        _ = harness.Dispatch(method, parameters);
+
+        // Assert
+        var recorded = harness.Board.LastTdd!;
+        Assert.Equal(kind, recorded.Kind);
+        Assert.Equal("dotnet test", recorded.Command);
+        Assert.Equal(["A.B"], recorded.Tests);
+        Assert.Equal("why", recorded.Reason);
+        Assert.Equal("w2", recorded.Actor);
+    }
+
+    [Fact]
+    public void Dispatch_TddRecord_DefaultsOptionalFields()
+    {
+        // Arrange
+        var harness = new EngineHarness();
+
+        // Act
+        _ = harness.Dispatch("tdd_skip", Parse("{\"id\":\"T-0001\"}"));
+
+        // Assert
+        var recorded = harness.Board.LastTdd!;
+        Assert.Equal(string.Empty, recorded.Command);
+        Assert.Empty(recorded.Tests);
+        Assert.Equal("worker", recorded.Actor);
+    }
+
     [Fact]
     public void Dispatch_Checkpoint_ForwardsDefaults()
     {
@@ -8041,6 +8097,16 @@ public sealed partial class EngineTests
             LastId = id;
             LastAttachmentId = attachmentId;
             LastActor = actor;
+        }
+
+        public TddRecordRequest? LastTdd { get; private set; }
+
+        public FleetTask RecordTdd(string id, TddRecordRequest request)
+        {
+            Calls.Add("tdd_" + request.Kind);
+            LastId = id;
+            LastTdd = request;
+            return Task;
         }
 
         public FleetTask Heartbeat(string id, int? minutes)

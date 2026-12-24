@@ -2682,6 +2682,52 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })
 
         editor.add({
+            name: "fleet_red",
+            description:
+                "Record the RED result of test-first work: the test command you ran, the failing test names, and why they fail. The engine stores the claim and records the worktree head; it does not run the command.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    command: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "command", "tests"],
+            ),
+            execute: runTool("fleet_red"),
+        })
+
+        editor.add({
+            name: "fleet_green",
+            description:
+                "Record the GREEN result of test-first work: the same test command now passing. The engine stores the claim and records the worktree head; it does not run the command.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    command: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "command"],
+            ),
+            execute: runTool("fleet_green"),
+        })
+
+        editor.add({
+            name: "fleet_tdd_skip",
+            description:
+                "Record that a task has no testable behavior, with the reason, instead of a red and green result.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    reason: { type: "string" },
+                },
+                ["id", "reason"],
+            ),
+            execute: runTool("fleet_tdd_skip"),
+        })
+
+        editor.add({
             name: "fleet_heartbeat",
             description: "Extend a task lease while a worker is still active.",
             input: schema({ id: { type: "string" }, minutes: { type: "integer" } }, ["id"]),

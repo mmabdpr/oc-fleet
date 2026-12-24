@@ -985,6 +985,9 @@ internal sealed class FleetEngine(
         ["open_attachment"] = new(BoardLifecycle.Bound, p => OpenAttachment(p)),
         ["remove_attachment"] = new(BoardLifecycle.Bound, p => RemoveAttachment(p)),
         ["heartbeat"] = new(BoardLifecycle.Bound, p => Heartbeat(p)),
+        ["red"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Red)),
+        ["green"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Green)),
+        ["tdd_skip"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Skip)),
         ["quota_wait"] = new(BoardLifecycle.Bound, p => QuotaWait(p)),
         ["checkpoint"] = new(BoardLifecycle.Bound, p => Checkpoint(p)),
         ["handoff"] = new(BoardLifecycle.Bound, p => Handoff(p)),
@@ -1963,6 +1966,18 @@ internal sealed class FleetEngine(
         Board().Heartbeat(
             Required(parameters, "id"),
             ParamInt(parameters, "minutes"));
+
+    private FleetTask RecordTdd(JsonElement parameters, TddKind kind) =>
+        Board().RecordTdd(
+            Required(parameters, "id"),
+            new TddRecordRequest
+            {
+                Kind = kind,
+                Command = Param(parameters, "command") ?? string.Empty,
+                Tests = ParamStrings(parameters, "tests") ?? [],
+                Reason = Param(parameters, "reason") ?? string.Empty,
+                Actor = Param(parameters, "actor") ?? "worker",
+            });
 
     private FleetTask Checkpoint(JsonElement parameters)
     {
@@ -3125,6 +3140,8 @@ internal interface IEngineBoard
 
     FleetTask Heartbeat(string id, int? minutes);
 
+    FleetTask RecordTdd(string id, TddRecordRequest request);
+
     FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor);
 
     FleetTask ResumeFromQuota(string id, string actor);
@@ -3219,6 +3236,8 @@ internal interface IBoardTaskCommandPort
 
     FleetTask Heartbeat(string id, int? minutes);
 
+    FleetTask RecordTdd(string id, TddRecordRequest request);
+
     FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor);
 
     FleetTask ResumeFromQuota(string id, string actor);
@@ -3285,6 +3304,8 @@ internal sealed class BoardTaskCommandHandler(IBoardTaskCommandPort write)
         write.RemoveAttachment(id, attachmentId, actor);
 
     public FleetTask Heartbeat(string id, int? minutes) => write.Heartbeat(id, minutes);
+
+    public FleetTask RecordTdd(string id, TddRecordRequest request) => write.RecordTdd(id, request);
 
     public FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor) =>
         write.WaitForQuota(id, role, stage, reason, actor);
@@ -3361,6 +3382,8 @@ internal sealed class FleetBoardTaskCommandAdapter(FleetBoard board) : IBoardTas
         board.RemoveAttachment(id, attachmentId, actor);
 
     public FleetTask Heartbeat(string id, int? minutes) => board.Heartbeat(id, minutes);
+
+    public FleetTask RecordTdd(string id, TddRecordRequest request) => board.RecordTdd(id, request);
 
     public FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor) =>
         board.WaitForQuota(id, role, stage, reason, actor);
@@ -3543,6 +3566,8 @@ internal sealed class FleetBoardAdapter(
         taskCommands.RemoveAttachment(id, attachmentId, actor);
 
     public FleetTask Heartbeat(string id, int? minutes) => taskCommands.Heartbeat(id, minutes);
+
+    public FleetTask RecordTdd(string id, TddRecordRequest request) => taskCommands.RecordTdd(id, request);
 
     public FleetTask WaitForQuota(string id, string role, string stage, string reason, string actor) =>
         taskCommands.WaitForQuota(id, role, stage, reason, actor);

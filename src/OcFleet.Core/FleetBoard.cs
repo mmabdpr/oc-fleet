@@ -1110,6 +1110,7 @@ public sealed partial class FleetBoard
                 static group => group.Select(static verification => verification.HeadSha).ToArray(),
                 StringComparer.Ordinal);
         var startedByTask = ReadStartedAtByTask(database, ids);
+        var tddByTask = ReadTddPhaseByTask(database, ids);
         var waitsByTask = ReadQuotaWaitByTask(
             database,
             entities.ToDictionary(static entity => entity.Id, static entity => entity.Status, StringComparer.Ordinal));
@@ -1137,6 +1138,7 @@ public sealed partial class FleetBoard
                 Verified = verified,
                 StartedAt = startedByTask.GetValueOrDefault(task.Id),
                 QuotaWait = waitsByTask.GetValueOrDefault(task.Id),
+                TddPhase = tddByTask.GetValueOrDefault(task.Id, TddRules.NoPhase),
                 LeaseExpired = FleetTime.Parse(task.LeaseUntil) is { } lease && lease < now,
                 CanFinish = task.Status == TaskStatus.Review
                             && stats.Approvals >= task.ReviewCount
@@ -1201,6 +1203,7 @@ public sealed partial class FleetBoard
             Verified = verified,
             StartedAt = startedAt,
             QuotaWait = quotaWait,
+            TddPhase = ReadTddPhaseByTask(database, [task.Id]).GetValueOrDefault(task.Id, TddRules.NoPhase),
             LeaseExpired = leaseExpired,
             CanFinish = task.Status == TaskStatus.Review
                         && stats.Approvals >= task.ReviewCount
@@ -1237,6 +1240,27 @@ public sealed partial class FleetBoard
                 static group => group.Key,
                 static group => group.Select(static row => row.At).Min(StringComparer.Ordinal)!,
                 StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Latest test-first record per task; the newest tdd event decides the phase.
+    /// Tasks without a record are absent, which reads as no phase.
+    /// </summary>
+    private static Dictionary<string, string> ReadTddPhaseByTask(FleetDbContext database, string[] ids)
+    {
+        var rows = database.Events
+            .AsNoTracking()
+            .Where(item => item.TaskId != null && ids.Contains(item.TaskId) && item.Kind.StartsWith("tdd_"))
+            .OrderBy(item => item.Id)
+            .Select(item => new { item.TaskId, item.Kind })
+            .ToArray();
+        var phases = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            phases[row.TaskId!] = TddRules.PhaseOf(row.Kind);
+        }
+
+        return phases;
     }
 
     /// <summary>

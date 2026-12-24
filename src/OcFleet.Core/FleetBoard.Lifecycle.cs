@@ -396,6 +396,56 @@ public sealed partial class FleetBoard
         return GetTask(taskId);
     }
 
+    /// <summary>
+    /// Stores a worker's red, green, or skip claim as a task event with the
+    /// worktree head it was recorded at. The command is never executed here.
+    /// </summary>
+    public FleetTask RecordTdd(string taskId, TddRecordRequest request)
+    {
+        if (TddRules.Validate(request) is { } problem)
+        {
+            throw new FleetException($"invalid test-first record: {problem}", "invalid_tdd_record");
+        }
+
+        var task = GetTask(taskId);
+        if (task.Status != TaskStatus.Doing)
+        {
+            throw new FleetException(
+                $"cannot record test-first state for {taskId} in status {task.Status.ToDb()}",
+                "invalid_state");
+        }
+
+        string? head = null;
+        if (task.Worktree is not null && _fileSystem.DirectoryExists(task.Worktree))
+        {
+            head = _git.Out(task.Worktree, ["rev-parse", "HEAD"]);
+        }
+
+        var tests = request.Tests.Select(static name => name.Trim()).Where(static name => name.Length > 0).ToArray();
+        WriteWithRetry(_clock, () =>
+        {
+            using var database = _store.Create();
+            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            _ = RequireTask(database, taskId);
+            database.LogEvent(
+                _clock,
+                taskId,
+                TddRules.EventKind(request.Kind),
+                request.Actor,
+                new
+                {
+                    command = request.Command.Trim(),
+                    tests,
+                    reason = request.Reason.Trim(),
+                    head_sha = head,
+                });
+            database.SaveChanges();
+            transaction.Commit();
+            return true;
+        });
+        return GetTask(taskId);
+    }
+
     public FleetTask Handoff(string taskId, string note, string nextStep, string actor = "worker")
     {
         _ = Checkpoint(taskId, note, nextStep, actor);
