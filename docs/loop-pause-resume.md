@@ -443,6 +443,41 @@ of silence, session, last outcome), and `fleet_doctor` adds a `loop_stall`
 check that fails while the loop is stalled. Each decision is logged as
 `engine.loop.stall`.
 
+### Refreshing a stale loop context
+
+A long-lived loop session accumulates context that can go stale: it may keep
+quoting a block reason for a task that was since unblocked. The engine
+therefore also decides, deterministically, when to replace the loop session
+with a fresh one. On each poll the plugin sends `loop_refresh_observe` with the
+facts only the host knows: `context_age_ms`, `context_tokens`, and
+`tool_in_flight`. A field the plugin cannot read is left out and counts as
+unknown, never as zero or false. The engine adds the board facts itself.
+The one exception is `architects_in_flight`: the plugin does not report it,
+because architects run as in-progress tasks and are already counted in the
+worker total. The engine therefore treats an absent value as zero, and a
+reported value is used as given.
+
+The decision has three outcomes:
+
+- **Keep**: the context is younger than `loop_refresh_age_minutes` (default
+  240), smaller than `loop_refresh_max_tokens` (default 150000), and the set
+  of blocked tasks is unchanged since the session began. Set a limit to `0` to
+  disable that check.
+- **Defer**: the context is stale but a safe point has not arrived. The
+  reason is one of `workers_in_flight`, `reviewers_in_flight`,
+  `architects_in_flight`, `delivery_pending`, `merge_pending`,
+  `tool_in_flight`, or `unknown_field` (any needed fact is missing).
+- **Refresh**: the context is stale and nothing is running, pending, or
+  mid tool call. The loop is replaced through the same restart path as
+  `fleet_loop_restart`, which keeps the pause marker. Work in flight is never
+  interrupted or cancelled.
+
+`fleet_status` reports `loop_refresh` with `last_deferral_reason`,
+`deferred_since`, and `max_deferral_exceeded`. The last flag turns true when a
+deferral has lasted `loop_refresh_max_deferral_minutes` (default 60; `0`
+disables the warning), which usually means a host fact is never reported.
+Reading status does not advance any timer.
+
 The agent prompts treat context compression as optional: if the `compress`
 tool is missing or fails, the agent records a checkpoint and ends the turn
 instead of retrying.

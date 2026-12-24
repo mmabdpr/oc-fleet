@@ -658,6 +658,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     private readonly Func<string, IEngineImportPort>? _importPorts;
     private readonly IEngineLoggingHealth? _loggingHealth;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopStallWatchdog> _stalls;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LoopRefreshTracker> _refreshes;
 
     public FleetEngineFactory(
         IEnginePaths paths,
@@ -711,6 +712,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
     {
         _loggingHealth = loggingHealth;
         _stalls = new(EngineHost.RootComparer(environment));
+        _refreshes = new(EngineHost.RootComparer(environment));
         _paths = paths;
         _git = git;
         _processes = processes;
@@ -773,7 +775,8 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new EngineEffortDecisionLog(_fileSystem, _clock),
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable),
                 _loggingHealth),
-            _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)));
+            _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)),
+            _refreshes.GetOrAdd(root, _ => new LoopRefreshTracker(_clock)));
         return engine;
     }
 
@@ -871,7 +874,11 @@ internal enum BoardLifecycle
     Exempt,
 }
 
-internal sealed class FleetEngine(string root, EnginePorts ports, LoopStallWatchdog? sharedStall = null) : IEngine
+internal sealed class FleetEngine(
+    string root,
+    EnginePorts ports,
+    LoopStallWatchdog? sharedStall = null,
+    LoopRefreshTracker? sharedRefresh = null) : IEngine
 {
     internal const string EngineVersion = "0.8.1";
     internal const int EngineProtocol = 12;
@@ -896,6 +903,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports, LoopStallWatch
     }
     private int _boardRevision;
     private readonly LoopStallWatchdog _stall = sharedStall ?? new(ports.Clock);
+    private readonly LoopRefreshTracker _refresh = sharedRefresh ?? new(ports.Clock);
     private LoopStallLogEntry? _stallEntry;
 
     public LoopStallLogEntry? ObserveLoopStall()
@@ -944,6 +952,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports, LoopStallWatch
         ["loop_restart_plan"] = new(BoardLifecycle.Exempt, p => LoopRestartPlan(p)),
         ["loop_stall_observe"] = new(BoardLifecycle.Bound, p => LoopStallObserve(p)),
         ["loop_stall_outcome"] = new(BoardLifecycle.Bound, p => LoopStallOutcome(p)),
+        ["loop_refresh_observe"] = new(BoardLifecycle.Bound, p => LoopRefreshObserve(p)),
         ["loop_decision"] = new(BoardLifecycle.Bound, p => LoopDecide(p)),
         ["loop_tick"] = new(BoardLifecycle.Bound, p => LoopTick(p)),
         ["loop_status"] = new(BoardLifecycle.Exempt, p => LoopStatus(p)),
@@ -1054,6 +1063,7 @@ internal sealed class FleetEngine(string root, EnginePorts ports, LoopStallWatch
         return status with
         {
             LoopStall = _stall.Snapshot(config.LoopStallMinutes),
+            LoopRefresh = _refresh.Snapshot(config.LoopRefreshMaxDeferralMinutes),
             Quota = StatusQuota(),
             Effort = new EffortSettings
             {
@@ -1411,6 +1421,46 @@ internal sealed class FleetEngine(string root, EnginePorts ports, LoopStallWatch
         _stall.RecordOutcome(session, outcome);
         _stallEntry = StallEntry("outcome", _stall.Snapshot(threshold), outcome) with { Session = session };
         return new { recorded = true };
+    }
+
+    /// <summary>
+    /// Command: judge whether a stale loop context may be replaced now. Board
+    /// facts come from the engine's own status; the plugin reports only what the
+    /// host knows (session, context age and size, tool call in flight). A fact
+    /// the plugin omits is unknown and defers. Architects run as in-progress
+    /// tasks, so they are already counted with the workers unless the plugin
+    /// reports them separately. The only side effect is a restart request, which
+    /// the plugin carries out through the existing restart path.
+    /// </summary>
+    private object LoopRefreshObserve(JsonElement parameters)
+    {
+        var status = EffectiveStatus();
+        var config = ports.Configs.Load(_root);
+        var session = Param(parameters, "session");
+        var age = ParamLong(parameters, "context_age_ms");
+        var facts = new LoopContextFacts(
+            age is { } ms ? TimeSpan.FromMilliseconds(ms) : null,
+            ParamLong(parameters, "context_tokens"),
+            _refresh.BlockDisagreement(session, status.Blocked.Select(static task => task.Id)),
+            status.InFlight.Count,
+            status.ReviewsPending.Count,
+            ParamInt(parameters, "architects_in_flight") ?? 0,
+            status.DeliveryPending.Count,
+            status.DoneUnintegrated.Count,
+            ParamBool(parameters, "tool_in_flight"));
+        var decision = LoopContextRefreshPolicy.Decide(
+            facts,
+            new LoopRefreshThresholds(TimeSpan.FromMinutes(config.LoopRefreshAgeMinutes), config.LoopRefreshMaxTokens));
+        _refresh.Record(decision);
+        // A Refresh decision needs the block comparison, which exists only for a named session.
+        var refresh = decision.Action == LoopRefreshAction.Refresh;
+        return new
+        {
+            restart = refresh,
+            session = refresh ? session!.Trim() : null,
+            action = decision.Action.ToString().ToLowerInvariant(),
+            reason = decision.Reason,
+        };
     }
 
     private static LoopStallLogEntry StallEntry(string action, LoopStallSnapshot snapshot, string? outcome) =>

@@ -339,6 +339,10 @@ public sealed record BoardStatus
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LoopStallSnapshot? LoopStall { get; init; }
 
+    /// <summary>Why a stale loop context has not been refreshed yet; null when nothing is deferred.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LoopRefreshSnapshot? LoopRefresh { get; init; }
+
     public IReadOnlyList<string> Reasons { get; init; } = [];
     public IReadOnlyList<InFlightTask> InFlight { get; init; } = [];
     public IReadOnlyList<ReviewPendingTask> ReviewsPending { get; init; } = [];
