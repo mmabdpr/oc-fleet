@@ -1040,10 +1040,12 @@ internal interface IDoctorPort : IShellPermissionSource
     CapacityPlan PlanCapacity(string root, FleetConfig config);
 }
 
-internal sealed class SystemDoctorProbe(IGit git, IFleetFileSystem files, IClock clock) : IDoctorPort
+internal sealed class SystemDoctorProbe(
+    IGit git,
+    IFleetFileSystem files,
+    IClock clock,
+    IShellPermissionSource shellRules) : IDoctorPort
 {
-    private readonly FileShellPermissionSource shellRules = new(files);
-
     public ShellRulesRead ReadGlobalRules(string configDirectory) => shellRules.ReadGlobalRules(configDirectory);
 
     public ShellRulesRead ReadWorkerRules(string configDirectory) => shellRules.ReadWorkerRules(configDirectory);
