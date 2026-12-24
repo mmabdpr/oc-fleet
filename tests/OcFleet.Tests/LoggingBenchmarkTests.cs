@@ -34,15 +34,12 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
             LoggingPipelineTests.Options(minimumLevel: LogLevel.Fatal));
         var spec = LoggingPipelineTests.FlushSpec();
         var context = LoggingFixtures.Context();
-        for (var warmup = 0; warmup < 10_000; warmup++)
-        {
-            pipeline.TryEmit(spec, context);
-        }
-
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var start = Stopwatch.GetTimestamp();
+        WarmUntilAllocationFree(pipeline, spec, context);
+        var noGc = GC.TryStartNoGCRegion(1_000_000);
 
         // Act
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var start = Stopwatch.GetTimestamp();
         for (var index = 0; index < 200_000; index++)
         {
             pipeline.TryEmit(spec, context);
@@ -50,6 +47,11 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
 
         var elapsedTicks = Stopwatch.GetTimestamp() - start;
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        if (noGc && System.Runtime.GCSettings.LatencyMode == System.Runtime.GCLatencyMode.NoGCRegion)
+        {
+            GC.EndNoGCRegion();
+        }
+
         var elapsed = TimeSpan.FromSeconds((double)elapsedTicks / Stopwatch.Frequency);
 
         // Assert
@@ -67,6 +69,26 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
         output.WriteLine(
             $"disabled: {elapsed.TotalMilliseconds * 1000 / 200_000:F3} us/call, " +
             $"{allocated} bytes, strict={strict}");
+    }
+
+    // Runs short passes until two consecutive passes allocate nothing on this
+    // thread (bounded), so one-off runtime work such as tiered compilation is
+    // finished before the single measured pass. It asserts nothing; the measured
+    // pass alone decides the zero-byte gate.
+    private static void WarmUntilAllocationFree(LogPipeline pipeline, LogEventSpec spec, OperationContext context)
+    {
+        var quiet = 0;
+        for (var pass = 0; pass < 50 && quiet < 2; pass++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var call = 0; call < 10_000; call++)
+            {
+                pipeline.TryEmit(spec, context);
+            }
+
+            quiet = GC.GetAllocatedBytesForCurrentThread() == before ? quiet + 1 : 0;
+            Thread.Sleep(5);
+        }
     }
 
     // Test kind: performance benchmark (not a behavioral unit test). Latency
