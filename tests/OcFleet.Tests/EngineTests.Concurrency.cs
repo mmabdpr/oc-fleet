@@ -122,18 +122,21 @@ public sealed partial class EngineTests
         var harness = new HostHarness();
         var started = NewConcurrencySignal();
         var release = NewConcurrencySignal();
-        var queriesDone = NewConcurrencySignal();
-        var served = 0;
+        var queriesAnswered = NewConcurrencySignal();
+        harness.Console.OnResponseWritten = count =>
+        {
+            // The warm-up reply plus every query reply, so the slow reply cannot overtake one.
+            if (count == Queries + 1)
+            {
+                queriesAnswered.SetResult();
+            }
+        };
         harness.Factory.EngineFor("/cwd").Handler = (method, _) =>
         {
             if (method == "tick")
             {
                 started.SetResult();
                 release.Task.Wait(ConcurrencyBudget);
-            }
-            else if (Interlocked.Increment(ref served) == Queries + 1)
-            {
-                queriesDone.SetResult();
             }
 
             return new { method };
@@ -152,7 +155,7 @@ public sealed partial class EngineTests
 
         // Act
         await started.Task.WaitAsync(ConcurrencyBudget);
-        await queriesDone.Task.WaitAsync(ConcurrencyBudget);
+        await queriesAnswered.Task.WaitAsync(ConcurrencyBudget);
         release.SetResult();
         await run.WaitAsync(ConcurrencyBudget);
 

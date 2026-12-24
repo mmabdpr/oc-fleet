@@ -7675,13 +7675,63 @@ public sealed partial class EngineTests
             return _lines.Count == 0 ? null : _lines.Dequeue();
         }
 
+        /// <summary>Receives the number of whole response lines on the output each time a new line completes; a no-op by default.</summary>
+        public Action<int> OnResponseWritten { get; set; } = static _ => { };
+
         public Stream OpenOutput()
         {
             OpenCount++;
-            return Output;
+            return new FlushNotifyingStream(Output, this);
         }
 
         public void WriteErrorLine(string text) => Errors.Add(text);
+
+        private int _responseCount;
+
+        /// <summary>Forwards to the shared output and reports each completed flush.</summary>
+        private sealed class FlushNotifyingStream(MemoryStream inner, FakeConsole console) : Stream
+        {
+            public override bool CanRead => false;
+
+            public override bool CanSeek => false;
+
+            public override bool CanWrite => true;
+
+            public override long Length => inner.Length;
+
+            public override long Position
+            {
+                get => inner.Position;
+                set => throw new NotSupportedException();
+            }
+
+            public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+
+            public override void Write(ReadOnlySpan<byte> buffer) => inner.Write(buffer);
+
+            public override void WriteByte(byte value) => inner.WriteByte(value);
+
+            public override void Flush() => inner.Flush();
+
+            public override async Task FlushAsync(CancellationToken cancellationToken)
+            {
+                await inner.FlushAsync(cancellationToken);
+
+                // A flush can also occur mid-line, so count completed lines rather than flushes.
+                var lines = inner.GetBuffer().AsSpan(0, (int)inner.Length).Count((byte)'\n');
+                if (lines > console._responseCount)
+                {
+                    console._responseCount = lines;
+                    console.OnResponseWritten(lines);
+                }
+            }
+
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+            public override void SetLength(long value) => throw new NotSupportedException();
+        }
 
         public JsonElement[] Responses() =>
             OutputText.Split('\n', StringSplitOptions.RemoveEmptyEntries)
