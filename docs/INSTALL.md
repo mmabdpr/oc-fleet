@@ -93,17 +93,20 @@ A custom argv still runs as before and must print the JSON report described by
 
 Configurations that still name the retired `quota-check.py` script are migrated
 to the built-in probe in memory when loaded; the file on disk is never
-rewritten. Only these invocation shapes are recognized:
+rewritten. Exactly these three argv shapes are migrated (script and
+interpreter names are compared by file name, ignoring case, with either path
+separator):
 
-- the script itself as the executable;
-- a `python*`, `py`, or `py.exe` interpreter whose first non-option argument is
-  the script;
-- `env`, optionally with options such as `-S`, followed by either of the above.
+- `["<path>/quota-check.py"]`;
+- `["<interpreter>", "<path>/quota-check.py"]`;
+- `["env", "<interpreter>", "<path>/quota-check.py"]`.
 
-Any other wrapper (for example `uv run`) or an argv where the script name is not
-the first script operand is treated as a custom probe and still runs unchanged.
-If you use such a wrapper around the retired script, set `quota_probe` to
-`["builtin"]` explicitly. Plans are cached for `quota_cache_seconds`, so a changed probe
+The interpreter is `python`, `python3`, `python3.N` (for example `python3.12`),
+`py`, or `py.exe`. Any other argv is treated as a custom probe and still runs
+unchanged. That includes extra arguments, interpreter or `env` options (such as
+`-u`, `-S`, `--`, or `-c`), and other wrappers (for example `uv run`). If you
+use any such form around the retired script, set `quota_probe` to `["builtin"]`
+explicitly. Plans are cached for `quota_cache_seconds`, so a changed probe
 takes effect when the cache expires or when a refresh is requested. Deploy the
 CLI and the engine together so both use the same probe.
 

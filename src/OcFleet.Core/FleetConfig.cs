@@ -183,64 +183,48 @@ public sealed class FleetConfig
     private static string BaseName(string part) =>
         Path.GetFileName(part.Replace('\\', '/'));
 
+    private static bool IsScript(string part) =>
+        string.Equals(BaseName(part), LegacyQuotaProbeScript, StringComparison.OrdinalIgnoreCase);
+
     private static bool IsInterpreter(string part)
     {
         var name = BaseName(part);
-        return name.StartsWith("python", StringComparison.OrdinalIgnoreCase)
-               || string.Equals(name, "py", StringComparison.OrdinalIgnoreCase)
-               || string.Equals(name, "py.exe", StringComparison.OrdinalIgnoreCase);
+        return name.Equals("python", StringComparison.OrdinalIgnoreCase)
+               || name.Equals("py", StringComparison.OrdinalIgnoreCase)
+               || name.Equals("py.exe", StringComparison.OrdinalIgnoreCase)
+               || IsPythonThree(name);
     }
 
-    private static bool IsEnvLauncher(string part) =>
-        string.Equals(BaseName(part), "env", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>
-    /// True only for the retired shape: the script itself as the executable,
-    /// or an interpreter/launcher followed by the script as its first
-    /// non-option operand. The script name elsewhere is an ordinary argument.
-    /// </summary>
-    private static bool IsRetiredProbeInvocation(List<string> probe)
+    // The interpreter name with an optional dotted numeric minor version.
+    private static bool IsPythonThree(string name)
     {
-        static bool IsScript(string part) =>
-            string.Equals(BaseName(part), LegacyQuotaProbeScript, StringComparison.OrdinalIgnoreCase);
-
-        if (IsScript(probe[0]))
-        {
-            return true;
-        }
-
-        // The outer env launcher is parsed on its own: its options are
-        // skipped and the next token is the command it runs.
-        var commandIndex = 0;
-        if (IsEnvLauncher(probe[0]))
-        {
-            commandIndex = 1;
-            while (commandIndex < probe.Count && probe[commandIndex].StartsWith('-'))
-            {
-                commandIndex++;
-            }
-
-            if (commandIndex >= probe.Count)
-            {
-                return false;
-            }
-
-            if (IsScript(probe[commandIndex]))
-            {
-                return true;
-            }
-        }
-
-        if (!IsInterpreter(probe[commandIndex]))
+        const string Prefix = "python3";
+        if (!name.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        // Only the interpreter's first script operand counts; later
-        // occurrences of the script name are ordinary arguments.
-        var operand = probe.Skip(commandIndex + 1).FirstOrDefault(static part => !part.StartsWith('-'));
-        return operand is not null && IsScript(operand);
+        var rest = name.AsSpan(Prefix.Length);
+        return rest.IsEmpty
+               || (rest[0] == '.' && rest.Length > 1 && rest[1..].IndexOfAnyExceptInRange('0', '9') < 0);
     }
+
+    /// <summary>
+    /// True only for three exact argv shapes, with no option handling:
+    /// <c>[script]</c>, <c>[interpreter, script]</c>, and
+    /// <c>["env", interpreter, script]</c>. Anything else is a custom probe.
+    /// </summary>
+    private static bool IsRetiredProbeInvocation(List<string> probe) =>
+        probe switch
+        {
+            [var script] => IsScript(script),
+            [var interpreter, var script] => IsInterpreter(interpreter) && IsScript(script),
+            [var launcher, var interpreter, var script] =>
+                string.Equals(BaseName(launcher), "env", StringComparison.OrdinalIgnoreCase)
+                && IsInterpreter(interpreter)
+                && IsScript(script),
+            _ => false,
+        };
 }
 
 public sealed class WipConfig
