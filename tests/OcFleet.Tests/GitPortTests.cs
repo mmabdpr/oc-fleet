@@ -145,7 +145,7 @@ public sealed class GitPortTests
     }
 
     [Fact]
-    public void DoctorProbeReadsShellRulesThroughTheInjectedSource()
+    public void DoctorProbeReadsGlobalShellRulesThroughTheInjectedSource()
     {
         // Arrange
         var source = new RecordingShellSource();
@@ -154,12 +154,26 @@ public sealed class GitPortTests
 
         // Act
         var global = probe.ReadGlobalRules("cfg");
-        var worker = probe.ReadWorkerRules("cfg");
 
         // Assert
         Assert.Same(source.Global, global);
+        Assert.Equal("global:cfg", Assert.Single(source.Calls));
+    }
+
+    [Fact]
+    public void DoctorProbeReadsWorkerShellRulesThroughTheInjectedSource()
+    {
+        // Arrange
+        var source = new RecordingShellSource();
+        var probe = new OcFleet.Cli.SystemDoctorProbe(
+            new FakeGit(), TestFiles.FileSystem, TestClocks.Real(), source);
+
+        // Act
+        var worker = probe.ReadWorkerRules("cfg");
+
+        // Assert
         Assert.Same(source.Worker, worker);
-        Assert.Equal(["global:cfg", "worker:cfg"], source.Calls);
+        Assert.Equal("worker:cfg", Assert.Single(source.Calls));
     }
 
     private sealed class RecordingShellSource : IShellPermissionSource
