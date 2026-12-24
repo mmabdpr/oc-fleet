@@ -279,7 +279,8 @@ This is board coordination, not a reason to add a new engine feature.
 - Create one thin backlog task per real item with `fleet_add` and
   `"ready": false`. Include the provider URL, author, branch, and current CI or
   review state in the body.
-- Put the changed paths you can establish in `touches`; leave unknown paths out
+- Put the changed paths you can establish in `touches` as exact
+  repository-relative file paths, not bare directories; leave unknown paths out
   rather than guessing.
 - When the item adds or changes a read path, a write path, or persistence in an
   external system, require a `CQRS:` declaration in the task body: read/write
@@ -608,6 +609,10 @@ claim time the architect fills `touches` from its decision with `fleet_refine`,
 recorded on the task before the worker launches. Then recheck overlap against
 the active tasks; if it conflicts, release the task with an overlap reason
 that names the active task instead of launching the worker.
+
+When you set or refine `touches`, list exact repository-relative file paths, not
+bare directories: a directory entry makes unrelated tasks look overlapping, and
+`fleet_add` and `fleet_refine` warn on one.
 
 <!-- architect-dispatch:start -->
 Before launching a worker for a claimed task, get a design decision for that
