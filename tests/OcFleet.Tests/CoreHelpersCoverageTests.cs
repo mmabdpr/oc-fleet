@@ -254,21 +254,23 @@ public sealed class FleetRootCoverageTests
 
 public sealed class FleetConfigCoverageTests
 {
+    // Test kind: state-based unit test of config defaults.
     [Fact]
     public void LoadTreatsNullDocumentAsDefaults()
     {
-        using var temp = new TempDirectory();
-        var path = FleetConfigPath(temp.Root);
-        File.WriteAllText(path, "null");
+        // Arrange
+        var files = InMemoryConfig("null");
 
-        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
+        // Act
+        var config = FleetConfig.Load(FakeRoot, files);
 
+        // Assert
         Assert.Equal(1, config.Schema);
         Assert.NotNull(config.Wip);
         Assert.NotNull(config.QuotaStatusKeys);
         Assert.NotNull(config.ReviewModels);
         Assert.NotNull(config.AgentModels);
-        Assert.Equal(6, config.QuotaProbe.Count);
+        Assert.Equal(["builtin"], config.QuotaProbe);
     }
 
     [Fact]
@@ -298,16 +300,19 @@ public sealed class FleetConfigCoverageTests
         Assert.Empty(config.QuotaProbe);
     }
 
+    // Test kind: state-based unit test of config defaults.
     [Fact]
     public void LoadAddsTheDefaultQuotaProbeWhenThePropertyIsAbsent()
     {
-        using var temp = new TempDirectory();
-        File.WriteAllText(FleetConfigPath(temp.Root), """{"schema": 2}""");
+        // Arrange
+        var files = InMemoryConfig("""{"schema": 2}""");
 
-        var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
+        // Act
+        var config = FleetConfig.Load(FakeRoot, files);
 
+        // Assert
         Assert.Equal(2, config.Schema);
-        Assert.Equal(6, config.QuotaProbe.Count);
+        Assert.Equal(["builtin"], config.QuotaProbe);
     }
 
     [Fact]
@@ -321,6 +326,48 @@ public sealed class FleetConfigCoverageTests
         Assert.Equal("invalid_config", error.Code);
     }
 
+    // Test kind: collaboration test through the filesystem port; a missing
+    // file (or a racing delete) is absence and never triggers an existence probe.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LoadTreatsMissingFilesAsDefaultsWithoutAnExistenceProbe(bool directoryMissing)
+    {
+        // Arrange
+        var files = new RecordingFileSystem
+        {
+            BeforeReadAllText = path => throw (directoryMissing
+                ? new DirectoryNotFoundException(path)
+                : new FileNotFoundException(path)),
+        };
+
+        // Act
+        var config = FleetConfig.Load(FakeRoot, files);
+
+        // Assert
+        Assert.Equal([FleetConfig.BuiltInQuotaProbe], config.QuotaProbe);
+        Assert.DoesNotContain(files.Calls, call => call.StartsWith("exists:", StringComparison.Ordinal));
+    }
+
+    // Test kind: collaboration test through the filesystem port; permission
+    // failures are not absence and surface as an invalid configuration.
+    [Fact]
+    public void LoadRejectsPermissionFailuresInsteadOfTreatingThemAsAbsence()
+    {
+        // Arrange
+        var files = new RecordingFileSystem
+        {
+            BeforeReadAllText = _ => throw new UnauthorizedAccessException("denied"),
+        };
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(FakeRoot, files));
+
+        // Assert
+        Assert.Equal("invalid_config", error.Code);
+        Assert.Contains("denied", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void LoadTreatsAMissingConfigFileAsDefaults()
     {
@@ -329,7 +376,7 @@ public sealed class FleetConfigCoverageTests
 
         var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
-        Assert.Equal(6, config.QuotaProbe.Count);
+        Assert.Equal([FleetConfig.BuiltInQuotaProbe], config.QuotaProbe);
     }
 
     [Fact]
@@ -339,7 +386,7 @@ public sealed class FleetConfigCoverageTests
 
         var config = FleetConfig.Load(temp.Root, TestFiles.FileSystem);
 
-        Assert.Equal(6, config.QuotaProbe.Count);
+        Assert.Equal([FleetConfig.BuiltInQuotaProbe], config.QuotaProbe);
     }
 
     [Fact]
@@ -369,52 +416,120 @@ public sealed class FleetConfigCoverageTests
         Assert.Contains("simulated read failure", error.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void DefaultQuotaProbeUsesConfiguredPython()
+    // Test kind: state-based unit test of in-memory legacy migration; the JSON
+    // comes from a fake in-memory filesystem port and nothing is written back.
+    [Theory]
+    [InlineData("""{"quota_probe": ["/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["C:\\scripts\\QUOTA-CHECK.PY"]}""")]
+    [InlineData("""{"quota_probe": ["python", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["/usr/bin/python3", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3.12", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["py", "C:\\x\\quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["PY.EXE", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["env", "python3", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["/usr/bin/env", "python", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/quota-check.py", "--gate", "intermediate", "--diagnostic", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["/home/u/.miniforge3/bin/python3", "/home/u/.config/opencode/scripts/quota-check.py", "--gate", "intermediate", "--diagnostic", "--json"]}""")]
+    public void LoadMigratesLegacyScriptProbesToTheBuiltInProbeInMemory(string json)
     {
-        var home = Path.Combine(Path.GetTempPath(), "fleet-home");
-        var called = false;
+        // Arrange
+        var files = InMemoryConfig(json);
 
-        var probe = FleetConfig.DefaultQuotaProbe(
-            "/custom/python",
-            home,
-            _ =>
-            {
-                called = true;
-                return false;
-            });
+        // Act
+        var config = FleetConfig.Load(FakeRoot, files);
 
-        Assert.False(called);
-        Assert.Equal("/custom/python", probe[0]);
-        Assert.Equal(
-            Path.Combine(home, ".config", "opencode", "scripts", "quota-check.py"),
-            probe[1]);
-        Assert.Equal(["--gate", "intermediate", "--diagnostic", "--json"], probe.Skip(2));
+        // Assert
+        Assert.Equal(["builtin"], config.QuotaProbe);
+        Assert.DoesNotContain(files.Calls, call => !call.StartsWith("read:", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void DefaultQuotaProbeUsesKnownPythonWhenPresent()
+    // Test kind: state-based unit test of custom-argv preservation from an
+    // in-memory filesystem port; the script
+    // name as an ordinary argument or an unrelated launcher is not the retired shape.
+    [Theory]
+    [InlineData("""{"quota_probe": ["probe", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["probe", "/x/quota-check.py", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["/x/quota-check.py", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/quota-check.py", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "other.py", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "python_probe.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "python_probe.py", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "--", "-custom.py", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "-u", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "-c", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python4", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3.x", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3.", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3x", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["env", "python3", "python_probe.py", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["env", "-u", "quota-check.py", "/x/custom-probe"]}""")]
+    [InlineData("""{"quota_probe": ["env", "-S", "python3 /x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["/usr/bin/env", "-S", "python3", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["env", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["env", "uv", "run", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["uv", "run", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "-cprint('{}')#/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["env", "MODE=/x/python3", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "-x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["-x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["-python3", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["-tools/env", "python3", "/x/quota-check.py"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/quota-check.py", "--gate", "intermediate", "--diagnostic"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/quota-check.py", "--gate", "full", "--diagnostic", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/quota-check.py", "--gate", "intermediate", "--diagnostic", "--json", "--extra"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "/x/other.py", "--gate", "intermediate", "--diagnostic", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["-python3", "/x/quota-check.py", "--gate", "intermediate", "--diagnostic", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["python3", "-x/quota-check.py", "--gate", "intermediate", "--diagnostic", "--json"]}""")]
+    [InlineData("""{"quota_probe": ["env", "-S"]}""")]
+    [InlineData("""{"quota_probe": ["python3"]}""")]
+    public void LoadKeepsCustomProbeArgvUnchanged(string json)
     {
-        var home = Path.Combine(Path.GetTempPath(), "fleet-home");
-        var known = Path.Combine(home, ".miniforge3", "bin", "python3");
+        // Arrange
+        var files = InMemoryConfig(json);
+        var expected = JsonSerializer.Deserialize<FleetConfig>(json, FleetJson.ConfigOptions)!.QuotaProbe;
 
-        var probe = FleetConfig.DefaultQuotaProbe(null, home, path => path == known);
+        // Act
+        var config = FleetConfig.Load(FakeRoot, files);
 
-        Assert.Equal(known, probe[0]);
+        // Assert
+        Assert.Equal(expected, config.QuotaProbe);
     }
 
+    // Test kind: state-based unit test of config validation from an in-memory port; a null argv
+    // element is reported as invalid configuration rather than crashing.
     [Fact]
-    public void DefaultQuotaProbeFallsBackToPathPython()
+    public void LoadRejectsNullProbeElementsAsInvalidConfig()
     {
-        var home = Path.Combine(Path.GetTempPath(), "fleet-home");
+        // Arrange
+        var files = InMemoryConfig("""{"quota_probe": ["probe", null]}""");
 
-        var probe = FleetConfig.DefaultQuotaProbe("   ", home, _ => false);
+        // Act
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(FakeRoot, files));
 
-        Assert.Equal("python3", probe[0]);
-        Assert.Equal(
-            Path.Combine(home, ".config", "opencode", "scripts", "quota-check.py"),
-            probe[1]);
+        // Assert
+        Assert.Equal("invalid_config", error.Code);
+        Assert.Contains("quota_probe", error.Message, StringComparison.Ordinal);
     }
+
+    // Test kind: state-based unit test of the disabled-probe selector from an
+    // in-memory filesystem port.
+    [Fact]
+    public void LoadTreatsAnEmptyProbeListAsDisabled()
+    {
+        // Arrange
+        var files = InMemoryConfig("""{"quota_probe": []}""");
+
+        // Act
+        var config = FleetConfig.Load(FakeRoot, files);
+
+        // Assert
+        Assert.Empty(config.QuotaProbe);
+    }
+
+    private const string FakeRoot = "/fake/root";
+
+    private static RecordingFileSystem InMemoryConfig(string json) =>
+        new() { ReadAllTextOverride = _ => json };
 
     private static string FleetConfigPath(string root)
     {
