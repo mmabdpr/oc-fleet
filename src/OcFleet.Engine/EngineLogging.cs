@@ -728,6 +728,49 @@ internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuota
         }
     }
 
+    public void RecordSelections(string root, QuotaSelectionDiagnostics diagnostics)
+    {
+        try
+        {
+            var target = Path.Combine(root, FleetRoot.FleetDir, "logs", "loading.jsonl");
+            files.CreateDirectory(Path.GetDirectoryName(target)!);
+            var excluded = diagnostics.Plan.ExcludedModels
+                .Select(item => new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["family"] = item.Family,
+                    ["reason"] = item.Reason,
+                    ["detail"] = Sanitize(item.Detail),
+                })
+                .ToArray();
+            var builder = new StringBuilder();
+            foreach (var selection in diagnostics.Selections)
+            {
+                var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["ts"] = diagnostics.Plan.GeneratedAt,
+                    ["event"] = "quota_selection",
+                    ["root"] = root,
+                    ["role"] = selection.Role,
+                    ["family"] = selection.Family,
+                    ["reason"] = Sanitize(selection.Reason),
+                    ["cached"] = diagnostics.Plan.Cached,
+                    ["excluded"] = excluded,
+                };
+                builder.Append(JsonSerializer.Serialize(entry, LineJson)).Append(files.NewLine);
+            }
+
+            if (builder.Length > 0)
+            {
+                LoadingLogAppender.Append(files, target, builder.ToString());
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Diagnostics must never fail the quota selection.
+            _ = exception;
+        }
+    }
+
     private string? Sanitize(string? value) =>
         value is null ? null : redactor.SanitizeText(value);
 }

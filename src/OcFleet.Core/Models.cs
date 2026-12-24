@@ -446,6 +446,12 @@ public sealed record ReviewerChoice
     public EffortDecision? Effort { get; init; }
 }
 
+/// <summary>A configured reviewer model left out of the smart list, with the reason it was dropped.</summary>
+public sealed record ExcludedModel(string Family, string Model, string Reason, string? Detail = null);
+
+/// <summary>The model chosen to launch for one role, with the reason for the choice.</summary>
+public sealed record RoleSelection(string Role, string Family, string Model, string Reason);
+
 public sealed record QuotaPlan
 {
     public required string GeneratedAt { get; init; }
@@ -459,6 +465,11 @@ public sealed record QuotaPlan
     public bool Cached { get; init; }
     public IReadOnlyList<string> ConfigErrors { get; init; } = [];
     public int ProbeAttempts { get; init; }
+
+    public IReadOnlyList<ExcludedModel> ExcludedModels { get; init; } = [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<RoleSelection>? RoleSelections { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ReviewerChoice>? Selected { get; init; }

@@ -146,6 +146,7 @@ public static class OpenCodeOverrideDetector
         new("worker", "fleet-worker"),
         new("verifier", "fleet-verifier"),
         new("scout", "fleet-scout"),
+        new("architect", "fleet-architect"),
     ];
 
     public static OverrideReport Detect(AgentModels models, OpenCodeOverrideScan scan)
@@ -185,6 +186,7 @@ public static class OpenCodeOverrideDetector
         "fleet-loop" => models.FleetLoop,
         "worker" => models.Worker,
         "verifier" => models.Verifier,
+        "architect" => models.Architect,
         _ => models.Scout,
     };
 }

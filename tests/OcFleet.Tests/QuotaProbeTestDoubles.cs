@@ -117,9 +117,13 @@ internal sealed class FakeQuotaDiagnosticsLog : IQuotaDiagnosticsLog
 
     public List<QuotaProbeDiagnostics> Entries { get; } = [];
 
+    public List<QuotaSelectionDiagnostics> Selections { get; } = [];
+
     public void Record(string root, QuotaProbeDiagnostics diagnostics)
     {
         Roots.Add(root);
         Entries.Add(diagnostics);
     }
+
+    public void RecordSelections(string root, QuotaSelectionDiagnostics diagnostics) => Selections.Add(diagnostics);
 }

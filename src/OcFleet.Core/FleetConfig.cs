@@ -314,6 +314,8 @@ public sealed class AgentModels
     public string? Verifier { get; set; }
     public string? Scout { get; set; }
 
+    public string? Architect { get; set; }
+
     /// <summary>
     /// Reject malformed configured references while allowing a section that
     /// omits roles. Local configuration uses <c>provider/model</c> with an
@@ -327,6 +329,7 @@ public sealed class AgentModels
         ValidateRole("reviewer", Reviewer, path);
         ValidateRole("verifier", Verifier, path);
         ValidateRole("scout", Scout, path);
+        ValidateRole("architect", Architect, path);
     }
 
     private static void ValidateRole(string role, string? value, string path)
