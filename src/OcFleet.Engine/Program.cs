@@ -1439,7 +1439,8 @@ internal sealed class FleetEngine(
             Param(parameters, "session"),
             ParamBool(parameters, "busy"),
             ParamInt(parameters, "pending_forms") ?? 0,
-            activity is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null);
+            activity is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null,
+            ports.Loop.StatusInfo(new LoopObservation()).ClaimViolation is not null);
         var threshold = ports.Configs.Load(_root).LoopStallMinutes;
         var decision = _stall.Observe(observation, threshold);
         if (decision.Restart)
@@ -1450,6 +1451,7 @@ internal sealed class FleetEngine(
         return new
         {
             restart = decision.Restart,
+            nudge = decision.Nudge,
             session = decision.Session,
             state = decision.Snapshot.State,
             threshold_minutes = decision.Snapshot.ThresholdMinutes,
@@ -2004,6 +2006,7 @@ internal sealed class FleetEngine(
 
     private object ClaimNext(JsonElement parameters)
     {
+        ports.Loop.RecordClaimAttempt();
         var task = Board().ClaimNext(
             Param(parameters, "owner") ?? "fleet-worker",
             Param(parameters, "session"),
@@ -2015,12 +2018,16 @@ internal sealed class FleetEngine(
         };
     }
 
-    private FleetTask Claim(JsonElement parameters) =>
-        Board().ClaimTask(
+    private FleetTask Claim(JsonElement parameters)
+    {
+        // Recorded before the claim runs so an attempt that throws still counts.
+        ports.Loop.RecordClaimAttempt();
+        return Board().ClaimTask(
             Required(parameters, "id"),
             Param(parameters, "owner") ?? "fleet-worker",
             Param(parameters, "session"),
             ParamInt(parameters, "lease_minutes"));
+    }
 
     private FleetTask Attach(JsonElement parameters) =>
         Board().AttachSession(
@@ -4020,6 +4027,8 @@ internal interface IEngineLoopPort
 
     LoopStatusInfo StatusInfo(LoopObservation observation, LoopPauseState pause) => StatusInfo(observation);
 
+    void RecordClaimAttempt();
+
     LoopStatusInfo Reset();
 
     bool Pause();
@@ -4054,6 +4063,8 @@ internal sealed class FleetLoopPort(string root, IClock clock, IFleetFileSystem 
 
     public LoopStatusInfo StatusInfo(LoopObservation observation, LoopPauseState pause) =>
         Loop.StatusInfo(observation, pause);
+
+    public void RecordClaimAttempt() => Loop.RecordClaimAttempt();
 
     public LoopStatusInfo Reset() => Loop.Reset();
 
