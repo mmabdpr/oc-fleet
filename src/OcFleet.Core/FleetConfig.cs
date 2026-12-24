@@ -78,6 +78,12 @@ public sealed class FleetConfig
     public string OpencodeBin { get; set; } = "opencode";
     public string AgentName { get; set; } = "fleet";
 
+    /// <summary>
+    /// Banned-alias check on the task diff at submit and deliver: off, warn, or
+    /// fail. Absent or unrecognized values behave as warn.
+    /// </summary>
+    public string GlossaryAliasCheck { get; set; } = "warn";
+
     /// <summary>Public delivery-body gate settings (enabled by default).</summary>
     public DeliveryBodyConfig DeliveryBody { get; set; } = new();
 

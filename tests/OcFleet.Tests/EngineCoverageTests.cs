@@ -611,7 +611,7 @@ public sealed partial class EngineCoverageTests
             Loop = new FleetLoop(Root, clock, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
             var paths = new FleetRootPaths(TestFiles.FileSystem);
             _ports = new EnginePorts(
-                new FleetBoardSource(paths, TestBoards.Source(new SystemGitProbe()), clock, TestFiles.FileSystem),
+                new FleetBoardSource(paths, TestBoards.Source(new SystemGitProbe()), clock, TestFiles.FileSystem, new SystemGitProbe()),
                 paths,
                 new SystemEngineEnvironment(),
                 new FleetGitRunner(new SystemGitProbe()),

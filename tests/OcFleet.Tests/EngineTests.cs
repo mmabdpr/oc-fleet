@@ -1625,7 +1625,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var plain = new TempRepo(initialize: false);
-        var source = new FleetBoardSource(new FleetRootPaths(TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe()), TestClocks.Real(), TestFiles.FileSystem);
+        var source = new FleetBoardSource(new FleetRootPaths(TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe()), TestClocks.Real(), TestFiles.FileSystem, new SystemGitProbe());
 
         // Act
         var board = source.Open(plain.Root);
@@ -1639,7 +1639,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
-        var source = new FleetBoardSource(new FleetRootPaths(TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe()), TestClocks.Real(), TestFiles.FileSystem);
+        var source = new FleetBoardSource(new FleetRootPaths(TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe()), TestClocks.Real(), TestFiles.FileSystem, new SystemGitProbe());
         _ = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
 
         // Act
