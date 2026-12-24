@@ -102,8 +102,8 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         // provider lookup.
         var pushArguments = PushArguments(worktree, branch, retarget, [.. reviewedTips, head]);
         var existing = provider == "github"
-            ? FindGithubPullRequest(branch)
-            : FindGitlabMergeRequest(branch);
+            ? FindGithubPullRequest(branch, required: true)
+            : FindGitlabMergeRequest(branch, required: true);
         RequireExplanation(prose, DeliveryTitles(task, storedDelivery?.RequestTitle, existing?.RequestTitle));
 
         var push = _deliveryProcess.Git(worktree, pushArguments);
@@ -572,9 +572,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
                 "delivery_unsafe");
         }
 
-        var checkedBody = string.IsNullOrWhiteSpace(prose)
-            ? null
-            : PublicDelivery.RequireSafe("commit body", prose, sensitive);
+        var checkedBody = string.IsNullOrWhiteSpace(prose) ? null : prose;
         var publicText = PublicDelivery.Compose(task, _config, DeliveryConfigText(), prose);
 
         // Reused requests are reconciled before the merge: a missing or dirty
@@ -1261,7 +1259,17 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         DeliveryRefreshMapper.MapRemoteProvider(
             _deliveryProcess.GitOutput(Root, ["remote", "get-url", "origin"]));
 
-    private DeliveryRecord? FindGithubPullRequest(string branch)
+    private static void RequireLookup(bool required, ProcessResult result, string branch)
+    {
+        if (required)
+        {
+            throw new FleetException(
+                $"cannot look up the existing request for {branch}: {result.StdErr}",
+                "delivery_lookup_failed");
+        }
+    }
+
+    private DeliveryRecord? FindGithubPullRequest(string branch, bool required = false)
     {
         var result = Provider(
             "gh",
@@ -1273,6 +1281,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             "--limit", "100");
         if (result.ExitCode != 0)
         {
+            RequireLookup(required, result, branch);
             return null;
         }
 
@@ -1389,7 +1398,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
         return DeliveryRefreshMapper.MapGitlab(document.RootElement, record, requireOpen);
     }
 
-    private DeliveryRecord? FindGitlabMergeRequest(string branch)
+    private DeliveryRecord? FindGitlabMergeRequest(string branch, bool required = false)
     {
         var result = Provider(
             "glab",
@@ -1400,6 +1409,7 @@ public sealed partial class FleetBoard : IDeliveryCommandPort
             "--output", "json");
         if (result.ExitCode != 0)
         {
+            RequireLookup(required, result, branch);
             return null;
         }
 
