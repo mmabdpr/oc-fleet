@@ -63,7 +63,7 @@ const blockedTriagePhrases: ReadonlyArray<readonly [string, string]> = [
     ["early pass before dispatch", "The early pass is the one above, before dispatch."],
     [
         "post-dispatch triage of newly blocked tasks before the report",
-        "after dispatch and before writing the tick report, triage every task that became blocked during this tick",
+        "after dispatch and before writing the tick report, run the late pass over every task that became blocked during this tick",
     ],
     ["does not weaken capacity and quota rules", "never weakens, the fill-capacity and quota-wait rules"],
 ]
@@ -252,19 +252,46 @@ test("fleet and fleet-loop prompts carry identical blocked-task triage sections"
     assert.equal(foreground, loop)
 })
 
+function everyTickSteps(prompt: string): string[] {
+    const start = prompt.indexOf("## Every tick")
+    const end = prompt.indexOf("\n### ", start)
+    return prompt
+        .slice(start, end)
+        .split(/\n(?=\d+\. )/)
+        .slice(1)
+        .map((step) => step.replace(/\s+/g, " "))
+}
+
 for (const file of promptFiles) {
-    test(`${file} orders early triage, dispatch, then triage of newly blocked tasks before the report`, () => {
+    test(`${file} tick checklist orders early triage, dispatch, late triage, then the report`, () => {
+        // Arrange
+        const steps = everyTickSteps(readPrompt(file))
+
+        // Act
+        const at = (needle: string) => steps.findIndex((step) => step.includes(needle))
+        const early = at("Blocked-task triage, early pass")
+        const dispatch = at("fill the available capacity with workers")
+        const late = at("Blocked-task triage, late pass")
+        const report = at("Write the tick report last")
+
+        // Assert
+        assert.equal(early >= 0 && early < dispatch && dispatch < late && late < report, true)
+    })
+
+    test(`${file} late triage rechecks capacity and re-dispatches in one bounded extra round`, () => {
         // Arrange
         const section = blockedTriageSection(readPrompt(file))
 
         // Act
-        const early = section.indexOf("right after the Stuck-work check and before deciding the tick is idle")
-        const dispatch = section.indexOf("The early pass is the one above, before dispatch.")
-        const late = section.indexOf("after dispatch and before writing the tick report")
-        const report = section.indexOf("The tick report may not list a blocked task")
+        const phrases = [
+            "triage, then dispatch, then repeat only while triage released work and free slots remain",
+            "recheck `fleet_status` capacity and claim and dispatch the newly eligible work in the same tick",
+            "Triage any new blocks from those claims before reporting",
+            "Run at most one extra round",
+        ].filter((phrase) => !section.includes(phrase))
 
         // Assert
-        assert.equal(early >= 0 && early < dispatch && dispatch < late && late < report, true)
+        assert.deepEqual(phrases, [])
     })
 }
 

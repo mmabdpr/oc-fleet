@@ -360,15 +360,17 @@ Run these in order. Stop early only when the board is empty and idle.
    once, because it reconciles through the engine. Never infer that a worker
    died, and never hand a task off, from a failed or missing session lookup:
    an `unknown` liveness means do nothing.
-3. For a local-only repository (no `origin` remote), `fleet_integrate` with
+3. Blocked-task triage, early pass: run the Blocked-task triage below on every
+   blocked task before dispatch.
+4. For a local-only repository (no `origin` remote), `fleet_integrate` with
    `{ "auto": true }` merges finished branches into `fleet/integration` and
    promotes the local base branch when green. For a remote-backed repository,
    local integration is not the delivery gate; use delivery below.
-4. `fleet_status` — read counts, ready tasks, pending reviews, blocks, expired
+5. `fleet_status` — read counts, ready tasks, pending reviews, blocks, expired
    leases, and the `capacity`/`wip` decision. If capacity is paused for disk,
    create or reuse a workspace-cleanup task; otherwise let the budget choose how
    many workers to launch.
-5. `fleet_list` with `{ "status": "review" }` — for a remote-backed repository:
+6. `fleet_list` with `{ "status": "review" }` — for a remote-backed repository:
    - no delivery record: call `fleet_deliver`;
    - PR/MR open: call `fleet_delivery`;
    - no fleet delivery review at the current head: run an independent reviewer
@@ -381,14 +383,21 @@ Run these in order. Stop early only when the board is empty and idle.
    `fleet_finish` for each task with `can_finish: true`. For a task with
    `review_count: 0`, review its diff in one bounded pass, then finish it. For a
    risky task, do not finish without a PASS verification.
-6. Dispatch reviewers and verifiers for pending work (below).
-7. Get an architect decision for each task before dispatch, then fill the
+7. Dispatch reviewers and verifiers for pending work (below).
+8. Get an architect decision for each task before dispatch, then fill the
    available capacity with workers (below).
-8. If no ready work and the backlog is non-empty, refine or split one or two
+9. Blocked-task triage, late pass: triage every task that became blocked since
+   the early pass (for example a claim that hit the retry limit), then recheck
+   `fleet_status` capacity and dispatch newly eligible work in the same tick,
+   as the bounded loop in the Blocked-task triage section describes.
+10. If no ready work and the backlog is non-empty, refine or split one or two
    backlog tasks just in time with `fleet_refine`. Do not groom the entire
    backlog.
-9. If nothing is actionable, finish with one line naming the blockers. The
+11. If nothing is actionable, finish with one line naming the blockers. The
    board panel is the shared UI; do not write board HTML files.
+12. Write the tick report last, after both triage passes and all dispatch:
+   name every blocked task with the action taken or why it is a true user
+   decision.
 
 ### Stuck-work check
 
@@ -460,11 +469,18 @@ each blocked task with `fleet_list` and `fleet_show`, then classify its reason.
 This is in addition to, and never weakens, the fill-capacity and quota-wait
 rules.
 
-Triage runs in two passes. The early pass is the one above, before dispatch.
-Dispatch can block a task too (for example a claim that reaches the retry
-limit), so after dispatch and before writing the tick report, triage every task
-that became blocked during this tick with the same rules; never leave it for the
-next tick.
+Triage runs in two passes, both steps of the tick checklist. The early pass is
+the one above, before dispatch. Dispatch can block a task too (for example a
+claim that reaches the retry limit), so after dispatch and before writing the
+tick report, run the late pass over every task that became blocked during this
+tick with the same rules; never leave it for the next tick.
+
+The late pass is a bounded loop, not a single sweep: triage, then dispatch,
+then repeat only while triage released work and free slots remain. After the
+late triage, recheck `fleet_status` capacity and claim and dispatch the newly
+eligible work in the same tick, so a task released by triage never waits for
+the next tick while a slot is free. Triage any new blocks from those claims
+before reporting. Run at most one extra round, to avoid unbounded looping.
 
 1. True user decision (rare). Only these stay blocked: an irreversible or
    destructive action, a conflict with the user's product intent, spend, or a

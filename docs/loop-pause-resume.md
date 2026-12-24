@@ -169,7 +169,10 @@ retried when the cause is gone, split into thin tasks, given a prerequisite task
 that removes the cause, sent back to the architect when scope changed, or
 cancelled when obsolete. A task blocked by the retry limit is split or
 re-scoped. Quota or model unavailability never blocks a task; it waits in its
-lane. While the loop is paused no triage runs, because a paused tick does no
+lane. Triage runs before dispatch and again after it, because dispatch can
+block a task (for example at the retry limit); work released by the second pass
+is dispatched in the same tick while slots are free, in at most one extra
+round. While the loop is paused no triage runs, because a paused tick does no
 board work. The board shows which tasks are blocked and why.
 
 ## Pausing
