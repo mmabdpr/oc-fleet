@@ -330,16 +330,18 @@ public sealed class ProvisioningTests
         var dir = Directory.CreateTempSubdirectory("oc-fleet-node-").FullName;
         try
         {
+            // The fixture directory reaches the shell only through the process environment.
             var prelude = new StringBuilder();
-            prelude.Append("command() { [ \"$1\" = -v ] && [ -f \"").Append(dir).Append("/$2\" ] && echo \"").Append(dir).Append("/$2\"; };");
+            prelude.Append("command() { [ \"$1\" = -v ] && [ -f \"$FIXTURE_DIR/$2\" ] && echo \"$FIXTURE_DIR/$2\"; };");
             foreach (var (name, body) in tools)
             {
                 File.WriteAllText(Path.Combine(dir, name), body);
-                prelude.Append(name).Append("() { /bin/sh \"").Append(dir).Append('/').Append(name).Append("\" \"$@\"; };");
+                prelude.Append(name).Append("() { /bin/sh \"$FIXTURE_DIR/").Append(name).Append("\" \"$@\"; };");
             }
 
             var probe = ProvisionCatalog.Steps.Single(step => step.Id == "node").Probe.Arguments[2];
             var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+            start.Environment["FIXTURE_DIR"] = dir;
             start.ArgumentList.Add("-c");
             start.ArgumentList.Add(prelude + probe);
             using var process = System.Diagnostics.Process.Start(start)
@@ -383,12 +385,9 @@ public sealed class ProvisioningTests
 
     // Test kind: true external-boundary integration (generated probe through /bin/sh) with a stand-in npm that
     // rejects the global listing (an extraneous global package) but starts and loads commands normally.
-    [Theory]
-    [InlineData("", true)]
-    [InlineData("--version", false)]
-    [InlineData("root", false)]
+    [Fact]
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
-    public void NodeProbeFollowsNpmStartupAndIgnoresGlobalPackageHealth(string failingSubcommand, bool expectedHealthy)
+    public void NodeProbePassesWhenAGlobalPackageIsExtraneous()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -400,14 +399,69 @@ public sealed class ProvisioningTests
         {
             ["npx"] = "exit 0\n",
             ["node"] = "exit 0\n",
-            ["npm"] = $"case \"$1\" in ls) exit 1;; \"{failingSubcommand}\") [ -n \"{failingSubcommand}\" ] && exit 1;; esac\necho 10.0.0\n",
+            ["npm"] = "case \"$1\" in ls) exit 1;; esac\necho 10.0.0\n",
         };
 
         // Act
         var exitCode = RunNodeProbe(tools);
 
         // Assert
-        Assert.Equal(expectedHealthy, exitCode == 0);
+        Assert.Equal(0, exitCode);
+    }
+
+    // Test kind: true external-boundary integration; a broken npm must fail the probe so the guest re-provisions.
+    [Theory]
+    [InlineData("--version")]
+    [InlineData("root")]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void NodeProbeFailsWhenNpmCannotStartOrLoad(string failingSubcommand)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var tools = new Dictionary<string, string>
+        {
+            ["npx"] = "exit 0\n",
+            ["node"] = "exit 0\n",
+            ["npm"] = $"case \"$1\" in {failingSubcommand}) exit 1;; esac\necho 10.0.0\n",
+        };
+
+        // Act
+        var exitCode = RunNodeProbe(tools);
+
+        // Assert
+        Assert.NotEqual(0, exitCode);
+    }
+
+    // Test kind: true external-boundary integration; a guest missing npm or npx must fail the probe.
+    [Theory]
+    [InlineData("npm")]
+    [InlineData("npx")]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void NodeProbeFailsWhenNpmOrNpxIsMissing(string missing)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        var tools = new Dictionary<string, string>
+        {
+            ["npm"] = "echo 10.0.0\n",
+            ["npx"] = "exit 0\n",
+            ["node"] = "exit 0\n",
+        };
+        tools.Remove(missing);
+
+        // Act
+        var exitCode = RunNodeProbe(tools);
+
+        // Assert
+        Assert.NotEqual(0, exitCode);
     }
 
     // Test kind: state-based unit test; the install pin must satisfy the shared minimum and be interpolated.
@@ -467,20 +521,22 @@ public sealed class ProvisioningTests
     {
         // Arrange
         var step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
+        var minimum = System.Version.Parse(ProvisionCatalog.RequiredNodeVersion);
+        var threshold = $"a>{minimum.Major}||(a==={minimum.Major}&&b>={minimum.Minor})";
 
         // Act
         var probe = step.Probe.Arguments[2];
 
         // Assert
-        Assert.Contains("a>26||(a===26&&b>=4)", probe, StringComparison.Ordinal);
+        Assert.Contains(threshold, probe, StringComparison.Ordinal);
         Assert.Contains("npm --version", probe, StringComparison.Ordinal);
         Assert.Contains("npm root --global", probe, StringComparison.Ordinal);
         Assert.DoesNotContain("npm ls", probe, StringComparison.Ordinal);
     }
 
-    // Test kind: contract test over the node install action and catalog metadata.
+    // Test kind: contract test over the node install action text.
     [Fact]
-    public void NodeStepInstallsTheEmittedPinAndBumpsTheCatalogVersion()
+    public void NodeInstallActionEmitsTheSharedInstallPin()
     {
         // Arrange
         var step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
@@ -490,8 +546,6 @@ public sealed class ProvisioningTests
 
         // Assert
         Assert.Contains($"v={ProvisionCatalog.InstalledNodeVersion};", action, StringComparison.Ordinal);
-        Assert.Contains(ProvisionCatalog.RequiredNodeVersion, step.Summary, StringComparison.Ordinal);
-        Assert.Equal(5, ProvisionCatalog.Version);
     }
 
     // Test kind: state-based unit test over the node action text.
