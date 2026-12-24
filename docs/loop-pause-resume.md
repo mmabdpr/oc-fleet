@@ -481,3 +481,22 @@ Reading status does not advance any timer.
 The agent prompts treat context compression as optional: if the `compress`
 tool is missing or fails, the agent records a checkpoint and ends the turn
 instead of retrying.
+
+## Claim contract in status and tick results
+
+`fleet_status` and the tick result (`needs_tick`, which embeds the same status
+under `status`) report two read-only fields so a loop cannot mistake a board
+with claimable work for an idle one:
+
+- `claimable_ready`: ids of ready tasks a claim would accept right now, in
+  priority order. A ready task is claimable when its dependencies are done,
+  its retry budget is not spent, capacity allows it, it is not waiting for
+  quota, and its touches do not overlap work in flight. A task with empty
+  touches is claimable when nothing in flight overlaps it; with no touches it
+  never overlaps anything.
+- `required_claims`: `min(claimable tasks, free slots)`, where free slots are
+  the task cap minus tasks in flight (zero while capacity is hard-blocked). It
+  is `0` while the loop is paused, unless the tick is forced.
+
+Both fields are computed from the same claimable set as the `claimable` flag on
+each `ready` entry, and computing them writes nothing.

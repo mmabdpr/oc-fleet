@@ -862,6 +862,11 @@ public sealed partial class FleetBoard
             QuotaWaiting = quotaWaiting,
             DeliveryPending = deliveryPending,
             Ready = ready.ToArray(),
+            ClaimableReady = readyRows
+                .Where(row => claimableIds.Contains(row.Id))
+                .Select(static row => row.Id)
+                .ToArray(),
+            RequiredClaims = ClaimRules.RequiredClaims(claimableIds.Count, capacity, doing.Length),
             Blocked = blocked.Select(static row => new BlockedTask
             {
                 Id = row.Id,

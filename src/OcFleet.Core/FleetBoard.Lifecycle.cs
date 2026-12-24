@@ -1403,6 +1403,20 @@ internal static class ClaimRules
     public static bool RetryLimitReached(int attempts, int maxAttempts) =>
         attempts >= maxAttempts;
 
+    /// <summary>
+    /// Task slots a claim could still fill: zero while capacity is hard-blocked,
+    /// otherwise the task cap minus work already in flight (never negative).
+    /// </summary>
+    public static int FreeSlots(CapacityPlan capacity, int doing) =>
+        capacity.HardBlock ? 0 : Math.Max(0, capacity.MaxTasks - doing);
+
+    /// <summary>
+    /// Claims the loop must attempt this tick: every claimable ready task that
+    /// fits in the free slots.
+    /// </summary>
+    public static int RequiredClaims(int claimableCount, CapacityPlan capacity, int doing) =>
+        Math.Min(claimableCount, FreeSlots(capacity, doing));
+
     public static bool RetryOnWorktreeFailure(string? errorCode) =>
         string.Equals(errorCode, "worktree_error", StringComparison.Ordinal);
 
