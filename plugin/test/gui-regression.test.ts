@@ -649,3 +649,40 @@ test("dialog scrolling: a host dismissal of the text page reopens the dialog it 
         ["open:task", "open:text", "open:task"],
     )
 })
+
+// State-based regression: the tag filter must hide non-matching cards in every
+// layout (sidebar, popup, Inbox), because all layouts share one board component.
+test("regression: tag filter hides non-matching cards and long tag lists collapse to one row", async () => {
+    // Arrange
+    const { columnTasksFor, cardTagLine, CARD_TAG_WIDTH } = await import("../src/gui-board.ts")
+    const base = {
+        size: "S",
+        risk: "standard",
+        priority: 1,
+        approvals: 0,
+        review_count: 0,
+        deps: [],
+        lease_expired: false,
+        updated_at: "x",
+    }
+    const tasks = [
+        {
+            ...base,
+            id: "T-1",
+            title: "a",
+            status: "ready",
+            tags: ["gui", "alpha", "beta", "gamma", "delta", "epsilon", "zeta"],
+        },
+        { ...base, id: "T-2", title: "b", status: "ready" },
+    ]
+
+    // Act
+    const shown = columnTasksFor(tasks, "ready", "", { board: ["gui"], lanes: {} })
+
+    // Assert
+    assert.deepEqual(
+        shown.map((task) => task.id),
+        ["T-1"],
+    )
+    assert.ok(cardTagLine(tasks[0] as { tags?: string[] }).length <= CARD_TAG_WIDTH)
+})

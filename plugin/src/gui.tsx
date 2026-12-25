@@ -29,13 +29,20 @@ import type { SelectOption } from "./ui-actions"
 import { createAttachmentActions } from "./ui-actions"
 import {
     BOARD_COLUMNS,
+    boardTagButtonLabel,
+    cardTagLine,
+    columnTagButtonLabel,
+    columnTasksFor,
     createBoardNavigation,
     nextSpinnerIndex,
     resetBoardSession,
     restoredSortState,
     spinnerFrame,
     storedSortState,
+    withBoardTagInput,
+    withColumnTagInput,
 } from "./gui-board"
+import { NO_TAG_FILTERS, type TagFilters } from "./tui-format"
 import type { BoardSortStore } from "./gui-board"
 import {
     createBrowserAddAttachment,
@@ -77,7 +84,6 @@ import {
     statusTone,
     tickLine,
     verdictTone,
-    visibleTasks,
     when,
     type BoardTask,
     type DetailState,
@@ -504,6 +510,8 @@ export function Board(props: {
     const [tasks, setTasks] = createSignal<BoardTask[]>([])
     const [loop, setLoop] = createSignal<LoopInfo | null>(null)
     const [filter, setFilter] = createSignal("")
+    // View-local tag filters: never sent to the server and not persisted.
+    const [tagFilters, setTagFilters] = createSignal<TagFilters>(NO_TAG_FILTERS)
     const [busy, setBusy] = createSignal(false)
     const [refreshing, setRefreshing] = createSignal(false)
     const [fleetMissing, setFleetMissing] = createSignal(false)
@@ -777,7 +785,22 @@ export function Board(props: {
     })
 
     const visible = (columnStatus: string) =>
-        sortTasks(visibleTasks(tasks(), columnStatus, filter()), columnSort(sortState().columns, columnStatus))
+        sortTasks(
+            columnTasksFor(tasks(), columnStatus, filter(), tagFilters()),
+            columnSort(sortState().columns, columnStatus),
+        )
+    const promptTags = async (title: string, apply: (value: string) => TagFilters) => {
+        const value = await ctx.dialogs.prompt({ title, placeholder: "tags, separated by spaces or commas" })
+        if (value !== undefined) setTagFilters(apply(value))
+    }
+    const chooseBoardTags = async () => {
+        logAction("tag_filter")
+        await promptTags("Filter by tags", (value) => withBoardTagInput(tagFilters(), value))
+    }
+    const chooseColumnTags = async (column: string, title: string) => {
+        logAction("column_tag_filter")
+        await promptTags(`Filter ${title} by tags`, (value) => withColumnTagInput(tagFilters(), column, value))
+    }
 
     const s = {
         root: {
@@ -899,6 +922,13 @@ export function Board(props: {
             border: "1px solid var(--border-weak, #3a3a3a)",
         },
         cardTitle: { "font-size": "12px", "line-height": "1.35", "word-break": "break-word" },
+        cardTags: {
+            "font-size": "10px",
+            color: "var(--text-weak, #999)",
+            overflow: "hidden",
+            "white-space": "nowrap",
+            "text-overflow": "ellipsis",
+        },
         cardMeta: {
             display: "flex",
             gap: "6px",
@@ -961,6 +991,9 @@ export function Board(props: {
                         </ctx.ui.Button>
                         <ctx.ui.Button size="small" variant="ghost" onClick={toggleSync}>
                             {sortLinkLabel(sortState().sync)}
+                        </ctx.ui.Button>
+                        <ctx.ui.Button size="small" variant="ghost" onClick={() => void chooseBoardTags()}>
+                            {boardTagButtonLabel(tagFilters())}
                         </ctx.ui.Button>
                         <Show when={filter().length > 0}>
                             <ctx.ui.Button
@@ -1047,6 +1080,13 @@ export function Board(props: {
                                     <div style={s.columnHeader}>
                                         <span>{column.title}</span>
                                         <div style={{ display: "flex", gap: "4px", "align-items": "center" }}>
+                                            <ctx.ui.Button
+                                                size="small"
+                                                variant="ghost"
+                                                onClick={() => void chooseColumnTags(column.id, column.title)}
+                                            >
+                                                {columnTagButtonLabel(tagFilters(), column.id)}
+                                            </ctx.ui.Button>
                                             <Show when={sort()}>
                                                 {(current) => (
                                                     <ctx.ui.Button
@@ -1109,6 +1149,11 @@ export function Board(props: {
                                                                 ) : null}
                                                             </div>
                                                             <div style={s.cardTitle}>{item.title}</div>
+                                                            {cardTagLine(item) ? (
+                                                                <div style={s.cardTags} data-testid="card-tags">
+                                                                    {cardTagLine(item)}
+                                                                </div>
+                                                            ) : null}
                                                             <div style={s.cardMeta}>
                                                                 {item.owner ? <span>{item.owner}</span> : null}
                                                                 {item.deps.length > 0 ? (

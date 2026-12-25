@@ -1,4 +1,14 @@
-import { orchestratorId, orchestratorLabel, type LoopInfo } from "./gui-controller.ts"
+import { orchestratorId, orchestratorLabel, visibleTasks, type BoardTask, type LoopInfo } from "./gui-controller.ts"
+import {
+    effectiveTags,
+    parseTagInput,
+    tagsMatch,
+    taskTags,
+    withLaneTags,
+    type LaneId,
+    type TagFilters,
+} from "./tui-format.ts"
+import { tagChipLine, tagFilterLabel } from "./tui-view.ts"
 import type { ColumnSort, SortState } from "./ui-model.ts"
 
 /** The persisted sort state shape a storage adapter stores and returns. */
@@ -135,4 +145,48 @@ export function resetBoardSession(ports: BoardSessionResetPorts, root: string): 
     ports.closeDetail()
     ports.closeRules()
     ports.refresh(root)
+}
+
+/** Characters of a card row available to the tag chips before they collapse into `+N`. */
+export const CARD_TAG_WIDTH = 32
+
+/**
+ * The cards of one board column that match the search text and the effective
+ * tag filter (board-wide tags AND the column's own tags). It is a pure read
+ * projection: it returns a new list and never mutates the tasks.
+ */
+export function columnTasksFor<T extends BoardTask>(
+    tasks: readonly T[],
+    column: string,
+    query: string,
+    filters: TagFilters,
+): T[] {
+    const wanted = effectiveTags(filters, column as LaneId)
+    return (visibleTasks(tasks, column, query) as T[]).filter((task) => tagsMatch(task, wanted))
+}
+
+/** The one-line chip summary for a card, or an empty string when it has no tags. */
+export function cardTagLine(task: Pick<BoardTask, "tags">): string {
+    return tagChipLine(taskTags(task), CARD_TAG_WIDTH)
+}
+
+/** The label for the board-wide tag filter button, naming the active tags. */
+export function boardTagButtonLabel(filters: Pick<TagFilters, "board">): string {
+    return `Tags${tagFilterLabel(filters)}`
+}
+
+/** The label for a column's tag filter button, naming the column's active tags. */
+export function columnTagButtonLabel(filters: TagFilters, column: string): string {
+    const tags = filters.lanes[column as LaneId] ?? []
+    return tags.length > 0 ? `#${tags.length}` : "#"
+}
+
+/** A new filter set with the board-wide tags replaced from typed input. */
+export function withBoardTagInput(filters: TagFilters, value: string): TagFilters {
+    return { board: parseTagInput(value), lanes: filters.lanes }
+}
+
+/** A new filter set with one column's tags replaced from typed input; empty input clears it. */
+export function withColumnTagInput(filters: TagFilters, column: string, value: string): TagFilters {
+    return withLaneTags(filters, column as LaneId, parseTagInput(value))
 }
