@@ -493,6 +493,7 @@ public sealed partial class FleetBoard
                 ReviewCount = task.ReviewCount,
                 VerifyRequired = task.VerifyRequired,
                 TouchesJson = task.TouchesJson,
+                TagsJson = task.TagsJson,
                 Owner = task.Owner,
                 OwnerSession = task.OwnerSession,
                 LeaseUntil = task.LeaseUntil,
@@ -661,7 +662,8 @@ public sealed partial class FleetBoard
                 touches,
                 active,
                 capacity,
-                _config.MaxAttempts);
+                _config.MaxAttempts,
+                FleetMapping.ParseTags(row.TagsJson));
             if (reason is null && waits.ContainsKey(row.Id))
             {
                 reason = "waiting for quota";
@@ -705,7 +707,8 @@ public sealed partial class FleetBoard
                 FleetMapping.ParseTouches(row.TouchesJson),
                 active,
                 capacity,
-                _config.MaxAttempts) is null);
+                _config.MaxAttempts,
+                FleetMapping.ParseTags(row.TagsJson)) is null);
 
         var reviewsPending = new List<ReviewPendingTask>();
         foreach (var row in review)
@@ -1437,7 +1440,8 @@ public sealed partial class FleetBoard
             task.Touches,
             active,
             capacity,
-            _config.MaxAttempts);
+            _config.MaxAttempts,
+            task.Tags);
 
     internal static string? ClaimReason(
         string taskId,
@@ -1448,7 +1452,8 @@ public sealed partial class FleetBoard
         IReadOnlyList<string> touches,
         IReadOnlyList<ActiveWork> active,
         CapacityPlan capacity,
-        int maxAttempts) =>
+        int maxAttempts,
+        IReadOnlyList<string>? tags = null) =>
         ClaimRules.ReadyReason(
             taskId,
             status,
@@ -1458,7 +1463,8 @@ public sealed partial class FleetBoard
             touches,
             active,
             capacity,
-            maxAttempts);
+            maxAttempts,
+            tags);
 
     internal static TaskEntity RequireTask(FleetDbContext database, string taskId) =>
         database.Tasks.SingleOrDefault(item => item.Id == taskId)
@@ -1582,6 +1588,7 @@ public sealed partial class FleetBoard
         public int ReviewCount { get; init; }
         public bool VerifyRequired { get; init; }
         public string TouchesJson { get; init; } = "[]";
+        public string? TagsJson { get; init; }
         public string? Owner { get; init; }
         public string? OwnerSession { get; init; }
         public string? LeaseUntil { get; init; }
