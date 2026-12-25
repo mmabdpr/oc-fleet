@@ -19,11 +19,17 @@ namespace OcFleet.Core.Engine;
 /// resolved, or null. A legacy record without it reads as null. While set, no
 /// second create may be reserved.
 /// </param>
+/// <param name="Fenced">
+/// Loop sessions retired by a restart or recovery, most recent last. A fenced
+/// session may never claim tasks or report ticks again. A legacy record
+/// without it reads as empty.
+/// </param>
 public sealed record LoopLifecycleCheckpoint(
     string? Placement = null,
     string? Candidate = null,
     long Generation = 0,
-    string? PendingCreate = null);
+    string? PendingCreate = null,
+    IReadOnlyList<string>? Fenced = null);
 
 /// <summary>Query port for the loop lifecycle checkpoint.</summary>
 public interface ILoopLifecycleReader
@@ -179,6 +185,51 @@ public sealed class LoopLifecycle
     public bool ClearCandidate(long expectedGeneration) =>
         Apply(expectedGeneration, current => current.Candidate is null ? null : current with { Candidate = null }) is not null;
 
+    /// <summary>The number of retired sessions remembered; older entries are dropped first.</summary>
+    public const int FencedCapacity = 64;
+
+    /// <summary>Whether <paramref name="session"/> was retired and must be refused.</summary>
+    public bool IsFenced(string? session) =>
+        Clean(session) is { } id && (Snapshot().Fenced?.Contains(id) ?? false);
+
+    /// <summary>The retired sessions, oldest first.</summary>
+    public IReadOnlyList<string> Fenced => Snapshot().Fenced ?? [];
+
+    /// <summary>
+    /// Retires <paramref name="session"/> at the live generation in one atomic
+    /// write: it joins the fenced list and is dropped as the placement or
+    /// candidate when it held either. Idempotent: an already fenced or blank
+    /// session writes nothing.
+    /// </summary>
+    /// <returns>True when newly fenced; false when blank or already fenced.</returns>
+    public bool Fence(string session) =>
+        Clean(session) is { } id && ApplyLive(current =>
+            current.Fenced?.Contains(id) == true
+                ? null
+                : current with
+                {
+                    Placement = current.Placement == id ? null : current.Placement,
+                    Candidate = current.Candidate == id ? null : current.Candidate,
+                    Fenced = [.. (current.Fenced ?? []).Append(id).TakeLast(FencedCapacity)],
+                });
+
+    /// <summary>
+    /// Records <paramref name="session"/> as the loop placement at the live
+    /// generation. A fenced or blank session is refused and nothing is written.
+    /// </summary>
+    /// <returns>True when stored; false when refused.</returns>
+    public bool Place(string session) =>
+        Clean(session) is { } id && ApplyLive(current =>
+            current.Fenced?.Contains(id) == true ? null : current with { Placement = id });
+
+    private bool ApplyLive(Func<LoopLifecycleCheckpoint, LoopLifecycleCheckpoint?> change)
+    {
+        lock (_gate)
+        {
+            return Apply(_current.Generation, change) is not null;
+        }
+    }
+
     private static bool Matches(LoopLifecycleCheckpoint current, string id) =>
         current.PendingCreate is not null && current.PendingCreate == Clean(id);
 
@@ -212,7 +263,15 @@ public sealed class LoopLifecycle
     }
 
     private static LoopLifecycleCheckpoint Normalize(LoopLifecycleCheckpoint stored) =>
-        new(Clean(stored.Placement), Clean(stored.Candidate), stored.Generation, Clean(stored.PendingCreate));
+        new(
+            Clean(stored.Placement),
+            Clean(stored.Candidate),
+            stored.Generation,
+            Clean(stored.PendingCreate),
+            CleanFenced(stored.Fenced));
+
+    private static string[]? CleanFenced(IReadOnlyList<string>? stored) =>
+        (stored ?? []).Select(Clean).OfType<string>().Distinct().TakeLast(FencedCapacity).ToArray() is { Length: > 0 } kept ? kept : null;
 
     private static string? Clean(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

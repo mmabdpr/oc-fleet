@@ -422,6 +422,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     // worktree-backed session) while one agent transform serves both.
     const appliedRoutingByRoot = new Map<string, string>()
     const tickRunningByRoot = new Map<string, boolean>()
+    // The loop session whose tick turn is in flight for each root, and every
+    // session this instance retired. A retired session never posts a tick report
+    // and never clears the slot a replacement tick owns.
+    const tickSessionByRoot = new Map<string, string>()
+    const retiredSessions = new Set<string>()
     const maintainingByRoot = new Set<string>()
     const maintenanceFailures = new Map<string, { failures: number; retryAt: number; lastError: string }>()
     const tickRoots = new Set<string>([root])
@@ -560,6 +565,19 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const rememberSession = async (projectRoot: string, sessionID: string) => {
         loopSessions.set(projectRoot, sessionID)
         await ctx.storage.set(sessionKeyFor(projectRoot), sessionID)
+        // Best effort: the engine refuses a fenced session, and a failed record is
+        // repaired by the next restart, so it never blocks the replacement.
+        const placed = await enginePort(projectRoot)
+            .call<{ action?: string } | undefined>("loop_place", { session: sessionID }, projectRoot)
+            .catch((error: unknown) => {
+                deps.console.warn(`[oc-fleet] cannot record the loop placement: ${message(error)}`)
+                return undefined
+            })
+        // A session the engine accepts as the loop is live again; one it refuses
+        // stays retired locally too.
+        if (placed?.action !== "refused") {
+            retiredSessions.delete(sessionID)
+        }
     }
 
     const rememberParent = async (projectRoot: string, sessionID: string) => {
@@ -660,6 +678,28 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const retireSession = async (projectRoot: string, sessionID: string) => {
+        // Fence in the engine first: from this point the old session cannot claim
+        // tasks, run tools, or report ticks, and the tasks it owns are released,
+        // even if the host turn keeps running. A failed fence aborts the caller
+        // before anything is archived or replaced.
+        try {
+            await enginePort(projectRoot).call("loop_fence", { session: sessionID }, projectRoot)
+        } catch (error) {
+            throw new Error(
+                `Fleet loop session ${sessionID} cannot be fenced; refusing to replace it: ${message(error)}.`,
+                { cause: error },
+            )
+        }
+        retiredSessions.add(sessionID)
+        // Abort only the slot this session owns; a replacement tick keeps its own.
+        if (tickSessionByRoot.get(projectRoot) === sessionID) {
+            tickSessionByRoot.delete(projectRoot)
+            tickRunningByRoot.set(projectRoot, false)
+        }
+        // Stop the in-flight host turn so no architect or worker is dispatched.
+        await session.interrupt(sessionID).catch((error: unknown) => {
+            deps.console.error(`[oc-fleet] retire interrupt failed: ${logMessage(error, sessionID)}`)
+        })
         // Archive before clearing tracking so a failed archive aborts the caller
         // instead of leaving a live loop behind while a replacement is created.
         try {
@@ -1542,6 +1582,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return fail(pausedMessage(latest.paused_reason))
         }
 
+        if (retiredSessions.has(sessionID)) {
+            return fail("the loop session was retired during admission")
+        }
+        tickSessionByRoot.set(projectRoot, sessionID)
         const started = await session
             .prompt({
                 sessionID: sessionID,
@@ -1550,6 +1594,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             })
             .then(() => true)
             .catch(async (error: unknown) => {
+                tickSessionByRoot.delete(projectRoot)
                 tickRunningByRoot.set(projectRoot, false)
                 deps.console.error(`[oc-fleet] tick admission failed: ${logMessage(error, sessionID)}`)
                 await tickEngine
@@ -1574,6 +1619,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         void session
             .wait(sessionID)
             .then(async () => {
+                if (retiredSessions.has(sessionID)) return
                 const observation = await observeSession(sessionID)
                 await tickEngine
                     .call(
@@ -1589,6 +1635,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     })
             })
             .catch(async (error: unknown) => {
+                if (retiredSessions.has(sessionID)) return
                 deps.console.error(`[oc-fleet] tick failed: ${logMessage(error, sessionID)}`)
                 await tickEngine
                     .call(
@@ -1604,7 +1651,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     })
             })
             .finally(() => {
-                tickRunningByRoot.set(projectRoot, false)
+                if (tickSessionByRoot.get(projectRoot) === sessionID) {
+                    tickSessionByRoot.delete(projectRoot)
+                    tickRunningByRoot.set(projectRoot, false)
+                }
             })
 
         return { started: true, session: sessionID }
