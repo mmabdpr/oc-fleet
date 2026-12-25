@@ -3396,3 +3396,50 @@ describe("Desktop GUI browser adapter failure classes", () => {
         launchTestTimeout,
     )
 })
+
+describe("Solid board host shim readiness (contract tests)", () => {
+    type Signal = { ready: boolean; error: string }
+    const browserSignal = () => (globalThis as unknown as { __fleetHost?: Signal }).__fleetHost
+
+    async function mountAndSignal(open: () => unknown): Promise<Signal | undefined> {
+        const mount = document.createElement("div")
+        mount.id = "host"
+        document.body.append(mount)
+        const { Command, mountBoard } = await import("./fixtures/solid-board-host.tsx")
+        const plugin = {
+            i18n: { en: {} },
+            main() {},
+            setup(ctx: { add(token: unknown, factory: () => unknown): void }) {
+                ctx.add(Command, () => ({ id: "open", run: open }))
+            },
+        }
+        delete (globalThis as { __fleetHost?: Signal }).__fleetHost
+        mountBoard(plugin)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        const signal = browserSignal()
+        delete (globalThis as { __fleetHost?: Signal }).__fleetHost
+        return signal
+    }
+
+    it("signals the browser harness ready once the open command has run", async () => {
+        // Arrange
+        const open = async () => {}
+
+        // Act
+        const signal = await mountAndSignal(open)
+
+        // Assert
+        expect(signal).toEqual({ ready: true, error: "" })
+    })
+
+    it("reports a failed open command to the browser harness", async () => {
+        // Arrange
+        const open = () => Promise.reject(new Error("open failed"))
+
+        // Act
+        const signal = await mountAndSignal(open)
+
+        // Assert
+        expect(signal).toEqual({ ready: true, error: "Error: open failed" })
+    })
+})

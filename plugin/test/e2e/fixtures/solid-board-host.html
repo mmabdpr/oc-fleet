@@ -27,6 +27,10 @@
         max-height: calc(100vh - 16px);
         overflow: hidden;
       }
+      /* The board sizes itself from its container, so the side panel needs a definite height. */
+      [data-key="host-panel"] {
+        height: calc(100vh - 16px);
+      }
       [data-key="host-dialog-board"] {
         position: fixed;
         inset: 16px;

@@ -114,7 +114,15 @@ export function mountBoard(plugin: Anything): void {
     plugin.main(ctx)
     plugin.setup(ctx)
     const open = added.find((entry) => entry.token === Command && entry.spec.id === "open")?.spec
-    void Promise.resolve(open.run()).finally(() => {
+    // The real-browser host waits for this signal before a navigation counts as loaded.
+    const signalReady = (error: string) => {
         host.dataset.solidBoardReady = "true"
-    })
+        ;(globalThis as Anything).__fleetHost = { ready: true, error }
+    }
+    void Promise.resolve()
+        .then(() => open.run())
+        .then(
+            () => signalReady(""),
+            (error: unknown) => signalReady(String(error)),
+        )
 }

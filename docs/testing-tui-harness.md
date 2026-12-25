@@ -153,8 +153,11 @@ the explicit `/solid/` route; there is no renderer query alias on the default pa
   backlog tasks.
 - `desktop-solid-board.test.tsx` mounts the board in the side, popup, and Inbox
   layouts and checks that it stays inside the viewport, that its columns share one
-  horizontally scrollable row, and that task detail opens as an overlay (a fixed
-  modal in the popup, a full-panel overlay in the side panel and Inbox).
+  horizontally scrollable row, and that task detail opens as an overlay: a
+  full-panel overlay in the side panel, and a fixed modal over the viewport in
+  the popup and in Inbox, which uses the popup fallback. It saves board and task
+  detail screenshots per layout under `artifacts/e2e/desktop-solid-board/` for
+  visual review.
   `solidBoardTagSelectors` (`harness/solid-board-bundle.ts`) names the tag chip
   and tag filter selectors; assertions on them belong to the tag feature,
   because the board renders no tag UI yet. It is a real-host suite and runs only
