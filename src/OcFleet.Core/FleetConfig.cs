@@ -97,6 +97,12 @@ public sealed class FleetConfig
     /// </summary>
     public string GlossaryAliasCheck { get; set; } = "warn";
 
+    /// <summary>
+    /// Opt-in deterministic mutation gate on the task diff at submit: off or
+    /// fail. Absent or unrecognized values keep the gate off.
+    /// </summary>
+    public string MutationGate { get; set; } = "off";
+
     /// <summary>Public delivery-body gate settings (enabled by default).</summary>
     public DeliveryBodyConfig DeliveryBody { get; set; } = new();
 

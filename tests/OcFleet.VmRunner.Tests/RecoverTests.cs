@@ -1125,7 +1125,7 @@ public sealed class RecoverTests
     {
         var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
         Assert.True(teardown.RetryTransient);
-        Assert.Contains("agent pid record is missing and a process for run", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("agent pid record is missing and the launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
     }
 
     private static int RunSuite(VmRunnerServiceTests.ServiceFixture fixture, TestWorkspace workspace) =>
@@ -1258,7 +1258,8 @@ public sealed class RecoverTests
         Assert.Equal(2, launches.Count);
         var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
         Assert.True(teardown.RetryTransient);
-        Assert.Contains("agent pid record is missing and a process for run", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("an agent for run $marker is still running", teardown.Arguments[2], StringComparison.Ordinal);
     }
 
     // ---- CLI verb.

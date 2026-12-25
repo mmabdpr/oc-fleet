@@ -37,6 +37,13 @@ internal static class AgentScripts
         return true;
     }
 
+    // Fails unless the full process listing succeeds and shows no agent for the run. The match
+    // string is assembled at run time so the script's own command line never matches itself.
+    private const string NoMarkedProcess =
+        "needle=\"--run $marker\"; "
+        + "all=\"$(ps -ww -A -o args= 2>&1)\" || { echo \"cannot list processes: $all\" >&2; exit 1; }; "
+        + "case \"$all\" in *\"$needle\"*) echo \"an agent for run $marker is still running\" >&2; exit 1;; esac";
+
     private const string Wrapper =
         "'echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && shift && exec \"$@\"'";
 
@@ -141,7 +148,7 @@ internal static class AgentScripts
     public static string Verify(string pidPath, string marker)
     {
         var pidFile = ShellQuote.Quote(pidPath);
-        return $"marker={ShellQuote.Quote(marker)}; needle=\"--run $marker\"; "
+        return $"marker={ShellQuote.Quote(marker)}; "
             + "probe() { out=\"$(ps -ww -p \"$pid\" -o args= 2>&1)\"; rc=$?; "
             + "if [ \"$rc\" -eq 0 ] && [ -n \"$out\" ]; then case \"$out\" in *\"$marker\"*) return 0;; *) return 3;; esac; "
             + "elif [ \"$rc\" -eq 1 ] && [ -z \"$out\" ]; then return 1; fi; return 2; }; "
@@ -151,8 +158,7 @@ internal static class AgentScripts
             + "probe; state=$?; "
             + "case \"$state\" in 1|3) ;; 0) echo \"agent $pid is still running\" >&2; exit 1;; "
             + "*) echo \"agent $pid state could not be verified: $out\" >&2; exit 1;; esac; fi; "
-            + "all=\"$(ps -ww -A -o args= 2>&1)\" || { echo \"cannot list processes: $all\" >&2; exit 1; }; "
-            + "case \"$all\" in *\"$needle\"*) echo \"an agent for run $marker is still running\" >&2; exit 1;; esac";
+            + NoMarkedProcess;
     }
 
     /// <summary>
@@ -162,16 +168,18 @@ internal static class AgentScripts
     /// error. Only confirmed absence or a confirmed reused id removes the record; a probe error,
     /// a surviving agent, or an empty or non-numeric record fails and keeps the record. Ownership
     /// is probed again right before every signal, including the forced kill. A missing record is
-    /// accepted only when the full process listing proves no process carries the run marker, so a
-    /// launch cancelled midway that may still register an agent fails closed while a repeated stop
-    /// after an earlier stop succeeded is idempotent. A probe that exits 1 is confirmed absence
-    /// only when it also wrote nothing to stderr.
+    /// accepted only when the launch outcome is known (the launch either registered the agent or
+    /// reported that it removed it) and no process carries the run marker: a registered record is
+    /// removed only by an earlier stop that verified the exit, so the script is safe to repeat.
+    /// Otherwise it fails, because a launch cancelled midway may still register an agent later.
+    /// A probe that exits 1 is confirmed absence only when it also wrote nothing to stderr.
     /// </summary>
     public static string Stop(
         string socketPath,
         string readyPath,
         string pidPath,
-        string marker)
+        string marker,
+        bool launchOutcomeKnown = false)
     {
         var pidFile = ShellQuote.Quote(pidPath);
         var errFile = ShellQuote.Quote(pidPath + ".err");
@@ -189,10 +197,9 @@ internal static class AgentScripts
             + "if [ \"$state\" -eq 0 ]; then kill -9 \"$pid\" 2>/dev/null || true; sleep 1; probe; state=$?; fi; "
             + "fi; "
             + "case \"$state\" in 1|3) ;; *) echo \"agent $pid exit could not be verified: $err\" >&2; exit 1;; esac; "
-            + "else "
-            + "all=\"$(ps -ww -A -o args= 2>&1)\" || { echo \"cannot list processes: $all\" >&2; exit 1; }; "
-            + "case \"$all\" in *\"$needle\"*) echo \"agent pid record is missing and a process for run $marker is still running\" >&2; exit 1;; esac; "
-            + "fi; "
+            + (launchOutcomeKnown
+                ? $"else {NoMarkedProcess}; fi; "
+                : "else echo \"agent pid record is missing and the launch outcome is unknown\" >&2; exit 1; fi; ")
             + $"rm -f {pidFile} {errFile} {ShellQuote.Quote(socketPath)} {ShellQuote.Quote(readyPath)}";
     }
 }

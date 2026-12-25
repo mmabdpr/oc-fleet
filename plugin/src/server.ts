@@ -58,6 +58,7 @@ import {
     recoverLoopModel,
     restartLoopSession,
     settleLoopCandidateLeased,
+    createQuotaStopPort,
     rejectedConfigError,
     resolveAgentModels,
     routingFromBinding,
@@ -75,6 +76,7 @@ import {
     type OwnerLivenessMap,
     type OwnerReport,
     type RecoveredOwner,
+    isSessionNotFound,
 } from "./session-liveness.ts"
 import { decodeConfigBytes, evaluateConfig } from "./config-acceptance.ts"
 import { detectOverrides, readOpenCodeOverrides } from "./opencode-overrides.ts"
@@ -131,6 +133,19 @@ export const DEPRECATED_TOOL_ALIASES = {
     fleet_delivery_refresh: "fleet_delivery",
     fleet_bind_session: "fleet_attach",
     fleet_recover_leases: "fleet_recover",
+    fleet_hygiene_pass: "fleet_board_review",
+    fleet_hygiene_pass_status: "fleet_board_review_status",
+    fleet_hygiene_pass_complete: "fleet_board_review_complete",
+} as const satisfies Record<string, string>
+
+/**
+ * Provider-neutral public tool names whose older provider-specific name is a
+ * permanent compatibility alias. Each key is the new name and each value the
+ * engine tool both names share a handler with. Unlike deprecated aliases, the
+ * older name is never scheduled for removal.
+ */
+export const PERMANENT_TOOL_ALIASES = {
+    fleet_merge_change_request: "fleet_merge_pr",
 } as const satisfies Record<string, string>
 
 type AliasedTool = Omit<Parameters<ToolEditor["add"]>[0], "name" | "execute">
@@ -149,6 +164,39 @@ function registerRenamedTool(
         execute,
     })
     editor.add({ name: renamed, ...definition, execute })
+}
+
+/** Registers a neutral tool name and its permanent alias with the same schema and executor. */
+function registerPermanentTool(
+    editor: ToolEditor,
+    neutral: keyof typeof PERMANENT_TOOL_ALIASES,
+    definition: AliasedTool,
+    execute: Parameters<ToolEditor["add"]>[0]["execute"],
+): void {
+    editor.add({
+        name: PERMANENT_TOOL_ALIASES[neutral],
+        ...definition,
+        description: `Compatibility alias of ${neutral}. ${definition.description}`,
+        execute,
+    })
+    editor.add({ name: neutral, ...definition, execute })
+}
+
+/** Thrown when a sync call names a remote board through both board and remote_board with different values. */
+export const REMOTE_BOARD_CONFLICT = "board and remote_board both given with different values; pass only remote_board"
+
+/**
+ * Maps the remote_board sync parameter onto the engine's board parameter. The
+ * older board name stays accepted. Both given with equal values is fine; both
+ * given with different values is rejected rather than silently picking one.
+ */
+export function normalizeRemoteBoard(input: JsonObject): JsonObject {
+    const { remote_board: remote, ...rest } = input
+    if (remote === undefined) return input
+    if (rest.board !== undefined && JSON.stringify(remote) !== JSON.stringify(rest.board)) {
+        throw new Error(REMOTE_BOARD_CONFLICT)
+    }
+    return { ...rest, board: remote }
 }
 
 /** Narrow session/storage/RPC/tool ports the server depends on at the OpenCode boundary. */
@@ -376,6 +424,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     // worktree-backed session) while one agent transform serves both.
     const appliedRoutingByRoot = new Map<string, string>()
     const tickRunningByRoot = new Map<string, boolean>()
+    // The loop session whose tick turn is in flight for each root, and every
+    // session this instance retired. A retired session never posts a tick report
+    // and never clears the slot a replacement tick owns.
+    const tickSessionByRoot = new Map<string, string>()
+    const retiredSessions = new Set<string>()
     const maintainingByRoot = new Set<string>()
     const maintenanceFailures = new Map<string, { failures: number; retryAt: number; lastError: string }>()
     const tickRoots = new Set<string>([root])
@@ -514,6 +567,19 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const rememberSession = async (projectRoot: string, sessionID: string) => {
         loopSessions.set(projectRoot, sessionID)
         await ctx.storage.set(sessionKeyFor(projectRoot), sessionID)
+        // Best effort: the engine refuses a fenced session, and a failed record is
+        // repaired by the next restart, so it never blocks the replacement.
+        const placed = await enginePort(projectRoot)
+            .call<{ action?: string } | undefined>("loop_place", { session: sessionID }, projectRoot)
+            .catch((error: unknown) => {
+                deps.console.warn(`[oc-fleet] cannot record the loop placement: ${message(error)}`)
+                return undefined
+            })
+        // A session the engine accepts as the loop is live again; one it refuses
+        // stays retired locally too.
+        if (placed?.action !== "refused") {
+            retiredSessions.delete(sessionID)
+        }
     }
 
     const rememberParent = async (projectRoot: string, sessionID: string) => {
@@ -525,6 +591,18 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return await session.get(sessionID)
         } catch {
             return undefined
+        }
+    }
+
+    // Unlike getSessionInfo, only a missing or archived session reads as absent:
+    // a quota stop must stay pending while the host cannot answer.
+    const targetSession = async (sessionID: string) => {
+        try {
+            const info = await session.get(sessionID)
+            return info.time.archived ? undefined : info
+        } catch (error) {
+            if (isSessionNotFound(error, sessionID)) return undefined
+            throw error
         }
     }
 
@@ -614,6 +692,28 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const retireSession = async (projectRoot: string, sessionID: string) => {
+        // Fence in the engine first: from this point the old session cannot claim
+        // tasks, run tools, or report ticks, and the tasks it owns are released,
+        // even if the host turn keeps running. A failed fence aborts the caller
+        // before anything is archived or replaced.
+        try {
+            await enginePort(projectRoot).call("loop_fence", { session: sessionID }, projectRoot)
+        } catch (error) {
+            throw new Error(
+                `Fleet loop session ${sessionID} cannot be fenced; refusing to replace it: ${message(error)}.`,
+                { cause: error },
+            )
+        }
+        retiredSessions.add(sessionID)
+        // Abort only the slot this session owns; a replacement tick keeps its own.
+        if (tickSessionByRoot.get(projectRoot) === sessionID) {
+            tickSessionByRoot.delete(projectRoot)
+            tickRunningByRoot.set(projectRoot, false)
+        }
+        // Stop the in-flight host turn so no architect or worker is dispatched.
+        await session.interrupt(sessionID).catch((error: unknown) => {
+            deps.console.error(`[oc-fleet] retire interrupt failed: ${logMessage(error, sessionID)}`)
+        })
         // Archive before clearing tracking so a failed archive aborts the caller
         // instead of leaving a live loop behind while a replacement is created.
         try {
@@ -1114,8 +1214,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         clearCandidate: (projectRoot, generation) =>
             enginePort(projectRoot).call<LoopCandidateClearReply>("loop_candidate_clear", { generation }, projectRoot),
     }
+    // Engine-owned quota stop journal: the plugin only relays these calls.
+    const quotaStopPort = createQuotaStopPort(
+        (method, params, projectRoot) => enginePort(projectRoot).call(method, params, projectRoot),
+        () => deps.ids.uuid(),
+    )
 
     const loopSessionDeps: LoopSessionDeps = {
+        quotaStop: quotaStopPort,
+        targetSession: targetSession,
         lease: loopLease,
         resolveParent: resolveLoopParent,
         liveSession: (projectRoot) => loopSessions.get(projectRoot),
@@ -1264,6 +1371,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             restartLoopSession(projectRoot, parentSessionID, expectedSession, {
                 ...loopModelRecoveryDeps,
                 candidates: loopCandidates,
+                quotaStop: quotaStopPort,
                 planRestart: (input) =>
                     enginePort(projectRoot).call<LoopRestartPlan>("loop_restart_plan", input, projectRoot),
             }),
@@ -1496,6 +1604,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return fail(pausedMessage(latest.paused_reason))
         }
 
+        if (retiredSessions.has(sessionID)) {
+            return fail("the loop session was retired during admission")
+        }
+        tickSessionByRoot.set(projectRoot, sessionID)
         const started = await session
             .prompt({
                 sessionID: sessionID,
@@ -1504,6 +1616,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             })
             .then(() => true)
             .catch(async (error: unknown) => {
+                tickSessionByRoot.delete(projectRoot)
                 tickRunningByRoot.set(projectRoot, false)
                 deps.console.error(`[oc-fleet] tick admission failed: ${logMessage(error, sessionID)}`)
                 await tickEngine
@@ -1528,6 +1641,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         void session
             .wait(sessionID)
             .then(async () => {
+                if (retiredSessions.has(sessionID)) return
                 const observation = await observeSession(sessionID)
                 await tickEngine
                     .call(
@@ -1543,6 +1657,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     })
             })
             .catch(async (error: unknown) => {
+                if (retiredSessions.has(sessionID)) return
                 deps.console.error(`[oc-fleet] tick failed: ${logMessage(error, sessionID)}`)
                 await tickEngine
                     .call(
@@ -1558,7 +1673,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     })
             })
             .finally(() => {
-                tickRunningByRoot.set(projectRoot, false)
+                if (tickSessionByRoot.get(projectRoot) === sessionID) {
+                    tickSessionByRoot.delete(projectRoot)
+                    tickRunningByRoot.set(projectRoot, false)
+                }
             })
 
         return { started: true, session: sessionID }
@@ -2090,6 +2208,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         async (input: unknown, context: { sessionID?: string }): Promise<{ content: string }> =>
             await toolResult(name, (input ?? {}) as JsonObject, context.sessionID)
 
+    const runSyncTool =
+        (name: string) =>
+        async (input: unknown, context: { sessionID?: string }): Promise<{ content: string }> => {
+            try {
+                return await toolResult(name, normalizeRemoteBoard((input ?? {}) as JsonObject), context.sessionID)
+            } catch (error) {
+                return { content: `fleet error: ${message(error)}` }
+            }
+        }
+
     await ctx.tool.transform((editor) => {
         editor.namespace({
             name: "fleet",
@@ -2367,12 +2495,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             execute: runTool("fleet_delivery_review"),
         })
 
-        editor.add({
-            name: "fleet_merge_pr",
-            description: "Merge a green, fleet-reviewed, mergeable PR/MR, then mark the task done.",
-            input: schema({ id: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_merge_pr"),
-        })
+        registerPermanentTool(
+            editor,
+            "fleet_merge_change_request",
+            {
+                description: "Merge a green, fleet-reviewed, mergeable change request, then mark the task done.",
+                input: schema({ id: { type: "string" } }, ["id"]),
+            },
+            runTool("fleet_merge_pr"),
+        )
 
         editor.add({
             name: "fleet_integrate",
@@ -2693,38 +2824,44 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             execute: runTool("fleet_rules_review_complete"),
         })
 
-        editor.add({
-            name: "fleet_board_review",
-            description: "Create or reuse the periodic board hygiene task. Use when a board review is due.",
-            input: schema({
-                interval_days: { type: "integer" },
-            }),
-            execute: runTool("fleet_board_review"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_hygiene_pass",
+            {
+                description: "Create or reuse the periodic hygiene pass task. Use when a hygiene pass is due.",
+                input: schema({ interval_days: { type: "integer" } }),
+            },
+            runTool("fleet_board_review"),
+        )
 
-        editor.add({
-            name: "fleet_board_review_status",
-            description: "Read whether the fleet board is due for periodic hygiene review and which task owns it.",
-            input: schema({}),
-            execute: runTool("fleet_board_review_status"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_hygiene_pass_status",
+            {
+                description:
+                    "Read whether the fleet board is due for its periodic hygiene pass and which task owns it.",
+                input: schema({}),
+            },
+            runTool("fleet_board_review_status"),
+        )
 
-        editor.add({
-            name: "fleet_board_review_complete",
-            description:
-                "Mark the periodic board review complete and schedule the next one. Call only after task columns and metadata are clean.",
-            input: schema({
-                interval_days: { type: "integer" },
-            }),
-            execute: runTool("fleet_board_review_complete"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_hygiene_pass_complete",
+            {
+                description:
+                    "Mark the periodic hygiene pass complete and schedule the next one. Call only after task columns and metadata are clean.",
+                input: schema({ interval_days: { type: "integer" } }),
+            },
+            runTool("fleet_board_review_complete"),
+        )
 
         editor.add({
             name: "fleet_sync_plan",
             description:
                 "Dry-run GitHub/GitLab board sync. Discovers the board, snapshots it, and reports import/export/conflict actions without writing anything.",
             input: syncSchema(),
-            execute: runTool("fleet_sync_plan"),
+            execute: runSyncTool("fleet_sync_plan"),
         })
 
         editor.add({
@@ -2732,7 +2869,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             description:
                 "Enable opt-in board sync after the user explicitly confirms the dry-run plan. Never call without user confirmation.",
             input: syncSchema(["confirmed"]),
-            execute: runTool("fleet_sync_enable"),
+            execute: runSyncTool("fleet_sync_enable"),
         })
 
         editor.add({
@@ -2886,6 +3023,37 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 ["id", "reason"],
             ),
             execute: runTool("fleet_tdd_skip"),
+        })
+
+        editor.add({
+            name: "fleet_tdd_map",
+            description:
+                "Record the acceptance-to-test mapping for one acceptance criterion: put the criterion text (or its 1-based number) in reason and the proving test names in tests. Record one per criterion; the engine stores the claim and does not run the tests.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "tests", "reason"],
+            ),
+            execute: runTool("fleet_tdd_map"),
+        })
+
+        editor.add({
+            name: "fleet_tdd_revert",
+            description:
+                "Record the revert-fails check: the test command you ran with the production change reverted, and the mapped tests that failed. The engine stores the claim and the worktree head of the reverted state; it does not run the command. Never commit the revert.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    command: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "command", "tests"],
+            ),
+            execute: runTool("fleet_tdd_revert"),
         })
 
         editor.add({
@@ -3092,20 +3260,26 @@ function schema(properties: Record<string, unknown>, required?: string[]): ToolS
     }
 }
 
+/** Shape of the remote project board a sync names, shared by remote_board and its older board alias. */
+function remoteBoardSchema(): Record<string, unknown> {
+    return {
+        type: "object",
+        properties: {
+            owner: { type: "string" },
+            repo: { type: "string" },
+            number: { type: "integer" },
+        },
+        additionalProperties: false,
+    }
+}
+
 function syncSchema(required?: string[]): ToolSchema {
     return schema(
         {
             provider: { type: "string", enum: ["github", "gitlab"] },
             mode: { type: "string", enum: ["plan", "pull", "push", "bidirectional"] },
-            board: {
-                type: "object",
-                properties: {
-                    owner: { type: "string" },
-                    repo: { type: "string" },
-                    number: { type: "integer" },
-                },
-                additionalProperties: false,
-            },
+            board: remoteBoardSchema(),
+            remote_board: remoteBoardSchema(),
             mapping: { type: "object", additionalProperties: { type: "string" } },
             import_new: { type: "boolean" },
             export_new: { type: "boolean" },

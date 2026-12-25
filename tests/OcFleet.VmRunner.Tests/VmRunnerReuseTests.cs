@@ -438,57 +438,140 @@ public sealed class VmRunnerReuseTests
 
         // Assert
         Assert.Equal(1, exit);
+        Assert.Contains("cannot start the guest isolation channel", fixture.Error.ToString(), StringComparison.Ordinal);
         var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
         Assert.True(teardown.RetryTransient);
-        Assert.Contains("agent pid record is missing and a process for run", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("an agent for run $marker is still running", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
         Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
     }
 
-    // Test kind: collaboration test that a timed-out launch keeps teardown fail-closed on an empty record.
+    // Test kind: collaboration test that a timed-out launch has an unknown outcome, so teardown
+    // fails closed on a missing pid, keeps the ownership record, and skips cleanup and VM stop.
     [Fact]
-    public void RunKeepsTeardownFailClosedWhenTheLaunchTimedOut()
+    public void RunKeepsTheRecordAndSkipsCleanupAndVmStopWhenTheLaunchTimesOut()
     {
         // Arrange
         var fixture = new ServiceFixture();
-        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.State = VmPowerState.Stopped;
         var inner = fixture.Driver.ExecuteHandler;
         fixture.Driver.ExecuteHandler = command =>
-            command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal)
-                ? new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes("agent registration failed"), TimedOut: true)
+        {
+            if (command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal))
+            {
+                return new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes(AgentScripts.RegistrationFailedMessage), TimedOut: true);
+            }
+
+            return command.AuditAction == RecoveryActions.AgentStop
+                ? new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes("agent pid record is missing and the launch outcome is unknown"))
                 : inner(command);
+        };
         using var workspace = new TestWorkspace();
         var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
-        fixture.Build().Run(request);
+        var exit = fixture.Build().Run(request);
 
         // Assert
+        Assert.Equal(1, exit);
         var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
-        Assert.Contains("agent pid record is empty or invalid", teardown.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains("agent pid record is missing and a process for run", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.True(teardown.RetryTransient);
+        Assert.Contains("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("cannot start the guest isolation channel: exit 1", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("start", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("teardown_error=cannot stop the guest isolation channel agent: exit 1", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop_skipped_uncleared_record", log, StringComparison.Ordinal);
     }
 
-    // Test kind: collaboration test that a launch which fails without the registration report stays fail-closed.
+    // Test kind: collaboration test that a launch which fails without the registration report has
+    // an unknown outcome, so teardown fails closed on a missing pid and keeps the ownership record.
     [Fact]
-    public void RunKeepsTeardownFailClosedWhenTheLaunchFailsWithoutARegistrationReport()
+    public void RunKeepsTheRecordAndSkipsCleanupAndVmStopWhenTheLaunchFailsWithoutARegistrationReport()
     {
         // Arrange
         var fixture = new ServiceFixture();
-        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.State = VmPowerState.Stopped;
         var inner = fixture.Driver.ExecuteHandler;
         fixture.Driver.ExecuteHandler = command =>
-            command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal)
-                ? new ProcessResult(1, [], [])
+        {
+            if (command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal))
+            {
+                return new ProcessResult(1, [], []);
+            }
+
+            return command.AuditAction == RecoveryActions.AgentStop
+                ? new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes("agent pid record is missing and the launch outcome is unknown"))
                 : inner(command);
+        };
         using var workspace = new TestWorkspace();
         var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
-        fixture.Build().Run(request);
+        var exit = fixture.Build().Run(request);
 
         // Assert
+        Assert.Equal(1, exit);
         var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
-        Assert.Contains("agent pid record is missing and a process for run", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("cannot start the guest isolation channel: exit 1", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("start", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("teardown_error=cannot stop the guest isolation channel agent: exit 1", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop_skipped_uncleared_record", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that a launch whose guest exec throws has an unknown outcome,
+    // so teardown fails closed on a missing pid and keeps the ownership record.
+    [Fact]
+    public void RunKeepsTheRecordAndSkipsCleanupAndVmStopWhenTheLaunchExecutionThrows()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Stopped;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal))
+            {
+                throw new DriverUnavailableException("guest launch transport failed");
+            }
+
+            return command.AuditAction == RecoveryActions.AgentStop
+                ? new ProcessResult(1, [], System.Text.Encoding.UTF8.GetBytes("agent pid record is missing and the launch outcome is unknown"))
+                : inner(command);
+        };
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.Contains("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("guest launch transport failed", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.True(fixture.RunLock.HasRecord("run-001"));
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.Contains("start", fixture.Driver.Operations);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("teardown_error=cannot stop the guest isolation channel agent: exit 1", log, StringComparison.Ordinal);
+        Assert.Contains("cleanup=stop_skipped_uncleared_record", log, StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test that a teardown blocked by an audit failure leaves the ownership record held.

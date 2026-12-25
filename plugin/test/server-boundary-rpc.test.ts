@@ -3454,7 +3454,8 @@ test("the poll replaces a stalled loop once, interrupts its turn, and records th
         assert.equal(observed?.params.session, "ses_live")
         assert.equal(observed?.params.pending_forms, 0)
         assert.equal(h.engineCalls.filter((call) => call.method === "loop_restart_plan").length, 1)
-        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live"])
+        // One interrupt from the stall handler and one from retiring the old loop.
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live", "ses_live"])
         const outcome = h.engineCalls.find((call) => call.method === "loop_stall_outcome")
         assert.deepEqual(outcome?.params, { session: "ses_live", outcome: "restarted" })
     } finally {
@@ -3502,7 +3503,8 @@ test("the poll replaces a loop through the shared restart path when the engine a
 
         // Assert
         assert.equal(h.engineCalls.filter((call) => call.method === "loop_restart_plan").length, 1)
-        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live"])
+        // One interrupt from the stall handler and one from retiring the old loop.
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live", "ses_live"])
     } finally {
         h.runCleanup()
     }
@@ -4107,6 +4109,519 @@ test("a reload skips candidate cleanup while another operation holds the mainten
 
         // Assert
         assert.deepEqual(candidateClears(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration tests: restarting the loop fences the retired session in the
+// engine before it is archived, stops its in-flight tick, and never lets it
+// report or clear a replacement tick.
+
+test("restart fences the old loop before archiving it, interrupts it, and places the replacement", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        const methods = engineMethods(h)
+        assert.equal(result.action, "restarted")
+        assert.ok(methods.indexOf("loop_fence") >= 0)
+        assert.ok(methods.indexOf("loop_fence") < methods.indexOf("loop_create_reserve"))
+        const fence = h.engineCalls.find((call) => call.method === "loop_fence")
+        assert.deepEqual(fence?.params, { session: "ses_live" })
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live"])
+        const place = h.engineCalls.find((call) => call.method === "loop_place")
+        assert.deepEqual(place?.params, { session: "ses_created" })
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("restart refuses to replace a loop the engine could not fence", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.setEngine("loop_fence", () => {
+            throw new Error("fence offline")
+        })
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.retirement_failed, true)
+        assert.match(String(result.error), /cannot be fenced.*fence offline/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.interrupt, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("restart still replaces the loop when the host interrupt fails and logs the failure", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.behavior.interrupt = async () => {
+            throw new Error("interrupt offline")
+        }
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "restarted")
+        assert.match(h.logs.error.find((line) => line.includes("retire interrupt failed")) ?? "", /interrupt offline/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("restart still places the replacement when the engine placement record fails", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.setEngine("loop_place", () => {
+            throw new Error("place offline")
+        })
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "restarted")
+        assert.match(
+            h.logs.warn.find((line) => line.includes("cannot record the loop placement")) ?? "",
+            /place offline/,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a restart during an in-flight tick leaves the old turn unable to report and the new tick admitted", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        const waited = deferred<void>()
+        h.behavior.wait = async (sessionID) => {
+            if (sessionID === "ses_live") return await waited.promise
+        }
+        const first = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+        await restart(h)
+        const reportsBefore = h.engineCalls.filter((call) => call.method === "loop_tick").length
+
+        // Act
+        waited.resolve()
+        await flush()
+        const next = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(first.session, "ses_live")
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_tick").length, reportsBefore)
+        assert.equal(next.started, true)
+        assert.equal(next.session, "ses_created")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("a retired loop whose in-flight wait fails posts no tick failure", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        const waited = deferred<void>()
+        h.behavior.wait = async (sessionID) => {
+            if (sessionID === "ses_live") return await waited.promise
+        }
+        await h.handlers().tick({ root: ROOT })
+        await restart(h)
+        const reportsBefore = h.engineCalls.filter((call) => call.method === "loop_tick").length
+
+        // Act
+        waited.reject(new Error("turn aborted"))
+        await flush()
+
+        // Assert
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_tick").length, reportsBefore)
+        assert.equal(
+            h.logs.error.some((line) => line.includes("tick failed")),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("a tick whose loop is retired before admission does not prompt it", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        let preflights = 0
+        h.setEngine("loop_preflight", async () => {
+            preflights += 1
+            if (preflights === 2) await restart(h)
+            return { initialized: true }
+        })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { started: false, reason: "the loop session was retired during admission" })
+        assert.deepEqual(h.sessionCalls.prompt ?? [], [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a placement the engine refuses does not fail the restart", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.setEngine("loop_place", () => ({ action: "refused" }))
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "restarted")
+    } finally {
+        h.runCleanup()
+    }
+})
+// ---- quota stop replay at loop start --------------------------------------
+
+const QUOTA_STOP = { id: "stop_1", session: "ses_stale" }
+
+function archivedSessions(h: LoopModelHarness): string[] {
+    return h.sessionCalls.update.filter((call) => call.archived === true).map((call) => call.sessionID)
+}
+
+// Fake engine with the journal and placement semantics the C# engine serves:
+// the generation advances on record, ack, fence, and place; a fence is
+// idempotent and clears only a matching placement; a fenced session is refused
+// placement. The host session is tracked and placed when the tick creates one.
+type QuotaStopHarnessOptions = {
+    tracked: string
+    placement?: string
+    intent?: { id: string; session: string }
+    generation?: number
+}
+
+async function quotaStopHarness(options: QuotaStopHarnessOptions) {
+    const h = await loopModelHarness()
+    const state = {
+        tracked: options.tracked,
+        placement: options.placement,
+        generation: options.generation ?? 2,
+        quotaStop: options.intent,
+        fenced: new Set<string>(),
+        order: [] as string[],
+    }
+    h.storage.values.set(loopSessionKey(ROOT), state.tracked)
+    h.behavior.get = async (sessionID) =>
+        sessionID === PARENT ? sessionInfo(sessionID) : loopInfo(sessionID, { model: CONFIGURED_LOOP_MODEL })
+    h.behavior.update = async (input) => {
+        if (input.archived) state.order.push(`archive:${input.sessionID}`)
+    }
+    h.setEngine("loop_candidate_read", () => ({
+        candidate: null,
+        placement: state.placement ?? null,
+        generation: state.generation,
+        quota_stop: state.quotaStop ?? null,
+    }))
+    h.setEngine("loop_place", (params) => {
+        const sessionID = String(params.session)
+        if (state.fenced.has(sessionID)) {
+            return { action: "refused", generation: state.generation, placement: state.placement ?? null }
+        }
+        state.placement = sessionID
+        state.generation += 1
+        return { action: "placed", generation: state.generation, placement: state.placement }
+    })
+    h.setEngine("loop_fence", (params) => {
+        const sessionID = String(params.session)
+        const fencedNow = !state.fenced.has(sessionID)
+        if (fencedNow) {
+            state.fenced.add(sessionID)
+            if (state.placement === sessionID) state.placement = undefined
+            state.generation += 1
+        }
+        return {
+            action: fencedNow ? "fenced" : "already_fenced",
+            generation: state.generation,
+            requeued: [],
+        }
+    })
+    h.setEngine("loop_quota_stop_record", (params) => {
+        const generation = Number(params.generation)
+        if (state.generation !== generation) {
+            return { action: "stale", generation: state.generation, quota_stop: state.quotaStop ?? null }
+        }
+        if (state.quotaStop) {
+            return { action: "pending", generation: state.generation, quota_stop: state.quotaStop }
+        }
+        state.quotaStop = { id: String(params.id), session: String(params.session) }
+        state.generation += 1
+        return { action: "recorded", generation: state.generation, quota_stop: state.quotaStop }
+    })
+    h.setEngine("loop_quota_stop_ack", (params) => {
+        state.order.push(`ack:${String(params.id)}`)
+        const generation = Number(params.generation)
+        let action: "acked" | "stale" | "none"
+        if (state.generation !== generation) {
+            action = "stale"
+        } else if (state.quotaStop?.id !== params.id) {
+            action = "none"
+        } else {
+            state.quotaStop = undefined
+            state.generation += 1
+            action = "acked"
+        }
+        return { action, generation: state.generation, quota_stop: state.quotaStop ?? null }
+    })
+    return { h, state }
+}
+
+function quotaStopAcks(h: LoopModelHarness) {
+    return h.engineCalls.filter((call) => call.method === "loop_quota_stop_ack").map((call) => call.params)
+}
+
+// Collaboration test: the tick handler replays a pending quota stop through the
+// session host and engine ports, keeping the replacement loop it creates out of
+// the retirement.
+test("a tick archives the stale loop session once and then acknowledges its quota stop", async () => {
+    // Arrange
+    const { h, state } = await quotaStopHarness({
+        tracked: "ses_stale",
+        placement: "ses_stale",
+        intent: QUOTA_STOP,
+        generation: 2,
+    })
+    try {
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await h.flush()
+
+        // Assert
+        assert.deepEqual(
+            {
+                order: state.order,
+                archived: archivedSessions(h),
+                quotaStop: state.quotaStop ?? null,
+                acks: quotaStopAcks(h),
+            },
+            {
+                order: ["archive:ses_stale", "ack:stop_1"],
+                archived: ["ses_stale"],
+                quotaStop: null,
+                acks: [{ generation: 3, id: "stop_1" }],
+            },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test: a host lookup outage leaves the intent pending while the
+// tick creates and places a replacement. The end state is the seed of the
+// recovery test below.
+test("a tick keeps the quota stop pending when the session lookup fails", async () => {
+    // Arrange
+    const { h, state } = await quotaStopHarness({
+        tracked: "ses_stale",
+        placement: "ses_stale",
+        intent: QUOTA_STOP,
+        generation: 2,
+    })
+    try {
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_stale") throw new Error("host down")
+            return get(sessionID)
+        }
+
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await h.flush()
+
+        // Assert
+        assert.deepEqual(
+            {
+                acks: quotaStopAcks(h),
+                archived: archivedSessions(h),
+                tracked: h.storage.values.get(loopSessionKey(ROOT)),
+                placement: state.placement ?? null,
+                quotaStop: state.quotaStop ?? null,
+            },
+            {
+                acks: [],
+                archived: [],
+                tracked: "ses_created",
+                placement: "ses_created",
+                quotaStop: QUOTA_STOP,
+            },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Contract test with a fake host and stateful engine: recovery after the lookup
+// outage retires only the named stale session once, acknowledges at the
+// generation the fence advanced, and keeps the tracked, placed replacement.
+test("a tick after a lookup outage archives only the stale session and keeps the placed replacement", async () => {
+    // Arrange
+    const { h, state } = await quotaStopHarness({
+        tracked: "ses_created",
+        placement: "ses_created",
+        intent: QUOTA_STOP,
+        generation: 3,
+    })
+    try {
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await h.flush()
+
+        // Assert
+        assert.deepEqual(
+            {
+                order: state.order,
+                archived: archivedSessions(h),
+                tracked: h.storage.values.get(loopSessionKey(ROOT)),
+                placement: state.placement ?? null,
+                quotaStop: state.quotaStop ?? null,
+                acks: quotaStopAcks(h),
+            },
+            {
+                order: ["archive:ses_stale", "ack:stop_1"],
+                archived: ["ses_stale"],
+                tracked: "ses_created",
+                placement: "ses_created",
+                quotaStop: null,
+                acks: [{ generation: 4, id: "stop_1" }],
+            },
+        )
+        assert.deepEqual(state.fenced.has("ses_created"), false)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Test kind: contract test with a fake host and stateful engine. An archived
+// stale session is settled without archiving it again, at the generation the
+// read reported while the placement still named it.
+test("a tick acknowledges a quota stop for an archived session without archiving it again", async () => {
+    // Arrange
+    const { h } = await quotaStopHarness({
+        tracked: "ses_stale",
+        placement: "ses_stale",
+        intent: QUOTA_STOP,
+        generation: 2,
+    })
+    try {
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_stale" ? loopInfo("ses_stale", { time: { archived: 7 } }) : get(sessionID)
+
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await h.flush()
+
+        // Assert
+        assert.deepEqual(
+            { acks: quotaStopAcks(h), archived: archivedSessions(h) },
+            { acks: [{ generation: 2, id: "stop_1" }], archived: [] },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Test kind: contract test with a fake host and stateful engine. A stale
+// session the host no longer has is settled without touching the host session.
+test("a tick acknowledges a quota stop for a session the host no longer has", async () => {
+    // Arrange
+    const { h } = await quotaStopHarness({
+        tracked: "ses_stale",
+        placement: "ses_stale",
+        intent: QUOTA_STOP,
+        generation: 2,
+    })
+    try {
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_stale") throw { _tag: "SessionNotFoundError", sessionID }
+            return get(sessionID)
+        }
+
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await h.flush()
+
+        // Assert
+        assert.deepEqual(
+            { acks: quotaStopAcks(h), archived: archivedSessions(h) },
+            { acks: [{ generation: 2, id: "stop_1" }], archived: [] },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test (read/write split guardrail): fleet_models is a query, so a
+// tracked session with a pending quota stop causes no journal or lease command,
+// no session change and no storage write.
+test("fleet_models with a pending quota stop issues no command", async () => {
+    // Arrange
+    const { h } = await quotaStopHarness({
+        tracked: "ses_stale",
+        placement: "ses_stale",
+        intent: QUOTA_STOP,
+        generation: 2,
+    })
+    try {
+        const setsBefore = h.storage.sets.length
+        const removesBefore = h.storage.removes.length
+
+        // Act
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(
+            {
+                engine: engineMethods(h).filter((method) => /^loop_(quota_stop|lease)_/.test(method)),
+                created: h.sessionCalls.create,
+                updated: h.sessionCalls.update,
+                stored: h.storage.sets.length - setsBefore,
+                removed: h.storage.removes.length - removesBefore,
+            },
+            { engine: [], created: [], updated: [], stored: 0, removed: 0 },
+        )
     } finally {
         h.runCleanup()
     }

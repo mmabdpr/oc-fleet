@@ -110,7 +110,8 @@ internal sealed class VmRunnerService(
 
             if (!IsValidRunId(candidate.RunId))
             {
-                output.WriteLine("ui-vm: a stale run record has an unusable run identity; run recover to clear it.");
+                output.WriteLine(
+                    "ui-vm: a stale run record has an unusable run identity; it is kept until an operator inspects the guest and removes the record manually.");
                 continue;
             }
 
@@ -130,7 +131,7 @@ internal sealed class VmRunnerService(
                 AuditAction: RecoveryActions.AgentVerify,
                 ReadOnlyProbe: true));
             output.WriteLine(result.Succeeded
-                ? $"ui-vm: stale run {candidate.RunId} has no live agent; run recover to clear it."
+                ? $"ui-vm: stale run {candidate.RunId} has no live agent; run recover to remove its guest state and clear the record when its recorded guest root is valid."
                 : $"ui-vm: stale run {candidate.RunId} may still have a live agent; run recover to verify and stop it.");
         }
 
@@ -144,6 +145,7 @@ internal sealed class VmRunnerService(
         var driver = Prepare(request.Root, policy);
         driver.Check();
         driver.VerifyIsolation();
+        // Arbitrary exec is not proven idempotent and stays fail-closed with no transient retry.
         var result = driver.Execute(new ExecCommand(
             request.Arguments,
             request.WorkingDirectory,
@@ -473,6 +475,7 @@ internal sealed class VmRunnerService(
         var started = false;
         var guestTouched = false;
         var agentLaunched = false;
+        var launchOutcomeKnown = false;
         var logLines = new List<string>
         {
             $"run_id={runId}",
@@ -526,6 +529,7 @@ internal sealed class VmRunnerService(
                 runId,
                 guestEnvironment,
                 () => agentLaunched = true,
+                () => launchOutcomeKnown = true,
                 logLines);
             primaryError = RunSuites(driver, request, repo, guestEnvironment, commandsDirectory, logLines);
             if (primaryError is null && request.UpdateBaselines)
@@ -572,7 +576,7 @@ internal sealed class VmRunnerService(
                     {
                         // The ownership record stays in place unless the agent exit is verified and
                         // this run's guest state is removed, so any failure here keeps the record.
-                        StopChannelAgent(driver, runId);
+                        StopChannelAgent(driver, runId, launchOutcomeKnown);
                     }
 
                     if (verified && guestTouched)
@@ -711,6 +715,7 @@ internal sealed class VmRunnerService(
 
     private void WaitForReady(IVmDriver driver)
     {
+        ProcessResult? last = null;
         for (var attempt = 0; attempt < readyAttempts; attempt++)
         {
             var result = driver.Execute(new ExecCommand(
@@ -722,10 +727,55 @@ internal sealed class VmRunnerService(
                 return;
             }
 
+            last = result;
             waiter.Sleep(TimeSpan.FromSeconds(1));
         }
 
-        throw new DriverUnavailableException("the selected VM did not become ready");
+        if (last is null)
+        {
+            throw new DriverUnavailableException("the selected VM did not become ready; no readiness probe was attempted");
+        }
+
+        throw new DriverUnavailableException(
+            $"the selected VM did not become ready (last probe {DescribeProbe(last)}); {DiagnoseRootAccess(driver)}");
+    }
+
+    /// <summary>
+    /// Formats one probe result as its exit code, timeout state, and redacted bounded one-line
+    /// stderr tail for the readiness error.
+    /// </summary>
+    private static string DescribeProbe(ProcessResult result)
+    {
+        var status = result.TimedOut
+            ? $"exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)} (timed out)"
+            : $"exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}";
+        return status + StderrTail(result);
+    }
+
+    /// <summary>
+    /// Runs one read-only root probe after readiness fails so the error can tell a guest with no
+    /// usable current-user session (guest tools still respond as root) from an unresponsive guest.
+    /// The result is guidance only and never changes VM state; a driver error is reported as
+    /// unavailable without replacing the readiness error.
+    /// </summary>
+    private static string DiagnoseRootAccess(IVmDriver driver)
+    {
+        try
+        {
+            var result = driver.ExecuteAsRoot(new ExecCommand(
+                ["true"],
+                "/",
+                AsRoot: true,
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+                ReadOnlyProbe: true));
+            return result.Succeeded
+                ? "root probe succeeded: guest tools respond; check whether the guest test user is logged in"
+                : $"root probe failed with {DescribeProbe(result)}; cause undetermined, check the guest tools";
+        }
+        catch (VmRunnerException exception)
+        {
+            return "root probe unavailable: " + SingleLineTail(exception.Message);
+        }
     }
 
     /// <summary>
@@ -752,6 +802,9 @@ internal sealed class VmRunnerService(
 
     private static void RemoveOwnGuestState(IVmDriver driver, string guestRoot, string runId)
     {
+        // Removing stale run directories and logs is idempotent and the caller holds the run lock,
+        // so the identical root cleanup is retried on a transient guest-exec failure. The current
+        // run's files are preserved on every attempt.
         var result = driver.Execute(new ExecCommand(
             ["sh", "-c", AgentScripts.RemoveStaleRun(guestRoot, AgentScripts.ChannelRoot, "/tmp", runId)],
             "/",
@@ -765,13 +818,16 @@ internal sealed class VmRunnerService(
         }
     }
 
-    private static void StopChannelAgent(IVmDriver driver, string runId)
+    private static void StopChannelAgent(IVmDriver driver, string runId, bool launchOutcomeKnown)
     {
         var script = AgentScripts.Stop(
             AgentScripts.SocketPath(runId),
             AgentScripts.ReadyPath(runId),
             AgentScripts.RunPidPath(runId),
-            runId);
+            runId,
+            launchOutcomeKnown);
+        // A stop lost to a transient guest-exec failure would leave the agent alive and block every
+        // later run, so it is retried; the script probes ownership before each signal.
         var result = driver.Execute(new ExecCommand(
             ["sh", "-c", script],
             "/",
@@ -790,6 +846,7 @@ internal sealed class VmRunnerService(
         string runId,
         IReadOnlyDictionary<string, string> environment,
         Action agentLaunching,
+        Action launchResolved,
         List<string> logLines)
     {
         var (rootId, rootAttempts) = ProbeRoot(driver, repo);
@@ -864,8 +921,16 @@ internal sealed class VmRunnerService(
 
             if (!launch.Succeeded)
             {
+                if (!launch.TimedOut && launch.StdErr.Contains(AgentScripts.RegistrationFailedMessage, StringComparison.Ordinal))
+                {
+                    launchResolved();
+                }
+
                 throw new DriverUnavailableException($"cannot start the guest isolation channel: exit {launch.ExitCode}");
             }
+
+            // The agent is registered: from here a missing pid record means a stop removed it.
+            launchResolved();
 
             var ready = false;
             for (var attempt = 0; attempt < channelAttempts; attempt++)
@@ -980,14 +1045,20 @@ internal sealed class VmRunnerService(
 
     private static string StderrTail(ProcessResult result)
     {
-        var text = SecretRedactor.Redact(result.StdErr.Trim());
-        if (text.Length == 0)
+        var tail = SingleLineTail(result.StdErr);
+        return tail.Length == 0 ? string.Empty : ": " + tail;
+    }
+
+    private static string SingleLineTail(string text)
+    {
+        var redacted = SecretRedactor.Redact(text.Trim());
+        if (redacted.Length == 0)
         {
             return string.Empty;
         }
 
-        var singleLine = string.Join(" | ", text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-        return ": " + (singleLine.Length <= ErrorTailCharacters ? singleLine : "..." + singleLine[^ErrorTailCharacters..]);
+        var singleLine = string.Join(" | ", redacted.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return singleLine.Length <= ErrorTailCharacters ? singleLine : "..." + singleLine[^ErrorTailCharacters..];
     }
 
     private static string? RunSuites(
@@ -1036,6 +1107,8 @@ internal sealed class VmRunnerService(
             var workingDirectory = step.RelativeDirectory == "."
                 ? repo
                 : $"{repo}/{step.RelativeDirectory}";
+            // Only dependency installation is idempotent enough to retry on a transient
+            // guest-exec failure; suite commands can have side effects and stay fail-closed.
             var result = driver.Execute(new ExecCommand(
                 step.Arguments,
                 workingDirectory,

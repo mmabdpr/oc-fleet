@@ -131,10 +131,18 @@ per-command `.stdout.txt`/`.stderr.txt` under `commands/`, and available copies
 of `artifacts/e2e`, `plugin/coverage`, `plugin/test/e2e/visual/artifacts`, and
 `artifacts/board-prototype`. Reusing an evidence directory is refused. Each run
 uses its own guest workspace, channel directory, temporary directory, log, and
-agent process record, so concurrent runs on the same VM do not share mutable
-paths or ports. Teardown stops the run's own attestation agent, removes only
-that run's exact guest paths (never a glob), and clears the run's ownership
-record only after the agent stop is verified and the guest state is removed.
+agent process record, so concurrent runs on the same VM do not share workspace,
+channel, temporary, log, or agent process-record paths and each run gets its own
+`TMPDIR`. Port and home-cache isolation are not provided by the runner. Teardown
+stops the run's own attestation agent, removes only that run's exact guest paths
+(never a glob), and clears the run's ownership record only after the agent stop
+is verified and the guest state is removed. When the launch outcome is unknown
+(a timed-out launch, a launch failure without a registration report, or a
+thrown guest exec), a missing agent pid record fails closed: teardown keeps the
+ownership record, skips guest cleanup and VM stop, and reports a teardown
+error. When the launch outcome is known, a missing pid record is accepted only
+if no process carries the run marker, so repeating a verified stop is
+idempotent.
 Teardown stops only a VM the runner started or resumed itself (a VM that was
 already running is left running, including one found running after a failed
 start or resume command, which is logged as `start_recovered`), and only when
@@ -217,9 +225,9 @@ under the recorded root, channel directory, temporary directory, and log; never
 a glob) before clearing the record. If cleanup fails, the record is kept for a
 later attempt. A running-VM record with a missing, empty, truncated,
 malformed, unreadable, or unsafe guest root keeps the record, sends no guest
-command, and reports the run id; records left empty or partial by an
-interrupted earlier build stay until they are removed manually after checking
-the guest.
+command, and reports the run id; records with a missing, empty, truncated,
+malformed, unreadable, or unsafe guest root stay until an operator checks the
+guest and removes the record manually.
 
 ## Board app native window checks
 
@@ -342,6 +350,36 @@ redacted tail is recorded in `run.log` between `agent_log_begin` and
 `agent_log_end` lines (or as `agent_log=no agent output` when the log is
 missing or empty), and a shortened single-line form is part of the error text.
 
+### Diagnosing a VM that never becomes ready
+
+Before copying the workspace or starting the isolation channel, the runner
+probes basic guest command execution (`true`) for its bounded readiness window.
+When every attempt fails, the readiness error reports the last probe's exit code
+and timeout state, a redacted bounded single-line tail of its standard error,
+and the result of one read-only root probe (`true` with the probe timeout) made
+after the final attempt:
+
+- Root probe succeeded: the guest tools respond, so check whether the guest test
+  user is logged in. Guest commands run as the current user, which requires a
+  live user session; log the test user back in, ideally enabling automatic
+  login.
+- Root probe failed: the cause is undetermined; check that the guest tools are
+  installed and the guest agent is running.
+- Root probe unavailable: the driver raised an error while probing as root; the
+  readiness error is kept and the root probe is reported as unavailable.
+
+A successful root probe is guidance, not a diagnosis: a bad user session or
+guest tools that respond only to root can produce the same pattern. The runner
+never repairs, restarts, or stops a running VM on a readiness failure, so a
+concurrent run cannot lose an active agent.
+
+Manual recovery: confirm no run is active in the selected VM, then restart the
+selected VM or log the test user back in from the hypervisor's console and retry
+the guarded readiness check. If a stale ownership record remains from a failed run,
+use `recover` as described below. The runner executes from source through
+`scripts/oc-fleet-vm.sh`, so no install or reload is needed for changes to take
+effect; revert the change to roll back.
+
 ### Recovering from a stale ownership record
 
 Every run creates and exclusively holds a host-local ownership record keyed by
@@ -371,7 +409,7 @@ stays behind and the stale run can be resolved with
    control characters, or Unicode replacement character. A missing, empty,
    truncated, malformed, unreadable, or unsafe guest root keeps the record and
    sends no guest command; the error names the run id so an operator can check
-   the guest before removing an empty or partial record manually. Legacy
+   the guest before removing the record manually. Legacy
    markers record no guest root and use the default `/tmp/oc-fleet-ui` without
    reading the marker as a record.
 4. When the VM is stopped, the guest cannot be inspected, so the record is

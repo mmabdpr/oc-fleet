@@ -175,6 +175,8 @@ const FILE_WRITE_METHODS = new Set([
     "rule_add",
     "rule_archive",
     "tdd_skip",
+    "tdd_map",
+    "tdd_revert",
     "term_add",
     "term_archive",
     "term_update",
