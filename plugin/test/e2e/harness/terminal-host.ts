@@ -29,10 +29,13 @@ export type TuiTerminalHost = {
     dispose(): Promise<void>
 }
 
+export type TuiHostScenario = "orchestrator-open" | "orchestrator-return"
+
 export type TuiTerminalHostOptions = {
     cols?: number
     rows?: number
     state?: "populated" | "empty" | "loading" | "error" | "blocked" | "tag-overflow"
+    scenario?: TuiHostScenario
     timeoutMs?: number
     gracefulExitMs?: number
     forceKillMs?: number
@@ -81,6 +84,7 @@ function childEnvironment(
     state: string,
     statePath?: string,
     action?: string,
+    scenario?: TuiHostScenario,
 ): Record<string, string | undefined> {
     const env: Record<string, string | undefined> = {
         ...process.env,
@@ -93,6 +97,7 @@ function childEnvironment(
     if (statePath) env.TUI_HOST_STATE_PATH = statePath
     if (action) env.TUI_HOST_ACTION = action
     else delete env.TUI_HOST_ACTION
+    if (scenario) env.TUI_HOST_SCENARIO = scenario
     return env
 }
 
@@ -136,7 +141,7 @@ export async function launchTuiHost(
             command: bunBinary,
             args: ["--preload", "@opentui/solid/preload", fixture],
             cwd: root,
-            env: childEnvironment(cols, rows, state, options.statePath, options.action),
+            env: childEnvironment(cols, rows, state, options.statePath, options.action, options.scenario),
             cols,
             rows,
         })
