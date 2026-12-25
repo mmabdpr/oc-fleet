@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1284" height="834" viewBox="0 0 1284 834">
+<rect width="1284" height="834" fill="#0b0f14"/>
+<g fill="#d7dde5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">
+<text x="12" y="26" xml:space="preserve">                                                                                                                                [ host panel: panel ]</text>
+<text x="12" y="44" xml:space="preserve"> Fleet board  [ view: panel ]  [ close ]  /repo</text>
+<text x="12" y="62" xml:space="preserve"></text>
+<text x="12" y="80" xml:space="preserve"></text>
+<text x="12" y="98" xml:space="preserve"> [ tick ]  [ pause ]  [ restart loop ]</text>
+<text x="12" y="116" xml:space="preserve"></text>
+<text x="12" y="134" xml:space="preserve"> distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0</text>
+<text x="12" y="152" xml:space="preserve">   Ready     ██████░░░░░░ 3</text>
+<text x="12" y="170" xml:space="preserve">   Review    ░░░░░░░░░░░░ 0</text>
+<text x="12" y="188" xml:space="preserve">   Blocked   ░░░░░░░░░░░░ 0</text>
+<text x="12" y="206" xml:space="preserve">   Cancelled ░░░░░░░░░░░░ 0</text>
+<text x="12" y="224" xml:space="preserve"> quota healthy</text>
+<text x="12" y="242" xml:space="preserve"> capacity unknown                               Fleet: TUI help                                    esc</text>
+<text x="12" y="260" xml:space="preserve"> needs tick: no</text>
+<text x="12" y="278" xml:space="preserve">                                                /fleet open          board panel</text>
+<text x="12" y="296" xml:space="preserve"> [ refresh ] [ actions ] [ filter ] [ tags ]    /fleet add           add backlog task</text>
+<text x="12" y="314" xml:space="preserve">                                                /fleet run           force a tick</text>
+<text x="12" y="332" xml:space="preserve"> ┌───────────────────────────────────┐ ┌─────   /fleet loop          focus the loop session              ────────┐ ┌─────────────────────────────────</text>
+<text x="12" y="350" xml:space="preserve"> │ Backlog     Desc ↓ Last changed 3 │ │ Read   /fleet pause/resume  pause or resume auto-ticks          anged 0 │ │ Review      Desc ↓ Last changed</text>
+<text x="12" y="368" xml:space="preserve"> │┌─────────────────────────────────┐│ │┌────   /fleet restart-loop  replace the background loop                 │ │ —</text>
+<text x="12" y="386" xml:space="preserve"> ││ T-0102  Backlog beta            ││ ││ T-0   session                                                          │ │</text>
+<text x="12" y="404" xml:space="preserve"> ││ P30 · S · standard              ││ ││ P30   /fleet task          select a task and act                       │ │</text>
+<text x="12" y="422" xml:space="preserve"> ││ backlog                         ││ ││ rea   /fleet rules         rules menu                                  │ │</text>
+<text x="12" y="440" xml:space="preserve"> │└─────────────────────────────────┘│ │└────   /fleet maintenance   reviews and postmortems                     │ │</text>
+<text x="12" y="458" xml:space="preserve"> │┌─────────────────────────────────┐│ │┌────   /fleet sync          board sync plan/status/now (                │ │</text>
+<text x="12" y="476" xml:space="preserve"> ││ T-0103  Backlog gamma with …    ││ ││ T-0   alias: boardsync)                                                │ │</text>
+<text x="12" y="494" xml:space="preserve"> ││ P20 · S · standard · @coord…    ││ ││ P20   /fleet refresh       refresh the board and status                │ │</text>
+<text x="12" y="512" xml:space="preserve"> ││ #42-with-a-very-long-sync-r…    ││ ││ rea   /fleet context       workspace context                           │ │</text>
+<text x="12" y="530" xml:space="preserve"> ││ owner coordinator-with-a-lo…    ││ │└────   /fleet init          initialize Fleet                            │ │</text>
+<text x="12" y="548" xml:space="preserve"> │└─────────────────────────────────┘│ │┌────   /fleet close         close this panel                            │ │</text>
+<text x="12" y="566" xml:space="preserve"> │┌─────────────────────────────────┐│ ││ T-0                                                                    │ │</text>
+<text x="12" y="584" xml:space="preserve"> ││ T-0101  Backlog alpha           ││ ││ P10   View: /fleet view toggles centered popup and side                │ │</text>
+<text x="12" y="602" xml:space="preserve"> ││ P10 · S · standard              ││ ││ rea   panel; /fleet popup or /fleet panel selects one.                 │ │</text>
+<text x="12" y="620" xml:space="preserve"> ││ backlog                         ││ │└────   Board: ↑↓ task · ←→ lane · enter open · a actions · r            │ │</text>
+<text x="12" y="638" xml:space="preserve"> │└─────────────────────────────────┘│ │        refresh/check again · / filter · v view · esc close.             │ │</text>
+<text x="12" y="656" xml:space="preserve"> └───────────────────────────────────┘ └─────   Board controls: t tick · p pause/resume · s sort · d     ────────┘ └─────────────────────────────────</text>
+<text x="12" y="674" xml:space="preserve">                                                direction · y link sorts · l loop · c orchestrator.</text>
+<text x="12" y="692" xml:space="preserve">                                                Detail: esc / backspace / b back · ↑↓ scroll · a</text>
+<text x="12" y="710" xml:space="preserve">                                                actions · [ ] select attachment · u add · o open · x</text>
+<text x="12" y="728" xml:space="preserve">                                                remove · wheel scroll.</text>
+<text x="12" y="746" xml:space="preserve"> ████████████████████████████████████████████   Escape: close a dialog/prompt first, then go back from</text>
+<text x="12" y="764" xml:space="preserve">                                                detail, then close the board.</text>
+<text x="12" y="782" xml:space="preserve"> ↑↓ task · ←→ lane · enter open · a actions     Mouse works everywhere: click a lane, card, action, or   t maintenance · /fleet sync</text>
+<text x="12" y="800" xml:space="preserve">                                                [ back ].</text>
+</g>
+</svg>

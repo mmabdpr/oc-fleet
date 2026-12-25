@@ -1,0 +1,43 @@
+                                                                                                                                [ host panel: panel ]
+ Fleet board  [ view: panel ]  [ close ]  /repo
+
+
+ [ tick ]  [ pause ]  [ restart loop ]  Fleet loop (running)  [ open ]  Open orchestrator  [ open ]
+
+ distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
+   Ready     ██████░░░░░░ 3
+   Review    ░░░░░░░░░░░░ 0
+   Blocked   ░░░░░░░░░░░░ 0
+   Cancelled ░░░░░░░░░░░░ 0
+ quota healthy
+ capacity unknown
+ needs tick: no
+
+ [ refresh ] [ actions ] [ filter ] [ tags ] [ fleet actions ] [ Link sorts: on ]
+
+ ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌───────────────────────────────────┐ ┌─────────────────────────────────
+ │ Backlog     Desc ↓ Last changed 3 │ │ Ready       Desc ↓ Last changed 3 │ │ In progress Desc ↓ Last changed 0 │ │ Review      Desc ↓ Last changed
+ │┌─────────────────────────────────┐│ │┌─────────────────────────────────┐│ │ —                                 │ │ —
+ ││ T-0102  Backlog beta            ││ ││ T-0202  Ready beta              ││ │                                   │ │
+ ││ P30 · S · standard              ││ ││ P30 · S · standard              ││ │                                   │ │
+ ││ backlog                         ││ ││ ready                           ││ │                                   │ │
+ │└─────────────────────────────────┘│ │└─────────────────────────────────┘│ │                                   │ │
+ │┌─────────────────────────────────┐│ │┌─────────────────────────────────┐│ │                                   │ │
+ ││ T-0103  Backlog gamma with …    ││ ││ T-0203  Ready gamma             ││ │                                   │ │
+ ││ P20 · S · standard · @coord…    ││ ││ P20 · S · standard              ││ │                                   │ │
+ ││ #42-with-a-very-long-sync-r…    ││ ││ ready                           ││ │                                   │ │
+ ││ owner coordinator-with-a-lo…    ││ │└─────────────────────────────────┘│ │                                   │ │
+ │└─────────────────────────────────┘│ │┌─────────────────────────────────┐│ │                                   │ │
+ │┌─────────────────────────────────┐│ ││ T-0201  Ready alpha             ││ │                                   │ │
+ ││ T-0101  Backlog alpha           ││ ││ P10 · S · standard              ││ │                                   │ │
+ ││ P10 · S · standard              ││ ││ ready                           ││ │                                   │ │
+ ││ backlog                         ││ │└─────────────────────────────────┘│ │                                   │ │
+ │└─────────────────────────────────┘│ │                                   │ │                                   │ │
+ └───────────────────────────────────┘ └───────────────────────────────────┘ └───────────────────────────────────┘ └─────────────────────────────────
+
+
+
+
+ ████████████████████████████████████████████████████████████████████████
+
+ ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync
