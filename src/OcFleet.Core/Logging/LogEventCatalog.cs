@@ -239,7 +239,8 @@ public sealed record LogEventDefinition
         LogSubsystem subsystem,
         IEnumerable<LogFieldDefinition> fields,
         IEnumerable<string>? allowedErrors = null,
-        IEnumerable<LogOutcome>? allowedOutcomes = null)
+        IEnumerable<LogOutcome>? allowedOutcomes = null,
+        string? aliasOf = null)
     {
         if (string.IsNullOrWhiteSpace(code) || code.Length > 120)
         {
@@ -266,7 +267,21 @@ public sealed record LogEventDefinition
             }
         }
 
+        if (aliasOf is not null)
+        {
+            if (string.IsNullOrWhiteSpace(aliasOf) || aliasOf.Length > 120)
+            {
+                throw new ArgumentException("alias target must be a non-empty catalog identifier", nameof(aliasOf));
+            }
+
+            if (string.Equals(aliasOf, code, StringComparison.Ordinal))
+            {
+                throw new ArgumentException($"log event '{code}' cannot alias itself", nameof(aliasOf));
+            }
+        }
+
         Code = code;
+        AliasOf = aliasOf;
         DefaultLevel = defaultLevel;
         Subsystem = subsystem;
         FieldRules = map.ToFrozenDictionary(StringComparer.Ordinal);
@@ -276,6 +291,13 @@ public sealed record LogEventDefinition
     }
 
     public string Code { get; }
+
+    /// <summary>
+    /// Canonical event code this deprecated event is an alias of, or null for a
+    /// canonical event. An alias keeps its own schema so persisted legacy
+    /// records still validate; producers emit the canonical code.
+    /// </summary>
+    public string? AliasOf { get; }
 
     public LogLevel DefaultLevel { get; }
 
@@ -347,6 +369,28 @@ public sealed class LogCatalog
             throw new ArgumentException("log catalog cannot be empty", nameof(definitions));
         }
 
+        foreach (var definition in map.Values)
+        {
+            if (definition.AliasOf is null)
+            {
+                continue;
+            }
+
+            if (!map.TryGetValue(definition.AliasOf, out var target))
+            {
+                throw new ArgumentException(
+                    $"log event '{definition.Code}' aliases unknown event '{definition.AliasOf}'",
+                    nameof(definitions));
+            }
+
+            if (target.AliasOf is not null)
+            {
+                throw new ArgumentException(
+                    $"log event '{definition.Code}' aliases '{target.Code}', which is itself an alias",
+                    nameof(definitions));
+            }
+        }
+
         this.definitions = map.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
@@ -374,10 +418,16 @@ public sealed class LogCatalog
                 LogSubsystem.Logging,
                 [LogFieldDefinition.Text("process", "plugin", "engine", "cli", "daemon", "tui", "gui", "collector")]),
             new LogEventDefinition(
-                "logging.probe",
+                "logging.write_probe",
                 LogLevel.Info,
                 LogSubsystem.Logging,
                 [LogFieldDefinition.Text("process", "plugin", "engine", "cli", "daemon", "tui", "gui", "collector")]),
+            new LogEventDefinition(
+                "logging.probe",
+                LogLevel.Info,
+                LogSubsystem.Logging,
+                [LogFieldDefinition.Text("process", "plugin", "engine", "cli", "daemon", "tui", "gui", "collector")],
+                aliasOf: "logging.write_probe"),
             new LogEventDefinition(
                 "logging.pipeline.flush",
                 LogLevel.Debug,
@@ -477,7 +527,8 @@ public sealed class LogCatalog
                     LogOutcome.Timeout,
                     LogOutcome.Cancelled,
                     LogOutcome.Degraded,
-                ]),
+                ],
+                aliasOf: "ui.action.invoke"),
             new LogEventDefinition(
                 "engine.peak_hours.decision",
                 LogLevel.Info,

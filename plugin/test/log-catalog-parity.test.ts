@@ -29,6 +29,7 @@ type CatalogField = {
 
 type CatalogEvent = {
     code: string
+    alias_of?: string
     default_level: string
     subsystem: string
     allowed_errors?: string[]
@@ -87,6 +88,7 @@ test("every generated event mirrors its catalog schema and closed fields", () =>
         const generated = LOG_EVENTS[event.code as keyof typeof LOG_EVENTS]
         assert.ok(generated, `missing generated event ${event.code}`)
         assert.equal(generated.code, event.code)
+        assert.equal(generated.aliasOf, event.alias_of)
         assert.equal(generated.defaultLevel, event.default_level)
         assert.equal(generated.subsystem, event.subsystem)
         assert.deepEqual([...generated.allowedErrors], event.allowed_errors ?? [])
@@ -144,4 +146,64 @@ test("the generator reproduces the committed generated module and is idempotent"
     // Assert
     assert.equal(first, committed)
     assert.equal(second, committed)
+})
+
+test("catalog aliases point at existing canonical events and keep legacy schemas", () => {
+    // Arrange
+    const aliases = Object.values(LOG_EVENTS).filter((event) => event.aliasOf !== undefined)
+
+    // Act
+    const pairs = aliases.map((event) => [event.code, event.aliasOf]).sort()
+    const targets = aliases.map((event) => LOG_EVENTS[event.aliasOf as keyof typeof LOG_EVENTS])
+
+    // Assert
+    assert.deepEqual(pairs, [
+        ["engine.user.action", "ui.action.invoke"],
+        ["logging.probe", "logging.write_probe"],
+    ])
+    for (const target of targets) {
+        assert.ok(target)
+        assert.equal(target.aliasOf, undefined)
+    }
+    assert.deepEqual(
+        LOG_EVENTS["engine.user.action"].fields.map((field) => field.name),
+        ["method"],
+    )
+})
+
+test("the generator rejects malformed, unknown, self, and chained aliases", async () => {
+    // Arrange
+    const scriptUrl = new URL("../scripts/gen-log-catalog.mjs", import.meta.url).href
+    const generator = (await import(scriptUrl)) as { validateAliases(catalog: unknown): void }
+    const base = (extra: Record<string, unknown>[]) => ({
+        events: [{ code: "a.base", fields: [] }, ...extra.map((e) => ({ fields: [], ...e }))],
+    })
+    const cases: Array<[string, unknown, RegExp]> = [
+        ["malformed", base([{ code: "a.x", alias_of: "" }]), /malformed/],
+        ["non-string", base([{ code: "a.x", alias_of: 3 }]), /malformed/],
+        ["self", base([{ code: "a.x", alias_of: "a.x" }]), /itself\b/],
+        ["unknown", base([{ code: "a.x", alias_of: "a.missing" }]), /unknown/],
+        [
+            "chained",
+            base([
+                { code: "a.x", alias_of: "a.y" },
+                { code: "a.y", alias_of: "a.base" },
+            ]),
+            /itself an alias/,
+        ],
+    ]
+
+    // Act
+    const results = cases.map(([, catalogCase]) => {
+        try {
+            generator.validateAliases(catalogCase)
+            return ""
+        } catch (error) {
+            return (error as Error).message
+        }
+    })
+
+    // Assert
+    cases.forEach(([name, , pattern], index) => assert.match(results[index], pattern, name))
+    assert.doesNotThrow(() => generator.validateAliases(base([{ code: "a.x", alias_of: "a.base" }])))
 })

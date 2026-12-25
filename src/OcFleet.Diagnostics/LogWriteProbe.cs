@@ -37,7 +37,7 @@ public interface ILogWriteProbe
 }
 
 /// <summary>
-/// Writes one marker event (<c>logging.probe</c>) through the write port,
+/// Writes one marker event (<c>logging.write_probe</c>) through the write port,
 /// flushes the pipeline, then reads it back through the query port using the
 /// marker's fresh correlation identifier as the nonce. The marker carries no
 /// payload beyond the producing process name. Storage errors other than a
@@ -49,7 +49,7 @@ public sealed class LogWriteProbe(
     ILogQuery query,
     string process) : ILogWriteProbe
 {
-    public const string EventCode = "logging.probe";
+    public const string EventCode = "logging.write_probe";
 
     public async Task<LogWriteProbeResult> RunAsync(CancellationToken cancellationToken = default)
     {
