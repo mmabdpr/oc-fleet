@@ -366,6 +366,52 @@ public sealed class ConcurrentRunTests
         Assert.Contains("start", second.Driver.Operations);
     }
 
+    // Test kind: collaboration guardrail; a run that finishes while an old runner's run still
+    // holds the old VM-global lock clears only its own record and guest state, never stops the
+    // shared VM, and leaves the legacy marker and lock untouched.
+    [Fact]
+    public void RunLeavesALegacyActiveRunAndItsVmUntouchedWhileTheOldGlobalLockIsHeld()
+    {
+        // Arrange
+        using var locks = new TestWorkspace();
+        using var workspace = new TestWorkspace();
+        using var artifacts = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var marker = locks.PathFor($"vm-{SelectedId}.unsafe");
+        File.WriteAllText(marker, RunA);
+        using var legacy = new FileStream(
+            locks.PathFor($"vm-{SelectedId}.lock"),
+            FileMode.OpenOrCreate,
+            FileAccess.ReadWrite,
+            FileShare.None);
+        var fixture = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
+        fixture.RunIds.Value = RunB;
+        fixture.Driver.State = VmPowerState.Running;
+        var service = fixture.Build();
+        var request = fixture.Request(skipSetup: true) with
+        {
+            Workspace = workspace.Root,
+            ArtifactsRoot = artifacts.Root,
+        };
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.DoesNotContain(
+            fixture.Driver.Executes,
+            command => command.Arguments.Any(argument => argument.Contains(RunA, StringComparison.Ordinal)));
+        Assert.True(File.Exists(marker));
+        Assert.True(legacy.CanRead);
+        var candidate = Assert.Single(gate.Inspect(SelectedId));
+        Assert.Equal(RunA, candidate.RunId);
+        Assert.True(candidate.Legacy);
+        Assert.True(candidate.Active);
+        Assert.Equal([], Directory.GetFiles(locks.PathFor($"vm-{SelectedId}"), "run-*.lock"));
+    }
+
     private static void WaitOrThrow(ManualResetEventSlim signal, string description, TimeSpan? timeout = null)
     {
         if (!signal.Wait(timeout ?? TimeSpan.FromSeconds(30)))
