@@ -652,9 +652,9 @@ test("dialog scrolling: a host dismissal of the text page reopens the dialog it 
 
 // State-based regression: the tag filter must hide non-matching cards in every
 // layout (sidebar, popup, Inbox), because all layouts share one board component.
-test("regression: tag filter hides non-matching cards and long tag lists collapse to one row", async () => {
+test("regression: tag filter hides non-matching cards", async () => {
     // Arrange
-    const { columnTasksFor, cardTagLine, CARD_TAG_WIDTH } = await import("../src/gui-board.ts")
+    const { columnTasksFor } = await import("../src/gui-board.ts")
     const base = {
         size: "S",
         risk: "standard",
@@ -666,13 +666,7 @@ test("regression: tag filter hides non-matching cards and long tag lists collaps
         updated_at: "x",
     }
     const tasks = [
-        {
-            ...base,
-            id: "T-1",
-            title: "a",
-            status: "ready",
-            tags: ["gui", "alpha", "beta", "gamma", "delta", "epsilon", "zeta"],
-        },
+        { ...base, id: "T-1", title: "a", status: "ready", tags: ["gui"] },
         { ...base, id: "T-2", title: "b", status: "ready" },
     ]
 
@@ -684,5 +678,32 @@ test("regression: tag filter hides non-matching cards and long tag lists collaps
         shown.map((task) => task.id),
         ["T-1"],
     )
-    assert.ok(cardTagLine(tasks[0] as { tags?: string[] }).length <= CARD_TAG_WIDTH)
+})
+
+// State-based regression: long tag lists collapse into one bounded row so
+// narrow layouts keep card height stable.
+test("regression: long tag lists collapse to one bounded row", async () => {
+    // Arrange
+    const { cardTagLine, CARD_TAG_WIDTH } = await import("../src/gui-board.ts")
+    const task = {
+        size: "S",
+        risk: "standard",
+        priority: 1,
+        approvals: 0,
+        review_count: 0,
+        deps: [],
+        lease_expired: false,
+        updated_at: "x",
+        id: "T-1",
+        title: "a",
+        status: "ready",
+        tags: ["gui", "alpha", "beta", "gamma", "delta", "epsilon", "zeta"],
+    }
+
+    // Act
+    const line = cardTagLine(task)
+
+    // Assert
+    assert.ok(line.length <= CARD_TAG_WIDTH)
+    assert.match(line, / \+[0-9]+$/)
 })

@@ -353,8 +353,12 @@ const FILTER_CASES: Array<{
 
 for (const item of FILTER_CASES) {
     test(`columnTasksFor: ${item.name}`, () => {
-        // Arrange / Act
-        const result = columnTasksFor(TAGGED, item.column, item.query, item.filters)
+        // Arrange
+        const input = TAGGED
+        const filters = item.filters
+
+        // Act
+        const result = columnTasksFor(input, item.column, item.query, filters)
 
         // Assert
         assert.deepEqual(

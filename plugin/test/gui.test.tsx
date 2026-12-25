@@ -2422,12 +2422,11 @@ describe("gui board interactions (collaboration tests)", () => {
         })
         const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
         try {
+            // Act
             await flush()
 
-            // Act
-            const chip = mounted.container.querySelector('[data-testid="card-tags"]') as HTMLElement
-
             // Assert
+            const chip = mounted.container.querySelector('[data-testid="card-tags"]') as HTMLElement
             expect(chip.style.whiteSpace).toBe("nowrap")
             expect(chip.style.overflow).toBe("hidden")
             expect(chip.style.textOverflow).toBe("ellipsis")

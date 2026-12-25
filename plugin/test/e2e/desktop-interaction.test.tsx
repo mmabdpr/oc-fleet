@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { desktopGuiTimeouts, launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
+import { createBoardDataPort, type BoardDataPort } from "./harness/board-data.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
 
 const timeouts = desktopGuiTimeouts(30000)
@@ -62,19 +66,95 @@ async function waitForMissing(host: DesktopGuiHost, key: string, timeoutMs = 500
     return !(await host.exists(key))
 }
 
+const TAGGED_FIXTURE_TAGS: Record<string, string[]> = {
+    "T-0101": [
+        "alpha",
+        "coordination",
+        "desktop",
+        "display",
+        "filtering",
+        "gui",
+        "keyboard",
+        "layout",
+        "mobile",
+        "narrow",
+        "overflow",
+        "popup",
+        "responsive",
+        "sidebar",
+        "tags",
+        "toolbar",
+        "very-long-tag-name",
+    ],
+    "T-0102": ["beta"],
+    "T-0103": ["alpha"],
+    "T-0201": ["alpha"],
+    "T-0202": ["beta"],
+    "T-0203": ["gamma"],
+}
+
+function createTaggedBoardPort(): BoardDataPort {
+    const base = createBoardDataPort()
+    return {
+        ...base,
+        call(method, params) {
+            const result = base.call(method, params)
+            if ((method !== "board_tasks" && method !== "list") || !Array.isArray(result)) return result
+            return result.map((entry) => {
+                if (!entry || typeof entry !== "object") return entry
+                const id = (entry as { id?: unknown }).id
+                return typeof id === "string" ? { ...entry, tags: TAGGED_FIXTURE_TAGS[id] ?? [] } : entry
+            })
+        },
+    }
+}
+
+function artifactsRoot(): string {
+    return (
+        process.env.OC_FLEET_E2E_ARTIFACTS ??
+        resolve(dirname(fileURLToPath(import.meta.url)), "../../..", "artifacts", "e2e")
+    )
+}
+
+async function saveDesktopScreenshot(host: DesktopGuiHost, scenario: string): Promise<void> {
+    const dir = join(artifactsRoot(), "desktop-interaction", scenario)
+    mkdirSync(dir, { recursive: true })
+    const image = await host.screenshot()
+    writeFileSync(join(dir, "after.png"), Buffer.from(image, "base64"))
+}
+
+async function applyTagFilter(host: DesktopGuiHost, controlKey: string, title: string, value: string): Promise<void> {
+    await host.clickKey(controlKey)
+    await host.waitForKey("host-prompt-dialog")
+    expect(await waitForText(host, "host-prompt-title", title)).toBe(title)
+    await host.clickKey("host-prompt-input")
+    await host.typeText(value)
+    await host.clickKey("host-prompt-confirm")
+    expect(await waitForMissing(host, "host-prompt-dialog")).toBe(true)
+}
+
+const tagLayouts = [
+    { name: "sidebar", query: "?width=360", container: "host-panel" },
+    { name: "popup", query: "?mode=popup&width=360", container: "host-dialog-board" },
+    { name: "inbox", query: "?mode=inbox&width=360", container: "host-dialog-board" },
+] as const
+
 describe(
     "OpenCode Desktop Fleet GUI interaction harness",
     () => {
         let server: PluginHostServer
+        let taggedServer: PluginHostServer
         let host: DesktopGuiHost
 
         beforeAll(async () => {
             server = await startPluginHostServer()
+            taggedServer = await startPluginHostServer({ boardPort: createTaggedBoardPort() })
             host = await launchChromeGuiHost({ timeoutMs: timeouts.launchTimeoutMs })
         }, timeouts.hookTimeoutMs)
 
         afterAll(async () => {
             if (host) await host.close()
+            if (taggedServer) await taggedServer.close()
             if (server) await server.close()
         })
 
@@ -581,6 +661,56 @@ describe(
             expect(await host.exists("host-panel")).toBe(true)
             expect(await host.text("fleet-title")).toBe("Fleet board")
         })
+
+        for (const layout of tagLayouts) {
+            it(`filters the ${layout.name} board by one tag at narrow width`, async () => {
+                // Arrange
+                await openPanel(host, `${taggedServer.url}/${layout.query}`)
+                expect(await host.exists(layout.container)).toBe(true)
+
+                // Act
+                await applyTagFilter(host, "fleet-tag-filter", "Filter by tags", "alpha")
+
+                // Assert
+                expect(await waitForCards(host, "backlog", ["T-0103", "T-0101"])).toEqual(["T-0103", "T-0101"])
+                expect(await waitForCards(host, "ready", ["T-0201"])).toEqual(["T-0201"])
+                expect(await waitForMissing(host, "fleet-card-T-0102")).toBe(true)
+                expect(await waitForMissing(host, "fleet-card-T-0202")).toBe(true)
+                expect(await waitForMissing(host, "fleet-card-T-0203")).toBe(true)
+                await saveDesktopScreenshot(host, `${layout.name}-board-tag-filter`)
+                expect(await host.text("fleet-card-tags-T-0101")).toMatch(/^#alpha .* \+[0-9]+$/)
+                expect(await host.text("fleet-card-tags-T-0103")).toBe("#alpha")
+                expect(await host.text("fleet-card-tags-T-0201")).toBe("#alpha")
+                for (const id of ["T-0101", "T-0103", "T-0201"]) {
+                    const cardBox = await host.rect(`fleet-card-${id}`)
+                    const tagsBox = await host.rect(`fleet-card-tags-${id}`)
+                    expect(tagsBox.x).toBeGreaterThanOrEqual(cardBox.x - 0.5)
+                    expect(tagsBox.y).toBeGreaterThanOrEqual(cardBox.y - 0.5)
+                    expect(tagsBox.x + tagsBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 0.5)
+                    expect(tagsBox.y + tagsBox.height).toBeLessThanOrEqual(cardBox.y + cardBox.height + 0.5)
+                }
+            })
+
+            it(`filters only the backlog column by tag in the ${layout.name} board at narrow width`, async () => {
+                // Arrange
+                await openPanel(host, `${taggedServer.url}/${layout.query}`)
+                expect(await host.exists(layout.container)).toBe(true)
+
+                // Act
+                await applyTagFilter(host, "fleet-tag-backlog", "Filter Backlog by tags", "alpha")
+
+                // Assert
+                expect(await waitForCards(host, "backlog", ["T-0103", "T-0101"])).toEqual(["T-0103", "T-0101"])
+                expect(await waitForCards(host, "ready", ["T-0202", "T-0203", "T-0201"])).toEqual([
+                    "T-0202",
+                    "T-0203",
+                    "T-0201",
+                ])
+                expect(await waitForMissing(host, "fleet-card-T-0102")).toBe(true)
+                expect(await host.text("fleet-tag-backlog")).toBe("#1")
+                await saveDesktopScreenshot(host, `${layout.name}-column-tag-filter`)
+            })
+        }
     },
     timeouts.testTimeoutMs,
 )
