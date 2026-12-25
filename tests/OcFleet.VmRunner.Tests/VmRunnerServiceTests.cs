@@ -145,6 +145,7 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("verify-isolation", fixture.Driver.Operations);
         Assert.Equal(["echo", "hi"], fixture.Driver.Executes[0].Arguments);
         Assert.True(fixture.Driver.Executes[0].AsRoot);
+        Assert.False(fixture.Driver.Executes[0].RetryTransient);
         Assert.Equal("/work", fixture.Driver.Executes[0].WorkingDirectory);
     }
 
@@ -865,6 +866,7 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(0, exit);
         var cleanup = Assert.Single(fixture.Driver.Executes, IsCleanup);
         Assert.True(cleanup.AsRoot);
+        Assert.True(cleanup.RetryTransient);
         Assert.Contains("/tmp/oc-fleet-ui", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.Contains(fixture.RunIds.Value, cleanup.Arguments[2], StringComparison.Ordinal);
         var cleanupIndex = fixture.Driver.Executes.FindIndex(IsCleanup);
@@ -891,6 +893,107 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(1, exit);
         Assert.Contains("cannot clean stale guest run directories: exit 1: busy", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.Empty(fixture.Driver.CopyIns);
+    }
+
+    // Test kind: collaboration test through the Parallels adapter over a scripted process port;
+    // a transient guest-exec failure on the idempotent stale-run cleanup is retried with the
+    // identical root request before the workspace copy-in.
+    [Fact]
+    public void RunRetriesStaleCleanupOnTransientFailureBeforeCopyIn()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort();
+        var delays = new List<TimeSpan>();
+        var cleanupRequests = new List<ProcessRequest>();
+        process.RunHandler = request =>
+        {
+            if (IsParallelsCleanupRequest(request))
+            {
+                cleanupRequests.Add(request);
+                return cleanupRequests.Count == 1
+                    ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("PrlJob_GetResult: Invalid argument"))
+                    : new ProcessResult(0, [], []);
+            }
+
+            return ParallelsRunResult(request);
+        };
+        var runLock = new FakeRunLock();
+        var service = BuildParallelsService(process, delays, runLock, new StringWriter(), new StringWriter());
+        var request = new VmRunRequest(
+            "/main-root",
+            workspace.Root,
+            "e2e",
+            Path.Combine(workspace.Root, "artifacts"),
+            "/tmp/guest",
+            false,
+            false,
+            "review note enough",
+            SkipSetup: true);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(2, cleanupRequests.Count);
+        Assert.Equal(cleanupRequests[0], cleanupRequests[1]);
+        Assert.All(cleanupRequests, cleanup => Assert.StartsWith("sudo -n ", cleanup.Arguments[^1], StringComparison.Ordinal));
+        Assert.Single(delays);
+        var copyInIndex = process.Requests.FindIndex(entry => entry.AuditAction == "copy-in");
+        Assert.True(copyInIndex > process.Requests.FindLastIndex(IsParallelsCleanupRequest));
+    }
+
+    // Test kind: collaboration test through the Parallels adapter over a scripted process port;
+    // a persistent transient stale-cleanup failure exhausts the bounded attempts and fails closed
+    // before copy-in or launch with no in-use marker.
+    [Fact]
+    public void RunExhaustsStaleCleanupRetriesAndFailsClosedBeforeCopyInOrLaunch()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort();
+        var delays = new List<TimeSpan>();
+        var cleanupRequests = new List<ProcessRequest>();
+        process.RunHandler = request =>
+        {
+            if (IsParallelsCleanupRequest(request))
+            {
+                cleanupRequests.Add(request);
+                return new ProcessResult(255, [], Encoding.UTF8.GetBytes("PrlJob_GetResult: Invalid argument"));
+            }
+
+            return ParallelsRunResult(request);
+        };
+        var runLock = new FakeRunLock();
+        var error = new StringWriter();
+        var service = BuildParallelsService(process, delays, runLock, new StringWriter(), error);
+        var request = new VmRunRequest(
+            "/main-root",
+            workspace.Root,
+            "e2e",
+            Path.Combine(workspace.Root, "artifacts"),
+            "/tmp/guest",
+            false,
+            false,
+            "review note enough",
+            SkipSetup: true);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Equal(3, cleanupRequests.Count);
+        Assert.All(cleanupRequests, cleanup => Assert.Equal(cleanupRequests[0], cleanup));
+        Assert.Equal(2, delays.Count);
+        Assert.Contains(
+            "cannot clean stale guest run directories: exit 255: PrlJob_GetResult: Invalid argument",
+            error.ToString(),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(process.Requests, entry => entry.AuditAction == "copy-in");
+        Assert.DoesNotContain(process.Requests, entry => entry.Arguments.Count > 0 && entry.Arguments[^1].Contains("nohup", StringComparison.Ordinal));
+        Assert.False(runLock.InUse);
     }
 
     // Test kind: collaboration test for the guest Node preflight.
@@ -1284,6 +1387,68 @@ public sealed class VmRunnerServiceTests
         Assert.True(error.Length < 1000);
     }
 
+    private static bool IsParallelsCleanupRequest(ProcessRequest request) =>
+        request.AuditAction == "exec"
+        && request.Arguments.Count > 0
+        && request.Arguments[^1].Contains("for p in ", StringComparison.Ordinal)
+        && request.Arguments[^1].Contains("rm -rf", StringComparison.Ordinal);
+
+    private static ProcessResult ParallelsRunResult(ProcessRequest request)
+    {
+        if (request.AuditAction == "isolation")
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes(ProcessParallelsTests.ValidIsolationJson("selected-vm")), []);
+        }
+
+        if (request.AuditAction == "state")
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes("[{\"State\":\"running\"}]"), []);
+        }
+
+        if (request.AuditAction == "path-exists")
+        {
+            return new ProcessResult(1, [], []);
+        }
+
+        var line = request.Arguments.Count > 0 ? request.Arguments[^1] : string.Empty;
+        if (line.Contains("command -v node", StringComparison.Ordinal))
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes("/usr/bin/node\n"), []);
+        }
+
+        if (line.Contains("/usr/bin/node --version", StringComparison.Ordinal))
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes("v26.15.1\n"), []);
+        }
+
+        if (line.Contains("id -u", StringComparison.Ordinal))
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes(line.StartsWith("sudo -n ", StringComparison.Ordinal) ? "0\n" : "501\n"), []);
+        }
+
+        return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
+    }
+
+    private static VmRunnerService BuildParallelsService(
+        FakeProcessPort process,
+        List<TimeSpan> delays,
+        FakeRunLock runLock,
+        StringWriter output,
+        StringWriter error)
+    {
+        var policy = new VmPolicy("parallels", "selected-vm", "11111111-2222-3333-4444-555555555555", ["selected-vm", "a", "b"]);
+        var driver = new ParallelsDriver(policy, process, "prlctl", null, string.Empty, false, delays.Add);
+        return new VmRunnerService(
+            new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy))),
+            (_, _, _) => driver,
+            _ => new FakeAuditLog(),
+            runLock,
+            new FakeRunIdSource(),
+            new FakeWaiter(),
+            output,
+            error);
+    }
+
     private static ProcessResult DefaultExecute(ExecCommand command)
     {
         var key = string.Join(' ', command.Arguments);
@@ -1305,9 +1470,9 @@ public sealed class VmRunnerServiceTests
         return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
     }
 
-    // Test kind: state-based unit test of which suite steps are flagged idempotent.
+    // Test kind: state-based unit test of which run-state commands are flagged idempotent.
     [Fact]
-    public void OnlyTheInstallStepIsMarkedRetryableOnTransientFailure()
+    public void OnlyIdempotentRunStateCommandsAreMarkedRetryableOnTransientFailure()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -1319,10 +1484,18 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         var flagged = fixture.Driver.Executes
-            .Where(command => command.RetryTransient && command.AuditAction != RecoveryActions.AgentStop)
-            .Select(command => string.Join(' ', command.Arguments))
+            .Where(command => command.RetryTransient)
+            .Select(command => command.AuditAction == RecoveryActions.AgentStop
+                ? "agent stop"
+                : IsCleanup(command)
+                    ? "stale cleanup"
+                    : string.Join(' ', command.Arguments))
             .ToList();
-        Assert.Equal(["npm ci"], flagged);
+        Assert.Equal(["stale cleanup", "npm ci", "agent stop"], flagged);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.RetryTransient && IsLaunch(command));
+        Assert.All(
+            fixture.Driver.Executes.Where(command => command.Arguments.Count > 0 && command.Arguments[0] == "npm" && command.Arguments is not ["npm", "ci"]),
+            command => Assert.False(command.RetryTransient));
     }
 
     // Test kind: contract test that a persistent install failure reports the exit code and redacted stderr tail.
