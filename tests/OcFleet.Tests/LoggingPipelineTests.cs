@@ -1499,13 +1499,19 @@ public sealed class LoggingPipelineTests
         {
             FlushGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
         };
+        var drainClock = new ManualDrainTimeProvider();
         var pipeline = CreatePipeline(
             sink,
-            options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
+            options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)) with
+            {
+                DrainTimeProvider = drainClock,
+            });
+        // The drain deadline is manual, so it cannot fire before the pump reaches the stalled flush.
         var disposing = pipeline.DisposeAsync().AsTask();
         await sink.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
+        drainClock.FireAll();
         await disposing.WaitAsync(TimeSpan.FromSeconds(10));
 
         var flushCalls = sink.FlushCalls;
