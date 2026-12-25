@@ -130,10 +130,9 @@ project rules. When enabled in fail mode, `Submit` is rejected with
 ### Candidate file selection
 
 Use the base-to-head diff in diff order. Only files under `src/**/*.cs` are
-candidates. Skip:
+candidates, so tests, docs, plugin and app sources, and other non-C# files are
+never considered. Among those candidates, skip:
 
-- tests (`tests/**`), docs and markdown, plugin and app sources, and any
-  non-C# file;
 - generated code: paths under `obj/` or `bin/`, and files ending in `.g.cs`,
   `.Designer.cs`, or `.generated.cs`;
 - added lines that are blank, comments, `using` or `namespace` directives,
@@ -249,9 +248,11 @@ Worst-case arithmetic is `180 s + 6 × 60 s = 540 s` (9 minutes), inside the
 typical six-mutant task is about `30 s + 6 × 20–30 s = 150–210 s` (2.5–3.5
 minutes); a one-file task with two mutants is roughly 1–2 minutes. These are
 targets to measure during the follow-up implementation before any default
-enablement; the 15-minute CI job timeout and the `--filter` invocation pattern
-in `.github/workflows/ci.yml` show that the full suite plus build and coverage
-already fits in that window, while the gate runs only filtered mapped tests.
+enablement. For scale, the `.NET` job in `.github/workflows/ci.yml` allows 30
+minutes and the `.NET` job in `.github/workflows/ci-macos.yml` allows 15
+minutes; both restore, format, build the solution, and run the full suite with
+coverage and benchmark gates through the same `--filter` invocation pattern,
+while the mutation gate runs only filtered mapped tests on one fixture.
 Any timeout maps to `mutation_gate_unavailable`, so a slow host cannot hang a
 submit.
 
