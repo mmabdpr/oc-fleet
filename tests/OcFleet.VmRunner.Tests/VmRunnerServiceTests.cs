@@ -993,6 +993,66 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("unsupported VM suite", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test that a failing suite step still ends with the agent stopped
+    // and the in-use record cleared once that stop succeeds.
+    [Fact]
+    public void RunClearsTheInUseRecordWhenTheSuiteFailsAndTheAgentStopSucceeds()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments[0] == "npm" ? new ProcessResult(1, [], []) : inner(command);
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        Assert.False(fixture.RunLock.InUse);
+    }
+
+    // Test kind: collaboration test that the agent stop is retried by the driver on a transient
+    // guest transport failure; a lost stop command otherwise leaves the agent alive and blocks
+    // every later run.
+    [Fact]
+    public void RunMarksTheAgentStopAsRetryableOnTransientFailure()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.True(teardown.RetryTransient);
+    }
+
+    // Test kind: collaboration test that a confirmed launch lets a repeated teardown accept the
+    // record an earlier attempt already removed.
+    [Fact]
+    public void RunTellsTeardownTheLaunchOutcomeIsKnownAfterASuccessfulLaunch()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.DoesNotContain("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
+    }
+
     // Test kind: state-based unit test for main root location.
     [Fact]
     public void MainRootLocatorFindsFirstWorktreeLine()
@@ -1259,7 +1319,7 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         var flagged = fixture.Driver.Executes
-            .Where(command => command.RetryTransient)
+            .Where(command => command.RetryTransient && command.AuditAction != RecoveryActions.AgentStop)
             .Select(command => string.Join(' ', command.Arguments))
             .ToList();
         Assert.Equal(["npm ci"], flagged);
