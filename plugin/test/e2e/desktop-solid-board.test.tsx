@@ -99,7 +99,8 @@ type Overlay = { position: string; covers: boolean }
 const openDetailProbe = (title: string, covers: string | null) => `(async () => {
   const positioned = () => [...document.querySelectorAll("*")].filter((el) => ["fixed", "absolute"].includes(getComputedStyle(el).position))
   const before = new Set(positioned())
-  ${leafWithText(title)}.click()
+  const card = ${leafWithText(title)}
+  card.click()
   const area = (el) => el.getBoundingClientRect().width * el.getBoundingClientRect().height
   const deadline = Date.now() + 4000
   let overlay
