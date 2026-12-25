@@ -643,6 +643,20 @@ type QueryCase = {
 
 const queryCases: readonly QueryCase[] = [
     {
+        name: "ensure",
+        method: "ensure",
+        params: {},
+        select: (result) => result,
+        expected: {
+            ok: true,
+            root: "/repo",
+            initialized: true,
+            version: "1.0.0",
+            protocol: 4,
+            restarted: false,
+        },
+    },
+    {
         name: "list",
         method: "list",
         params: {},
@@ -960,6 +974,20 @@ describe("mutable workflow board fixture (state-based unit tests)", () => {
     })
 
     it.each([
+        {
+            name: "ensure",
+            method: "ensure",
+            params: undefined,
+            select: (result: unknown) => result,
+            expected: {
+                ok: true,
+                root: "/repo",
+                initialized: true,
+                version: "1.0.0",
+                protocol: 4,
+                restarted: false,
+            },
+        },
         {
             name: "list",
             method: "list",

@@ -311,8 +311,19 @@ function fixtureData(state: BoardFixtureState): BoardFixtureData {
     }
 }
 
+const ensureResult = {
+    ok: true,
+    root: status.root,
+    initialized: true,
+    version: status.engine_version,
+    protocol: status.engine_protocol,
+    restarted: false,
+}
+
 function rpcResult(data: BoardFixtureData, method: string): unknown {
     switch (method) {
+        case "ensure":
+            return ensureResult
         case "list":
         case "board_tasks":
             return data.tasks
@@ -637,6 +648,8 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
     const workflowCall = (method: string, params?: Record<string, unknown>): unknown => {
         state.calls.push(params === undefined ? { method } : { method, params: structuredClone(params) })
         switch (method) {
+            case "ensure":
+                return ensureResult
             case "list":
             case "board_tasks":
                 return taskView()
