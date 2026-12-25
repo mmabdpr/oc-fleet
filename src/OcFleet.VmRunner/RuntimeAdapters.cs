@@ -29,12 +29,24 @@ internal enum LockPlatform
 /// Host-local run ownership registry keyed by the selected VM identity. Each live run creates and
 /// exclusively holds its own record under a per-VM directory, so distinct runs coexist on one VM
 /// while a held record still marks its run active. A legacy single-run unsafe marker beside the
-/// per-VM directory is reported as a stale candidate; the old VM-global lock file is ignored.
+/// per-VM directory is classified by probing the old VM-global lock file while the marker is held:
+/// a held old lock keeps that legacy run active, while an unheld leftover marker is a stale
+/// candidate. A short-lived per-VM power gate serializes run start and stop power decisions.
 /// </summary>
-internal sealed class FileRunLock(string directory, LockPlatform? platform = null) : IRunLock
+internal sealed class FileRunLock(
+    string directory,
+    LockPlatform? platform = null,
+    int gateAttempts = 200,
+    TimeSpan? gateDelay = null,
+    Action<TimeSpan>? gateWait = null,
+    Action<string>? deleteRecord = null) : IRunLock
 {
     private readonly LockPlatform _platform =
         platform ?? Detect(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS());
+
+    private readonly TimeSpan _gateDelay = gateDelay ?? TimeSpan.FromMilliseconds(50);
+
+    private readonly Action<string> _deleteRecord = deleteRecord ?? RunLockFiles.Delete;
 
     public static string DefaultDirectory(string localAppData, string tempPath) =>
         Path.Combine(localAppData.Length > 0 ? localAppData : tempPath, "oc-fleet", "vm-locks");
@@ -57,6 +69,14 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
     /// <summary>True when creating a new record failed because a record with that identity exists.</summary>
     internal static bool IsAlreadyExists(IOException error) =>
         error.HResult is 17 or unchecked((int)0x80070050) or unchecked((int)0x800700B7);
+
+    /// <summary>
+    /// True when a failed record deletion is a proven race with another clearer or an already
+    /// missing path, as opposed to a permission or real I/O failure.
+    /// </summary>
+    internal static bool IsClearRace(Exception error, LockPlatform platform) =>
+        error is FileNotFoundException or DirectoryNotFoundException
+        || (error is IOException io && IsContention(io, platform));
 
     public IRunLease Acquire(string vmId, string runId)
     {
@@ -92,7 +112,7 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
             throw Unavailable(error);
         }
 
-        return new Lease(stream, path, vmId, runId);
+        return new Lease(this, stream, path, vmId, runId);
     }
 
     public IReadOnlyList<RunCandidate> Inspect(string vmId)
@@ -124,7 +144,9 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
         {
             using var probe = RunLockFiles.OpenExistingExclusive(marker);
             using var reader = new StreamReader(probe);
-            candidates.Add(new RunCandidate(reader.ReadToEnd(), Legacy: true, Active: false));
+            var legacyRunId = reader.ReadToEnd();
+            var legacyActive = IsLegacyLockHeld(vmId);
+            candidates.Add(new RunCandidate(legacyRunId, Legacy: true, Active: legacyActive));
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -162,20 +184,101 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
             throw Unavailable(error);
         }
 
-        return new Lease(stream, path, vmId, candidate.RunId);
+        try
+        {
+            if (candidate.Legacy && IsLegacyLockHeld(vmId))
+            {
+                stream.Dispose();
+                return null;
+            }
+        }
+        catch (RunLockUnavailableException)
+        {
+            stream.Dispose();
+            throw;
+        }
+
+        return new Lease(this, stream, path, vmId, candidate.RunId);
     }
 
     public bool HasOtherActiveRuns(string vmId, string runId)
     {
         foreach (var candidate in Inspect(vmId))
         {
-            if (candidate.Active && !string.Equals(candidate.RunId, runId, StringComparison.Ordinal))
+            if (candidate.Active
+                && (candidate.Legacy || !string.Equals(candidate.RunId, runId, StringComparison.Ordinal)))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    public IPowerGateLease AcquirePowerGate(string vmId)
+    {
+        var vmDirectory = VmDirectory(vmId);
+        try
+        {
+            Directory.CreateDirectory(vmDirectory);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw Unavailable(error);
+        }
+
+        var path = PowerGatePath(vmId);
+        for (var attempt = 0; attempt < gateAttempts; attempt++)
+        {
+            try
+            {
+                var stream = RunLockFiles.OpenOrCreateExclusive(path);
+                return new PowerGateLease(stream, vmId);
+            }
+            catch (IOException error) when (IsContention(error, _platform))
+            {
+                WaitForGate();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                throw Unavailable(error);
+            }
+        }
+
+        throw new RunLockUnavailableException(
+            "timed out waiting for the VM power gate; no power command was issued");
+    }
+
+    private void WaitForGate()
+    {
+        if (gateWait is not null)
+        {
+            gateWait(_gateDelay);
+            return;
+        }
+
+        Thread.Sleep(_gateDelay);
+    }
+
+    private bool IsLegacyLockHeld(string vmId)
+    {
+        try
+        {
+            using var probe = RunLockFiles.OpenExistingExclusive(LegacyLockPath(vmId));
+            return false;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (IOException error) when (IsContention(error, _platform))
+        {
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw Unavailable(error);
+        }
     }
 
     private List<string> ListRecordFiles(string vmId)
@@ -220,7 +323,11 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
     private string RecordPath(string vmId, string runId) =>
         Path.Combine(VmDirectory(vmId), $"run-{runId}.lock");
 
+    private string PowerGatePath(string vmId) => Path.Combine(VmDirectory(vmId), "power.lock");
+
     private string MarkerPath(string vmId) => Path.Combine(directory, $"vm-{Sanitize(vmId)}.unsafe");
+
+    private string LegacyLockPath(string vmId) => Path.Combine(directory, $"vm-{Sanitize(vmId)}.lock");
 
     private static string Sanitize(string vmId) =>
         new([.. vmId.Select(character => char.IsAsciiLetterOrDigit(character) || character == '-' ? character : '_')]);
@@ -231,7 +338,7 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
     private static RunLockUnavailableException Unavailable(Exception error) =>
         new($"cannot open the run ownership record for the selected VM because of a storage error: {error.Message}");
 
-    private sealed class Lease(FileStream stream, string path, string vmId, string runId) : IRunLease
+    private sealed class Lease(FileRunLock owner, FileStream stream, string path, string vmId, string runId) : IRunLease
     {
         private bool _cleared;
 
@@ -249,16 +356,26 @@ internal sealed class FileRunLock(string directory, LockPlatform? platform = nul
             stream.Dispose();
             try
             {
-                File.Delete(path);
+                owner._deleteRecord(path);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                throw new RunLockUnavailableException(
-                    $"cannot clear the run ownership record; later runs may treat it as stale until it is removed: {error.Message}");
+                if (!IsClearRace(error, owner._platform))
+                {
+                    throw new RunLockUnavailableException(
+                        $"cannot clear the run ownership record; later runs may treat it as stale until it is removed: {error.Message}");
+                }
             }
 
             _cleared = true;
         }
+
+        public void Dispose() => stream.Dispose();
+    }
+
+    private sealed class PowerGateLease(FileStream stream, string vmId) : IPowerGateLease
+    {
+        public string VmId { get; } = vmId;
 
         public void Dispose() => stream.Dispose();
     }

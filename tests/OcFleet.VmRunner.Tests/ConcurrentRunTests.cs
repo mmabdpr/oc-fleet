@@ -32,29 +32,28 @@ public sealed class ConcurrentRunTests
             if (command.Arguments.Count > 0 && command.Arguments[0] == "npm")
             {
                 firstEntered.Set();
-                secondDone.Wait(TimeSpan.FromSeconds(30));
+                WaitOrThrow(secondDone, "the second run to finish");
             }
 
             return defaults(command);
         };
+        var firstService = first.Build();
+        var secondService = second.Build();
         var requestA = first.Request(skipSetup: true) with { Workspace = workspaceA.Root };
         var requestB = second.Request(skipSetup: true) with { Workspace = workspaceB.Root };
+        var running = Task.Run(() => firstService.Run(requestA));
+        WaitOrThrow(firstEntered, "the first run to enter its suite");
         Exception? secondError = null;
         var secondExit = -1;
 
         // Act
-        var running = Task.Run(() => first.Build().Run(requestA));
         try
         {
-            Assert.True(firstEntered.Wait(TimeSpan.FromSeconds(30)));
-            try
-            {
-                secondExit = second.Build().Run(requestB);
-            }
-            catch (Exception error)
-            {
-                secondError = error;
-            }
+            secondExit = secondService.Run(requestB);
+        }
+        catch (Exception error)
+        {
+            secondError = error;
         }
         finally
         {
@@ -78,10 +77,10 @@ public sealed class ConcurrentRunTests
         Assert.Equal([], Directory.GetFiles(Path.Combine(locks.Root, $"vm-{SelectedId}"), "run-*.lock"));
     }
 
-    // Test kind: collaboration guardrail; recover and check report an active run and leave its
-    // live guest agent untouched, exiting 0.
+    // Test kind: collaboration guardrail; check reports an active run and leaves its live guest
+    // agent untouched, exiting 0.
     [Fact]
-    public async Task ActiveRunSurvivesCheckAndRecoverWithExitZero()
+    public async Task ActiveRunSurvivesCheckWithExitZero()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -105,32 +104,23 @@ public sealed class ConcurrentRunTests
             if (command.Arguments.Count > 0 && command.Arguments[0] == "npm")
             {
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(30));
+                WaitOrThrow(release, "the active run to be released");
             }
 
             return defaults(command);
         };
         var request = active.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var activeService = active.Build();
+        var observerService = observer.Build();
         using var agent = StartFakeAgent(RunA);
-        var running = Task.Run(() => active.Build().Run(request));
+        var running = Task.Run(() => activeService.Run(request));
+        WaitOrThrow(entered, "the active run to enter its suite");
         int checkExit;
-        int recoverExit;
-        Exception? recoverError = null;
+
         try
         {
-            Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
-
             // Act
-            checkExit = observer.Build().Check(observer.Root);
-            try
-            {
-                recoverExit = observer.Build().Recover(observer.Root);
-            }
-            catch (Exception error)
-            {
-                recoverError = error;
-                recoverExit = -1;
-            }
+            checkExit = observerService.Check(observer.Root);
         }
         finally
         {
@@ -143,8 +133,6 @@ public sealed class ConcurrentRunTests
             // Assert
             Assert.Equal(0, activeExit);
             Assert.Equal(0, checkExit);
-            Assert.Null(recoverError);
-            Assert.Equal(0, recoverExit);
             Assert.Contains(RunA, observer.Output.ToString(), StringComparison.Ordinal);
             Assert.DoesNotContain("stop", observer.Driver.Operations);
             Assert.Empty(observer.Driver.Executes);
@@ -152,11 +140,255 @@ public sealed class ConcurrentRunTests
         }
         finally
         {
-            if (!agent.HasExited)
+            KillIfRunning(agent);
+        }
+    }
+
+    // Test kind: collaboration guardrail; recover reports an active run and leaves its live guest
+    // agent untouched, exiting 0.
+    [Fact]
+    public async Task ActiveRunSurvivesRecoverWithExitZero()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var locks = new TestWorkspace();
+        using var workspace = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var active = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-a", Lock = gate };
+        var observer = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
+        active.RunIds.Value = RunA;
+        active.Driver.State = VmPowerState.Running;
+        observer.Driver.State = VmPowerState.Running;
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var defaults = active.Driver.ExecuteHandler;
+        active.Driver.ExecuteHandler = command =>
+        {
+            if (command.Arguments.Count > 0 && command.Arguments[0] == "npm")
             {
-                agent.Kill();
-                agent.WaitForExit();
+                entered.Set();
+                WaitOrThrow(release, "the active run to be released");
             }
+
+            return defaults(command);
+        };
+        var request = active.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var activeService = active.Build();
+        var observerService = observer.Build();
+        using var agent = StartFakeAgent(RunA);
+        var running = Task.Run(() => activeService.Run(request));
+        WaitOrThrow(entered, "the active run to enter its suite");
+        int recoverExit;
+
+        try
+        {
+            // Act
+            recoverExit = observerService.Recover(observer.Root);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        var activeExit = await running;
+        try
+        {
+            // Assert
+            Assert.Equal(0, activeExit);
+            Assert.Equal(0, recoverExit);
+            Assert.Contains(RunA, observer.Output.ToString(), StringComparison.Ordinal);
+            Assert.Contains("left untouched", observer.Output.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("stop", observer.Driver.Operations);
+            Assert.Empty(observer.Driver.Executes);
+            Assert.False(agent.HasExited);
+        }
+        finally
+        {
+            KillIfRunning(agent);
+        }
+    }
+
+    // Test kind: true external-boundary guardrail; check reports an old runner's run as active
+    // while that runner holds the old VM-global lock and exits 0.
+    [Fact]
+    public void CheckReportsALegacyActiveRunWhileTheOldGlobalLockIsHeld()
+    {
+        // Arrange
+        using var locks = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var marker = locks.PathFor($"vm-{SelectedId}.unsafe");
+        File.WriteAllText(marker, RunA);
+        using var legacy = new FileStream(
+            locks.PathFor($"vm-{SelectedId}.lock"),
+            FileMode.OpenOrCreate,
+            FileAccess.ReadWrite,
+            FileShare.None);
+        var observer = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
+        observer.Driver.State = VmPowerState.Running;
+        var service = observer.Build();
+
+        // Act
+        var exit = service.Check(observer.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(["check", "verify-isolation"], observer.Driver.Operations);
+        Assert.Empty(observer.Driver.Executes);
+        Assert.Contains($"active run {RunA}", observer.Output.ToString(), StringComparison.Ordinal);
+        Assert.True(File.Exists(marker));
+        var candidate = Assert.Single(gate.Inspect(SelectedId));
+        Assert.Equal(RunA, candidate.RunId);
+        Assert.True(candidate.Legacy);
+        Assert.True(candidate.Active);
+    }
+
+    // Test kind: true external-boundary guardrail; recover sends no stop or cleanup for an old
+    // runner's run while that runner holds the old VM-global lock and exits 0.
+    [Fact]
+    public void RecoverLeavesALegacyActiveRunUntouchedWhileTheOldGlobalLockIsHeld()
+    {
+        // Arrange
+        using var locks = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var marker = locks.PathFor($"vm-{SelectedId}.unsafe");
+        File.WriteAllText(marker, RunA);
+        using var legacy = new FileStream(
+            locks.PathFor($"vm-{SelectedId}.lock"),
+            FileMode.OpenOrCreate,
+            FileAccess.ReadWrite,
+            FileShare.None);
+        var observer = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
+        observer.Driver.State = VmPowerState.Running;
+        var service = observer.Build();
+
+        // Act
+        var exit = service.Recover(observer.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(["check", "verify-isolation"], observer.Driver.Operations);
+        Assert.Empty(observer.Driver.Executes);
+        Assert.Contains("left untouched", observer.Output.ToString(), StringComparison.Ordinal);
+        Assert.True(File.Exists(marker));
+        Assert.True(legacy.CanRead);
+        var candidate = Assert.Single(gate.Inspect(SelectedId));
+        Assert.True(candidate.Legacy);
+        Assert.True(candidate.Active);
+        var record = Assert.Single(observer.Audit.Records, item => item.Action == RecoveryActions.ActiveSkip);
+        Assert.Contains(RunA, record.Output, StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary guardrail; a finishing run holds the per-VM power gate
+    // across its stop check and stop, so a concurrent start cannot see the VM as running and then
+    // be stopped underneath.
+    [Fact]
+    public async Task ConcurrentStartWaitsForThePowerGateUntilTheFinishingRunStopsTheVm()
+    {
+        // Arrange
+        using var locks = new TestWorkspace();
+        using var workspaceA = new TestWorkspace();
+        using var workspaceB = new TestWorkspace();
+        using var bWaitingAtGate = new ManualResetEventSlim(false);
+        using var secondQuery = new ManualResetEventSlim(false);
+        var events = new List<string>();
+        var eventLock = new object();
+        var gate = new FileRunLock(
+            locks.Root,
+            gateAttempts: 500,
+            gateDelay: TimeSpan.FromMilliseconds(5),
+            gateWait: _ =>
+            {
+                bWaitingAtGate.Set();
+                Thread.Sleep(5);
+            });
+        var first = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-a", Lock = gate };
+        var second = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
+        first.RunIds.Value = RunA;
+        second.RunIds.Value = RunB;
+        first.Driver.State = VmPowerState.Stopped;
+        second.Driver.State = VmPowerState.Stopped;
+        var requestA = first.Request(skipSetup: true) with { Workspace = workspaceA.Root };
+        var requestB = second.Request(skipSetup: true) with { Workspace = workspaceB.Root };
+        var secondService = second.Build();
+        var firstService = first.Build();
+        Task<int>? concurrentRun = null;
+        first.Driver.StartCallback = () =>
+        {
+            first.Driver.State = VmPowerState.Running;
+            second.Driver.State = VmPowerState.Running;
+        };
+        first.Driver.StopCallback = () =>
+        {
+            concurrentRun = Task.Run(() => secondService.Run(requestB));
+            WaitAnyOrThrow(
+                TimeSpan.FromSeconds(5),
+                "the concurrent run to wait for the power gate or proceed",
+                bWaitingAtGate,
+                secondQuery);
+            second.Driver.State = VmPowerState.Stopped;
+            lock (eventLock)
+            {
+                events.Add("first-stop");
+            }
+        };
+        second.Driver.QueryStateCallback = () =>
+        {
+            lock (eventLock)
+            {
+                events.Add("second-query-state");
+            }
+
+            secondQuery.Set();
+        };
+        second.Driver.StartCallback = () =>
+        {
+            second.Driver.State = VmPowerState.Running;
+            lock (eventLock)
+            {
+                events.Add("second-start");
+            }
+        };
+
+        // Act
+        var firstExit = firstService.Run(requestA);
+        var secondExit = await (concurrentRun
+            ?? throw new InvalidOperationException("the concurrent run was not started"));
+
+        // Assert
+        Assert.Equal(0, firstExit);
+        Assert.Equal(0, secondExit);
+        Assert.Equal(["first-stop", "second-query-state", "second-start"], events);
+        Assert.Contains("stop", first.Driver.Operations);
+        Assert.Contains("start", second.Driver.Operations);
+    }
+
+    private static void WaitOrThrow(ManualResetEventSlim signal, string description, TimeSpan? timeout = null)
+    {
+        if (!signal.Wait(timeout ?? TimeSpan.FromSeconds(30)))
+        {
+            throw new TimeoutException($"timed out waiting for {description}");
+        }
+    }
+
+    private static void WaitAnyOrThrow(TimeSpan timeout, string description, params ManualResetEventSlim[] signals)
+    {
+        var handles = signals.Select(signal => signal.WaitHandle).ToArray();
+        if (WaitHandle.WaitAny(handles, timeout) == WaitHandle.WaitTimeout)
+        {
+            throw new TimeoutException($"timed out waiting for {description}");
+        }
+    }
+
+    private static void KillIfRunning(Process agent)
+    {
+        if (!agent.HasExited)
+        {
+            agent.Kill();
+            agent.WaitForExit();
         }
     }
 

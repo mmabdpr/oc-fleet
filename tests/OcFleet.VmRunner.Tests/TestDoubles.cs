@@ -141,6 +141,10 @@ internal sealed class FakeVmDriver : IVmDriver
 
     public Action? ResumeCallback { get; set; }
 
+    public Action? QueryStateCallback { get; set; }
+
+    public Action? StopCallback { get; set; }
+
     public VmPowerState State { get; set; } = VmPowerState.Stopped;
 
     public Exception? QueryStateError { get; set; }
@@ -187,6 +191,7 @@ internal sealed class FakeVmDriver : IVmDriver
     public VmPowerState QueryState()
     {
         Operations.Add("query-state");
+        QueryStateCallback?.Invoke();
         if (QueryStateError is not null)
         {
             throw QueryStateError;
@@ -218,6 +223,7 @@ internal sealed class FakeVmDriver : IVmDriver
     public void Stop()
     {
         Operations.Add("stop");
+        StopCallback?.Invoke();
         if (StopError is not null)
         {
             throw StopError;
@@ -451,6 +457,8 @@ internal sealed class FakeRunLock : IRunLock
 {
     private readonly object _gate = new();
     private readonly HashSet<string> _activeRunIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _records = new(StringComparer.Ordinal);
+    private bool _powerGateHeld;
 
     public bool FailAcquire { get; set; }
 
@@ -464,11 +472,30 @@ internal sealed class FakeRunLock : IRunLock
 
     public bool OtherActiveRuns { get; set; }
 
+    public bool FailPowerGate { get; set; }
+
     public int Acquired { get; private set; }
 
     public int Released { get; private set; }
 
     public int Cleared { get; private set; }
+
+    public int PowerGateAcquired { get; private set; }
+
+    public int PowerGateReleased { get; private set; }
+
+    public bool PowerGateHeld
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _powerGateHeld;
+            }
+        }
+    }
+
+    public bool? HasOtherActiveCheckedWhileGateHeld { get; private set; }
 
     public List<string> VmIds { get; } = [];
 
@@ -477,6 +504,8 @@ internal sealed class FakeRunLock : IRunLock
     public List<string> AcquiredRunIds { get; } = [];
 
     public List<string> ClearedRunIds { get; } = [];
+
+    public List<string> PowerGateVmIds { get; } = [];
 
     public List<RunCandidate> StaleAcquired { get; } = [];
 
@@ -497,6 +526,7 @@ internal sealed class FakeRunLock : IRunLock
             Acquired++;
             AcquiredRunIds.Add(runId);
             _activeRunIds.Add(runId);
+            _records.Add(runId);
             return new Lease(this, vmId, runId);
         }
     }
@@ -511,7 +541,24 @@ internal sealed class FakeRunLock : IRunLock
                 throw new RunLockUnavailableException("cannot inspect the run ownership records");
             }
 
-            return [.. Candidates];
+            var candidates = new List<RunCandidate>(Candidates);
+            foreach (var active in _activeRunIds.OrderBy(id => id, StringComparer.Ordinal))
+            {
+                if (!candidates.Any(candidate => candidate.RunId == active && candidate.Active))
+                {
+                    candidates.Add(new RunCandidate(active, Legacy: false, Active: true));
+                }
+            }
+
+            foreach (var record in _records.OrderBy(id => id, StringComparer.Ordinal))
+            {
+                if (!candidates.Any(candidate => candidate.RunId == record))
+                {
+                    candidates.Add(new RunCandidate(record, Legacy: false, Active: false));
+                }
+            }
+
+            return candidates;
         }
     }
 
@@ -531,6 +578,8 @@ internal sealed class FakeRunLock : IRunLock
 
             StaleAcquired.Add(candidate);
             Candidates.Remove(candidate);
+            _records.Add(candidate.RunId);
+            _activeRunIds.Add(candidate.RunId);
             return new Lease(this, vmId, candidate.RunId);
         }
     }
@@ -544,9 +593,32 @@ internal sealed class FakeRunLock : IRunLock
                 throw new RunLockUnavailableException("cannot inspect the run ownership records");
             }
 
+            HasOtherActiveCheckedWhileGateHeld = _powerGateHeld;
             return OtherActiveRuns
                 || _activeRunIds.Any(active => !string.Equals(active, runId, StringComparison.Ordinal))
-                || Candidates.Any(candidate => candidate.Active && !string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
+                || Candidates.Any(candidate => candidate.Active
+                    && (candidate.Legacy || !string.Equals(candidate.RunId, runId, StringComparison.Ordinal)));
+        }
+    }
+
+    public IPowerGateLease AcquirePowerGate(string vmId)
+    {
+        lock (_gate)
+        {
+            PowerGateVmIds.Add(vmId);
+            if (FailPowerGate)
+            {
+                throw new RunLockUnavailableException("cannot acquire the VM power gate");
+            }
+
+            if (_powerGateHeld)
+            {
+                throw new RunLockUnavailableException("the VM power gate is already held");
+            }
+
+            _powerGateHeld = true;
+            PowerGateAcquired++;
+            return new PowerGateLease(this, vmId);
         }
     }
 
@@ -558,8 +630,19 @@ internal sealed class FakeRunLock : IRunLock
         }
     }
 
+    public bool HasRecord(string runId)
+    {
+        lock (_gate)
+        {
+            return _records.Contains(runId)
+                || Candidates.Any(candidate => string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
+        }
+    }
+
     private sealed class Lease(FakeRunLock owner, string vmId, string runId) : IRunLease
     {
+        private bool _cleared;
+
         public string VmId { get; } = vmId;
 
         public string RunId { get; } = runId;
@@ -568,6 +651,11 @@ internal sealed class FakeRunLock : IRunLock
         {
             lock (owner._gate)
             {
+                if (_cleared)
+                {
+                    return;
+                }
+
                 if (owner.FailClear)
                 {
                     throw new RunLockUnavailableException("cannot clear the run ownership record");
@@ -576,6 +664,8 @@ internal sealed class FakeRunLock : IRunLock
                 owner.Cleared++;
                 owner.ClearedRunIds.Add(RunId);
                 owner._activeRunIds.Remove(RunId);
+                owner._records.Remove(RunId);
+                _cleared = true;
             }
         }
 
@@ -584,6 +674,29 @@ internal sealed class FakeRunLock : IRunLock
             lock (owner._gate)
             {
                 owner.Released++;
+                owner._activeRunIds.Remove(RunId);
+            }
+        }
+    }
+
+    private sealed class PowerGateLease(FakeRunLock owner, string vmId) : IPowerGateLease
+    {
+        private bool _disposed;
+
+        public string VmId { get; } = vmId;
+
+        public void Dispose()
+        {
+            lock (owner._gate)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                owner._powerGateHeld = false;
+                owner.PowerGateReleased++;
+                _disposed = true;
             }
         }
     }

@@ -138,8 +138,12 @@ record only after the agent stop is verified and the guest state is removed.
 Teardown stops only a VM the runner started or resumed itself (a VM that was
 already running is left running, including one found running after a failed
 start or resume command, which is logged as `start_recovered`), and only when
-`--keep` is not set and no other active run record exists for the selected VM;
-it does so after suite, collection, or log failures.
+`--keep` is not set, this run's ownership record was cleared successfully, and
+no other active run record exists for the selected VM; it does so after suite,
+collection, or log failures. If clearing the run's own record fails, the VM is
+not stopped and the run reports teardown failure with
+`cleanup=stop_skipped_uncleared_record`. The start decision and the post-clear
+stop decision are serialized by the per-VM power gate described below.
 
 Reviewed visual baseline updates run only through
 `bash scripts/oc-fleet-vm.sh run --update-baselines --review-note "..."` with a
@@ -164,8 +168,34 @@ the agent log `/tmp/oc-fleet-ui-attest-<run-id>.log`. `check` and `recover`
 classify records read-only: an active record is reported and its agent is never
 signalled, stopped, or cleared, while only a stale record that recovery
 exclusively acquires can be stopped and removed. A run stops the selected VM
-only when it started or resumed that VM itself and no other active run record
-exists. Old VM-global lock files are ignored.
+only when it started or resumed that VM itself, its own ownership record was
+cleared, and no other active run record exists. A short-lived per-VM power gate
+serializes only the run start decision (power state read plus start or resume)
+and the teardown stop decision (post-clear active-run check plus stop); it is
+released before guest work, so it does not serialize suites or agents. A
+concurrent run that arrives while another run is deciding to stop waits on the
+gate and re-reads the power state after the stop, instead of starting on a VM
+about to be stopped.
+
+A new run never takes the old VM-global `vm-<sanitised>.lock` file, so distinct
+new runs stay concurrent. When a legacy `.unsafe` marker exists, `check` and
+`recover` probe the old `vm-<sanitised>.lock` while the marker is held: if the
+old lock is held, the legacy run is active and is reported untouched; only an
+unheld leftover old lock leaves the legacy marker stale. Clearing an ownership
+record treats an already missing path and proven contention with another clearer
+as cleared, while permission and other I/O failures still fail closed.
+
+A stale record observed while the VM is stopped is not cleared blindly: it stays
+cleanup-pending and exits 0 without guest commands, because the guest cannot be
+inspected while stopped. When the VM is running again, recovery or a new run's
+start sweep exclusively acquires that stale record and removes only that run's
+exact guest paths (workspace, channel directory, and log; never a glob) before
+clearing the record. If cleanup fails, the record is kept for a later attempt.
+
+Residual risk: an older runner binary does not honor the new per-VM power gate
+and may still stop the VM while a newer run is active. Do not stop a VM that a
+legacy-active run holds, and avoid mixing an old runner with concurrent new runs
+until the old runner is replaced by the rebuilt runner.
 
 ## Board app native window checks
 
@@ -293,8 +323,10 @@ Every run creates and exclusively holds a host-local ownership record keyed by
 the selected VM identity and its unique run id, and holds it from before the
 guest agent launches until its exit and guest cleanup are verified. While the
 record handle is held the run is active; a record whose handle is gone is a
-stale candidate. A legacy single-run unsafe marker is treated as a stale
-candidate, and the old VM-global lock file is ignored.
+stale candidate. A legacy single-run `.unsafe` marker is classified by probing
+the old VM-global `vm-<sanitised>.lock` while the marker is held: a held old
+lock marks the legacy run active and untouched, while an unheld leftover old
+lock leaves the marker stale. New runs never take the old lock file.
 
 When a run cannot verify that its guest agent stopped, its ownership record
 stays behind and the stale run can be resolved with
@@ -309,8 +341,12 @@ stays behind and the stale run can be resolved with
 3. Each stale record is exclusively acquired before inspection, so only one
    recovery can process it. A record that does not name a valid run id is kept
    and reported.
-4. A stopped VM cannot hold a live agent, so it counts as verified. A suspended,
-   paused, or unknown VM cannot be verified and keeps the record.
+4. When the VM is stopped, the guest cannot be inspected, so the record is
+   reported as cleanup-pending and kept instead of cleared; the command exits 0
+   without guest commands. A later running-VM recovery or run start sweep
+   exclusively acquires that stale record, removes the run's exact guest paths,
+   and clears it. A suspended, paused, or unknown VM cannot be verified and
+   keeps the record.
 5. A running VM is checked by a read-only guest script. It sends no signal and
    writes nothing. It passes only when the recorded process id is confirmed
    absent (or now belongs to an unrelated process) and no process in the
@@ -321,8 +357,9 @@ stays behind and the stale run can be resolved with
    run marker, then removes the run's guest paths. A probe error, timeout, or
    driver failure keeps the record and exits nonzero.
 6. Only after the verified verdict is written to the run audit log (action
-   `agent-verify`) is the acquired record cleared. Records owned by active runs
-   are reported with the `run-active-skip` audit action. There is no PID or
+   `agent-verify`) is the acquired record cleared; a cleanup-pending stopped-VM
+   verdict is audited without clearing. Records owned by active runs are
+   reported with the `run-active-skip` audit action. There is no PID or
    authorization override.
 
 ### Transient failures when starting the channel

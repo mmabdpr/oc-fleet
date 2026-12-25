@@ -91,6 +91,11 @@ internal interface IRunLease : IDisposable
     void Clear();
 }
 
+internal interface IPowerGateLease : IDisposable
+{
+    string VmId { get; }
+}
+
 internal interface IRunLock
 {
     /// <summary>
@@ -113,6 +118,12 @@ internal interface IRunLock
 
     /// <summary>Read-only: true when another run's record for the VM is active.</summary>
     bool HasOtherActiveRuns(string vmId, string runId);
+
+    /// <summary>
+    /// Exclusively acquires the short-lived per-VM power gate that serializes the start power
+    /// decision and the post-clear stop decision. Fails closed after a bounded wait.
+    /// </summary>
+    IPowerGateLease AcquirePowerGate(string vmId);
 }
 
 internal interface IChannelFacts

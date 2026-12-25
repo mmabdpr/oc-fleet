@@ -819,6 +819,452 @@ public sealed class PowerStateTests
         Assert.False(gate.HasOtherActiveRuns("99999999-2222-3333-4444-555555555555", "run-a"));
     }
 
+    // Test kind: true external-boundary test that a legacy marker is active while the old runner
+    // still holds the VM-global lock, never a stale candidate.
+    [Fact]
+    public void FileRunLockReportsALegacyMarkerAsActiveWhileTheOldGlobalLockIsHeld()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
+        using var legacy = new FileStream(
+            state.PathFor($"vm-{SelectedId}.lock"),
+            FileMode.OpenOrCreate,
+            FileAccess.ReadWrite,
+            FileShare.None);
+
+        // Act
+        var candidates = gate.Inspect(SelectedId);
+
+        // Assert
+        var candidate = Assert.Single(candidates);
+        Assert.Equal("run-legacy", candidate.RunId);
+        Assert.True(candidate.Legacy);
+        Assert.True(candidate.Active);
+    }
+
+    // Test kind: true external-boundary test that a leftover old lock file without a holder leaves
+    // the legacy marker stale.
+    [Fact]
+    public void FileRunLockReportsALegacyMarkerAsStaleWhenTheOldGlobalLockIsOnlyLeftover()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.lock"), "old");
+
+        // Act
+        var candidates = gate.Inspect(SelectedId);
+
+        // Assert
+        var candidate = Assert.Single(candidates);
+        Assert.Equal("run-legacy", candidate.RunId);
+        Assert.True(candidate.Legacy);
+        Assert.False(candidate.Active);
+    }
+
+    // Test kind: true external-boundary test that stale acquisition re-probes the old lock while
+    // the marker is held and refuses a legacy run whose old global lock is still held.
+    [Fact]
+    public void FileRunLockAcquireStaleReturnsNullWhenTheLegacyOldGlobalLockIsHeld()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
+        using var legacy = new FileStream(
+            state.PathFor($"vm-{SelectedId}.lock"),
+            FileMode.OpenOrCreate,
+            FileAccess.ReadWrite,
+            FileShare.None);
+        var candidate = new RunCandidate("run-legacy", Legacy: true, Active: false);
+
+        // Act
+        using var lease = gate.AcquireStale(SelectedId, candidate);
+
+        // Assert
+        Assert.Null(lease);
+    }
+
+    // Test kind: true external-boundary test that stale acquisition still acquires a legacy marker
+    // whose old global lock is only a leftover unheld file.
+    [Fact]
+    public void FileRunLockAcquireStaleAcquiresALegacyMarkerWhenTheOldGlobalLockIsOnlyLeftover()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.lock"), "old");
+        var candidate = new RunCandidate("run-legacy", Legacy: true, Active: false);
+
+        // Act
+        using var lease = gate.AcquireStale(SelectedId, candidate);
+
+        // Assert
+        Assert.NotNull(lease);
+        Assert.Equal("run-legacy", lease.RunId);
+        Assert.Equal(SelectedId, lease.VmId);
+    }
+
+    // Test kind: true external-boundary test that an unreadable old global lock fails closed when
+    // inspecting a legacy marker.
+    [Fact]
+    public void FileRunLockReportsAnUnreadableLegacyOldGlobalLockAsUnavailable()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
+        Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}.lock"));
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.Inspect(SelectedId));
+
+        // Assert
+        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary test that an unreadable old global lock fails closed when
+    // stale acquisition re-probes it.
+    [Fact]
+    public void FileRunLockAcquireStaleReportsAnUnreadableLegacyOldGlobalLockAsUnavailable()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-legacy");
+        Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}.lock"));
+        var candidate = new RunCandidate("run-legacy", Legacy: true, Active: false);
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.AcquireStale(SelectedId, candidate));
+
+        // Assert
+        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary test that a legacy marker held by the old runner counts as
+    // another active run even when its recorded id equals the caller's run id.
+    [Fact]
+    public void FileRunLockHasOtherActiveRunsDetectsAHeldLegacyRunEvenWithTheSameRunId()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-a");
+        using var legacy = new FileStream(
+            state.PathFor($"vm-{SelectedId}.lock"),
+            FileMode.OpenOrCreate,
+            FileAccess.ReadWrite,
+            FileShare.None);
+
+        // Act
+        var other = gate.HasOtherActiveRuns(SelectedId, "run-a");
+
+        // Assert
+        Assert.True(other);
+    }
+
+    // Test kind: true external-boundary test that a leftover legacy marker without a held old lock
+    // does not count as an active run.
+    [Fact]
+    public void FileRunLockHasOtherActiveRunsIgnoresAnUnheldLegacyMarker()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.unsafe"), "run-a");
+        File.WriteAllText(state.PathFor($"vm-{SelectedId}.lock"), "old");
+
+        // Act
+        var other = gate.HasOtherActiveRuns(SelectedId, "run-a");
+
+        // Assert
+        Assert.False(other);
+    }
+
+    // Test kind: true external-boundary test that the per-VM power gate excludes a second holder.
+    [Fact]
+    public void FileRunLockPowerGateExcludesASecondHolderUntilReleased()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root, gateAttempts: 1, gateDelay: TimeSpan.Zero);
+        using var first = gate.AcquirePowerGate(SelectedId);
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.AcquirePowerGate(SelectedId));
+
+        // Assert
+        Assert.Contains("power gate", error.Message, StringComparison.Ordinal);
+        Assert.Equal(SelectedId, first.VmId);
+    }
+
+    // Test kind: true external-boundary test that the power gate can be reacquired after release.
+    [Fact]
+    public void FileRunLockPowerGateCanBeAcquiredAfterRelease()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root, gateAttempts: 1, gateDelay: TimeSpan.Zero);
+        var first = gate.AcquirePowerGate(SelectedId);
+        first.Dispose();
+
+        // Act
+        using var second = gate.AcquirePowerGate(SelectedId);
+
+        // Assert
+        Assert.Equal(SelectedId, second.VmId);
+    }
+
+    // Test kind: true external-boundary test that the power gate waits for the current holder and
+    // acquires once it releases.
+    [Fact]
+    public void FileRunLockPowerGateWaitsForTheHolderToRelease()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var waits = 0;
+        IPowerGateLease? first = null;
+        var gate = new FileRunLock(
+            state.Root,
+            gateAttempts: 2,
+            gateDelay: TimeSpan.Zero,
+            gateWait: _ =>
+            {
+                waits++;
+                first!.Dispose();
+            });
+        first = gate.AcquirePowerGate(SelectedId);
+
+        // Act
+        using var second = gate.AcquirePowerGate(SelectedId);
+
+        // Assert
+        Assert.Equal(1, waits);
+        Assert.Equal(SelectedId, second.VmId);
+    }
+
+    // Test kind: true external-boundary test that repeated gate contention fails closed after the
+    // bounded number of waits without issuing power commands.
+    [Fact]
+    public void FileRunLockPowerGateTimesOutAfterBoundedWaits()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var waits = new List<TimeSpan>();
+        var gate = new FileRunLock(
+            state.Root,
+            gateAttempts: 2,
+            gateDelay: TimeSpan.Zero,
+            gateWait: waits.Add);
+        using var first = gate.AcquirePowerGate(SelectedId);
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.AcquirePowerGate(SelectedId));
+
+        // Assert
+        Assert.Equal(2, waits.Count);
+        Assert.Contains("timed out waiting for the VM power gate", error.Message, StringComparison.Ordinal);
+        Assert.Contains("no power command was issued", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary test that the power gate is held independently per VM.
+    [Fact]
+    public void FileRunLockPowerGateIsPerVm()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        using var first = gate.AcquirePowerGate(SelectedId);
+
+        // Act
+        using var second = gate.AcquirePowerGate("99999999-2222-3333-4444-555555555555");
+
+        // Assert
+        Assert.Equal("99999999-2222-3333-4444-555555555555", second.VmId);
+    }
+
+    // Test kind: true external-boundary test that the power gate file persists and is ignored by
+    // the record inspection.
+    [Fact]
+    public void FileRunLockPowerGateFileIsNotReportedAsARecord()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        using (gate.AcquirePowerGate(SelectedId))
+        {
+        }
+
+        // Act
+        var candidates = gate.Inspect(SelectedId);
+
+        // Assert
+        Assert.Empty(candidates);
+        Assert.True(File.Exists(state.PathFor($"vm-{SelectedId}/power.lock")));
+    }
+
+    // Test kind: true external-boundary test that a power gate storage failure fails closed.
+    [Fact]
+    public void FileRunLockPowerGateReportsStorageErrors()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        Directory.CreateDirectory(state.PathFor($"vm-{SelectedId}/power.lock"));
+        var gate = new FileRunLock(state.Root, gateAttempts: 1, gateDelay: TimeSpan.Zero);
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.AcquirePowerGate(SelectedId));
+
+        // Assert
+        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
+        Assert.Equal("run_lock_unavailable", error.Code);
+    }
+
+    // Test kind: true external-boundary test that a power gate directory creation failure fails closed.
+    [Fact]
+    public void FileRunLockPowerGateReportsDirectoryCreationErrors()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var blocker = state.PathFor("blocker");
+        File.WriteAllText(blocker, "not a directory");
+        var gate = new FileRunLock(blocker, gateAttempts: 1, gateDelay: TimeSpan.Zero);
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.AcquirePowerGate(SelectedId));
+
+        // Assert
+        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
+        Assert.Equal("run_lock_unavailable", error.Code);
+    }
+
+    // Test kind: state-based unit test that only missing-file and proven-contention failures count
+    // as a safe clear race.
+    [Fact]
+    public void IsClearRaceRecognizesOnlyMissingFilesAndProvenContention()
+    {
+        // Arrange
+        var missingFile = new FileNotFoundException("gone");
+        var missingDirectory = new DirectoryNotFoundException("gone");
+        var unixContention = new IOException("busy", 11);
+        var windowsContention = new IOException("sharing", unchecked((int)0x80070020));
+        var diskError = new IOException("disk", 5);
+        var denied = new UnauthorizedAccessException("denied");
+
+        // Act
+        var results = new[]
+        {
+            FileRunLock.IsClearRace(missingFile, LockPlatform.Linux),
+            FileRunLock.IsClearRace(missingDirectory, LockPlatform.Linux),
+            FileRunLock.IsClearRace(unixContention, LockPlatform.Linux),
+            FileRunLock.IsClearRace(windowsContention, LockPlatform.Windows),
+            FileRunLock.IsClearRace(diskError, LockPlatform.Linux),
+            FileRunLock.IsClearRace(denied, LockPlatform.Linux),
+        };
+
+        // Assert
+        Assert.Equal([true, true, true, true, false, false], results);
+    }
+
+    // Test kind: true external-boundary test that a record removed by a concurrent clearer is
+    // treated as cleared instead of failing teardown.
+    [Fact]
+    public void FileRunLockClearTreatsAConcurrentRemovalAsCleared()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(
+            state.Root,
+            deleteRecord: path =>
+            {
+                File.Delete(path);
+                throw new FileNotFoundException("the concurrent clearer removed the record", path);
+            });
+        using var lease = gate.Acquire(SelectedId, "run-a");
+
+        // Act
+        lease.Clear();
+
+        // Assert
+        Assert.Empty(gate.Inspect(SelectedId));
+    }
+
+    // Test kind: true external-boundary test that a deleted record directory from a concurrent
+    // clearer is treated as cleared.
+    [Fact]
+    public void FileRunLockClearTreatsAConcurrentDirectoryRemovalAsCleared()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(
+            state.Root,
+            deleteRecord: path =>
+            {
+                File.Delete(path);
+                var parent = Path.GetDirectoryName(path)
+                    ?? throw new InvalidOperationException("the record path has no directory");
+                Directory.Delete(parent);
+                throw new DirectoryNotFoundException("the concurrent clearer removed the directory");
+            });
+        using var lease = gate.Acquire(SelectedId, "run-a");
+
+        // Act
+        lease.Clear();
+
+        // Assert
+        Assert.False(Directory.Exists(state.PathFor($"vm-{SelectedId}")));
+    }
+
+    // Test kind: true external-boundary test that a Windows sharing violation while another
+    // clearer removes the record is treated as cleared.
+    [Fact]
+    public void FileRunLockClearTreatsAContendedWindowsDeletionAsCleared()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(
+            state.Root,
+            LockPlatform.Windows,
+            deleteRecord: path =>
+            {
+                File.Delete(path);
+                throw new IOException("sharing violation", unchecked((int)0x80070020));
+            });
+        using var lease = gate.Acquire(SelectedId, "run-a");
+
+        // Act
+        lease.Clear();
+
+        // Assert
+        Assert.Empty(gate.Inspect(SelectedId));
+    }
+
+    // Test kind: true external-boundary test that a non-race I/O failure still fails a clear and
+    // leaves the record.
+    [Fact]
+    public void FileRunLockClearStillFailsClosedForANonRaceIoFailure()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(
+            state.Root,
+            LockPlatform.Linux,
+            deleteRecord: _ => throw new IOException("disk error", 5));
+        using var lease = gate.Acquire(SelectedId, "run-a");
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(lease.Clear);
+
+        // Assert
+        Assert.Contains("cannot clear the run ownership record", error.Message, StringComparison.Ordinal);
+        Assert.Equal("run-a", Assert.Single(gate.Inspect(SelectedId)).RunId);
+    }
+
     // Test kind: state-based unit test for the default lock directory choice.
     [Theory]
     [InlineData("/data", "/tmp", "/data")]

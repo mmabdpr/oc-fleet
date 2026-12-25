@@ -14,4 +14,11 @@ internal static class RunLockFiles
     /// <summary>Opens an existing record exclusively; fails when another holder has it open.</summary>
     public static FileStream OpenExistingExclusive(string path) =>
         new(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+    /// <summary>Opens or creates a persistent lock file exclusively for the per-VM power gate.</summary>
+    public static FileStream OpenOrCreateExclusive(string path) =>
+        new(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    /// <summary>Deletes a record file or treats an already missing path as deleted.</summary>
+    public static void Delete(string path) => File.Delete(path);
 }

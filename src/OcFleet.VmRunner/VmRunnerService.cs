@@ -240,10 +240,12 @@ internal sealed class VmRunnerService(
         var paths = PathsFor(candidate);
         var state = driver.QueryState();
         string verdict;
+        var clearRecord = true;
         switch (state)
         {
             case VmPowerState.Stopped:
-                verdict = $"verified: the VM is stopped, so no agent for run {runId} can be alive";
+                verdict = $"pending: the VM is stopped, so guest state for run {runId} remains cleanup-pending until the VM is running";
+                clearRecord = false;
                 break;
             case VmPowerState.Running:
                 var verify = driver.Execute(new ExecCommand(
@@ -301,9 +303,51 @@ internal sealed class VmRunnerService(
             null,
             verdict,
             null));
+        if (!clearRecord)
+        {
+            output.WriteLine($"ui-vm: {verdict}; the ownership record is kept cleanup-pending");
+            return true;
+        }
+
         lease.Clear();
         output.WriteLine($"ui-vm: {verdict}; the ownership record was cleared");
         return true;
+    }
+
+    private static void CleanStaleRuns(
+        IVmDriver driver,
+        VmPolicy policy,
+        IRunLock runLock,
+        IAuditLog audit,
+        string ownRunId,
+        List<string> logLines,
+        TextWriter output,
+        TextWriter error)
+    {
+        foreach (var candidate in runLock.Inspect(policy.SelectedId))
+        {
+            if (candidate.Active
+                || string.Equals(candidate.RunId, ownRunId, StringComparison.Ordinal)
+                || !IsValidRunId(candidate.RunId))
+            {
+                continue;
+            }
+
+            using var staleLease = runLock.AcquireStale(policy.SelectedId, candidate);
+            if (staleLease is null)
+            {
+                continue;
+            }
+
+            if (RecoverStaleRun(driver, policy, audit, ownRunId, candidate, staleLease, output, error))
+            {
+                logLines.Add($"stale_cleanup=cleared:{candidate.RunId}");
+            }
+            else
+            {
+                logLines.Add($"stale_cleanup=pending:{candidate.RunId}");
+            }
+        }
     }
 
     private static bool RemoveStaleGuestState(IVmDriver driver, string runId, out string failure)
@@ -370,7 +414,8 @@ internal sealed class VmRunnerService(
         using var lease = runLock.Acquire(policy.SelectedId, runId);
         var primaryAudit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
         var recoveryAudit = auditFactory(Path.Combine(runDirectory, "recovery-audit.jsonl"));
-        var driver = driverFactory(policy, runId, new RecoveryAuditLog(primaryAudit, recoveryAudit));
+        var runAudit = new RecoveryAuditLog(primaryAudit, recoveryAudit);
+        var driver = driverFactory(policy, runId, runAudit);
 
         var workspace = Path.GetFullPath(request.Workspace);
         var guestRoot = request.GuestRoot.Length == 0 ? DefaultGuestRoot : request.GuestRoot;
@@ -384,6 +429,7 @@ internal sealed class VmRunnerService(
         string? collectError = null;
         var verified = false;
         var startDispatched = false;
+        var ownCleared = false;
         var started = false;
         var guestTouched = false;
         var agentLaunched = false;
@@ -410,25 +456,29 @@ internal sealed class VmRunnerService(
                 null,
                 null));
             logLines.Add("recovery=reserved");
-            var state = driver.QueryState();
-            logLines.Add($"vm_state={state}");
-            switch (state)
+            using (runLock.AcquirePowerGate(policy.SelectedId))
             {
-                case VmPowerState.Running:
-                    break;
-                case VmPowerState.Stopped:
-                    Dispatch(driver, driver.Start, logLines, ref startDispatched);
-                    break;
-                case VmPowerState.Suspended or VmPowerState.Paused:
-                    Dispatch(driver, driver.Resume, logLines, ref startDispatched);
-                    break;
-                default:
-                    throw new DriverUnavailableException($"the selected VM is in an unsupported power state: {state}");
+                var state = driver.QueryState();
+                logLines.Add($"vm_state={state}");
+                switch (state)
+                {
+                    case VmPowerState.Running:
+                        break;
+                    case VmPowerState.Stopped:
+                        Dispatch(driver, driver.Start, logLines, ref startDispatched);
+                        break;
+                    case VmPowerState.Suspended or VmPowerState.Paused:
+                        Dispatch(driver, driver.Resume, logLines, ref startDispatched);
+                        break;
+                    default:
+                        throw new DriverUnavailableException($"the selected VM is in an unsupported power state: {state}");
+                }
             }
 
             started = true;
             WaitForReady(driver);
             guestTouched = true;
+            CleanStaleRuns(driver, policy, runLock, runAudit, runId, logLines, output, error);
             driver.CopyIn(workspace, repo, CopyExcludes);
             StartChannel(
                 driver,
@@ -491,6 +541,7 @@ internal sealed class VmRunnerService(
                     }
 
                     lease.Clear();
+                    ownCleared = true;
                 }
                 catch (VmRunnerException exception)
                 {
@@ -504,25 +555,35 @@ internal sealed class VmRunnerService(
                 {
                     if (startDispatched && !request.Keep)
                     {
-                        try
+                        if (!ownCleared)
                         {
-                            if (runLock.HasOtherActiveRuns(policy.SelectedId, runId))
-                            {
-                                logLines.Add("cleanup=stop_skipped_other_active_run");
-                            }
-                            else
-                            {
-                                logLines.Add("cleanup=stop");
-                                driver.Stop();
-                            }
+                            logLines.Add("cleanup=stop_skipped_uncleared_record");
                         }
-                        catch (VmRunnerException exception)
+                        else
                         {
-                            teardownError = exception.Message;
-                        }
-                        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                        {
-                            teardownError = exception.Message;
+                            try
+                            {
+                                using (runLock.AcquirePowerGate(policy.SelectedId))
+                                {
+                                    if (runLock.HasOtherActiveRuns(policy.SelectedId, runId))
+                                    {
+                                        logLines.Add("cleanup=stop_skipped_other_active_run");
+                                    }
+                                    else
+                                    {
+                                        logLines.Add("cleanup=stop");
+                                        driver.Stop();
+                                    }
+                                }
+                            }
+                            catch (VmRunnerException exception)
+                            {
+                                teardownError = exception.Message;
+                            }
+                            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                            {
+                                teardownError = exception.Message;
+                            }
                         }
                     }
                 }
