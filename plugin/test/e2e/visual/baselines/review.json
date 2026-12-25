@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Reviewed GUI/TUI screenshots and card size, risk, and priority tokens. Added and reviewed the missing-board guidance baseline with Check again control, consistent workspace wording, and next-step copy. Refreshed per-column card scroll containers, the TUI restart loop and tag controls with their key hints, and current semantic host risk colors because the shipped UI added those controls and now uses host status tokens. The popup clips lane bottoms and has a taller footer; accepted because every card and control remains whole.",
+  "note": "Popup footer keeps the tag shortcuts in two hint rows with the close action clear of the bottom border",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -145,7 +145,7 @@
     },
     {
       "path": "screenshots/tui/tui-popup.svg",
-      "sha256": "e3282c17996f3c6b8df56b64f99269eef6eaa3451337b75b1dc9549f74523f62"
+      "sha256": "9d0085b2482cb2939613bda1f3cd7dcd97f9d6bc9c659eebd0b3eb4e67fab7c7"
     },
     {
       "path": "screenshots/tui/tui-sort-dialog.svg",
@@ -177,7 +177,7 @@
     },
     {
       "path": "tui/tui-popup.txt",
-      "sha256": "e57be5b39d74f2e3dc16d7d2afdcde82068d9726116fc4d4b551d0b7a74a49f7"
+      "sha256": "4fd17234893523ad212fa84c2b9313562ff43a3fc2980529a66dd269bd43b731"
     },
     {
       "path": "tui/tui-sort-dialog.txt",
