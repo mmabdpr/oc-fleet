@@ -63,11 +63,14 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   excluded from baseline geometry. It exposes `dismissDialog()` for host
   dismissal tests and never calls the task dialog callback from `Dialog.Close()`.
   `fixtures/tui-host.tsx` reads `TUI_HOST_STATE`
-  (`populated|empty|loading|error|blocked`).
+  (`populated|empty|loading|error|blocked`) and the optional `TUI_HOST_ACTION`
+  (`glossary` waits for the `oc-fleet.open` keymap command and runs
+  `/fleet glossary` through the real keymap dispatch).
 - `harness/board-data.ts` owns the fixture data: populated, empty, blocked (with a
-  reason), and a token-variant board covering `XS`/`S`/`M`/`L` sizes and
-  trivial/standard/risky/unclassified risks. Fixtures never touch the user's
-  board, layout, or `drafts.sqlite`.
+  reason), a token-variant board covering `XS`/`S`/`M`/`L` sizes and
+  trivial/standard/risky/unclassified risks, and glossary rows with active terms,
+  aliases, a long definition and alias list, and one archived term that the view
+  filters out. Fixtures never touch the user's board, layout, or `drafts.sqlite`.
 
 ## Covered scenarios
 
@@ -83,6 +86,14 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   `host-dialog-task` present), both with full-size screenshots and baselines.
 - `gui-tokens`: side panel against the token-variant board, comparing the layout
   baseline and the exact design-token baseline.
+- Glossary: `gui-glossary-side`, `gui-glossary-popup`, and `gui-glossary-inbox`
+  open **Fleet actions → Open glossary** in the sidebar, popup, and 360px Inbox
+  layouts. They assert the glossary panel replaces the board region, active terms
+  and avoid aliases render while the archived term is omitted, the layout analyzer
+  reports no violations, and the browser RPC journal contains only the glossary
+  query for the open action. `tui-glossary` runs the TUI glossary action, analyzes
+  the dialog as an overlay, and asserts the rendered terms, definitions, and avoid
+  aliases.
 - TUI: 150x45 populated panel, empty, loading, error, blocked, and open sort
   dialog; narrow 80x50 panel and 150x45 popup populated only.
 - Seeded regressions run through the real plugin and are asserted directly

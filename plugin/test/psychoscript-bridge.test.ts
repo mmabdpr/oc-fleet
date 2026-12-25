@@ -72,12 +72,14 @@ test("the query and command method allowlists are populated", () => {
     assert.equal(populated, true)
     assert.ok(query.includes("status"))
     assert.ok(query.includes("export"))
+    assert.ok(query.includes("glossary"))
     assert.equal(query.includes("ensure"), false)
     assert.equal(query.includes("loop_decision"), false)
     assert.ok(command.includes("add"))
     assert.ok(command.includes("delivery"))
     assert.ok(command.includes("ensure"))
     assert.ok(command.includes("loop_decision"))
+    assert.equal(command.includes("glossary"), false)
 })
 
 test("the query and command method allowlists are disjoint", () => {
@@ -107,6 +109,47 @@ test("quota is classified as a command method rather than a query method", () =>
 
     // Assert
     assert.deepEqual(classification, { query: false, command: true })
+})
+
+// Boundary kind (R-0003): allowlist guardrail for the read-only glossary view.
+// The glossary is queried through the query port and is never a command.
+test("glossary is classified as a query method rather than a command method", () => {
+    // Arrange
+    const query = new Set(bridgeModule.QUERY_METHODS)
+    const command = new Set(bridgeModule.COMMAND_METHODS)
+
+    // Act
+    const classification = {
+        query: query.has("glossary"),
+        command: command.has("glossary"),
+    }
+
+    // Assert
+    assert.deepEqual(classification, { query: true, command: false })
+})
+
+test("query call forwards glossary through the server call handler", async () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success({ terms: [] }))
+
+    // Act
+    const result = await bridge.query.call("/repo", "glossary", {})
+
+    // Assert
+    assert.deepEqual(result, { terms: [] })
+    assert.deepEqual(calls[0]?.input, { root: "/repo", method: "glossary", params: {} })
+})
+
+test("command call rejects glossary before touching the transport", () => {
+    // Arrange
+    const { bridge, calls } = bridgeWith(success("unused"))
+
+    // Act
+    const failure = captureFailure(() => bridge.command.call("/repo", "glossary", {}))
+
+    // Assert
+    assert.equal(failure, 'fleet RPC command cannot invoke "glossary"')
+    assert.equal(calls.length, 0)
 })
 
 function bridgeFailure(options: unknown): string {

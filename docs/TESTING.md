@@ -423,13 +423,21 @@ from the selected VM, in every affected layout (sidebar, popup, Inbox):
 
 ### Glossary view coverage
 
-The read-only glossary view is covered at three levels without launching a host
-UI: a pure mapper test (ordering, archived terms, empty and error states,
-immutability), controller collaboration tests with a recording query port that
-prove only the list query is called, and deterministic layout assertions that
-every wrapped line fits the narrow, popup, and panel widths. Real-host
-screenshots of the Glossary button and list in each layout, including Inbox, are
-captured only in the selected VM and are attached to the review, not committed.
+The read-only glossary view is covered at four levels. State-based unit tests
+cover the pure board projection (archived filtering, case-insensitive term
+ordering, alias-to-avoid mapping, empty, loading, and error states), with a
+parity contract against the shared glossary projector. Collaboration tests use
+recording query and command ports to prove that opening, refreshing, and closing
+the view call only the glossary query and never a term command. Contract tests
+render the glossary panel in the owned view and the host adapter, asserting the
+view keys, alias omission, region replacement, read-only controls, and wrapped
+content at narrow widths. The guarded VM visual suite runs the real GUI in the
+sidebar, popup, and Inbox layouts and the real TUI host, asserting the layout
+analyzer, rendered text, and that the browser RPC journal contains only the
+glossary query for the open action. The glossary baselines are committed; the
+before and after VM screenshots for each layout are attached as review evidence.
+The plugin's structural contracts and the visual fixture details are described
+in [the visual regression guide](testing-visual-regression.md).
 
 ## Commands
 

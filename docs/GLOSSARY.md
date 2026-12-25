@@ -42,13 +42,13 @@ Writes go only through these commands:
 
 ## Viewing the glossary
 
-The board GUI (popup, side panel, and Inbox layouts) has a **Glossary** button
-that opens a read-only list of the active terms, ordered by name, each with its
-definition and the aliases to avoid. In the terminal UI, run `/fleet glossary`
-for the same list. Both views load the terms through `fleet_glossary`, refresh
-with the board, and show an explicit empty or error message instead of a blank
-list. Neither view can add, change, or archive a term; use the write commands
-below for that.
+The board GUI (popup, side panel, and Inbox layouts) opens a read-only glossary
+from **Fleet actions → Open glossary**. It lists the active terms, ordered by
+name, each with its definition and the aliases to avoid. In the terminal UI,
+run `/fleet glossary` for the same list. Both views load the terms through the
+`fleet_glossary` query, refresh with the board, and show explicit loading, empty,
+or error states instead of a blank list. Neither view can add, change, or archive
+a term; use the write commands below for that.
 
 ## How agents use it
 
