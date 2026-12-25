@@ -9,6 +9,8 @@ import {
     LOOP_TITLE,
     applyAgentModels,
     compareLoopModel,
+    createQuotaStopPort,
+    deliverQuotaStop,
     describeLoopModel,
     LoopLeaseHeldError,
     ensureLoopSession,
@@ -27,6 +29,7 @@ import {
     clearLoopCandidate,
     settleLoopCandidate,
     settleLoopCandidateLeased,
+    replayQuotaStop,
     restartLoopSession,
     rotateLoopSession,
     resolveAgentModels,
@@ -48,6 +51,9 @@ import type {
     LoopSessionDeps,
     LoopSessionInfo,
     LoopSessionLookupDeps,
+    QuotaStopDeps,
+    QuotaStopIntent,
+    QuotaStopPort,
 } from "../src/loop-session.ts"
 import { createSessionClient } from "../src/ports.ts"
 import type { SessionModel } from "../src/ports.ts"
@@ -660,6 +666,7 @@ function loopSessionFixture(
             live.delete(projectRoot)
         },
         sessionInfo: async (sessionID) => infos.get(sessionID),
+        targetSession: async (sessionID) => infos.get(sessionID),
         readSessionKey: async (projectRoot) => stored.get(projectRoot),
         readLegacySessionKey: async () => legacy.value,
         rememberSession: async (_projectRoot, sessionID) => {
@@ -3017,4 +3024,579 @@ test("a restart refuses to continue when the retained candidate record cannot be
     assert.equal(result.action, "failed")
     assert.match(result.error ?? "", /record from an earlier restart/)
     assert.deepEqual(fixture.created, [])
+})
+
+// ---- quota stop journal -------------------------------------------------
+
+// Fake engine with the journal's semantics: record and ack are generation
+// compare-and-swap, ack of an unknown id is the idempotent "none", and the
+// lifecycle fence and place commands each advance the generation (fence also
+// clears a matching placement). Contract cases below pin the same replies the
+// C# engine tests assert.
+function quotaJournalFixture(initial?: QuotaStopIntent) {
+    const state = {
+        generation: initial ? 1 : 0,
+        intent: initial,
+        ids: 0,
+        calls: [] as string[],
+        ackFailures: 0,
+        loseAckReply: false,
+        readFails: false,
+        recordFails: false,
+        placement: undefined as string | undefined,
+        fenced: new Set<string>(),
+    }
+    const port: QuotaStopPort = {
+        newId: () => `stop_${++state.ids}`,
+        read: async () => {
+            state.calls.push("read")
+            if (state.readFails) throw new Error("engine down")
+            return { generation: state.generation, intent: state.intent }
+        },
+        record: async (_root, input) => {
+            state.calls.push(`record:${input.id}:${input.session}`)
+            if (state.recordFails) throw new Error("engine down")
+            if (input.generation !== state.generation) return { action: "stale" }
+            if (state.intent) return { action: "pending" }
+            state.intent = { id: input.id, session: input.session }
+            state.generation += 1
+            return { action: "recorded" }
+        },
+        ack: async (_root, input) => {
+            state.calls.push(`ack:${input.id}`)
+            if (state.ackFailures > 0) {
+                state.ackFailures -= 1
+                throw new Error("engine down")
+            }
+            if (input.generation !== state.generation) return { action: "stale" }
+            if (state.intent?.id !== input.id) return { action: "none" }
+            state.intent = undefined
+            state.generation += 1
+            if (state.loseAckReply) throw new Error("reply lost")
+            return { action: "acked" }
+        },
+    }
+    const fence = (sessionID: string) => {
+        if (state.fenced.has(sessionID)) return
+        state.fenced.add(sessionID)
+        if (state.placement === sessionID) state.placement = undefined
+        state.generation += 1
+    }
+    const place = (sessionID: string) => {
+        state.placement = sessionID
+        state.generation += 1
+    }
+    return { port, state, fence, place }
+}
+
+// The fake engine reports no placement until a test places one, as a fresh
+// lifecycle does.
+function quotaStopFixture(initial?: QuotaStopIntent, liveSession: string | null = "ses_stale") {
+    const journal = quotaJournalFixture(initial)
+    const lease = leaseFixture()
+    const sessions = new Map<string, LoopSessionInfo>()
+    const host: { live: string | undefined; retired: string[]; retireFails: boolean; lookupFails: boolean } = {
+        live: liveSession ?? undefined,
+        retired: [],
+        retireFails: false,
+        lookupFails: false,
+    }
+    const track = (sessionID: string, directory = LOOP_ROOT) => {
+        sessions.set(sessionID, { id: sessionID, parentID: "ses_parent", location: { directory } })
+    }
+    if (host.live) track(host.live)
+    const deps: QuotaStopDeps = {
+        lease: lease.port,
+        quotaStop: journal.port,
+        liveSession: () => host.live,
+        readSessionKey: async () => undefined,
+        readLegacySessionKey: async () => undefined,
+        sessionInfo: async (sessionID) => sessions.get(sessionID),
+        targetSession: async (sessionID) => {
+            if (host.lookupFails) throw new Error("host down")
+            return sessions.get(sessionID)
+        },
+        retireSession: async (_root, sessionID) => {
+            journal.state.calls.push(`retire:${sessionID}`)
+            journal.fence(sessionID)
+            if (host.retireFails) throw new Error("archive denied")
+            host.retired.push(sessionID)
+            sessions.delete(sessionID)
+            if (host.live === sessionID) host.live = undefined
+        },
+        logError: (message) => {
+            journal.state.calls.push(`error:${message}`)
+        },
+    }
+    return { deps, journal: journal.state, host, sessions, track, place: journal.place, lease: lease.state }
+}
+
+// Test kind: collaboration test (call order on recording ports). The fake
+// engine advances the generation on retirement, so the acknowledgement only
+// succeeds at the generation read after the fence.
+test("the quota stop is journaled before the host session is retired", async () => {
+    // Arrange
+    const fixture = quotaStopFixture()
+
+    // Act
+    const result = await deliverQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "retired")
+    assert.deepEqual(fixture.journal.calls, [
+        "read",
+        "record:stop_1:ses_stale",
+        "read",
+        "retire:ses_stale",
+        "read",
+        "ack:stop_1",
+    ])
+    assert.equal(fixture.journal.intent, undefined)
+})
+
+// Test kind: contract test with a fake host and fake engine.
+test("an engine outage on the first acknowledgement leaves the quota stop pending", async () => {
+    // Arrange
+    const fixture = quotaStopFixture()
+    fixture.journal.ackFailures = 1
+
+    // Act
+    const result = await deliverQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "ack_pending")
+    assert.deepEqual(fixture.host.retired, ["ses_stale"])
+    assert.deepEqual(fixture.journal.intent, { id: "stop_1", session: "ses_stale" })
+})
+
+// Test kind: contract test with a fake host and fake engine. The seeded state is
+// what an acknowledgement outage leaves behind: pending intent, stale session
+// gone, and the replacement tracked and placed.
+test("a replay after an acknowledgement outage clears the intent and never retires the replacement", async () => {
+    // Arrange
+    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" }, "ses_replacement")
+    fixture.place("ses_replacement")
+
+    // Act
+    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "dropped")
+    assert.deepEqual(fixture.host.retired, [])
+    assert.deepEqual(fixture.sessions.has("ses_replacement"), true)
+    assert.equal(fixture.journal.placement, "ses_replacement")
+    assert.equal(fixture.journal.intent, undefined)
+})
+
+// Test kind: contract test with a fake host and fake engine.
+test("a lost reply to the first acknowledgement is reported as pending", async () => {
+    // Arrange
+    const fixture = quotaStopFixture()
+    fixture.journal.loseAckReply = true
+
+    // Act
+    const result = await deliverQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "ack_pending")
+    assert.deepEqual(fixture.host.retired, ["ses_stale"])
+})
+
+// Test kind: contract test with a fake host and fake engine. The seeded state is
+// what a lost reply leaves behind: the engine already cleared the intent.
+test("a replay after a lost acknowledgement reply does nothing to the host", async () => {
+    // Arrange
+    const fixture = quotaStopFixture(undefined, "ses_replacement")
+
+    // Act
+    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "none")
+    assert.deepEqual(fixture.host.retired, [])
+})
+
+// Test kind: contract test with a fake host and fake engine. The stale session
+// is retired even while the engine placement names a different, live replacement.
+test("a replay retires the named stale session once and leaves the placed replacement", async () => {
+    // Arrange
+    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" }, "ses_replacement")
+    fixture.track("ses_stale")
+    fixture.place("ses_replacement")
+
+    // Act
+    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "retired")
+    assert.deepEqual(fixture.host.retired, ["ses_stale"])
+    assert.equal(fixture.sessions.has("ses_replacement"), true)
+    assert.equal(fixture.journal.placement, "ses_replacement")
+    assert.equal(fixture.journal.intent, undefined)
+})
+
+// Test kind: collaboration test (the re-read settles an intent another path cleared).
+test("a replay does not acknowledge an intent cleared while the session was retired", async () => {
+    // Arrange
+    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" })
+    const read = fixture.deps.quotaStop.read
+    let reads = 0
+    fixture.deps.quotaStop.read = async (root) => {
+        const view = await read(root)
+        reads += 1
+        return reads === 1 ? view : { ...view, intent: undefined }
+    }
+
+    // Act
+    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "retired")
+    assert.deepEqual(fixture.host.retired, ["ses_stale"])
+    assert.equal(
+        fixture.journal.calls.some((call) => call.startsWith("ack:")),
+        false,
+    )
+})
+
+// Test kind: contract test with a fake host and fake engine.
+test("a replay never retires a session of another project", async () => {
+    // Arrange
+    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" })
+    fixture.track("ses_stale", "/elsewhere")
+
+    // Act
+    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "dropped")
+    assert.deepEqual(fixture.host.retired, [])
+    assert.equal(fixture.journal.intent, undefined)
+})
+
+// Test kind: collaboration test (a failed lookup must not reach the acknowledgement).
+test("a replay whose session lookup fails keeps the intent pending", async () => {
+    // Arrange
+    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" })
+    fixture.host.lookupFails = true
+
+    // Act
+    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "lookup_failed")
+    assert.deepEqual(fixture.journal.calls, ["read"])
+})
+
+test("a failed host retirement keeps the intent pending", async () => {
+    // Arrange
+    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" })
+    fixture.host.retireFails = true
+
+    // Act
+    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "retire_failed")
+    assert.match(result.error ?? "", /archive denied/)
+    assert.deepEqual(fixture.journal.intent, { id: "stop_1", session: "ses_stale" })
+})
+
+test("a stale acknowledgement leaves the intent pending for the next replay", async () => {
+    // Arrange
+    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" })
+    const read = fixture.deps.quotaStop.read
+    fixture.deps.quotaStop.read = async (root) => {
+        const view = await read(root)
+        return { ...view, generation: view.generation - 1 }
+    }
+
+    // Act
+    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "ack_pending")
+    assert.deepEqual(fixture.journal.intent, { id: "stop_1", session: "ses_stale" })
+})
+
+test("a replay over an unreadable journal reports unavailable and touches no host session", async () => {
+    // Arrange
+    const fixture = quotaStopFixture()
+    fixture.journal.readFails = true
+
+    // Act
+    const replay = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(replay.action, "journal_unavailable")
+    assert.deepEqual(fixture.host.retired, [])
+})
+
+test("a delivery over an unreadable journal reports unavailable and touches no host session", async () => {
+    // Arrange
+    const fixture = quotaStopFixture()
+    fixture.journal.readFails = true
+
+    // Act
+    const delivery = await deliverQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(delivery.action, "journal_unavailable")
+    assert.deepEqual(fixture.host.retired, [])
+})
+
+test("a journal write outage delivers nothing to the host", async () => {
+    // Arrange
+    const fixture = quotaStopFixture()
+    fixture.journal.recordFails = true
+
+    // Act
+    const result = await deliverQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "journal_unavailable")
+    assert.deepEqual(fixture.host.retired, [])
+})
+
+test("a refused journal write delivers nothing to the host", async () => {
+    // Arrange
+    const fixture = quotaStopFixture()
+    const record = fixture.deps.quotaStop.record
+    fixture.deps.quotaStop.record = async (root, input) => record(root, { ...input, generation: 99 })
+
+    // Act
+    const result = await deliverQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "journal_unavailable")
+    assert.deepEqual(fixture.host.retired, [])
+})
+
+test("delivering with no live loop session records nothing", async () => {
+    // Arrange
+    const fixture = quotaStopFixture(undefined, null)
+
+    // Act
+    const result = await deliverQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "none")
+    assert.equal(fixture.journal.intent, undefined)
+})
+
+test("delivering while an intent is pending replays it instead of recording a second", async () => {
+    // Arrange
+    const fixture = quotaStopFixture({ id: "stop_old", session: "ses_stale" })
+
+    // Act
+    const result = await deliverQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.id, "stop_old")
+    assert.equal(
+        fixture.journal.calls.some((call) => call.startsWith("record:")),
+        false,
+    )
+})
+
+test("a replay with nothing journaled does nothing", async () => {
+    // Arrange
+    const fixture = quotaStopFixture()
+
+    // Act
+    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "none")
+    assert.deepEqual(fixture.host.retired, [])
+})
+
+test("a quota stop replay reports busy while another operation holds the lease", async () => {
+    // Arrange
+    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" })
+    await fixture.deps.lease.acquire(LOOP_ROOT)
+
+    // Act
+    const replay = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(replay.action, "busy")
+    assert.deepEqual(fixture.host.retired, [])
+})
+
+test("a quota stop delivery reports busy while another operation holds the lease", async () => {
+    // Arrange
+    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" })
+    await fixture.deps.lease.acquire(LOOP_ROOT)
+
+    // Act
+    const delivery = await deliverQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(delivery.action, "busy")
+    assert.deepEqual(fixture.host.retired, [])
+})
+
+// Test kind: collaboration test (start path drives the replay).
+test("ensureLoopSession replays a journaled quota stop before choosing a session", async () => {
+    // Arrange
+    const stop = quotaStopFixture({ id: "stop_1", session: "ses_live" }, "ses_live")
+    const fixture = loopSessionFixture({
+        quotaStop: stop.deps.quotaStop,
+        retireSession: async (_root, sessionID) => {
+            stop.journal.calls.push(`retire:${sessionID}`)
+            fixture.live.delete(LOOP_ROOT)
+            fixture.infos.delete(sessionID)
+        },
+    })
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+
+    // Act
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(sessionID, "ses_created")
+    assert.deepEqual(
+        stop.journal.calls.filter((call) => call.startsWith("retire:")),
+        ["retire:ses_live"],
+    )
+    assert.equal(stop.journal.intent, undefined)
+})
+
+test("a start-path replay that stays pending is logged and does not abort the start", async () => {
+    // Arrange
+    const stop = quotaStopFixture({ id: "stop_1", session: "ses_live" })
+    stop.journal.readFails = true
+    const fixture = loopSessionFixture({ quotaStop: stop.deps.quotaStop })
+    fixture.live.set(LOOP_ROOT, "ses_other")
+    fixture.track("ses_other", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+
+    // Act
+    const sessionID = await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.equal(sessionID, "ses_other")
+    assert.ok(
+        fixture.calls.some((call) =>
+            call.startsWith("error:[oc-fleet] quota stop replay journal_unavailable: engine down"),
+        ),
+    )
+})
+
+test("a start-path replay without an error detail is logged by action", async () => {
+    // Arrange
+    const stop = quotaStopFixture({ id: "stop_1", session: "ses_live" }, "ses_live")
+    const fixture = loopSessionFixture({ quotaStop: stop.deps.quotaStop })
+    fixture.live.set(LOOP_ROOT, "ses_live")
+    fixture.track("ses_live", { parentID: "ses_parent", location: { directory: LOOP_ROOT } })
+    fixture.deps.quotaStop!.ack = async () => ({ action: "stale" })
+
+    // Act
+    await ensureLoopSession(LOOP_ROOT, undefined, fixture.deps)
+
+    // Assert
+    assert.ok(fixture.calls.includes("error:[oc-fleet] quota stop replay ack_pending"))
+})
+
+// Test kind: collaboration test (restart settles the moot intent).
+test("a restart that retires the stale session acknowledges its journaled intent", async () => {
+    // Arrange
+    const fixture = modelRecoveryFixture()
+    const journal = quotaJournalFixture({ id: "stop_1", session: "ses_loop" })
+
+    // Act
+    await restartLoopSession(LOOP_ROOT, undefined, undefined, { ...restartDeps(fixture), quotaStop: journal.port })
+
+    // Assert
+    assert.equal(journal.state.intent, undefined)
+    assert.deepEqual(journal.state.calls, ["read", "ack:stop_1"])
+})
+
+test("a restart leaves an intent journaled for another session", async () => {
+    // Arrange
+    const other = quotaJournalFixture({ id: "stop_1", session: "ses_elsewhere" })
+    const fixture = modelRecoveryFixture()
+
+    // Act
+    await restartLoopSession(LOOP_ROOT, undefined, undefined, { ...restartDeps(fixture), quotaStop: other.port })
+
+    // Assert
+    assert.deepEqual(other.state.intent, { id: "stop_1", session: "ses_elsewhere" })
+})
+
+test("a restart survives a journal outage and logs that the settle failed", async () => {
+    // Arrange
+    const down = quotaJournalFixture()
+    down.state.readFails = true
+    const fixture = modelRecoveryFixture()
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
+        ...restartDeps(fixture),
+        quotaStop: down.port,
+    })
+
+    // Assert
+    assert.equal(result.action, "restarted")
+    assert.ok(fixture.calls.some((call) => call.startsWith("error:[oc-fleet] could not settle the quota stop")))
+})
+
+// Test kind: contract test for the engine RPC names and shapes the C# engine serves.
+function relayedQuotaStopPort() {
+    const calls: string[] = []
+    const port = createQuotaStopPort(
+        (async (method: string, params: Record<string, unknown>, root: string) => {
+            calls.push(`${method}:${root}:${JSON.stringify(params)}`)
+            return { generation: 3, placement: "ses_a", quota_stop: { id: "stop_1", session: "ses_a" }, action: "ok" }
+        }) as never,
+        () => "stop_9",
+    )
+    return { port, calls }
+}
+
+// Test kind: contract test over a recording engine relay.
+test("the quota stop port projects the read reply from the candidate read", async () => {
+    // Arrange
+    const { port, calls } = relayedQuotaStopPort()
+
+    // Act
+    const view = await port.read(LOOP_ROOT)
+
+    // Assert
+    assert.deepEqual(view, { generation: 3, intent: { id: "stop_1", session: "ses_a" } })
+    assert.deepEqual(calls, [`loop_candidate_read:/repo:{}`])
+})
+
+test("the quota stop port relays the record RPC with the root", async () => {
+    // Arrange
+    const { port, calls } = relayedQuotaStopPort()
+
+    // Act
+    await port.record(LOOP_ROOT, { generation: 3, id: "stop_1", session: "ses_a" })
+
+    // Assert
+    assert.deepEqual(calls, [`loop_quota_stop_record:/repo:{"generation":3,"id":"stop_1","session":"ses_a"}`])
+})
+
+test("the quota stop port relays the ack RPC with the root", async () => {
+    // Arrange
+    const { port, calls } = relayedQuotaStopPort()
+
+    // Act
+    await port.ack(LOOP_ROOT, { generation: 3, id: "stop_1" })
+
+    // Assert
+    assert.deepEqual(calls, [`loop_quota_stop_ack:/repo:{"generation":3,"id":"stop_1"}`])
+})
+
+test("the quota stop port hands out the injected ids", () => {
+    // Arrange
+    const { port } = relayedQuotaStopPort()
+
+    // Act
+    const id = port.newId()
+
+    // Assert
+    assert.equal(id, "stop_9")
 })

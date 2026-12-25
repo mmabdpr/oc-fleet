@@ -368,8 +368,201 @@ export async function withLoopLease<T>(
     }
 }
 
+/** A journaled request to retire one stale loop session; replays and the acknowledgement carry the same id. */
+export type QuotaStopIntent = {
+    readonly id: string
+    readonly session: string
+}
+
+/** The engine's persisted view of the quota stop journal at one generation. */
+export type QuotaStopView = {
+    readonly generation: number
+    readonly intent?: QuotaStopIntent | null
+}
+
+/**
+ * Port to the engine-owned quota stop journal. The engine persists the intent
+ * before any host effect and treats a repeated acknowledgement as idempotent.
+ * The plugin keeps no authoritative copy.
+ */
+export type QuotaStopPort = {
+    newId(): string
+    read(projectRoot: string): Promise<QuotaStopView>
+    record(projectRoot: string, input: { generation: number; id: string; session: string }): Promise<{ action: string }>
+    ack(projectRoot: string, input: { generation: number; id: string }): Promise<{ action: string }>
+}
+
+/** Build the journal port over the engine RPC; the engine owns persistence and idempotence. */
+export function createQuotaStopPort(
+    call: <T>(method: string, params: Record<string, unknown>, projectRoot: string) => Promise<T>,
+    newId: () => string,
+): QuotaStopPort {
+    return {
+        newId,
+        read: async (projectRoot) => {
+            const reply = await call<{
+                generation: number
+                quota_stop?: QuotaStopIntent | null
+            }>("loop_candidate_read", {}, projectRoot)
+            return { generation: reply.generation, intent: reply.quota_stop }
+        },
+        record: (projectRoot, input) => call("loop_quota_stop_record", input, projectRoot),
+        ack: (projectRoot, input) => call("loop_quota_stop_ack", input, projectRoot),
+    }
+}
+
+export type QuotaStopAction =
+    "none" | "retired" | "dropped" | "busy" | "journal_unavailable" | "lookup_failed" | "retire_failed" | "ack_pending"
+
+export type QuotaStopResult = {
+    readonly action: QuotaStopAction
+    readonly id?: string
+    readonly session?: string
+    readonly error?: string
+}
+
+/** Ports the quota stop delivery and replay need. */
+export type QuotaStopDeps = LoopSessionLookupDeps & {
+    readonly lease: LoopLeasePort
+    readonly quotaStop: QuotaStopPort
+    /**
+     * Look up one named session. Undefined means the host reports it gone or
+     * archived; any other lookup failure must throw.
+     */
+    targetSession(sessionID: string): Promise<LoopSessionInfo | undefined>
+    retireSession(projectRoot: string, sessionID: string): Promise<void>
+    logError(message: string): void
+}
+
+/**
+ * Replay the journaled intent, if any. Only the session the intent names can be
+ * retired, whether or not it is still tracked. It must belong to this project;
+ * a session that is gone, archived, or foreign is dropped without a host
+ * change. A failed lookup or retirement leaves the intent pending. After a
+ * retirement or drop the journal is read again so the acknowledgement uses the
+ * generation the lifecycle commands advanced to, and an intent another path
+ * already cleared is settled without acknowledging. A failed acknowledgement
+ * leaves the intent pending for the next replay.
+ */
+async function replayQuotaStopLeased(projectRoot: string, deps: QuotaStopDeps): Promise<QuotaStopResult> {
+    let view: QuotaStopView
+    try {
+        view = await deps.quotaStop.read(projectRoot)
+    } catch (error) {
+        return { action: "journal_unavailable", error: logText(error) }
+    }
+    if (!view.intent) return { action: "none" }
+    const { id, session } = view.intent
+    let target: LoopSessionInfo | undefined
+    try {
+        target = await deps.targetSession(session)
+    } catch (error) {
+        return { action: "lookup_failed", id, session, error: logText(error, session) }
+    }
+    const owned = target?.location?.directory === projectRoot
+    const outcome: QuotaStopAction = owned ? "retired" : "dropped"
+    if (outcome === "dropped") {
+        deps.logError(
+            `[oc-fleet] quota stop ${sessionRef(id)} dropped without retiring ${sessionRef(session)}: ` +
+                "no such session in this project",
+        )
+    }
+    if (outcome === "retired") {
+        try {
+            await deps.retireSession(projectRoot, session)
+        } catch (error) {
+            deps.logError(
+                `[oc-fleet] quota stop ${sessionRef(id)} could not retire ${sessionRef(session)}: ${logText(error, session)}`,
+            )
+            return { action: "retire_failed", id, session, error: logText(error, session) }
+        }
+    }
+    try {
+        const fresh = await deps.quotaStop.read(projectRoot)
+        if (fresh.intent?.id !== id) return { action: outcome, id, session }
+        const reply = await deps.quotaStop.ack(projectRoot, { generation: fresh.generation, id })
+        if (reply.action !== "acked" && reply.action !== "none") return { action: "ack_pending", id, session }
+    } catch (error) {
+        deps.logError(`[oc-fleet] quota stop ${sessionRef(id)} acknowledgement is pending: ${logText(error, session)}`)
+        return { action: "ack_pending", id, session, error: logText(error, session) }
+    }
+    return { action: outcome, id, session }
+}
+
+/** Replay a pending quota stop intent under the loop lease. Never called from status. */
+export function replayQuotaStop(projectRoot: string, deps: QuotaStopDeps): Promise<QuotaStopResult> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): QuotaStopResult => ({ action: "busy" }),
+        () => replayQuotaStopLeased(projectRoot, deps),
+    )
+}
+
+/**
+ * Deliver a quota stop for the live loop session: journal the intent with a
+ * fresh correlation id before any host effect, then replay it. When the
+ * journal cannot be written nothing is touched. An intent already pending is
+ * replayed instead of recording a second one.
+ */
+export function deliverQuotaStop(projectRoot: string, deps: QuotaStopDeps): Promise<QuotaStopResult> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): QuotaStopResult => ({ action: "busy" }),
+        async () => {
+            try {
+                const view = await deps.quotaStop.read(projectRoot)
+                if (!view.intent) {
+                    const found = await findLoopSession(projectRoot, deps)
+                    if (!found) return { action: "none" }
+                    const recorded = await deps.quotaStop.record(projectRoot, {
+                        generation: view.generation,
+                        id: deps.quotaStop.newId(),
+                        session: found.id,
+                    })
+                    if (recorded.action !== "recorded") return { action: "journal_unavailable" }
+                }
+            } catch (error) {
+                return { action: "journal_unavailable", error: logText(error) }
+            }
+            return replayQuotaStopLeased(projectRoot, deps)
+        },
+    )
+}
+
+/** Run a replay at a start or tick path; a failed replay is logged and never aborts the caller. */
+async function replayBeforeStart(projectRoot: string, deps: LoopSessionDeps): Promise<void> {
+    if (!deps.quotaStop) return
+    const result = await replayQuotaStopLeased(projectRoot, { ...deps, quotaStop: deps.quotaStop })
+    if (result.action !== "none" && result.action !== "retired" && result.action !== "dropped") {
+        deps.logError(`[oc-fleet] quota stop replay ${result.action}${result.error ? `: ${result.error}` : ""}`)
+    }
+}
+
+/** A session was retired by another path: its journaled intent is moot, so acknowledge it. */
+async function settleQuotaStop(
+    port: QuotaStopPort | undefined,
+    projectRoot: string,
+    session: string,
+    logError: (message: string) => void,
+) {
+    if (!port) return
+    try {
+        const view = await port.read(projectRoot)
+        if (view.intent?.session === session)
+            await port.ack(projectRoot, { generation: view.generation, id: view.intent.id })
+    } catch (error) {
+        logError(`[oc-fleet] could not settle the quota stop for ${sessionRef(session)}: ${logText(error, session)}`)
+    }
+}
+
 /** Narrow ports the server wires to the OpenCode session host. */
 export type LoopSessionDeps = {
+    /** Optional quota stop journal replayed at every loop start or tick. */
+    readonly quotaStop?: QuotaStopPort
+    /** Strict lookup for the session a quota stop names; see QuotaStopDeps.targetSession. */
+    targetSession(sessionID: string): Promise<LoopSessionInfo | undefined>
     /** Engine-owned single-owner lease that must be held before any loop session is created. */
     readonly lease: LoopLeasePort
     /** Resolve the root fleet session that must own the loop; undefined means none exists. */
@@ -466,6 +659,7 @@ async function ensureLoopSessionLeased(
     parentSessionID: string | undefined,
     deps: LoopSessionDeps,
 ): Promise<string> {
+    await replayBeforeStart(projectRoot, deps)
     const parent = await deps.resolveParent(projectRoot, parentSessionID)
     const ownsSession = (info: LoopSessionInfo) => info.location?.directory === projectRoot
 
@@ -1302,6 +1496,7 @@ export type LoopRestartDeps = LoopSessionLookupDeps &
         | "createSession"
         | "logError"
     > & {
+        readonly quotaStop?: QuotaStopPort
         planRestart(input: { current?: string; expected?: string }): Promise<LoopRestartPlan>
         /** Persisted replacement-candidate record: read to settle, cleared after a commit or confirmed archive. */
         readonly candidates: LoopCandidatePort
@@ -1426,6 +1621,7 @@ async function restartLoopSessionLeased(
             retirement_failed: true,
         }
     }
+    await settleQuotaStop(deps.quotaStop, projectRoot, found.id, deps.logError)
     const noLiveLoop = (error: string): LoopRestartResult => ({
         ok: false,
         action: "failed",
