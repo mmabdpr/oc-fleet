@@ -12,7 +12,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { ENGINE_PROTOCOL, ENGINE_VERSION } from "../src/engine.ts"
 import { FleetRpc } from "../src/rpc.ts"
-import { DEPRECATED_TOOL_ALIASES } from "../src/server.ts"
+import { DEPRECATED_TOOL_ALIASES, PERMANENT_TOOL_ALIASES } from "../src/server.ts"
 import { ROOT, flush, harness } from "./support/server-boundary.ts"
 
 type Harness = Awaited<ReturnType<typeof harness>>
@@ -54,6 +54,7 @@ const QUERY_TOOLS = [
     "fleet_glossary_show",
     "fleet_rules_review_status",
     "fleet_board_review_status",
+    "fleet_hygiene_pass_status",
     "fleet_sync_plan",
     "fleet_sync_status",
     "fleet_attachments",
@@ -109,6 +110,9 @@ const COMMAND_TOOLS = [
     "fleet_rules_review_complete",
     "fleet_board_review",
     "fleet_board_review_complete",
+    "fleet_hygiene_pass",
+    "fleet_hygiene_pass_complete",
+    "fleet_merge_change_request",
     "fleet_sync_enable",
     "fleet_sync_now",
     "fleet_sync_disable",
@@ -223,6 +227,19 @@ const ENGINE_TOOL_METHOD_ALIASES: Record<string, string> = {
     fleet_delivery_refresh: "delivery",
     fleet_bind_session: "attach",
     fleet_recover_leases: "recover",
+    fleet_hygiene_pass: "board_review",
+    fleet_hygiene_pass_status: "board_review_status",
+    fleet_hygiene_pass_complete: "board_review_complete",
+    fleet_merge_change_request: "merge_pr",
+}
+
+/** Engine tool a public tool name resolves to: renamed and neutral names share the older engine name. */
+function engineToolName(tool: string): string {
+    return (
+        (DEPRECATED_TOOL_ALIASES as Record<string, string>)[tool] ??
+        (PERMANENT_TOOL_ALIASES as Record<string, string>)[tool] ??
+        tool
+    )
 }
 
 function engineMethod(tool: string): string {
@@ -518,13 +535,14 @@ for (const name of QUERY_TOOLS) {
                 assert.equal(status.matches, false)
                 assert.match(String(status.next_step), /run fleet_tick/)
             } else {
-                const method = name.slice("fleet_".length)
+                const canonical = engineToolName(name)
+                const method = canonical.slice("fleet_".length)
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
                     name === "fleet_status" ? ["status", "tool"] : ["tool"],
                 )
                 assert.deepEqual(board.reads, name === "fleet_status" ? [method, method] : [method])
-                assert.deepEqual(board.toolCalls, [{ name, input: {}, session: "ses_query" }])
+                assert.deepEqual(board.toolCalls, [{ name: canonical, input: {}, session: "ses_query" }])
                 assert.deepEqual(JSON.parse(result.content), { read: method })
             }
         } finally {
@@ -660,7 +678,7 @@ for (const name of COMMAND_TOOLS) {
                 assert.equal(h.agentModels.size, 5)
             } else {
                 // Renamed tools reach the engine under their canonical name.
-                const canonical: string = (DEPRECATED_TOOL_ALIASES as Record<string, string>)[name] ?? name
+                const canonical: string = engineToolName(name)
                 const method = canonical.slice("fleet_".length)
                 assert.deepEqual(
                     h.engineCalls.map((call) => call.method),
