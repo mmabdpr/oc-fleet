@@ -454,6 +454,7 @@ internal sealed class VmRunnerService(
 
     private void WaitForReady(IVmDriver driver)
     {
+        ProcessResult? last = null;
         for (var attempt = 0; attempt < readyAttempts; attempt++)
         {
             var result = driver.Execute(new ExecCommand(
@@ -465,10 +466,55 @@ internal sealed class VmRunnerService(
                 return;
             }
 
+            last = result;
             waiter.Sleep(TimeSpan.FromSeconds(1));
         }
 
-        throw new DriverUnavailableException("the selected VM did not become ready");
+        if (last is null)
+        {
+            throw new DriverUnavailableException("the selected VM did not become ready; no readiness probe was attempted");
+        }
+
+        throw new DriverUnavailableException(
+            $"the selected VM did not become ready (last probe {DescribeProbe(last)}); {DiagnoseRootAccess(driver)}");
+    }
+
+    /// <summary>
+    /// Formats one probe result as its exit code, timeout state, and redacted bounded one-line
+    /// stderr tail for the readiness error.
+    /// </summary>
+    private static string DescribeProbe(ProcessResult result)
+    {
+        var status = result.TimedOut
+            ? $"exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)} (timed out)"
+            : $"exit {result.ExitCode.ToString(CultureInfo.InvariantCulture)}";
+        return status + StderrTail(result);
+    }
+
+    /// <summary>
+    /// Runs one read-only root probe after readiness fails so the error can tell a guest with no
+    /// usable current-user session (guest tools still respond as root) from an unresponsive guest.
+    /// The result is guidance only and never changes VM state; a driver error is reported as
+    /// unavailable without replacing the readiness error.
+    /// </summary>
+    private static string DiagnoseRootAccess(IVmDriver driver)
+    {
+        try
+        {
+            var result = driver.ExecuteAsRoot(new ExecCommand(
+                ["true"],
+                "/",
+                AsRoot: true,
+                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+                ReadOnlyProbe: true));
+            return result.Succeeded
+                ? "root probe succeeded: guest tools respond; check whether the guest test user is logged in"
+                : $"root probe failed with {DescribeProbe(result)}; cause undetermined, check the guest tools";
+        }
+        catch (VmRunnerException exception)
+        {
+            return "root probe unavailable: " + SingleLineTail(exception.Message);
+        }
     }
 
     /// <summary>
@@ -726,14 +772,20 @@ internal sealed class VmRunnerService(
 
     private static string StderrTail(ProcessResult result)
     {
-        var text = SecretRedactor.Redact(result.StdErr.Trim());
-        if (text.Length == 0)
+        var tail = SingleLineTail(result.StdErr);
+        return tail.Length == 0 ? string.Empty : ": " + tail;
+    }
+
+    private static string SingleLineTail(string text)
+    {
+        var redacted = SecretRedactor.Redact(text.Trim());
+        if (redacted.Length == 0)
         {
             return string.Empty;
         }
 
-        var singleLine = string.Join(" | ", text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-        return ": " + (singleLine.Length <= ErrorTailCharacters ? singleLine : "..." + singleLine[^ErrorTailCharacters..]);
+        var singleLine = string.Join(" | ", redacted.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return singleLine.Length <= ErrorTailCharacters ? singleLine : "..." + singleLine[^ErrorTailCharacters..];
     }
 
     private static string? RunSuites(
