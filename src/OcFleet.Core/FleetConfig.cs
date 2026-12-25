@@ -54,10 +54,23 @@ public sealed class FleetConfig
     public int MaxSessionTicks { get; set; } = 50;
     public bool AutoPromoteLocal { get; set; } = true;
     public string? IntegrationTest { get; set; }
+
+    /// <summary>
+    /// Deprecated read-only alias of <c>integration_test</c> (config key <c>integrate_test</c>).
+    /// It is never written back by <see cref="Save"/>.
+    /// </summary>
+    public string? IntegrateTest { private get; set; }
     public bool VerifyRisky { get; set; } = true;
     public int MaxOutputChars { get; set; } = 12000;
     public string WorktreeDir { get; set; } = ".fleet/worktrees";
     public string IntegrationDir { get; set; } = ".fleet/integration";
+
+    /// <summary>
+    /// Deprecated read-only alias of <c>integration_dir</c> (config key <c>integrate_dir</c>).
+    /// It is never written back by <see cref="Save"/>.
+    /// </summary>
+    public string? IntegrateDir { private get; set; }
+
     public int QuotaCacheSeconds { get; set; } = 300;
     /// <summary>Reserved selector for the built-in OpenCode model-list probe.</summary>
     public const string BuiltInQuotaProbe = "builtin";
@@ -141,6 +154,7 @@ public sealed class FleetConfig
             config.DeliveryBody.PlaceholderPatterns ??= [];
             config.DeliveryBody.PathPatterns ??= [];
             config.PeakHourAutoPause ??= new PeakHourPauseConfig();
+            ApplyKeyAliases(config, PropertyNames(json), path);
             config.AgentModels.Validate(path);
             if (config.OwnerIdleGraceMinutes < 1)
             {
@@ -159,7 +173,7 @@ public sealed class FleetConfig
                     "invalid_config");
             }
 
-            config.QuotaProbe = NormalizeQuotaProbe(config.QuotaProbe, HasQuotaProbeProperty(json));
+            config.QuotaProbe = NormalizeQuotaProbe(config.QuotaProbe, PropertyNames(json).Contains("quota_probe"));
 
             return config;
         }
@@ -176,7 +190,7 @@ public sealed class FleetConfig
         files.WriteAllText(path, JsonSerializer.Serialize(this, FleetJson.ConfigOptions) + files.NewLine);
     }
 
-    private static bool HasQuotaProbeProperty(string json)
+    private static HashSet<string> PropertyNames(string json)
     {
         using var document = JsonDocument.Parse(
             json,
@@ -185,20 +199,58 @@ public sealed class FleetConfig
                 CommentHandling = JsonCommentHandling.Skip,
                 AllowTrailingCommas = true,
             });
-        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (document.RootElement.ValueKind == JsonValueKind.Object)
         {
-            return false;
-        }
-
-        foreach (var property in document.RootElement.EnumerateObject())
-        {
-            if (string.Equals(property.Name, "quota_probe", StringComparison.OrdinalIgnoreCase))
+            foreach (var property in document.RootElement.EnumerateObject())
             {
-                return true;
+                names.Add(property.Name);
             }
         }
 
-        return false;
+        return names;
+    }
+
+    /// <summary>
+    /// Resolves the deprecated <c>integrate_*</c> keys onto their canonical
+    /// <c>integration_*</c> settings. An alias alone supplies the value; both keys
+    /// with different values fail closed so neither silently wins.
+    /// </summary>
+    private static void ApplyKeyAliases(FleetConfig config, HashSet<string> names, string path)
+    {
+        if (names.Contains("integrate_dir"))
+        {
+            if (names.Contains("integration_dir"))
+            {
+                RequireSameValue(config.IntegrationDir, config.IntegrateDir, "integration_dir", "integrate_dir", path);
+            }
+            else
+            {
+                config.IntegrationDir = config.IntegrateDir ?? config.IntegrationDir;
+            }
+        }
+
+        if (names.Contains("integrate_test"))
+        {
+            if (names.Contains("integration_test"))
+            {
+                RequireSameValue(config.IntegrationTest, config.IntegrateTest, "integration_test", "integrate_test", path);
+            }
+            else
+            {
+                config.IntegrationTest = config.IntegrateTest;
+            }
+        }
+    }
+
+    private static void RequireSameValue(string? canonical, string? alias, string canonicalKey, string aliasKey, string path)
+    {
+        if (!string.Equals(canonical, alias, StringComparison.Ordinal))
+        {
+            throw new FleetException(
+                $"invalid fleet config {path}: {canonicalKey} and its deprecated alias {aliasKey} are both set to different values; remove {aliasKey}",
+                "invalid_config");
+        }
     }
 
     internal static List<string> NormalizeQuotaProbe(List<string>? probe, bool present)
