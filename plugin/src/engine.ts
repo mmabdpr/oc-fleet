@@ -19,6 +19,12 @@ type Pending = {
     timer: ReturnType<typeof setTimeout>
 }
 
+type StderrBuffer = {
+    line: string
+    discarding: boolean
+    tail: string
+}
+
 export type EngineCommand = {
     command: string
     args: string[]
@@ -106,6 +112,7 @@ export function engineFor(root: string, options: EngineForOptions): EngineClient
 }
 
 const IDLE_STOP_MS = 10 * 60_000
+const STDERR_LIMIT = 4_000
 export const ENGINE_INGEST_TIMEOUT_MS = 1_000
 export const ENGINE_PROTOCOL = 12
 export const ENGINE_VERSION = "0.8.1"
@@ -352,8 +359,6 @@ export class EngineClient {
     private readonly pending = new Map<string, Pending>()
     private sequence = 0
     private stdout = ""
-    private stderr = ""
-    private stderrLine = ""
     private lastError: string | null = null
     private idleTimer: ReturnType<typeof setTimeout> | null = null
     private capabilities: ReadonlySet<string> | null = null
@@ -772,15 +777,14 @@ export class EngineClient {
         this.spawnedBuildId = buildId
         this.capabilities = null
         this.stdout = ""
-        this.stderr = ""
-        this.stderrLine = ""
         this.lastError = null
         this.logLifecycle("spawn", root)
 
+        const stderr: StderrBuffer = { line: "", discarding: false, tail: "" }
         child.stdout.setEncoding("utf8")
         child.stderr.setEncoding("utf8")
         child.stdout.on("data", (chunk: string) => this.onStdout(chunk))
-        child.stderr.on("data", (chunk: string) => this.onStderr(chunk))
+        child.stderr.on("data", (chunk: string) => this.onStderr(stderr, chunk))
         child.on("error", (error) => {
             this.lastError = `${command.label}: ${error.message}`
             this.failAll(new Error(this.lastError))
@@ -799,8 +803,8 @@ export class EngineClient {
                 clearTimeout(this.idleTimer)
                 this.idleTimer = null
             }
-            this.flushStderrLine()
-            const detail = this.stderr.trim()
+            this.flushStderrLine(stderr)
+            const detail = stderr.tail.trim()
             const message = `oc-fleet engine exited (${code ?? signal ?? "unknown"})${detail ? `: ${detail}` : ""}`
             this.lastError = message
             this.logLifecycle("exit", root)
@@ -808,34 +812,45 @@ export class EngineClient {
         })
     }
 
-    private forwardStderrLine(line: string): void {
+    private forwardStderrLine(stderr: StderrBuffer, line: string): void {
         console.error(`[oc-fleet engine] ${scrubSessionIds(line.trimEnd())}`)
-        this.stderr += `${line}\n`
-        if (this.stderr.length > 4_000) {
-            const tail = this.stderr.slice(-4_000)
-            this.stderr = tail.slice(tail.indexOf("\n") + 1)
+        stderr.tail += `${line}\n`
+        while (stderr.tail.length > STDERR_LIMIT) {
+            stderr.tail = stderr.tail.slice(stderr.tail.indexOf("\n") + 1)
         }
     }
 
-    private onStderr(chunk: string): void {
-        this.stderrLine += chunk
-        let newline = this.stderrLine.indexOf("\n")
+    private onStderr(stderr: StderrBuffer, chunk: string): void {
+        let text = chunk
+        if (stderr.discarding) {
+            const newline = text.indexOf("\n")
+            if (newline < 0) {
+                return
+            }
+            stderr.discarding = false
+            text = text.slice(newline + 1)
+        }
+        stderr.line += text
+        let newline = stderr.line.indexOf("\n")
         while (newline >= 0) {
-            const line = this.stderrLine.slice(0, newline)
-            this.stderrLine = this.stderrLine.slice(newline + 1)
-            this.forwardStderrLine(line)
-            newline = this.stderrLine.indexOf("\n")
+            const line = stderr.line.slice(0, newline)
+            stderr.line = stderr.line.slice(newline + 1)
+            this.forwardStderrLine(stderr, line)
+            newline = stderr.line.indexOf("\n")
         }
-        this.stderrLine = this.stderrLine.slice(-4_000)
+        if (stderr.line.length > STDERR_LIMIT) {
+            stderr.line = ""
+            stderr.discarding = true
+        }
     }
 
-    private flushStderrLine(): void {
-        if (this.stderrLine.length === 0) {
+    private flushStderrLine(stderr: StderrBuffer): void {
+        if (stderr.line.length === 0) {
             return
         }
-        const line = this.stderrLine
-        this.stderrLine = ""
-        this.forwardStderrLine(line)
+        const line = stderr.line
+        stderr.line = ""
+        this.forwardStderrLine(stderr, line)
     }
 
     private onStdout(chunk: string): void {

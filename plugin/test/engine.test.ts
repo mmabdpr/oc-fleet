@@ -993,18 +993,21 @@ test("stderr forwarding scrubs a session id split across chunks into whole lines
     const pending = client.call("ping")
     await waitFor(() => child.writes.length === 1, "request write")
 
-    // Act
-    child.stderr.emit("data", "warn for ses_split")
-    child.stderr.emit("data", "_loop_id failed\nsecond line\n")
+    try {
+        // Act
+        child.stderr.emit("data", "warn for ses_split")
+        child.stderr.emit("data", "_loop_id failed\nsecond line\n")
 
-    // Assert
-    const expected = sessionRef("ses_split_loop_id")
-    assert.ok(lines.some((line) => line.includes(`warn for ${expected} failed`)))
-    assert.ok(lines.some((line) => line.includes("second line")))
-    assert.ok(lines.every((line) => !line.includes("ses_split_loop_id")))
-    respond(child, { id: "req-1", result: "ok" })
-    assert.equal(await pending, "ok")
-    client.stop()
+        // Assert
+        const expected = sessionRef("ses_split_loop_id")
+        assert.ok(lines.some((line) => line.includes(`warn for ${expected} failed`)))
+        assert.ok(lines.some((line) => line.includes("second line")))
+        assert.ok(lines.every((line) => !line.includes("ses_split_loop_id")))
+    } finally {
+        respond(child, { id: "req-1", result: "ok" })
+        await pending.catch(() => undefined)
+        client.stop()
+    }
 })
 
 test("stderr flushing at exit scrubs an unterminated line", async (t) => {
@@ -1062,6 +1065,65 @@ test("stderr exit detail keeps complete lines so a size cut cannot leave an id f
     client.stop()
 })
 
+test("stderr line cap discards an oversized line instead of cutting a session id", async (t) => {
+    // Arrange
+    const lines: string[] = []
+    t.mock.method(console, "error", (line: unknown) => {
+        lines.push(String(line))
+    })
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    const pending = client.call("ping")
+    await waitFor(() => child.writes.length === 1, "request write")
+    const token = "ses_straddle_straddle_secret"
+    // The 4,104-character line puts the 4,000-character slice boundary just after "ses_".
+    const straddling = `${"a".repeat(100)}${token}${"b".repeat(3_976)}`
+
+    try {
+        // Act
+        child.stderr.emit("data", straddling)
+        child.stderr.emit("data", "c")
+        child.stderr.emit("data", "\nnext line\n")
+
+        // Assert
+        assert.ok(lines.some((line) => line.includes("next line")))
+        assert.ok(lines.every((line) => !line.includes(token) && !line.includes("straddle_secret")))
+    } finally {
+        respond(child, { id: "req-1", result: "ok" })
+        await pending.catch(() => undefined)
+        client.stop()
+    }
+})
+
+test("stderr buffering stays per child when a replacement supersedes a running child", async (t) => {
+    // Arrange
+    const lines: string[] = []
+    t.mock.method(console, "error", (line: unknown) => {
+        lines.push(String(line))
+    })
+    const mtime: MutableMtime = { mtimeMs: 1_000 }
+    const { client, first, second } = await arrangeRestartableClient(mtime)
+    mtime.mtimeMs = 9_000
+    const ensured = client.ensure()
+    await waitFor(() => first.writes.length === 2, "ensure ping write")
+    respond(first, { id: "req-2", result: pingInfo() })
+    await waitFor(() => second.writes.length === 1, "restart ping write")
+
+    try {
+        // Act
+        first.stderr.emit("data", "stale ")
+        second.stderr.emit("data", "fresh\n")
+
+        // Assert
+        assert.ok(lines.some((line) => line.includes("fresh")))
+        assert.ok(lines.every((line) => !line.includes("stale")))
+    } finally {
+        respond(second, { id: "req-3", result: pingInfo() })
+        await ensured.catch(() => undefined)
+        client.stop()
+    }
+})
+
 test("stdout non-JSON output scrubs embedded session ids", async (t) => {
     // Arrange
     const lines: string[] = []
@@ -1073,17 +1135,22 @@ test("stdout non-JSON output scrubs embedded session ids", async (t) => {
     const pending = client.call("ping")
     await waitFor(() => child.writes.length === 1, "request write")
 
-    // Act
-    child.stdout.emit("data", "not json for ses_stdout_echo\n")
+    try {
+        // Act
+        child.stdout.emit("data", "not json for ses_stdout_echo\n")
 
-    // Assert
-    assert.ok(
-        lines.some((line) => line.includes(`ignored non-JSON output: not json for ${sessionRef("ses_stdout_echo")}`)),
-    )
-    assert.ok(lines.every((line) => !line.includes("ses_stdout_echo")))
-    respond(child, { id: "req-1", result: "ok" })
-    assert.equal(await pending, "ok")
-    client.stop()
+        // Assert
+        assert.ok(
+            lines.some((line) =>
+                line.includes(`ignored non-JSON output: not json for ${sessionRef("ses_stdout_echo")}`),
+            ),
+        )
+        assert.ok(lines.every((line) => !line.includes("ses_stdout_echo")))
+    } finally {
+        respond(child, { id: "req-1", result: "ok" })
+        await pending.catch(() => undefined)
+        client.stop()
+    }
 })
 
 test("stdout resolves multiple pending requests from one chunk", async () => {
