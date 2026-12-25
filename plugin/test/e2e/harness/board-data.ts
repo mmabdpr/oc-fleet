@@ -11,7 +11,7 @@ import type {
     SyncStatus,
 } from "../../../src/tui-types.ts"
 
-export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens"
+export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "tagged"
 
 export type BoardDataPortOptions = {
     state?: BoardFixtureState
@@ -284,6 +284,18 @@ const tokenData: BoardFixtureData = {
     },
 }
 
+const taggedNames: Record<string, string[]> = {
+    "T-0101": ["gui", "harness"],
+    "T-0102": ["gui"],
+    "T-0103": ["a-very-long-tag-name-that-must-not-overflow", "gui", "harness"],
+}
+
+/** The populated board with deterministic tags on some backlog tasks, for tag chip and filter layout checks. */
+const taggedData: BoardFixtureData = {
+    ...populatedData,
+    tasks: tasks.map((task) => (task.id in taggedNames ? { ...task, tags: taggedNames[task.id] } : task)),
+}
+
 function fixtureData(state: BoardFixtureState): BoardFixtureData {
     switch (state) {
         case "empty":
@@ -292,13 +304,26 @@ function fixtureData(state: BoardFixtureState): BoardFixtureData {
             return blockedData
         case "tokens":
             return tokenData
+        case "tagged":
+            return taggedData
         case "populated":
             return populatedData
     }
 }
 
+const ensureResult = {
+    ok: true,
+    root: status.root,
+    initialized: true,
+    version: status.engine_version,
+    protocol: status.engine_protocol,
+    restarted: false,
+}
+
 function rpcResult(data: BoardFixtureData, method: string): unknown {
     switch (method) {
+        case "ensure":
+            return ensureResult
         case "list":
         case "board_tasks":
             return data.tasks
@@ -623,6 +648,8 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
     const workflowCall = (method: string, params?: Record<string, unknown>): unknown => {
         state.calls.push(params === undefined ? { method } : { method, params: structuredClone(params) })
         switch (method) {
+            case "ensure":
+                return ensureResult
             case "list":
             case "board_tasks":
                 return taskView()
