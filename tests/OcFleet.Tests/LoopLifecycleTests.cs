@@ -773,3 +773,204 @@ public sealed class LoopLifecyclePlaceWithoutFenceTests
         Assert.Equal("ses_new", lifecycle.Placement);
     }
 }
+
+// Test kind: state-based unit tests for the quota stop intent journal.
+public sealed class LoopLifecycleQuotaStopStateTests
+{
+    [Fact]
+    public void RecordStoresTheTrimmedIntentAndAdvancesTheGeneration()
+    {
+        // Arrange
+        var lifecycle = new RecordingLifecycleStore().Open();
+
+        // Act
+        var generation = lifecycle.RecordQuotaStop(0, " stop_1 ", " ses_a ");
+
+        // Assert
+        Assert.Equal((1L, new QuotaStopIntent("stop_1", "ses_a"), 1L), (generation, lifecycle.PendingQuotaStop, lifecycle.Generation));
+    }
+
+    [Fact]
+    public void RecordWithAStaleGenerationIsRefusedAndWritesNothing()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 3));
+        var lifecycle = store.Open();
+
+        // Act
+        var generation = lifecycle.RecordQuotaStop(2, "stop_1", "ses_a");
+
+        // Assert
+        Assert.Equal((null, null, 0), (generation, lifecycle.PendingQuotaStop, store.Saves.Count));
+    }
+
+    [Theory]
+    [InlineData("", "ses_a")]
+    [InlineData("  ", "ses_a")]
+    [InlineData("stop_1", "")]
+    [InlineData("stop_1", " ")]
+    public void RecordWithABlankIdOrSessionIsRefusedAndWritesNothing(string id, string session)
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore();
+        var lifecycle = store.Open();
+
+        // Act
+        var generation = lifecycle.RecordQuotaStop(0, id, session);
+
+        // Assert
+        Assert.Equal((null, null, 0), (generation, lifecycle.PendingQuotaStop, store.Saves.Count));
+    }
+
+    [Fact]
+    public void RecordWhileAnIntentIsPendingIsRefusedEvenForTheSameId()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 1, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
+        var lifecycle = store.Open();
+
+        // Act
+        var generation = lifecycle.RecordQuotaStop(1, "stop_1", "ses_a");
+
+        // Assert
+        Assert.Equal((null, 0), (generation, store.Saves.Count));
+    }
+
+    [Fact]
+    public void AckClearsTheMatchingIntentAndKeepsEveryOtherField()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 4, "create_1", PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
+        var lifecycle = store.Open();
+
+        // Act
+        var acked = lifecycle.AckQuotaStop(4, " stop_1 ");
+
+        // Assert
+        Assert.True(acked);
+        Assert.Equal([new LoopLifecycleCheckpoint("ses_a", "ses_b", 5, "create_1")], store.Saves);
+    }
+
+    [Fact]
+    public void AckWithAStaleGenerationChangesNothing()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 4, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
+        var lifecycle = store.Open();
+
+        // Act
+        var acked = lifecycle.AckQuotaStop(3, "stop_1");
+
+        // Assert
+        Assert.Equal((false, new QuotaStopIntent("stop_1", "ses_a"), 0), (acked, lifecycle.PendingQuotaStop, store.Saves.Count));
+    }
+
+    [Theory]
+    [InlineData("stop_9")]
+    [InlineData(" ")]
+    public void AckForAnotherOrBlankIdChangesNothing(string id)
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 4, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
+        var lifecycle = store.Open();
+
+        // Act
+        var acked = lifecycle.AckQuotaStop(4, id);
+
+        // Assert
+        Assert.Equal((false, 0), (acked, store.Saves.Count));
+    }
+
+    [Fact]
+    public void AckWithNoPendingIntentIsAnIdempotentNoWrite()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore();
+        var lifecycle = store.Open();
+
+        // Act
+        var acked = lifecycle.AckQuotaStop(0, "stop_1");
+
+        // Assert
+        Assert.Equal((false, 0), (acked, store.Saves.Count));
+    }
+
+    [Fact]
+    public void RestoreDropsAnIntentWithABlankField()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(PendingQuotaStop: new QuotaStopIntent("stop_1", " ")));
+
+        // Act
+        var lifecycle = store.Open();
+
+        // Assert
+        Assert.Null(lifecycle.PendingQuotaStop);
+    }
+
+    [Fact]
+    public void TransitionKeepsThePendingIntent()
+    {
+        // Arrange
+        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a"))).Open();
+
+        // Act
+        lifecycle.Transition(0, "ses_b", null);
+
+        // Assert
+        Assert.Equal(new QuotaStopIntent("stop_1", "ses_a"), lifecycle.PendingQuotaStop);
+    }
+}
+
+// Test kind: contract test for the file-backed journal.
+public sealed class LoopLifecycleQuotaStopStoreContractTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("lifecycle").FullName;
+
+    public void Dispose() => Directory.Delete(_root, recursive: true);
+
+    [Fact]
+    public void ThePendingIntentSurvivesAReload()
+    {
+        // Arrange
+        var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
+        new LoopLifecycle(store, store).RecordQuotaStop(0, "stop_1", "ses_a");
+
+        // Act
+        var reloaded = new LoopLifecycle(store, store);
+
+        // Assert
+        Assert.Equal(new QuotaStopIntent("stop_1", "ses_a"), reloaded.PendingQuotaStop);
+    }
+
+    [Fact]
+    public void AnAcknowledgedIntentIsGoneAfterAReloadAndTheGenerationAdvancedTwice()
+    {
+        // Arrange
+        var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
+        var journal = new LoopLifecycle(store, store);
+        journal.RecordQuotaStop(0, "stop_1", "ses_a");
+        journal.AckQuotaStop(1, "stop_1");
+
+        // Act
+        var reloaded = new LoopLifecycle(store, store);
+
+        // Assert
+        Assert.Equal((null, 2L), (reloaded.PendingQuotaStop, reloaded.Generation));
+    }
+
+    [Fact]
+    public void ALegacyRecordWithoutTheFieldReadsAsNoIntent()
+    {
+        // Arrange
+        Directory.CreateDirectory(FleetRoot.LoopDir(_root));
+        File.WriteAllText(Path.Combine(FleetRoot.LoopDir(_root), "lifecycle.json"), "{\"placement\":\"ses_a\",\"generation\":2}");
+        var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
+
+        // Act
+        var lifecycle = new LoopLifecycle(store, store);
+
+        // Assert
+        Assert.Null(lifecycle.PendingQuotaStop);
+    }
+}

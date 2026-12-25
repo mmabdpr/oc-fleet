@@ -257,6 +257,36 @@ redacted tail is recorded in `run.log` between `agent_log_begin` and
 `agent_log_end` lines (or as `agent_log=no agent output` when the log is
 missing or empty), and a shortened single-line form is part of the error text.
 
+### Diagnosing a VM that never becomes ready
+
+Before copying the workspace or starting the isolation channel, the runner
+probes basic guest command execution (`true`) for its bounded readiness window.
+When every attempt fails, the readiness error reports the last probe's exit code
+and timeout state, a redacted bounded single-line tail of its standard error,
+and the result of one read-only root probe (`true` with the probe timeout) made
+after the final attempt:
+
+- Root probe succeeded: the guest tools respond, so check whether the guest test
+  user is logged in. Guest commands run as the current user, which requires a
+  live user session; log the test user back in, ideally enabling automatic
+  login.
+- Root probe failed: the cause is undetermined; check that the guest tools are
+  installed and the guest agent is running.
+- Root probe unavailable: the driver raised an error while probing as root; the
+  readiness error is kept and the root probe is reported as unavailable.
+
+A successful root probe is guidance, not a diagnosis: a bad user session or
+guest tools that respond only to root can produce the same pattern. The runner
+never repairs, restarts, or stops a running VM on a readiness failure, so a
+concurrent run cannot lose an active agent.
+
+Manual recovery: confirm no run is active in the selected VM, then restart the
+selected VM or log the test user back in from the hypervisor's console and retry
+the guarded readiness check. If an in-use record remains from a failed run, use
+`recover` as described below. The runner executes from source through
+`scripts/oc-fleet-vm.sh`, so no install or reload is needed for changes to take
+effect; revert the change to roll back.
+
 ### Recovering from an unsafe in-use record
 
 When a run cannot verify that its guest agent stopped, it keeps an in-use record

@@ -998,6 +998,8 @@ internal sealed class FleetEngine(
         ["loop_candidate_clear"] = new(BoardLifecycle.Exempt, p => LoopCandidateClear(p)),
         ["loop_fence"] = new(BoardLifecycle.Exempt, p => LoopFence(p)),
         ["loop_place"] = new(BoardLifecycle.Exempt, p => LoopPlace(p)),
+        ["loop_quota_stop_record"] = new(BoardLifecycle.Exempt, p => LoopQuotaStopRecord(p)),
+        ["loop_quota_stop_ack"] = new(BoardLifecycle.Exempt, p => LoopQuotaStopAck(p)),
         ["loop_stall_observe"] = new(BoardLifecycle.Bound, p => LoopStallObserve(p)),
         ["loop_stall_outcome"] = new(BoardLifecycle.Bound, p => LoopStallOutcome(p)),
         ["loop_refresh_observe"] = new(BoardLifecycle.Bound, p => LoopRefreshObserve(p)),
@@ -1581,7 +1583,40 @@ internal sealed class FleetEngine(
 
     /// <summary>Query: projects the stored candidate, placement and generation without writing.</summary>
     private object LoopCandidateRead() =>
-        new { candidate = _lifecycle.Candidate, placement = _lifecycle.Placement, generation = _lifecycle.Generation };
+        new
+        {
+            candidate = _lifecycle.Candidate,
+            placement = _lifecycle.Placement,
+            generation = _lifecycle.Generation,
+            quota_stop = _lifecycle.PendingQuotaStop,
+        };
+
+    /// <summary>
+    /// Command: journals the intent to retire a stale session before the plugin
+    /// touches the host. Replies recorded, stale (generation differs) or pending
+    /// (an intent is already journaled); only recorded writes.
+    /// </summary>
+    private object LoopQuotaStopRecord(JsonElement parameters)
+    {
+        var expected = RequiredGeneration(parameters);
+        var stored = _lifecycle.RecordQuotaStop(expected, Required(parameters, "id"), Required(parameters, "session"));
+        var action = stored is not null ? "recorded" : _lifecycle.Generation != expected ? "stale" : "pending";
+        return new { action, generation = _lifecycle.Generation, quota_stop = _lifecycle.PendingQuotaStop };
+    }
+
+    /// <summary>
+    /// Command: acknowledges the intent <c>id</c>. Idempotent: replies acked,
+    /// stale (generation differs) or none (no such intent is pending, so a lost
+    /// acknowledgement that is replayed is harmless); only acked writes.
+    /// </summary>
+    private object LoopQuotaStopAck(JsonElement parameters)
+    {
+        var expected = RequiredGeneration(parameters);
+        var action = _lifecycle.AckQuotaStop(expected, Required(parameters, "id"))
+            ? "acked"
+            : _lifecycle.Generation != expected ? "stale" : "none";
+        return new { action, generation = _lifecycle.Generation, quota_stop = _lifecycle.PendingQuotaStop };
+    }
 
     /// <summary>
     /// Command: clears the candidate only at the expected generation. Replies

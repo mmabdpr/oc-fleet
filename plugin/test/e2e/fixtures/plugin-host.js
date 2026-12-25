@@ -71,6 +71,8 @@
         "text-base": "#e6e6e6",
         "text-weak": "#9aa0a6",
         "status-danger": "#f87171",
+        "status-info": "#4da3ff",
+        "status-success": "#98c379",
     }
 
     function styleWidth(value) {
@@ -676,15 +678,8 @@
                 el.style.fontSize = "11px"
             }
         }
-        const legacyRiskColors = {
-            risky: "#f87171",
-            standard: "#e6e6e6",
-            trivial: "#e6e6e6",
-            unclassified: "#9aa0a6",
-        }
         for (const el of container.querySelectorAll('[data-key^="fleet-card-risk-"]')) {
-            const risk = (el.textContent || "").trim()
-            el.style.color = legacyRiskColors[risk] || "#9aa0a6"
+            el.style.color = "#e6e6e6"
         }
     }
 

@@ -545,15 +545,36 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "detects the seeded pre-fix design token regression fixture",
+        "renders four distinct colors for the current risk probes",
         async () => {
             // Arrange
-            const expected = JSON.parse(await readFile(designTokensBaselinePath, "utf8")) as DesignTokenBaseline
-            const url = `${tokenServer.url}/?mode=side&design=legacy`
+            const url = `${tokenServer.url}/?mode=side`
 
             // Act
             const { tokens } = await captureTokenGui(wideHost, url)
-            const differences = diffDesignTokens(expected, tokens)
+
+            // Assert
+            const colors = [
+                tokens["risk-standard"].color,
+                tokens["risk-risky"].color,
+                tokens["risk-trivial"].color,
+                tokens["risk-unclassified"].color,
+            ]
+            expect(new Set(colors).size).toBe(4)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "detects the seeded pre-fix design token regression fixture",
+        async () => {
+            // Arrange
+            const currentTokens = (await captureTokenGui(wideHost, `${tokenServer.url}/?mode=side`)).tokens
+            const legacyUrl = `${tokenServer.url}/?mode=side&design=legacy`
+
+            // Act
+            const { tokens: legacyTokens } = await captureTokenGui(wideHost, legacyUrl)
+            const differences = diffDesignTokens(currentTokens, legacyTokens)
 
             // Assert
             expect(differences).toEqual(

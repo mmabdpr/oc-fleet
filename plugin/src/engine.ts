@@ -1,3 +1,4 @@
+import { scrubSessionIds } from "./loop-session.ts"
 import type { PluginLogDropReason, PluginLogOrigin, PluginLogRecord } from "./plugin-log.ts"
 import {
     type EngineClock,
@@ -16,6 +17,12 @@ type Pending = {
     resolve: (value: unknown) => void
     reject: (error: Error) => void
     timer: ReturnType<typeof setTimeout>
+}
+
+type StderrBuffer = {
+    line: string
+    discarding: boolean
+    tail: string
 }
 
 export type EngineCommand = {
@@ -105,6 +112,7 @@ export function engineFor(root: string, options: EngineForOptions): EngineClient
 }
 
 const IDLE_STOP_MS = 10 * 60_000
+const STDERR_LIMIT = 4_000
 export const ENGINE_INGEST_TIMEOUT_MS = 1_000
 export const ENGINE_PROTOCOL = 12
 export const ENGINE_VERSION = "0.8.1"
@@ -351,7 +359,6 @@ export class EngineClient {
     private readonly pending = new Map<string, Pending>()
     private sequence = 0
     private stdout = ""
-    private stderr = ""
     private lastError: string | null = null
     private idleTimer: ReturnType<typeof setTimeout> | null = null
     private capabilities: ReadonlySet<string> | null = null
@@ -770,17 +777,14 @@ export class EngineClient {
         this.spawnedBuildId = buildId
         this.capabilities = null
         this.stdout = ""
-        this.stderr = ""
         this.lastError = null
         this.logLifecycle("spawn", root)
 
+        const stderr: StderrBuffer = { line: "", discarding: false, tail: "" }
         child.stdout.setEncoding("utf8")
         child.stderr.setEncoding("utf8")
         child.stdout.on("data", (chunk: string) => this.onStdout(chunk))
-        child.stderr.on("data", (chunk: string) => {
-            this.stderr = (this.stderr + chunk).slice(-4_000)
-            console.error(`[oc-fleet engine] ${chunk.trimEnd()}`)
-        })
+        child.stderr.on("data", (chunk: string) => this.onStderr(stderr, chunk))
         child.on("error", (error) => {
             this.lastError = `${command.label}: ${error.message}`
             this.failAll(new Error(this.lastError))
@@ -799,12 +803,54 @@ export class EngineClient {
                 clearTimeout(this.idleTimer)
                 this.idleTimer = null
             }
-            const detail = this.stderr.trim()
+            this.flushStderrLine(stderr)
+            const detail = stderr.tail.trim()
             const message = `oc-fleet engine exited (${code ?? signal ?? "unknown"})${detail ? `: ${detail}` : ""}`
             this.lastError = message
             this.logLifecycle("exit", root)
             this.failAll(new Error(message))
         })
+    }
+
+    private forwardStderrLine(stderr: StderrBuffer, line: string): void {
+        console.error(`[oc-fleet engine] ${scrubSessionIds(line.trimEnd())}`)
+        stderr.tail += `${line}\n`
+        while (stderr.tail.length > STDERR_LIMIT) {
+            stderr.tail = stderr.tail.slice(stderr.tail.indexOf("\n") + 1)
+        }
+    }
+
+    private onStderr(stderr: StderrBuffer, chunk: string): void {
+        let text = chunk
+        if (stderr.discarding) {
+            const newline = text.indexOf("\n")
+            if (newline < 0) {
+                return
+            }
+            stderr.discarding = false
+            text = text.slice(newline + 1)
+        }
+        stderr.line += text
+        let newline = stderr.line.indexOf("\n")
+        while (newline >= 0) {
+            const line = stderr.line.slice(0, newline)
+            stderr.line = stderr.line.slice(newline + 1)
+            this.forwardStderrLine(stderr, line)
+            newline = stderr.line.indexOf("\n")
+        }
+        if (stderr.line.length > STDERR_LIMIT) {
+            stderr.line = ""
+            stderr.discarding = true
+        }
+    }
+
+    private flushStderrLine(stderr: StderrBuffer): void {
+        if (stderr.line.length === 0) {
+            return
+        }
+        const line = stderr.line
+        stderr.line = ""
+        this.forwardStderrLine(stderr, line)
     }
 
     private onStdout(chunk: string): void {
@@ -825,7 +871,7 @@ export class EngineClient {
             try {
                 response = JSON.parse(line) as EngineResponse
             } catch {
-                console.error(`[oc-fleet engine] ignored non-JSON output: ${line}`)
+                console.error(`[oc-fleet engine] ignored non-JSON output: ${scrubSessionIds(line)}`)
                 continue
             }
 
