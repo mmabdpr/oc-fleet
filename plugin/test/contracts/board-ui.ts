@@ -1028,7 +1028,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
                 assert.equal(node?.props.minW, 230)
                 assert.equal(node?.props.shrink, false)
                 assert.equal(node?.props.clip, true)
-                assert.equal(node?.props.pad, 4)
+                assert.equal(node?.props.pad, 2)
                 assert.equal(findUiNode(rendered.node, `fleet-column-header-${column.id}`)?.props.wrap, true)
                 assert.equal(findUiNode(rendered.node, `fleet-column-header-${column.id}`)?.props.minW, 0)
                 assert.equal(findUiNode(rendered.node, `fleet-column-header-${column.id}`)?.props.gap, 0)

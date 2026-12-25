@@ -821,7 +821,7 @@ export function Board(props: {
             display: "flex",
             "justify-content": "space-between",
             "align-items": "center",
-            padding: "7px 4px",
+            padding: "7px 2px",
             "font-size": "11px",
             "font-weight": "600",
             "border-bottom": "1px solid var(--border-weak, #2a2a2a)",

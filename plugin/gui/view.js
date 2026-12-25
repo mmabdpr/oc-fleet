@@ -317,7 +317,7 @@ function columnNode(ui, view, column, handlers, layout) {
             shrink: false,
             clip: true,
             gap: 6,
-            pad: 4,
+            pad: 2,
             border: "border-weak",
             radius: 6,
         },
