@@ -421,6 +421,16 @@ from the selected VM, in every affected layout (sidebar, popup, Inbox):
 4. If the VM is unavailable, do not finish the task: block it with a
    VM-unavailable reason so the gap stays visible on the board.
 
+### Glossary view coverage
+
+The read-only glossary view is covered at three levels without launching a host
+UI: a pure mapper test (ordering, archived terms, empty and error states,
+immutability), controller collaboration tests with a recording query port that
+prove only the list query is called, and deterministic layout assertions that
+every wrapped line fits the narrow, popup, and panel widths. Real-host
+screenshots of the Glossary button and list in each layout, including Inbox, are
+captured only in the selected VM and are attached to the review, not committed.
+
 ## Commands
 
 | Purpose | Command | Where |
