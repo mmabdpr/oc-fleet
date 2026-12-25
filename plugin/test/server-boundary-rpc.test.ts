@@ -4313,3 +4313,170 @@ test("a placement the engine refuses does not fail the restart", async () => {
         h.runCleanup()
     }
 })
+// ---- quota stop replay at loop start --------------------------------------
+
+const QUOTA_STOP = { id: "stop_1", session: "ses_stale" }
+
+function archivedSessions(h: LoopModelHarness): string[] {
+    return h.sessionCalls.update.filter((call) => call.archived === true).map((call) => call.sessionID)
+}
+
+// The engine never records a placement today, so the candidate read reports none.
+async function quotaStopHarness(tracked: string) {
+    const h = await loopModelHarness()
+    h.storage.values.set(loopSessionKey(ROOT), tracked)
+    h.behavior.get = async (sessionID) =>
+        sessionID === PARENT ? sessionInfo(sessionID) : loopInfo(sessionID, { model: CONFIGURED_LOOP_MODEL })
+    h.setEngine("loop_candidate_read", () => ({
+        candidate: null,
+        placement: null,
+        generation: 2,
+        quota_stop: QUOTA_STOP,
+    }))
+    h.setEngine("loop_quota_stop_ack", () => ({ action: "acked" }))
+    return h
+}
+
+function quotaStopAcks(h: LoopModelHarness) {
+    return h.engineCalls.filter((call) => call.method === "loop_quota_stop_ack").map((call) => call.params)
+}
+
+// Collaboration test: the tick handler replays a pending quota stop through the
+// session host and engine ports.
+test("a tick archives the stale loop session once and then acknowledges its quota stop", async () => {
+    // Arrange
+    const h = await quotaStopHarness("ses_stale")
+    try {
+        const order: string[] = []
+        h.behavior.update = async (input) => {
+            if (input.archived) order.push(`archive:${input.sessionID}`)
+        }
+        h.setEngine("loop_quota_stop_ack", (params) => {
+            order.push(`ack:${String(params.id)}`)
+            return { action: "acked" }
+        })
+
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await h.flush()
+
+        // Assert
+        assert.deepEqual(order, ["archive:ses_stale", "ack:stop_1"])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a tick keeps the quota stop pending when the session lookup fails", async () => {
+    // Arrange
+    const h = await quotaStopHarness("ses_stale")
+    try {
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_stale") throw new Error("host down")
+            return get(sessionID)
+        }
+
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await h.flush()
+
+        // Assert
+        assert.deepEqual({ acks: quotaStopAcks(h), archived: archivedSessions(h) }, { acks: [], archived: [] })
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a tick archives only the untracked stale session and keeps the replacement tracked", async () => {
+    // Arrange
+    const h = await quotaStopHarness("ses_replacement")
+    try {
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await h.flush()
+
+        // Assert
+        assert.deepEqual(
+            { archived: archivedSessions(h), tracked: h.storage.values.get(loopSessionKey(ROOT)) },
+            { archived: ["ses_stale"], tracked: "ses_replacement" },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a tick acknowledges a quota stop for an archived session without archiving it again", async () => {
+    // Arrange
+    const h = await quotaStopHarness("ses_stale")
+    try {
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_stale" ? loopInfo("ses_stale", { time: { archived: 7 } }) : get(sessionID)
+
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await h.flush()
+
+        // Assert
+        assert.deepEqual(
+            { acks: quotaStopAcks(h), archived: archivedSessions(h) },
+            { acks: [{ generation: 2, id: "stop_1" }], archived: [] },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a tick acknowledges a quota stop for a session the host no longer has", async () => {
+    // Arrange
+    const h = await quotaStopHarness("ses_stale")
+    try {
+        const get = h.behavior.get
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_stale") throw { _tag: "SessionNotFoundError", sessionID }
+            return get(sessionID)
+        }
+
+        // Act
+        await h.handlers().tick({ root: ROOT })
+        await h.flush()
+
+        // Assert
+        assert.deepEqual(
+            { acks: quotaStopAcks(h), archived: archivedSessions(h) },
+            { acks: [{ generation: 2, id: "stop_1" }], archived: [] },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration test (read/write split guardrail): fleet_models is a query, so a
+// tracked session with a pending quota stop causes no journal or lease command,
+// no session change and no storage write.
+test("fleet_models with a pending quota stop issues no command", async () => {
+    // Arrange
+    const h = await quotaStopHarness("ses_stale")
+    try {
+        const setsBefore = h.storage.sets.length
+        const removesBefore = h.storage.removes.length
+
+        // Act
+        await h.tool("fleet_models").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(
+            {
+                engine: engineMethods(h).filter((method) => /^loop_(quota_stop|lease)_/.test(method)),
+                created: h.sessionCalls.create,
+                updated: h.sessionCalls.update,
+                stored: h.storage.sets.length - setsBefore,
+                removed: h.storage.removes.length - removesBefore,
+            },
+            { engine: [], created: [], updated: [], stored: 0, removed: 0 },
+        )
+    } finally {
+        h.runCleanup()
+    }
+})

@@ -3,6 +3,13 @@ using System.Text.Json;
 namespace OcFleet.Core.Engine;
 
 /// <summary>
+/// A journaled request to retire a stale loop session after a quota stop signal.
+/// </summary>
+/// <param name="Id">The correlation identifier; replays and the acknowledgement carry the same value.</param>
+/// <param name="Session">The stale session the intent targets; a replay never touches any other session.</param>
+public sealed record QuotaStopIntent(string Id, string Session);
+
+/// <summary>
 /// The durable loop lifecycle record: which loop session currently holds the
 /// loop placement and which session, if any, is the replacement candidate.
 /// Both fields and the generation are always stored and read together.
@@ -24,12 +31,17 @@ namespace OcFleet.Core.Engine;
 /// session may never claim tasks or report ticks again. A legacy record
 /// without it reads as empty.
 /// </param>
+/// <param name="PendingQuotaStop">
+/// The quota stop intent journaled but not yet acknowledged, or null. A legacy
+/// record without it reads as no intent.
+/// </param>
 public sealed record LoopLifecycleCheckpoint(
     string? Placement = null,
     string? Candidate = null,
     long Generation = 0,
     string? PendingCreate = null,
-    IReadOnlyList<string>? Fenced = null);
+    IReadOnlyList<string>? Fenced = null,
+    QuotaStopIntent? PendingQuotaStop = null);
 
 /// <summary>Query port for the loop lifecycle checkpoint.</summary>
 public interface ILoopLifecycleReader
@@ -230,6 +242,36 @@ public sealed class LoopLifecycle
         }
     }
 
+    /// <summary>The unacknowledged quota stop intent, or null.</summary>
+    public QuotaStopIntent? PendingQuotaStop => Snapshot().PendingQuotaStop;
+
+    /// <summary>
+    /// Persists the intent to retire <paramref name="session"/> before any host
+    /// effect. Refused, writing nothing, when the expectation is stale, the
+    /// identifier or session is blank, or an intent is already pending.
+    /// </summary>
+    /// <returns>The generation after the write, to pass to the acknowledgement; null when refused.</returns>
+    public long? RecordQuotaStop(long expectedGeneration, string id, string session)
+    {
+        var intent = CleanIntent(id, session);
+        return intent is null
+            ? null
+            : Apply(expectedGeneration, current => current.PendingQuotaStop is null ? current with { PendingQuotaStop = intent } : null);
+    }
+
+    /// <summary>
+    /// Clears the intent <paramref name="id"/> once it has been delivered or
+    /// found moot. Nothing is written when the expectation is stale or no
+    /// pending intent carries that identifier, so a repeated acknowledgement is idempotent.
+    /// </summary>
+    /// <returns>True when the intent was cleared and stored; false when stale or not pending.</returns>
+    public bool AckQuotaStop(long expectedGeneration, string id) =>
+        Apply(expectedGeneration, current =>
+            current.PendingQuotaStop is { } pending && pending.Id == Clean(id) ? current with { PendingQuotaStop = null } : null) is not null;
+
+    private static QuotaStopIntent? CleanIntent(string? id, string? session) =>
+        Clean(id) is { } cleanId && Clean(session) is { } cleanSession ? new QuotaStopIntent(cleanId, cleanSession) : null;
+
     private static bool Matches(LoopLifecycleCheckpoint current, string id) =>
         current.PendingCreate is not null && current.PendingCreate == Clean(id);
 
@@ -268,7 +310,8 @@ public sealed class LoopLifecycle
             Clean(stored.Candidate),
             stored.Generation,
             Clean(stored.PendingCreate),
-            CleanFenced(stored.Fenced));
+            CleanFenced(stored.Fenced),
+            CleanIntent(stored.PendingQuotaStop?.Id, stored.PendingQuotaStop?.Session));
 
     private static string[]? CleanFenced(IReadOnlyList<string>? stored) =>
         (stored ?? []).Select(Clean).OfType<string>().Distinct().TakeLast(FencedCapacity).ToArray() is { Length: > 0 } kept ? kept : null;

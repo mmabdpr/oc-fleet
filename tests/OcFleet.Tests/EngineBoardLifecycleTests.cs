@@ -15,7 +15,7 @@ public sealed partial class EngineTests
 {
     private static readonly string[] ExemptRoutes =
     [
-        "ping", "loop_preflight", "loop_restart_plan", "loop_lease_status", "loop_lease_acquire", "loop_lease_release", "loop_create_reserve", "loop_create_resolve", "loop_create_release", "loop_candidate_read", "loop_candidate_clear", "loop_fence", "loop_place",
+        "ping", "loop_preflight", "loop_restart_plan", "loop_lease_status", "loop_lease_acquire", "loop_lease_release", "loop_create_reserve", "loop_create_resolve", "loop_create_release", "loop_candidate_read", "loop_candidate_clear", "loop_fence", "loop_place", "loop_quota_stop_record", "loop_quota_stop_ack",
         "loop_status", "loop_reset", "loop_pause", "loop_resume", "loop_ticker",
         "sync_enable", "sync_status", "sync_disable", "tool", "rules", "rule_show",
         "rule_add", "rule_update", "rule_archive", "postmortems", "postmortem_show", "postmortem_add",
@@ -319,6 +319,115 @@ public sealed partial class EngineTests
         Assert.Equal("invalid_params", error.Code);
         Assert.Empty(store.Saves);
     }
+
+    // Test kind: collaboration test through the engine dispatch (CQRS guardrail: status is a query).
+    [Fact]
+    public void LoopStatusWithAPendingQuotaStopSavesNothing()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 5, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
+
+        // Act
+        _ = CandidateEngine(store).Dispatch("loop_status", JsonElement.Parse("{}"));
+
+        // Assert
+        Assert.Empty(store.Saves);
+    }
+
+    // Test kind: collaboration test through the engine dispatch (CQRS guardrail: the candidate read is a query).
+    [Fact]
+    public void CandidateReadProjectsTheQuotaStopFieldAndTheGenerationWithoutWriting()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 5, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
+
+        // Act
+        var result = Json(CandidateEngine(store).Dispatch("loop_candidate_read", default));
+
+        // Assert
+        Assert.Equal(("stop_1", "ses_a", "ses_a", 5L), (
+            result.GetProperty("quota_stop").GetProperty("id").GetString(),
+            result.GetProperty("quota_stop").GetProperty("session").GetString(),
+            result.GetProperty("placement").GetString(),
+            result.GetProperty("generation").GetInt64()));
+        Assert.Empty(store.Saves);
+    }
+
+    // Test kind: contract test of the engine reply the quota stop replay reads: a
+    // resolved create records a candidate only, so the placement stays unknown.
+    [Fact]
+    public void CandidateReadAfterAResolvedCreateReportsNoPlacement()
+    {
+        // Arrange
+        var engine = CandidateEngine(new RecordingLifecycleStore());
+        engine.Dispatch("loop_create_reserve", JsonElement.Parse("""{"id":"create_1"}"""));
+        engine.Dispatch("loop_create_resolve", JsonElement.Parse("""{"generation":1,"id":"create_1","session":"ses_a"}"""));
+
+        // Act
+        var result = Json(engine.Dispatch("loop_candidate_read", default));
+
+        // Assert
+        Assert.Equal(("ses_a", JsonValueKind.Null), (
+            result.GetProperty("candidate").GetString(),
+            result.GetProperty("placement").ValueKind));
+    }
+
+    // Test kind: collaboration test through the engine dispatch.
+    [Theory]
+    [InlineData(5L, "recorded", 6L)]
+    [InlineData(4L, "stale", 5L)]
+    public void QuotaStopRecordJournalsOnlyAtTheExpectedGeneration(long expected, string action, long generation)
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 5));
+
+        // Act
+        var result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_record", QuotaStopParams(expected, "stop_1", "ses_a")));
+
+        // Assert
+        Assert.Equal((action, generation), (result.GetProperty("action").GetString(), result.GetProperty("generation").GetInt64()));
+        Assert.Equal(action == "recorded" ? 1 : 0, store.Saves.Count);
+    }
+
+    // Test kind: collaboration test through the engine dispatch.
+    [Fact]
+    public void QuotaStopRecordReportsPendingWhileAnIntentIsJournaled()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 5, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
+
+        // Act
+        var result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_record", QuotaStopParams(5, "stop_2", "ses_a")));
+
+        // Assert
+        Assert.Equal("pending", result.GetProperty("action").GetString());
+        Assert.Empty(store.Saves);
+    }
+
+    // Test kind: collaboration test through the engine dispatch.
+    [Theory]
+    [InlineData(5L, "stop_1", "acked", 1)]
+    [InlineData(4L, "stop_1", "stale", 0)]
+    [InlineData(5L, "stop_9", "none", 0)]
+    public void QuotaStopAckIsIdempotentAndFenced(long expected, string id, string action, int saves)
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 5, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
+
+        // Act
+        var result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_ack", QuotaStopParams(expected, id, null)));
+
+        // Assert
+        Assert.Equal((action, saves), (result.GetProperty("action").GetString(), store.Saves.Count));
+    }
+
+    private static JsonElement QuotaStopParams(long generation, string id, string? session) =>
+        JsonElement.Parse(JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["generation"] = generation,
+            ["id"] = id,
+            ["session"] = session,
+        }.Where(pair => pair.Value is not null).ToDictionary(pair => pair.Key, pair => pair.Value)));
 
     private static FleetEngine CandidateEngine(RecordingLifecycleStore store)
     {

@@ -58,6 +58,7 @@ import {
     recoverLoopModel,
     restartLoopSession,
     settleLoopCandidateLeased,
+    createQuotaStopPort,
     rejectedConfigError,
     resolveAgentModels,
     routingFromBinding,
@@ -75,6 +76,7 @@ import {
     type OwnerLivenessMap,
     type OwnerReport,
     type RecoveredOwner,
+    isSessionNotFound,
 } from "./session-liveness.ts"
 import { decodeConfigBytes, evaluateConfig } from "./config-acceptance.ts"
 import { detectOverrides, readOpenCodeOverrides } from "./opencode-overrides.ts"
@@ -589,6 +591,18 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return await session.get(sessionID)
         } catch {
             return undefined
+        }
+    }
+
+    // Unlike getSessionInfo, only a missing or archived session reads as absent:
+    // a quota stop must stay pending while the host cannot answer.
+    const targetSession = async (sessionID: string) => {
+        try {
+            const info = await session.get(sessionID)
+            return info.time.archived ? undefined : info
+        } catch (error) {
+            if (isSessionNotFound(error, sessionID)) return undefined
+            throw error
         }
     }
 
@@ -1200,8 +1214,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         clearCandidate: (projectRoot, generation) =>
             enginePort(projectRoot).call<LoopCandidateClearReply>("loop_candidate_clear", { generation }, projectRoot),
     }
+    // Engine-owned quota stop journal: the plugin only relays these calls.
+    const quotaStopPort = createQuotaStopPort(
+        (method, params, projectRoot) => enginePort(projectRoot).call(method, params, projectRoot),
+        () => deps.ids.uuid(),
+    )
 
     const loopSessionDeps: LoopSessionDeps = {
+        quotaStop: quotaStopPort,
+        targetSession: targetSession,
         lease: loopLease,
         resolveParent: resolveLoopParent,
         liveSession: (projectRoot) => loopSessions.get(projectRoot),
@@ -1350,6 +1371,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             restartLoopSession(projectRoot, parentSessionID, expectedSession, {
                 ...loopModelRecoveryDeps,
                 candidates: loopCandidates,
+                quotaStop: quotaStopPort,
                 planRestart: (input) =>
                     enginePort(projectRoot).call<LoopRestartPlan>("loop_restart_plan", input, projectRoot),
             }),
