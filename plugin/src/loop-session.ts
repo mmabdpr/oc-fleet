@@ -600,7 +600,7 @@ export type LoopSessionDeps = {
 
 function requireLoopParent(): never {
     throw new Error(
-        "Fleet loop sessions must be a subagent of a foreground fleet agent session. Open a foreground fleet agent session and run a tick.",
+        "The Fleet loop must be a subagent of a foreground fleet agent session. Open a foreground fleet agent session and run a tick.",
     )
 }
 
@@ -723,7 +723,7 @@ async function ensureLoopSessionLeased(
         )
     } catch (error) {
         throw new Error(
-            `Fleet loop sessions require agent ${LOOP_AGENT} and a parent foreground fleet agent session: ${describeError(error)}. ` +
+            `The Fleet loop requires agent ${LOOP_AGENT} and a parent foreground fleet agent session: ${describeError(error)}. ` +
                 "Install agents/fleet-loop.md and reload OpenCode.",
             { cause: error },
         )

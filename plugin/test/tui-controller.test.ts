@@ -1547,11 +1547,6 @@ test("pure board helpers select, merge, and navigate without host state", () => 
     assert.equal(filteredSelection(tasks, "ready", "", "D"), "R")
     assert.equal(filteredSelection([], "ready", "", "D"), null)
 
-    assert.equal(orchestratorFor(null, "s"), undefined)
-    assert.equal(orchestratorFor({ paused: false }, "s"), undefined)
-    assert.equal(orchestratorFor({ paused: false, parent: "p" }, "p"), undefined)
-    assert.equal(orchestratorFor({ paused: false, parent: "p" }, "s"), "p")
-
     assert.deepEqual(openedTaskState({ lane: "all", selectedId: null, detail: null, trail: [] }, doing), {
         lane: "doing",
         selectedId: "D",
@@ -1567,6 +1562,50 @@ test("pure board helpers select, merge, and navigate without host state", () => 
         ready,
     ])
     assert.deepEqual(openedTaskState({ lane: "ready", selectedId: "R", detail: ready, trail: [] }, ready).trail, [])
+})
+
+test("orchestratorFor returns undefined without a loop", () => {
+    // Arrange
+    const loop = null
+
+    // Act
+    const parent = orchestratorFor(loop, "s")
+
+    // Assert
+    assert.equal(parent, undefined)
+})
+
+test("orchestratorFor returns undefined without a loop parent", () => {
+    // Arrange
+    const loop: LoopInfo = { paused: false }
+
+    // Act
+    const parent = orchestratorFor(loop, "s")
+
+    // Assert
+    assert.equal(parent, undefined)
+})
+
+test("orchestratorFor hides a parent that is the current session", () => {
+    // Arrange
+    const loop: LoopInfo = { paused: false, parent: "p" }
+
+    // Act
+    const parent = orchestratorFor(loop, "p")
+
+    // Assert
+    assert.equal(parent, undefined)
+})
+
+test("orchestratorFor returns the loop parent for another session", () => {
+    // Arrange
+    const loop: LoopInfo = { paused: false, parent: "p" }
+
+    // Act
+    const parent = orchestratorFor(loop, "s")
+
+    // Assert
+    assert.equal(parent, "p")
 })
 
 test("focusLaneState selects the visually first card under a column sort", () => {
@@ -2345,7 +2384,8 @@ test("board controller exposes board and current task selection", async () => {
     assert.equal(controller.boardTask(), undefined)
 })
 
-test("board controller opens loop and orchestrator sessions", async () => {
+test("board controller openLoop focuses the loop session", async () => {
+    // Arrange
     const loop: LoopInfo = { paused: false, session: "loop", parent: "orchestrator" }
     const { ports, rec } = boardPorts({
         call: async (method) => (method === "list" ? [] : method === "status" ? status() : {}),
@@ -2355,38 +2395,145 @@ test("board controller opens loop and orchestrator sessions", async () => {
     const controller = createBoardController(ports)
     await controller.refresh()
 
+    // Act
     controller.openLoop()
-    assert.deepEqual(rec.focus, ["loop"])
-    assert.equal(controller.orchestrator(), "orchestrator")
-    controller.openOrchestrator()
-    assert.deepEqual(rec.focus, ["loop", "orchestrator"])
 
-    const navigated = boardPorts({
+    // Assert
+    assert.deepEqual(rec.focus, ["loop"])
+})
+
+test("board controller openLoop navigates when focusing the loop fails", async () => {
+    // Arrange
+    const loop: LoopInfo = { paused: false, session: "loop", parent: "orchestrator" }
+    const { ports, rec } = boardPorts({
         call: async (method) => (method === "list" ? [] : method === "status" ? status() : {}),
         loop: async () => loop,
         focusResult: false,
         currentSession: () => "worker",
     })
-    const navigatedController = createBoardController(navigated.ports)
-    await navigatedController.refresh()
-    navigatedController.openLoop()
-    navigatedController.openOrchestrator()
-    assert.deepEqual(navigated.rec.navigate, ["loop", "orchestrator"])
+    const controller = createBoardController(ports)
+    await controller.refresh()
 
-    const returned = boardPorts({
+    // Act
+    controller.openLoop()
+
+    // Assert
+    assert.deepEqual(rec.navigate, ["loop"])
+})
+
+test("board controller orchestrator returns the loop parent for another session", async () => {
+    // Arrange
+    const loop: LoopInfo = { paused: false, session: "loop", parent: "orchestrator" }
+    const { ports } = boardPorts({
+        call: async (method) => (method === "list" ? [] : method === "status" ? status() : {}),
+        loop: async () => loop,
+        currentSession: () => "worker",
+    })
+    const controller = createBoardController(ports)
+    await controller.refresh()
+
+    // Act
+    const orchestrator = controller.orchestrator()
+
+    // Assert
+    assert.equal(orchestrator, "orchestrator")
+})
+
+test("board controller openOrchestrator focuses the loop parent", async () => {
+    // Arrange
+    const loop: LoopInfo = { paused: false, session: "loop", parent: "orchestrator" }
+    const { ports, rec } = boardPorts({
+        call: async (method) => (method === "list" ? [] : method === "status" ? status() : {}),
+        loop: async () => loop,
+        currentSession: () => "worker",
+    })
+    const controller = createBoardController(ports)
+    await controller.refresh()
+
+    // Act
+    controller.openOrchestrator()
+
+    // Assert
+    assert.deepEqual(rec.focus, ["orchestrator"])
+})
+
+test("board controller openOrchestrator navigates when focusing the parent fails", async () => {
+    // Arrange
+    const loop: LoopInfo = { paused: false, session: "loop", parent: "orchestrator" }
+    const { ports, rec } = boardPorts({
+        call: async (method) => (method === "list" ? [] : method === "status" ? status() : {}),
+        loop: async () => loop,
+        focusResult: false,
+        currentSession: () => "worker",
+    })
+    const controller = createBoardController(ports)
+    await controller.refresh()
+
+    // Act
+    controller.openOrchestrator()
+
+    // Assert
+    assert.deepEqual(rec.navigate, ["orchestrator"])
+})
+
+test("board controller orchestrator hides a parent that is the current session", async () => {
+    // Arrange
+    const loop: LoopInfo = { paused: false, session: "loop", parent: "orchestrator" }
+    const { ports } = boardPorts({
         call: async (method) => (method === "list" ? [] : method === "status" ? status() : {}),
         loop: async () => loop,
         currentSession: () => "orchestrator",
     })
-    const returnedController = createBoardController(returned.ports)
-    await returnedController.refresh()
-    assert.equal(returnedController.orchestrator(), undefined)
-    returnedController.openOrchestrator()
-    assert.deepEqual(returned.rec.focus, [])
+    const controller = createBoardController(ports)
+    await controller.refresh()
 
-    const noLoop = createBoardController(boardPorts().ports)
-    noLoop.openLoop()
-    noLoop.openOrchestrator()
+    // Act
+    const orchestrator = controller.orchestrator()
+
+    // Assert
+    assert.equal(orchestrator, undefined)
+})
+
+test("board controller openOrchestrator does nothing when the parent is the current session", async () => {
+    // Arrange
+    const loop: LoopInfo = { paused: false, session: "loop", parent: "orchestrator" }
+    const { ports, rec } = boardPorts({
+        call: async (method) => (method === "list" ? [] : method === "status" ? status() : {}),
+        loop: async () => loop,
+        currentSession: () => "orchestrator",
+    })
+    const controller = createBoardController(ports)
+    await controller.refresh()
+
+    // Act
+    controller.openOrchestrator()
+
+    // Assert
+    assert.deepEqual(rec.focus, [])
+})
+
+test("board controller openLoop does nothing without a loop", () => {
+    // Arrange
+    const { ports, rec } = boardPorts()
+    const controller = createBoardController(ports)
+
+    // Act
+    controller.openLoop()
+
+    // Assert
+    assert.deepEqual(rec.focus, [])
+})
+
+test("board controller openOrchestrator does nothing without a loop", () => {
+    // Arrange
+    const { ports, rec } = boardPorts()
+    const controller = createBoardController(ports)
+
+    // Act
+    controller.openOrchestrator()
+
+    // Assert
+    assert.deepEqual(rec.focus, [])
 })
 
 test("board controller lane list is the board lanes without all", () => {

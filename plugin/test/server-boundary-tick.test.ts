@@ -150,7 +150,7 @@ test("tick fails when no loop parent exists", async () => {
 
         // Assert
         assert.equal(parentless.started, false)
-        assert.match(String(parentless.reason), /must be a subagent of a foreground fleet agent session/)
+        assert.match(String(parentless.reason), /The Fleet loop must be a subagent of a foreground fleet agent session/)
     } finally {
         h.runCleanup()
     }
@@ -172,7 +172,7 @@ test("tick fails when the loop session cannot be created", async () => {
         assert.equal(createFailed.started, false)
         assert.match(
             String(createFailed.reason),
-            /require agent fleet-loop and a parent foreground fleet agent session: agent missing/,
+            /requires agent fleet-loop and a parent foreground fleet agent session: agent missing/,
         )
     } finally {
         h.runCleanup()
@@ -494,7 +494,8 @@ test("tick compacts with unknown usage and tolerates unreadable messages", async
     }
 })
 
-test("tick validates explicit parents and falls back when they are unusable", async () => {
+test("tick falls back to the orchestrator when an explicit parent is missing", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.behavior.get = async (sessionID) => {
@@ -502,13 +503,31 @@ test("tick validates explicit parents and falls back when they are unusable", as
             return sessionInfo(sessionID)
         }
         h.behavior.list = async () => ({ data: [sessionInfo("ses_orchestrator", { title: "Orchestrator" })] })
-        await h.handlers().tick({ root: ROOT, parent: "ses_missing" })
-        assert.equal(h.sessionCalls.create[0]?.parentID, "ses_orchestrator")
 
+        // Act
+        await h.handlers().tick({ root: ROOT, parent: "ses_missing" })
+
+        // Assert
+        assert.equal(h.sessionCalls.create[0]?.parentID, "ses_orchestrator")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick falls back to the orchestrator when an explicit parent is not a root session", async () => {
+    // Arrange
+    const h = await harness()
+    try {
         h.behavior.get = async (sessionID) =>
             sessionInfo(sessionID, { parentID: sessionID === "ses_child" ? "ses_root" : null })
+        h.behavior.list = async () => ({ data: [sessionInfo("ses_orchestrator", { title: "Orchestrator" })] })
+
+        // Act
         await h.handlers().tick({ root: "/other", parent: "ses_child" })
-        assert.equal(h.sessionCalls.create[1]?.parentID, "ses_orchestrator")
+
+        // Assert
+        assert.equal(h.sessionCalls.create[0]?.parentID, "ses_orchestrator")
     } finally {
         h.runCleanup()
         await flush()
@@ -794,7 +813,7 @@ test("tick refuses to replace an orphan without a parent", async () => {
         h.behavior.list = async () => ({ data: [] })
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
         assert.equal(result.started, false)
-        assert.match(String(result.reason), /must be a subagent of a foreground fleet agent session/)
+        assert.match(String(result.reason), /The Fleet loop must be a subagent of a foreground fleet agent session/)
         assert.deepEqual(h.sessionCalls.update.filter((entry) => entry.archived).length, 0)
     } finally {
         h.runCleanup()
@@ -832,19 +851,38 @@ test("tick reports loop migration failures with agent guidance", async () => {
     }
 })
 
-test("tick resolves a validated explicit parent and falls back to the orchestrator", async () => {
+test("tick resolves a validated explicit parent", async () => {
+    // Arrange
     const h = await harness()
     try {
         h.behavior.get = async (sessionID) => sessionInfo(sessionID)
         h.behavior.list = async () => ({ data: [sessionInfo("ses_orchestrator", { title: "Orchestrator" })] })
-        const explicit = (await h.handlers().tick({ root: ROOT, parent: "ses_explicit" })) as Record<string, unknown>
-        assert.equal(explicit.started, true)
-        const created = h.sessionCalls.create[0]
-        assert.equal(created?.parentID, "ses_explicit")
 
+        // Act
+        const explicit = (await h.handlers().tick({ root: ROOT, parent: "ses_explicit" })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(explicit.started, true)
+        assert.equal(h.sessionCalls.create[0]?.parentID, "ses_explicit")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("tick falls back to the orchestrator when no explicit parent is given", async () => {
+    // Arrange
+    const h = await harness()
+    try {
+        h.behavior.get = async (sessionID) => sessionInfo(sessionID)
+        h.behavior.list = async () => ({ data: [sessionInfo("ses_orchestrator", { title: "Orchestrator" })] })
+
+        // Act
         const indifferent = (await h.handlers().tick({ root: "/other" })) as Record<string, unknown>
+
+        // Assert
         assert.equal(indifferent.started, true)
-        assert.equal(h.sessionCalls.create[1]?.parentID, "ses_orchestrator")
+        assert.equal(h.sessionCalls.create[0]?.parentID, "ses_orchestrator")
     } finally {
         h.runCleanup()
         await flush()
@@ -883,7 +921,7 @@ test("tick reports orchestrator lookup failures as no parent", async () => {
         }
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
         assert.equal(result.started, false)
-        assert.match(String(result.reason), /must be a subagent of a foreground fleet agent session/)
+        assert.match(String(result.reason), /The Fleet loop must be a subagent of a foreground fleet agent session/)
         assert.ok(h.logs.warn.some((line) => line.includes("cannot find a parent session")))
     } finally {
         h.runCleanup()

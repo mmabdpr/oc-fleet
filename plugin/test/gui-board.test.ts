@@ -72,26 +72,49 @@ test("openLoop does nothing when the loop has no session", () => {
     assert.deepEqual(tabs, [])
 })
 
-test("orchestrator exposes the loop parent only when it differs from this session", () => {
-    const sameSession = createBoardNavigation(
-        navigationPorts({
-            loop: () => loop({ parent: "ses_current" }),
-        }).ports,
-    )
-    const otherParent = createBoardNavigation(
+test("orchestrator returns the loop parent when it differs from this session", () => {
+    // Arrange
+    const navigation = createBoardNavigation(
         navigationPorts({
             loop: () => loop({ parent: "ses_parent" }),
         }).ports,
     )
-    const noLoop = createBoardNavigation(
+
+    // Act
+    const parent = navigation.orchestrator()
+
+    // Assert
+    assert.equal(parent, "ses_parent")
+})
+
+test("orchestrator hides the loop parent when it matches this session", () => {
+    // Arrange
+    const navigation = createBoardNavigation(
+        navigationPorts({
+            loop: () => loop({ parent: "ses_current" }),
+        }).ports,
+    )
+
+    // Act
+    const parent = navigation.orchestrator()
+
+    // Assert
+    assert.equal(parent, undefined)
+})
+
+test("orchestrator returns undefined when there is no loop", () => {
+    // Arrange
+    const navigation = createBoardNavigation(
         navigationPorts({
             loop: () => null,
         }).ports,
     )
 
-    assert.equal(sameSession.orchestrator(), undefined)
-    assert.equal(otherParent.orchestrator(), "ses_parent")
-    assert.equal(noLoop.orchestrator(), undefined)
+    // Act
+    const parent = navigation.orchestrator()
+
+    // Assert
+    assert.equal(parent, undefined)
 })
 
 test("openOrchestrator focuses the parent session tab", () => {
@@ -114,12 +137,26 @@ test("openOrchestrator does nothing without a parent", () => {
     assert.deepEqual(tabs, [])
 })
 
-test("orchestratorButtonLabel toggles between open and return", () => {
-    const open = createBoardNavigation(navigationPorts({ loop: () => loop({ session: "ses_other" }) }).ports)
-    const back = createBoardNavigation(navigationPorts({ loop: () => loop({ session: "ses_current" }) }).ports)
+test("orchestratorButtonLabel shows open when the loop is another session", () => {
+    // Arrange
+    const navigation = createBoardNavigation(navigationPorts({ loop: () => loop({ session: "ses_other" }) }).ports)
 
-    assert.equal(open.orchestratorButtonLabel(), "board.openOrchestrator")
-    assert.equal(back.orchestratorButtonLabel(), "board.returnOrchestrator")
+    // Act
+    const label = navigation.orchestratorButtonLabel()
+
+    // Assert
+    assert.equal(label, "board.openOrchestrator")
+})
+
+test("orchestratorButtonLabel shows return when the loop is this session", () => {
+    // Arrange
+    const navigation = createBoardNavigation(navigationPorts({ loop: () => loop({ session: "ses_current" }) }).ports)
+
+    // Act
+    const label = navigation.orchestratorButtonLabel()
+
+    // Assert
+    assert.equal(label, "board.returnOrchestrator")
 })
 
 test("resetBoardSession clears every session read model before refreshing", () => {

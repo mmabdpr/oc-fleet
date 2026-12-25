@@ -191,15 +191,59 @@ test("visibleTasks filters by status and then id, title, or owner text", () => {
     assert.deepEqual(visibleTasks(tasks, "ready", "nothing"), [])
 })
 
-test("orchestrator helpers pick a parent outside the current session", () => {
-    assert.equal(orchestratorId(null, "S-1"), undefined)
-    assert.equal(orchestratorId(loopInfo({ parent: "S-1" }), "S-1"), undefined)
-    assert.equal(orchestratorId(loopInfo({ parent: "S-2" }), "S-1"), "S-2")
-    assert.equal(orchestratorLabel(null, "S-1", "Open orchestrator", "Return to orchestrator"), "Open orchestrator")
-    assert.equal(
-        orchestratorLabel(loopInfo({ session: "S-1" }), "S-1", "Open orchestrator", "Return to orchestrator"),
-        "Return to orchestrator",
-    )
+test("orchestratorId returns undefined without a loop", () => {
+    // Arrange
+    const loop = null
+
+    // Act
+    const id = orchestratorId(loop, "S-1")
+
+    // Assert
+    assert.equal(id, undefined)
+})
+
+test("orchestratorId returns undefined when the parent is the current session", () => {
+    // Arrange
+    const loop = loopInfo({ parent: "S-1" })
+
+    // Act
+    const id = orchestratorId(loop, "S-1")
+
+    // Assert
+    assert.equal(id, undefined)
+})
+
+test("orchestratorId returns the parent for another session", () => {
+    // Arrange
+    const loop = loopInfo({ parent: "S-2" })
+
+    // Act
+    const id = orchestratorId(loop, "S-1")
+
+    // Assert
+    assert.equal(id, "S-2")
+})
+
+test("orchestratorLabel shows open without a loop", () => {
+    // Arrange
+    const loop = null
+
+    // Act
+    const label = orchestratorLabel(loop, "S-1", "Open orchestrator", "Return to orchestrator")
+
+    // Assert
+    assert.equal(label, "Open orchestrator")
+})
+
+test("orchestratorLabel shows return when the loop is the current session", () => {
+    // Arrange
+    const loop = loopInfo({ session: "S-1" })
+
+    // Act
+    const label = orchestratorLabel(loop, "S-1", "Open orchestrator", "Return to orchestrator")
+
+    // Assert
+    assert.equal(label, "Return to orchestrator")
 })
 
 // Boundary kind: state-based unit tests for each pure header-line helper.

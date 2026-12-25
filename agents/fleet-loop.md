@@ -1,5 +1,5 @@
 ---
-description: Fleet loop orchestrator. Runs the autonomous kanban loop in the Fleet loop while the foreground fleet agent session talks with the user, including a read-only architect decision before each worker dispatch.
+description: Fleet loop orchestrator. Runs the autonomous kanban loop while the foreground fleet agent session talks with the user, including a read-only architect decision before each worker dispatch.
 mode: primary
 color: "#c586c0"
 permissions:

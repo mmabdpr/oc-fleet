@@ -759,7 +759,7 @@ test("refuses to replace a tracked orphan loop session without a parent", async 
 
     await assert.rejects(
         ensureLoopSession(LOOP_ROOT, undefined, fixture.deps),
-        /must be a subagent of a foreground fleet agent session/,
+        /The Fleet loop must be a subagent of a foreground fleet agent session/,
     )
     assert.deepEqual(fixture.archived, [])
     assert.deepEqual(fixture.created, [])
@@ -775,7 +775,7 @@ test("refuses to create a loop session when no parent resolves", async () => {
 
     assert.deepEqual(fixture.created, [])
     assert.ok(outcome instanceof Error)
-    assert.match(outcome.message, /must be a subagent of a foreground fleet agent session/)
+    assert.match(outcome.message, /The Fleet loop must be a subagent of a foreground fleet agent session/)
 })
 
 test("reuses a persisted loop session that already has a parent", async () => {
@@ -812,7 +812,7 @@ test("refuses to replace a persisted orphan loop session without a parent", asyn
 
     await assert.rejects(
         ensureLoopSession(LOOP_ROOT, undefined, fixture.deps),
-        /must be a subagent of a foreground fleet agent session/,
+        /The Fleet loop must be a subagent of a foreground fleet agent session/,
     )
     assert.deepEqual(fixture.archived, [])
     assert.deepEqual(fixture.created, [])
@@ -863,7 +863,7 @@ test("refuses to replace a legacy orphan loop session without a parent", async (
 
     await assert.rejects(
         ensureLoopSession(LOOP_ROOT, undefined, fixture.deps),
-        /must be a subagent of a foreground fleet agent session/,
+        /The Fleet loop must be a subagent of a foreground fleet agent session/,
     )
     assert.deepEqual(fixture.archived, [])
     assert.deepEqual(fixture.created, [])
@@ -1008,7 +1008,7 @@ test("reports a session create failure with the loop agent requirement", async (
     )
 
     assert.ok(error instanceof Error)
-    assert.match(error.message, /require agent fleet-loop and a parent foreground fleet agent session/)
+    assert.match(error.message, /The Fleet loop requires agent fleet-loop and a parent foreground fleet agent session/)
     assert.match(error.message, /agent is unavailable/)
     assert.match(error.message, /Install agents\/fleet-loop\.md/)
     assert.equal((error.cause as Error).message, "agent is unavailable")
@@ -1030,7 +1030,7 @@ test("reports a non-error object message from a session create failure", async (
     assert.ok(error instanceof Error)
     assert.match(
         error.message,
-        /require agent fleet-loop and a parent foreground fleet agent session: agent is unavailable/,
+        /The Fleet loop requires agent fleet-loop and a parent foreground fleet agent session: agent is unavailable/,
     )
     assert.equal(error.cause, cause)
 })

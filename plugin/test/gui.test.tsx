@@ -518,6 +518,28 @@ describe("gui shell", () => {
         ])
     })
 
+    it("translates the open-orchestrator label with orchestrator wording", () => {
+        // Arrange
+        const labels = plugin.i18n?.en ?? {}
+
+        // Act
+        const label = labels["board.openOrchestrator"]
+
+        // Assert
+        expect(label).toBe("Open orchestrator")
+    })
+
+    it("translates the return-orchestrator label with orchestrator wording", () => {
+        // Arrange
+        const labels = plugin.i18n?.en ?? {}
+
+        // Act
+        const label = labels["board.returnOrchestrator"]
+
+        // Assert
+        expect(label).toBe("Return to orchestrator")
+    })
+
     it("forwards ensure through the host IPC bridge", async () => {
         // Arrange
         const { host, bridge } = providedBridge()
