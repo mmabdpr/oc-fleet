@@ -3029,8 +3029,10 @@ test("a restart refuses to continue when the retained candidate record cannot be
 // ---- quota stop journal -------------------------------------------------
 
 // Fake engine with the journal's semantics: record and ack are generation
-// compare-and-swap, ack of an unknown id is the idempotent "none". Contract
-// cases below pin the same replies the C# engine tests assert.
+// compare-and-swap, ack of an unknown id is the idempotent "none", and the
+// lifecycle fence and place commands each advance the generation (fence also
+// clears a matching placement). Contract cases below pin the same replies the
+// C# engine tests assert.
 function quotaJournalFixture(initial?: QuotaStopIntent) {
     const state = {
         generation: initial ? 1 : 0,
@@ -3039,16 +3041,17 @@ function quotaJournalFixture(initial?: QuotaStopIntent) {
         calls: [] as string[],
         ackFailures: 0,
         loseAckReply: false,
-        placement: undefined as string | undefined,
         readFails: false,
         recordFails: false,
+        placement: undefined as string | undefined,
+        fenced: new Set<string>(),
     }
     const port: QuotaStopPort = {
         newId: () => `stop_${++state.ids}`,
         read: async () => {
             state.calls.push("read")
             if (state.readFails) throw new Error("engine down")
-            return { generation: state.generation, placement: state.placement, intent: state.intent }
+            return { generation: state.generation, intent: state.intent }
         },
         record: async (_root, input) => {
             state.calls.push(`record:${input.id}:${input.session}`)
@@ -3073,11 +3076,21 @@ function quotaJournalFixture(initial?: QuotaStopIntent) {
             return { action: "acked" }
         },
     }
-    return { port, state }
+    const fence = (sessionID: string) => {
+        if (state.fenced.has(sessionID)) return
+        state.fenced.add(sessionID)
+        if (state.placement === sessionID) state.placement = undefined
+        state.generation += 1
+    }
+    const place = (sessionID: string) => {
+        state.placement = sessionID
+        state.generation += 1
+    }
+    return { port, state, fence, place }
 }
 
-// The fake engine reports no placement unless a test sets one, as the real
-// engine does today.
+// The fake engine reports no placement until a test places one, as a fresh
+// lifecycle does.
 function quotaStopFixture(initial?: QuotaStopIntent, liveSession: string | null = "ses_stale") {
     const journal = quotaJournalFixture(initial)
     const lease = leaseFixture()
@@ -3105,6 +3118,7 @@ function quotaStopFixture(initial?: QuotaStopIntent, liveSession: string | null 
         },
         retireSession: async (_root, sessionID) => {
             journal.state.calls.push(`retire:${sessionID}`)
+            journal.fence(sessionID)
             if (host.retireFails) throw new Error("archive denied")
             host.retired.push(sessionID)
             sessions.delete(sessionID)
@@ -3114,10 +3128,12 @@ function quotaStopFixture(initial?: QuotaStopIntent, liveSession: string | null 
             journal.state.calls.push(`error:${message}`)
         },
     }
-    return { deps, journal: journal.state, host, sessions, track, lease: lease.state }
+    return { deps, journal: journal.state, host, sessions, track, place: journal.place, lease: lease.state }
 }
 
-// Test kind: collaboration test (call order on recording ports).
+// Test kind: collaboration test (call order on recording ports). The fake
+// engine advances the generation on retirement, so the acknowledgement only
+// succeeds at the generation read after the fence.
 test("the quota stop is journaled before the host session is retired", async () => {
     // Arrange
     const fixture = quotaStopFixture()
@@ -3132,6 +3148,7 @@ test("the quota stop is journaled before the host session is retired", async () 
         "record:stop_1:ses_stale",
         "read",
         "retire:ses_stale",
+        "read",
         "ack:stop_1",
     ])
     assert.equal(fixture.journal.intent, undefined)
@@ -3153,10 +3170,12 @@ test("an engine outage on the first acknowledgement leaves the quota stop pendin
 })
 
 // Test kind: contract test with a fake host and fake engine. The seeded state is
-// what an acknowledgement outage leaves behind: pending intent, stale session gone.
+// what an acknowledgement outage leaves behind: pending intent, stale session
+// gone, and the replacement tracked and placed.
 test("a replay after an acknowledgement outage clears the intent and never retires the replacement", async () => {
     // Arrange
     const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" }, "ses_replacement")
+    fixture.place("ses_replacement")
 
     // Act
     const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
@@ -3164,6 +3183,8 @@ test("a replay after an acknowledgement outage clears the intent and never retir
     // Assert
     assert.equal(result.action, "dropped")
     assert.deepEqual(fixture.host.retired, [])
+    assert.deepEqual(fixture.sessions.has("ses_replacement"), true)
+    assert.equal(fixture.journal.placement, "ses_replacement")
     assert.equal(fixture.journal.intent, undefined)
 })
 
@@ -3195,39 +3216,13 @@ test("a replay after a lost acknowledgement reply does nothing to the host", asy
     assert.deepEqual(fixture.host.retired, [])
 })
 
-// Test kind: contract test with a fake host and fake engine.
-test("a replay retires an owned session once while the engine placement is unknown", async () => {
-    // Arrange
-    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" })
-
-    // Act
-    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
-
-    // Assert
-    assert.equal(result.action, "retired")
-    assert.deepEqual(fixture.host.retired, ["ses_stale"])
-    assert.equal(fixture.journal.intent, undefined)
-})
-
-// Test kind: contract test with a fake host and fake engine.
-test("a replay retires the session the engine placement names", async () => {
-    // Arrange
-    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" })
-    fixture.journal.placement = "ses_stale"
-
-    // Act
-    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
-
-    // Assert
-    assert.equal(result.action, "retired")
-    assert.deepEqual(fixture.host.retired, ["ses_stale"])
-})
-
-// Test kind: contract test with a fake host and fake engine.
-test("a replay retires an untracked stale session and leaves the replacement", async () => {
+// Test kind: contract test with a fake host and fake engine. The stale session
+// is retired even while the engine placement names a different, live replacement.
+test("a replay retires the named stale session once and leaves the placed replacement", async () => {
     // Arrange
     const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" }, "ses_replacement")
     fixture.track("ses_stale")
+    fixture.place("ses_replacement")
 
     // Act
     const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
@@ -3235,6 +3230,33 @@ test("a replay retires an untracked stale session and leaves the replacement", a
     // Assert
     assert.equal(result.action, "retired")
     assert.deepEqual(fixture.host.retired, ["ses_stale"])
+    assert.equal(fixture.sessions.has("ses_replacement"), true)
+    assert.equal(fixture.journal.placement, "ses_replacement")
+    assert.equal(fixture.journal.intent, undefined)
+})
+
+// Test kind: collaboration test (the re-read settles an intent another path cleared).
+test("a replay does not acknowledge an intent cleared while the session was retired", async () => {
+    // Arrange
+    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" })
+    const read = fixture.deps.quotaStop.read
+    let reads = 0
+    fixture.deps.quotaStop.read = async (root) => {
+        const view = await read(root)
+        reads += 1
+        return reads === 1 ? view : { ...view, intent: undefined }
+    }
+
+    // Act
+    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
+
+    // Assert
+    assert.equal(result.action, "retired")
+    assert.deepEqual(fixture.host.retired, ["ses_stale"])
+    assert.equal(
+        fixture.journal.calls.some((call) => call.startsWith("ack:")),
+        false,
+    )
 })
 
 // Test kind: contract test with a fake host and fake engine.
@@ -3321,21 +3343,6 @@ test("a delivery over an unreadable journal reports unavailable and touches no h
     // Assert
     assert.equal(delivery.action, "journal_unavailable")
     assert.deepEqual(fixture.host.retired, [])
-})
-
-// Test kind: contract test with a fake host and fake engine.
-test("a replay never retires a host session the engine does not hold as the placement", async () => {
-    // Arrange
-    const fixture = quotaStopFixture({ id: "stop_1", session: "ses_stale" })
-    fixture.journal.placement = "ses_replacement"
-
-    // Act
-    const result = await replayQuotaStop(LOOP_ROOT, fixture.deps)
-
-    // Assert
-    assert.equal(result.action, "dropped")
-    assert.deepEqual(fixture.host.retired, [])
-    assert.equal(fixture.journal.intent, undefined)
 })
 
 test("a journal write outage delivers nothing to the host", async () => {
@@ -3557,7 +3564,7 @@ test("the quota stop port projects the read reply from the candidate read", asyn
     const view = await port.read(LOOP_ROOT)
 
     // Assert
-    assert.deepEqual(view, { generation: 3, placement: "ses_a", intent: { id: "stop_1", session: "ses_a" } })
+    assert.deepEqual(view, { generation: 3, intent: { id: "stop_1", session: "ses_a" } })
     assert.deepEqual(calls, [`loop_candidate_read:/repo:{}`])
 })
 

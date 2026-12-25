@@ -354,7 +354,8 @@ public sealed partial class EngineTests
     }
 
     // Test kind: contract test of the engine reply the quota stop replay reads: a
-    // resolved create records a candidate only, so the placement stays unknown.
+    // resolved create records a candidate only, so until the plugin places a
+    // session the placement reads null.
     [Fact]
     public void CandidateReadAfterAResolvedCreateReportsNoPlacement()
     {
@@ -419,6 +420,68 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal((action, saves), (result.GetProperty("action").GetString(), store.Saves.Count));
+    }
+
+    // Test kind: contract test of the engine dispatch sequence the quota stop
+    // replay relies on: fencing advances the generation and clears a matching
+    // placement while leaving the pending intent for the fresh-generation ack.
+    [Fact]
+    public void FenceAdvancesTheGenerationAndKeepsTheJournaledQuotaStop()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 5, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
+
+        // Act
+        var result = Json(CandidateEngine(store).Dispatch("loop_fence", JsonElement.Parse("""{"session":"ses_a"}""")));
+
+        // Assert
+        Assert.Equal(("fenced", 6L), (result.GetProperty("action").GetString(), result.GetProperty("generation").GetInt64()));
+        var saved = Assert.Single(store.Saves);
+        Assert.Null(saved.Placement);
+        Assert.Equal(6L, saved.Generation);
+        Assert.Equal(new QuotaStopIntent("stop_1", "ses_a"), saved.PendingQuotaStop);
+        Assert.Equal(["ses_a"], saved.Fenced);
+    }
+
+    // Test kind: contract test of the engine acknowledgement guard: the
+    // generation read before fencing is stale and cannot clear the intent.
+    [Fact]
+    public void QuotaStopAckWithTheGenerationBeforeAFenceIsStale()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 6, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
+
+        // Act
+        var result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_ack", QuotaStopParams(5, "stop_1", null)));
+
+        // Assert
+        Assert.Equal(("stale", 6L, "stop_1", "ses_a"), (
+            result.GetProperty("action").GetString(),
+            result.GetProperty("generation").GetInt64(),
+            result.GetProperty("quota_stop").GetProperty("id").GetString(),
+            result.GetProperty("quota_stop").GetProperty("session").GetString()));
+        Assert.Empty(store.Saves);
+    }
+
+    // Test kind: contract test of the engine acknowledgement guard: the
+    // generation the fence advanced to clears the intent and stores the clear.
+    [Fact]
+    public void QuotaStopAckAtTheFreshGenerationAfterAFenceClearsTheIntent()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 6, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
+
+        // Act
+        var result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_ack", QuotaStopParams(6, "stop_1", null)));
+
+        // Assert
+        Assert.Equal(("acked", 7L, JsonValueKind.Null), (
+            result.GetProperty("action").GetString(),
+            result.GetProperty("generation").GetInt64(),
+            result.GetProperty("quota_stop").ValueKind));
+        var saved = Assert.Single(store.Saves);
+        Assert.Equal(7L, saved.Generation);
+        Assert.Null(saved.PendingQuotaStop);
     }
 
     private static JsonElement QuotaStopParams(long generation, string id, string? session) =>

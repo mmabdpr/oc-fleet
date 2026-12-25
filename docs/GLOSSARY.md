@@ -78,6 +78,7 @@ alias rule and are kept for compatibility; see the decisions that follow.
 | lease | Time-limited ownership of a claimed task | |
 | claim | Taking a ready task and starting its lease | |
 | checkpoint | Progress note with the next exact step | |
+| quota stop | Request to retire a loop session whose model quota is exhausted | |
 | quota stop intent | Journaled, correlated request to retire one named loop session after a quota stop; pending until acknowledged | |
 | handoff | Returning a task to ready so another worker resumes | |
 | assumption | Reversible choice recorded with its reason | |
