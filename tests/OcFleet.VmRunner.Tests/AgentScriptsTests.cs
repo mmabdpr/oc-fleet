@@ -26,6 +26,71 @@ public sealed class AgentScriptsTests
         Assert.Equal("/channel/agent-run-1.pid", path);
     }
 
+    // Test kind: state-based unit test for the per-run guest path layout.
+    [Fact]
+    public void PerRunPathsAreSpecificToTheRun()
+    {
+        // Arrange
+        // Act
+        var paths = (
+            Directory: AgentScripts.ChannelDirectory("run-1"),
+            Socket: AgentScripts.SocketPath("run-1"),
+            Ready: AgentScripts.ReadyPath("run-1"),
+            Pid: AgentScripts.RunPidPath("run-1"),
+            Log: AgentScripts.LogPath("run-1"),
+            Temp: AgentScripts.TempPath("run-1"));
+
+        // Assert
+        Assert.Equal("/var/run/oc-fleet-ui-isolation/run-1", paths.Directory);
+        Assert.Equal("/var/run/oc-fleet-ui-isolation/run-1/attest.sock", paths.Socket);
+        Assert.Equal("/var/run/oc-fleet-ui-isolation/run-1/ready", paths.Ready);
+        Assert.Equal("/var/run/oc-fleet-ui-isolation/run-1/agent-run-1.pid", paths.Pid);
+        Assert.Equal("/tmp/oc-fleet-ui-attest-run-1.log", paths.Log);
+        Assert.Equal("/tmp/oc-fleet-ui-tmp-run-1", paths.Temp);
+    }
+
+    // Test kind: state-based unit test for accepted guest root paths.
+    [Theory]
+    [InlineData("/tmp/oc-fleet-ui")]
+    [InlineData("/var/tmp/custom")]
+    [InlineData("/a b/c")]
+    [InlineData("/a/.hidden")]
+    [InlineData("/a/...")]
+    public void GuestRootValidatorAcceptsSafeAbsolutePaths(string guestRoot)
+    {
+        // Arrange
+        // Act
+        var valid = AgentScripts.IsValidGuestRoot(guestRoot);
+
+        // Assert
+        Assert.True(valid);
+    }
+
+    // Test kind: state-based unit test for rejected guest root paths.
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("relative/root")]
+    [InlineData("//")]
+    [InlineData("/a/")]
+    [InlineData("/a//b")]
+    [InlineData("/.")]
+    [InlineData("/..")]
+    [InlineData("/a/./b")]
+    [InlineData("/a/../b")]
+    [InlineData("/a\nb")]
+    [InlineData("/a\tb")]
+    [InlineData("/a\uFFFD")]
+    public void GuestRootValidatorRejectsUnsafePaths(string guestRoot)
+    {
+        // Arrange
+        // Act
+        var valid = AgentScripts.IsValidGuestRoot(guestRoot);
+
+        // Assert
+        Assert.False(valid);
+    }
+
     // Test kind: true external-boundary test running the launch script through a real shell.
     [Fact]
     public void LaunchRecordsTheAgentProcessIdAfterSetupCompletes()
@@ -78,6 +143,48 @@ public sealed class AgentScriptsTests
             // Assert
             Assert.Equal(0, exit);
             Assert.True(File.Exists(paths.Pid));
+            Assert.True(Directory.Exists(paths.Temp));
+            Assert.Equal(
+                UnixFileMode.StickyBit
+                | UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+                | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute,
+                File.GetUnixFileMode(paths.Temp));
+        }
+        finally
+        {
+            RunShell(Stop(paths));
+        }
+    }
+
+    // Test kind: true external-boundary test that the shared channel root stays traversable for
+    // the non-root test user even when the root user's umask would create it restrictive.
+    [Fact]
+    public void LaunchMakesTheSharedChannelRootTraversableForTheNonRootTestUser()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var channelRoot = state.PathFor("channel-root");
+        var paths = new ScriptPaths(Path.Combine(channelRoot, "run-a"), channelRoot);
+        var launch = Launch(paths, Idle);
+        try
+        {
+            // Act
+            var exit = RunShell($"umask 027; {launch}");
+
+            // Assert
+            Assert.Equal(0, exit);
+            var mode = File.GetUnixFileMode(channelRoot);
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+                | UnixFileMode.OtherRead | UnixFileMode.OtherExecute,
+                mode);
         }
         finally
         {
@@ -416,7 +523,9 @@ public sealed class AgentScriptsTests
         Assert.True(File.Exists(paths.Pid));
     }
 
-    // Test kind: true external-boundary test that a missing record fails closed when the launch outcome is unknown.
+    // Test kind: true external-boundary test that a missing record with an unknown launch
+    // outcome fails closed and keeps the channel files, because a launch cancelled midway may
+    // still register an agent later.
     [Fact]
     public void StopFailsWhenTheRecordIsMissingAndTheLaunchOutcomeIsUnknown()
     {
@@ -429,6 +538,7 @@ public sealed class AgentScriptsTests
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
         File.WriteAllText(paths.Socket, string.Empty);
+        File.WriteAllText(paths.Ready, string.Empty);
 
         // Act
         var exit = RunShell(Stop(paths));
@@ -436,11 +546,13 @@ public sealed class AgentScriptsTests
         // Assert
         Assert.NotEqual(0, exit);
         Assert.True(File.Exists(paths.Socket));
+        Assert.True(File.Exists(paths.Ready));
     }
 
-    // Test kind: true external-boundary test that a missing record is accepted once the launch proved no agent started.
+    // Test kind: true external-boundary test that a missing record with a known launch outcome
+    // is accepted only when no process carries the run marker, so a repeated stop is idempotent.
     [Fact]
-    public void StopAcceptsAMissingRecordWhenTheLaunchProvedNoAgentStarted()
+    public void StopAcceptsAMissingRecordWhenTheLaunchOutcomeIsKnownAndNoRunMarkerProcessIsAlive()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -451,13 +563,53 @@ public sealed class AgentScriptsTests
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
         File.WriteAllText(paths.Socket, string.Empty);
+        File.WriteAllText(paths.Ready, string.Empty);
 
         // Act
-        var exit = RunShell(AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, Marker, launchOutcomeKnown: true));
+        var exit = RunShell(Stop(paths, launchOutcomeKnown: true));
 
         // Assert
         Assert.Equal(0, exit);
         Assert.False(File.Exists(paths.Socket));
+        Assert.False(File.Exists(paths.Ready));
+    }
+
+    // Test kind: true external-boundary test that stopping one fake agent leaves a concurrent
+    // agent with its own run marker and channel directory untouched.
+    [Fact]
+    public void StopLeavesAnotherRunsFakeAgentAlive()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var markerA = $"{Marker}-a";
+        var markerB = $"{Marker}-b";
+        var pathsA = new ScriptPaths(state.PathFor("run-a"));
+        var pathsB = new ScriptPaths(state.PathFor("run-b"));
+        RunShell(Launch(pathsA, Idle, markerA));
+        RunShell(Launch(pathsB, Idle, markerB));
+        var pidA = WaitForText(pathsA.Pid);
+        var pidB = WaitForText(pathsB.Pid);
+        try
+        {
+            // Act
+            var exit = RunShell(Stop(pathsA, markerA));
+
+            // Assert
+            Assert.Equal(0, exit);
+            Assert.NotEqual(0, RunShell($"kill -0 {pidA}"));
+            Assert.Equal(0, RunShell($"kill -0 {pidB}"));
+            Assert.True(File.Exists(pathsB.Pid));
+        }
+        finally
+        {
+            RunShell(Stop(pathsA, markerA));
+            RunShell(Stop(pathsB, markerB));
+        }
     }
 
     // Test kind: true external-boundary test running the real stop script through a shell. A
@@ -548,17 +700,22 @@ public sealed class AgentScriptsTests
     private static string Pid(Process process) =>
         process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-    private string Launch(ScriptPaths paths, string agentBody) =>
-        AgentScripts.Launch(
+    private string Launch(ScriptPaths paths, string agentBody, string? marker = null)
+    {
+        var runMarker = marker ?? Marker;
+        return AgentScripts.Launch(
+            paths.ChannelRoot,
             paths.Directory,
+            paths.Temp,
             paths.Socket,
             paths.Ready,
             paths.Pid,
             paths.Log,
-            ["/bin/sh", "-c", agentBody, "agent", "--run", Marker]);
+            ["/bin/sh", "-c", agentBody, "agent", "--run", runMarker]);
+    }
 
-    private string Stop(ScriptPaths paths) =>
-        AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, Marker);
+    private string Stop(ScriptPaths paths, string? marker = null, bool launchOutcomeKnown = false) =>
+        AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, marker ?? Marker, launchOutcomeKnown);
 
     // Test kind: true external-boundary test reading the log tail through a real shell; this is
     // also the contract the fake guest relies on: exit 0 with text, exit 1 when the log is missing.
@@ -651,8 +808,10 @@ public sealed class AgentScriptsTests
         throw new TimeoutException($"{path} was not written");
     }
 
-    private sealed record ScriptPaths(string Directory)
+    private sealed record ScriptPaths(string Directory, string? SharedRoot = null)
     {
+        public string ChannelRoot => SharedRoot ?? Directory;
+
         public string Socket => Path.Combine(Directory, "attest.sock");
 
         public string Ready => Path.Combine(Directory, "ready");
@@ -660,5 +819,7 @@ public sealed class AgentScriptsTests
         public string Pid => Path.Combine(Directory, "agent.pid");
 
         public string Log => Path.Combine(Directory, "agent.log");
+
+        public string Temp => Path.Combine(Directory, "tmp");
     }
 }

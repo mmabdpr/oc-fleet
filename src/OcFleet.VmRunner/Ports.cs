@@ -72,34 +72,65 @@ internal interface IVmDriver
     bool PathExists(string guestPath);
 }
 
+/// <summary>
+/// One run ownership record for a VM. Active means another holder currently has the record
+/// exclusively open; a legacy record is the old single-run unsafe marker.
+/// </summary>
+internal sealed record RunCandidate(string RunId, bool Legacy, bool Active);
+
 internal interface IRunLease : IDisposable
 {
-    /// <summary>
-    /// Durably records, under the held lock, that a guest agent may be running. Throws when the
-    /// record cannot be persisted so the caller never launches the agent.
-    /// </summary>
-    void MarkAgentInUse(string reason);
+    string VmId { get; }
+
+    string RunId { get; }
 
     /// <summary>
-    /// Read-only: the reason recorded when the agent was marked in use, or null when no record
-    /// exists. A record that exists but cannot be read throws instead of reading as absent.
+    /// Reads the guest root recorded in this exclusively held record, or null when the record is
+    /// not a well-formed single guest_root line, is already cleared, or cannot be read.
     /// </summary>
-    string? AgentInUseReason { get; }
+    string? ReadGuestRoot();
 
-    /// <summary>Removes the record after the agent exit is verified; throws if it cannot be removed.</summary>
-    void ClearAgentInUse();
+    /// <summary>
+    /// Removes only this run's ownership record. Idempotent; throws when the record cannot be
+    /// removed so a failed clear is never reported as success.
+    /// </summary>
+    void Clear();
+}
+
+internal interface IPowerGateLease : IDisposable
+{
+    string VmId { get; }
 }
 
 internal interface IRunLock
 {
-    IRunLease Acquire(string vmId);
+    /// <summary>
+    /// Creates and exclusively holds a new ownership record for this run on the VM, recording its
+    /// guest root in the held record. Distinct run identities coexist; a duplicate identity or a
+    /// storage failure fails closed, and a write failure removes the new record.
+    /// </summary>
+    IRunLease Acquire(string vmId, string runId, string guestRoot);
 
     /// <summary>
-    /// Takes the same exclusive lock as <see cref="Acquire"/> but does not refuse when an in-use
-    /// record exists, so a recovery can inspect and, once the guest is verified, clear it. It
-    /// throws when another run holds the lock.
+    /// Read-only: lists ownership records for the VM and classifies each as active (its record is
+    /// exclusively held by a live holder) or stale. Storage failures propagate.
     /// </summary>
-    IRunLease Recover(string vmId);
+    IReadOnlyList<RunCandidate> Inspect(string vmId);
+
+    /// <summary>
+    /// Exclusively acquires a stale record so only one recovery can mutate it. Returns null when
+    /// the record became active or vanished in the meantime; storage failures propagate.
+    /// </summary>
+    IRunLease? AcquireStale(string vmId, RunCandidate candidate);
+
+    /// <summary>Read-only: true when another run's record for the VM is active.</summary>
+    bool HasOtherActiveRuns(string vmId, string runId);
+
+    /// <summary>
+    /// Exclusively acquires the short-lived per-VM power gate that serializes the start power
+    /// decision and the post-clear stop decision. Fails closed after a bounded wait.
+    /// </summary>
+    IPowerGateLease AcquirePowerGate(string vmId);
 }
 
 internal interface IChannelFacts

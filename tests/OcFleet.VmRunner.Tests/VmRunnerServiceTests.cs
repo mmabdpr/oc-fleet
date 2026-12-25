@@ -164,7 +164,7 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(0, exit);
-        Assert.Equal(["check", "verify-isolation", "query-state", "start", "exec", "exec", "copy-in", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "path-exists", "path-exists", "path-exists", "exec", "stop"], fixture.Driver.Operations);
+        Assert.Equal(["check", "verify-isolation", "query-state", "start", "exec", "copy-in", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "exec", "path-exists", "path-exists", "path-exists", "exec", "exec", "stop"], fixture.Driver.Operations);
         var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
         Assert.True(Directory.Exists(Path.Combine(runDirectory, "commands")));
         Assert.True(File.Exists(Path.Combine(runDirectory, "commands/01-install-dependencies.stdout.txt")));
@@ -643,6 +643,35 @@ public sealed class VmRunnerServiceTests
         Assert.DoesNotContain("timed out", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test for bounded retry of a transient guest path probe.
+    [Fact]
+    public void RunRetriesATransientGuestPathProbeDuringArtifactCollection()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var attempts = 0;
+        fixture.Driver.PathExistsHandler = () =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                throw new CommandPolicyException("guest path probe failed with exit 255");
+            }
+
+            return true;
+        };
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(4, attempts);
+    }
+
     // Test kind: collaboration test for captured timeout output.
     [Fact]
     public void RunReportsCollectAndTeardownErrorsAfterSuccessOrFailure()
@@ -846,12 +875,10 @@ public sealed class VmRunnerServiceTests
         Assert.DoesNotContain(fixture.Driver.Executes, IsLaunch);
     }
 
-    private static bool IsCleanup(ExecCommand command) =>
-        command.Arguments.Count >= 3 && command.Arguments[2].Contains("rm -rf", StringComparison.Ordinal) && command.Arguments[2].StartsWith("for p in ", StringComparison.Ordinal);
-
-    // Test kind: collaboration test that stale guest run directories are removed as root before the copy-in.
+    // Test kind: collaboration test that the run removes exactly its own guest state with the
+    // idempotent retry classification, after stopping its agent and before stopping the VM.
     [Fact]
-    public void RunCleansStaleGuestRunDirectoriesAsRootBeforeCopyingTheWorkspace()
+    public void RunRemovesOnlyItsOwnGuestStateAfterStoppingTheAgentAndBeforePowerStop()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -864,136 +891,20 @@ public sealed class VmRunnerServiceTests
 
         // Assert
         Assert.Equal(0, exit);
-        var cleanup = Assert.Single(fixture.Driver.Executes, IsCleanup);
+        var cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
         Assert.True(cleanup.AsRoot);
         Assert.True(cleanup.RetryTransient);
-        Assert.Contains("/tmp/oc-fleet-ui", cleanup.Arguments[2], StringComparison.Ordinal);
-        Assert.Contains(fixture.RunIds.Value, cleanup.Arguments[2], StringComparison.Ordinal);
-        var cleanupIndex = fixture.Driver.Executes.FindIndex(IsCleanup);
-        var execsBeforeCopyIn = fixture.Driver.Operations.TakeWhile(operation => operation != "copy-in").Count(operation => operation == "exec");
-        Assert.True(cleanupIndex < execsBeforeCopyIn);
-    }
-
-    // Test kind: collaboration test; a failed cleanup stops the run before any workspace copy.
-    [Fact]
-    public void RunFailsBeforeCopyInWhenStaleCleanupFails()
-    {
-        // Arrange
-        var fixture = new ServiceFixture();
-        using var workspace = new TestWorkspace();
-        fixture.Driver.ExecuteHandler = command =>
-            IsCleanup(command) ? new ProcessResult(1, [], Encoding.UTF8.GetBytes("busy")) : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
-
-        // Act
-        var exit = service.Run(request);
-
-        // Assert
-        Assert.Equal(1, exit);
-        Assert.Contains("cannot clean stale guest run directories: exit 1: busy", fixture.Error.ToString(), StringComparison.Ordinal);
-        Assert.Empty(fixture.Driver.CopyIns);
-    }
-
-    // Test kind: collaboration test through the Parallels adapter over a scripted process port;
-    // a transient guest-exec failure on the idempotent stale-run cleanup is retried with the
-    // identical root request before the workspace copy-in.
-    [Fact]
-    public void RunRetriesStaleCleanupOnTransientFailureBeforeCopyIn()
-    {
-        // Arrange
-        using var workspace = new TestWorkspace();
-        var process = new FakeProcessPort();
-        var delays = new List<TimeSpan>();
-        var cleanupRequests = new List<ProcessRequest>();
-        process.RunHandler = request =>
-        {
-            if (IsParallelsCleanupRequest(request))
-            {
-                cleanupRequests.Add(request);
-                return cleanupRequests.Count == 1
-                    ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("PrlJob_GetResult: Invalid argument"))
-                    : new ProcessResult(0, [], []);
-            }
-
-            return ParallelsRunResult(request);
-        };
-        var runLock = new FakeRunLock();
-        var service = BuildParallelsService(process, delays, runLock, new StringWriter(), new StringWriter());
-        var request = new VmRunRequest(
-            "/main-root",
-            workspace.Root,
-            "e2e",
-            Path.Combine(workspace.Root, "artifacts"),
-            "/tmp/guest",
-            false,
-            false,
-            "review note enough",
-            SkipSetup: true);
-
-        // Act
-        var exit = service.Run(request);
-
-        // Assert
-        Assert.Equal(0, exit);
-        Assert.Equal(2, cleanupRequests.Count);
-        Assert.Equal(cleanupRequests[0], cleanupRequests[1]);
-        Assert.All(cleanupRequests, cleanup => Assert.StartsWith("sudo -n ", cleanup.Arguments[^1], StringComparison.Ordinal));
-        Assert.Single(delays);
-        var copyInIndex = process.Requests.FindIndex(entry => entry.AuditAction == "copy-in");
-        Assert.True(copyInIndex > process.Requests.FindLastIndex(IsParallelsCleanupRequest));
-    }
-
-    // Test kind: collaboration test through the Parallels adapter over a scripted process port;
-    // a persistent transient stale-cleanup failure exhausts the bounded attempts and fails closed
-    // before copy-in or launch with no in-use marker.
-    [Fact]
-    public void RunExhaustsStaleCleanupRetriesAndFailsClosedBeforeCopyInOrLaunch()
-    {
-        // Arrange
-        using var workspace = new TestWorkspace();
-        var process = new FakeProcessPort();
-        var delays = new List<TimeSpan>();
-        var cleanupRequests = new List<ProcessRequest>();
-        process.RunHandler = request =>
-        {
-            if (IsParallelsCleanupRequest(request))
-            {
-                cleanupRequests.Add(request);
-                return new ProcessResult(255, [], Encoding.UTF8.GetBytes("PrlJob_GetResult: Invalid argument"));
-            }
-
-            return ParallelsRunResult(request);
-        };
-        var runLock = new FakeRunLock();
-        var error = new StringWriter();
-        var service = BuildParallelsService(process, delays, runLock, new StringWriter(), error);
-        var request = new VmRunRequest(
-            "/main-root",
-            workspace.Root,
-            "e2e",
-            Path.Combine(workspace.Root, "artifacts"),
-            "/tmp/guest",
-            false,
-            false,
-            "review note enough",
-            SkipSetup: true);
-
-        // Act
-        var exit = service.Run(request);
-
-        // Assert
-        Assert.Equal(1, exit);
-        Assert.Equal(3, cleanupRequests.Count);
-        Assert.All(cleanupRequests, cleanup => Assert.Equal(cleanupRequests[0], cleanup));
-        Assert.Equal(2, delays.Count);
-        Assert.Contains(
-            "cannot clean stale guest run directories: exit 255: PrlJob_GetResult: Invalid argument",
-            error.ToString(),
-            StringComparison.Ordinal);
-        Assert.DoesNotContain(process.Requests, entry => entry.AuditAction == "copy-in");
-        Assert.DoesNotContain(process.Requests, entry => entry.Arguments.Count > 0 && entry.Arguments[^1].Contains("nohup", StringComparison.Ordinal));
-        Assert.False(runLock.InUse);
+        Assert.Contains("/tmp/guest/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("/var/run/oc-fleet-ui-isolation/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("/tmp/oc-fleet-ui-tmp-run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("/tmp/oc-fleet-ui-attest-run-001.log", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("*", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("for p in", cleanup.Arguments[2], StringComparison.Ordinal);
+        var stopIndex = fixture.Driver.Executes.FindIndex(command => command.AuditAction == RecoveryActions.AgentStop);
+        var cleanupIndex = fixture.Driver.Executes.FindIndex(command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.True(stopIndex >= 0);
+        Assert.True(stopIndex < cleanupIndex);
+        Assert.Equal("stop", fixture.Driver.Operations[^1]);
     }
 
     // Test kind: collaboration test for the guest Node preflight.
@@ -1372,7 +1283,8 @@ public sealed class VmRunnerServiceTests
         fixture.Build().Run(request);
 
         // Assert
-        Assert.False(fixture.RunLock.InUse);
+        Assert.False(fixture.RunLock.HasActiveRun("run-001"));
+        Assert.False(fixture.RunLock.HasRecord("run-001"));
     }
 
     // Test kind: collaboration test that the agent stop is retried by the driver on a transient
@@ -1472,6 +1384,146 @@ public sealed class VmRunnerServiceTests
         // Assert
         Assert.Equal(0, exit);
         Assert.Contains(fixture.Driver.CopyIns, entry => entry.Contains("/tmp/oc-fleet-ui/", StringComparison.Ordinal));
+    }
+
+    // Test kind: collaboration guardrail; the start sweep removes the recorded custom guest root
+    // of a stale run, clears its record, and still completes the new run.
+    [Fact]
+    public void RunStartSweepRemovesOnlyTheRecordedCustomGuestRootForAStaleRun()
+    {
+        // Arrange
+        const string selectedId = "11111111-2222-3333-4444-555555555555";
+        const string customRoot = "/var/tmp/oc-fleet-ui-custom";
+        const string staleRunId = "run-stale-custom";
+        const string nextRunId = "run-next";
+        using var locks = new TestWorkspace();
+        using var workspace = new TestWorkspace();
+        using var nextWorkspace = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var producer = new ServiceFixture { Root = "/checkout-a", Lock = gate };
+        producer.RunIds.Value = staleRunId;
+        producer.Driver.State = VmPowerState.Running;
+        var defaults = producer.Driver.ExecuteHandler;
+        producer.Driver.ExecuteHandler = command => command.AuditAction == RecoveryActions.AgentStop
+            ? new ProcessResult(5, [], [])
+            : defaults(command);
+        var producerExit = producer.Build().Run(
+            producer.Request(skipSetup: true, guestRoot: customRoot) with { Workspace = workspace.Root });
+        var next = new ServiceFixture { Root = "/checkout-b", Lock = gate };
+        next.RunIds.Value = nextRunId;
+        next.Driver.State = VmPowerState.Running;
+        var request = next.Request(skipSetup: true) with { Workspace = nextWorkspace.Root };
+        var service = next.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, producerExit);
+        Assert.Equal(0, exit);
+        var cleanup = Assert.Single(
+            next.Driver.Executes,
+            command => command.AuditAction == RecoveryActions.RunCleanup
+                && command.Arguments[2].Contains(staleRunId, StringComparison.Ordinal));
+        Assert.True(cleanup.RetryTransient);
+        Assert.Contains($"{customRoot}/{staleRunId}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain($"/tmp/oc-fleet-ui/{staleRunId}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Empty(gate.Inspect(selectedId));
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, nextRunId, "run.log"));
+        Assert.Contains($"stale_cleanup=cleared:{staleRunId}", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; a stale record with an invalid guest root stays pending
+    // while the new run succeeds and logs the pending cleanup.
+    [Fact]
+    public void RunKeepsAStaleRecordWithAnInvalidGuestRootPendingWhileTheNewRunSucceeds()
+    {
+        // Arrange
+        const string selectedId = "11111111-2222-3333-4444-555555555555";
+        using var locks = new TestWorkspace();
+        using var workspace = new TestWorkspace();
+        var vmDirectory = locks.PathFor($"vm-{selectedId}");
+        Directory.CreateDirectory(vmDirectory);
+        var record = Path.Combine(vmDirectory, "run-run-stale.lock");
+        File.WriteAllText(record, "guest_root=relative/root\n");
+        var fixture = new ServiceFixture { Lock = new FileRunLock(locks.Root) };
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunIds.Value = "run-next";
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.True(File.Exists(record));
+        Assert.DoesNotContain(
+            fixture.Driver.Executes,
+            command => command.AuditAction == RecoveryActions.AgentStop
+                && command.Arguments[2].Contains("run-stale", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            fixture.Driver.Executes,
+            command => command.AuditAction == RecoveryActions.RunCleanup
+                && command.Arguments[2].Contains("run-stale", StringComparison.Ordinal));
+        Assert.Contains("guest root", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("run-stale", fixture.Error.ToString(), StringComparison.Ordinal);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, "run-next", "run.log"));
+        Assert.Contains("stale_cleanup=pending:run-stale", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for guest root validation before ownership acquisition.
+    [Theory]
+    [InlineData("relative/root")]
+    [InlineData("/")]
+    [InlineData("/var/tmp/../escape")]
+    [InlineData("/var/tmp/\uFFFD")]
+    public void RunRejectsAnInvalidGuestRootBeforeCreatingARecord(string guestRoot)
+    {
+        // Arrange
+        const string selectedId = "11111111-2222-3333-4444-555555555555";
+        using var locks = new TestWorkspace();
+        using var workspace = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var fixture = new ServiceFixture { Lock = gate };
+        fixture.Driver.State = VmPowerState.Running;
+        var request = fixture.Request(skipSetup: true, guestRoot: guestRoot) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<PolicyDeniedException>(() => service.Run(request));
+
+        // Assert
+        Assert.Contains("guest root", error.Message, StringComparison.Ordinal);
+        Assert.Empty(gate.Inspect(selectedId));
+        Assert.Empty(fixture.Driver.Operations);
+        Assert.False(Directory.Exists(request.ArtifactsRoot));
+    }
+
+    // Test kind: state-based unit test for trailing-slash normalization of the guest root.
+    [Theory]
+    [InlineData("/var/tmp/oc-fleet-ui-custom/")]
+    [InlineData("/var/tmp/oc-fleet-ui-custom///")]
+    public void RunTrimsTrailingSlashesFromTheGuestRoot(string guestRoot)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true, guestRoot: guestRoot) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal("/var/tmp/oc-fleet-ui-custom", fixture.RunLock.AcquiredGuestRoots[fixture.RunIds.Value]);
+        Assert.Contains(
+            fixture.Driver.CopyIns,
+            entry => entry.Contains($"/var/tmp/oc-fleet-ui-custom/{fixture.RunIds.Value}/repo", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            fixture.Driver.CopyIns,
+            entry => entry.Contains("/var/tmp/oc-fleet-ui-custom//", StringComparison.Ordinal));
     }
 
     // Test kind: collaboration test for policy denial before driver dispatch.
@@ -1645,68 +1697,6 @@ public sealed class VmRunnerServiceTests
         Assert.True(error.Length < 1000);
     }
 
-    private static bool IsParallelsCleanupRequest(ProcessRequest request) =>
-        request.AuditAction == "exec"
-        && request.Arguments.Count > 0
-        && request.Arguments[^1].Contains("for p in ", StringComparison.Ordinal)
-        && request.Arguments[^1].Contains("rm -rf", StringComparison.Ordinal);
-
-    private static ProcessResult ParallelsRunResult(ProcessRequest request)
-    {
-        if (request.AuditAction == "isolation")
-        {
-            return new ProcessResult(0, Encoding.UTF8.GetBytes(ProcessParallelsTests.ValidIsolationJson("selected-vm")), []);
-        }
-
-        if (request.AuditAction == "state")
-        {
-            return new ProcessResult(0, Encoding.UTF8.GetBytes("[{\"State\":\"running\"}]"), []);
-        }
-
-        if (request.AuditAction == "path-exists")
-        {
-            return new ProcessResult(1, [], []);
-        }
-
-        var line = request.Arguments.Count > 0 ? request.Arguments[^1] : string.Empty;
-        if (line.Contains("command -v node", StringComparison.Ordinal))
-        {
-            return new ProcessResult(0, Encoding.UTF8.GetBytes("/usr/bin/node\n"), []);
-        }
-
-        if (line.Contains("/usr/bin/node --version", StringComparison.Ordinal))
-        {
-            return new ProcessResult(0, Encoding.UTF8.GetBytes("v26.15.1\n"), []);
-        }
-
-        if (line.Contains("id -u", StringComparison.Ordinal))
-        {
-            return new ProcessResult(0, Encoding.UTF8.GetBytes(line.StartsWith("sudo -n ", StringComparison.Ordinal) ? "0\n" : "501\n"), []);
-        }
-
-        return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
-    }
-
-    private static VmRunnerService BuildParallelsService(
-        FakeProcessPort process,
-        List<TimeSpan> delays,
-        FakeRunLock runLock,
-        StringWriter output,
-        StringWriter error)
-    {
-        var policy = new VmPolicy("parallels", "selected-vm", "11111111-2222-3333-4444-555555555555", ["selected-vm", "a", "b"]);
-        var driver = new ParallelsDriver(policy, process, "prlctl", null, string.Empty, false, delays.Add);
-        return new VmRunnerService(
-            new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy))),
-            (_, _, _) => driver,
-            _ => new FakeAuditLog(),
-            runLock,
-            new FakeRunIdSource(),
-            new FakeWaiter(),
-            output,
-            error);
-    }
-
     private static ProcessResult DefaultExecute(ExecCommand command)
     {
         var key = string.Join(' ', command.Arguments);
@@ -1728,9 +1718,9 @@ public sealed class VmRunnerServiceTests
         return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
     }
 
-    // Test kind: state-based unit test of which run-state commands are flagged idempotent.
+    // Test kind: state-based unit test of which commands are flagged idempotent for bounded retry.
     [Fact]
-    public void OnlyIdempotentRunStateCommandsAreMarkedRetryableOnTransientFailure()
+    public void OnlyIdempotentCommandsAreMarkedRetryableOnTransientFailure()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -1743,13 +1733,14 @@ public sealed class VmRunnerServiceTests
         // Assert
         var flagged = fixture.Driver.Executes
             .Where(command => command.RetryTransient)
-            .Select(command => command.AuditAction == RecoveryActions.AgentStop
-                ? "agent stop"
-                : IsCleanup(command)
-                    ? "stale cleanup"
-                    : string.Join(' ', command.Arguments))
+            .Select(command => command.AuditAction switch
+            {
+                RecoveryActions.AgentStop => "agent-stop",
+                RecoveryActions.RunCleanup => "run-cleanup",
+                _ => string.Join(' ', command.Arguments),
+            })
             .ToList();
-        Assert.Equal(["stale cleanup", "npm ci", "agent stop"], flagged);
+        Assert.Equal(["npm ci", "agent-stop", "run-cleanup"], flagged);
         Assert.DoesNotContain(fixture.Driver.Executes, command => command.RetryTransient && IsLaunch(command));
         Assert.All(
             fixture.Driver.Executes.Where(command => command.Arguments.Count > 0 && command.Arguments[0] == "npm" && command.Arguments is not ["npm", "ci"]),
