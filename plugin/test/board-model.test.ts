@@ -3101,19 +3101,24 @@ for (const entry of tagMatchCases) {
     })
 }
 
-test("taskTags returns a task's tags or an empty array", () => {
-    // Arrange
-    const tagged = task("T-0001", { tags: ["gui", "bug"] })
-    const untagged = task("T-0002")
+const taskTagsCases: Array<{ name: string; input: BoardTask; expected: string[] }> = [
+    { name: "tagged task", input: task("T-0001", { tags: ["gui", "bug"] }), expected: ["gui", "bug"] },
+    { name: "untagged task", input: task("T-0002"), expected: [] },
+]
 
-    // Act
-    const actual = { tagged: model.taskTags(tagged), untagged: model.taskTags(untagged) }
+for (const entry of taskTagsCases) {
+    test(`taskTags parity: ${entry.name}`, () => {
+        // Arrange
+        const input = entry.input
 
-    // Assert
-    assert.deepEqual(actual, { tagged: ["gui", "bug"], untagged: [] })
-    assert.deepEqual(actual.tagged, sharedTaskTags(tagged))
-    assert.deepEqual(actual.untagged, sharedTaskTags(untagged))
-})
+        // Act
+        const actual = model.taskTags(input)
+
+        // Assert
+        assert.deepEqual(actual, entry.expected)
+        assert.deepEqual(actual, sharedTaskTags(input))
+    })
+}
 
 const effectiveTagCases: Array<{ name: string; filters: TagFilters | undefined; column: string; expected: string[] }> =
     [
@@ -3154,23 +3159,54 @@ for (const entry of effectiveTagCases) {
     })
 }
 
-test("withLaneTags adds, replaces, deletes, and leaves the input unchanged", () => {
-    // Arrange
-    const original: TagFilters = { board: ["gui"], lanes: { doing: ["other"] } }
-    const snapshot = structuredClone(original)
+const withLaneTagsCases: Array<{
+    name: string
+    original: TagFilters
+    column: string
+    tags: string[]
+    expected: TagFilters
+}> = [
+    {
+        name: "adds tags to an untouched lane",
+        original: { board: ["gui"], lanes: { doing: ["other"] } },
+        column: "ready",
+        tags: ["core"],
+        expected: { board: ["gui"], lanes: { doing: ["other"], ready: ["core"] } },
+    },
+    {
+        name: "replaces tags on a filtered lane",
+        original: { board: ["gui"], lanes: { ready: ["core"], doing: ["other"] } },
+        column: "ready",
+        tags: ["bug"],
+        expected: { board: ["gui"], lanes: { ready: ["bug"], doing: ["other"] } },
+    },
+    {
+        name: "deletes a lane when tags are empty",
+        original: { board: ["gui"], lanes: { ready: ["bug"], doing: ["other"] } },
+        column: "ready",
+        tags: [],
+        expected: { board: ["gui"], lanes: { doing: ["other"] } },
+    },
+]
 
-    // Act
-    const added = model.withLaneTags(original, "ready", ["core"])
-    const replaced = model.withLaneTags(added, "ready", ["bug"])
-    const cleared = model.withLaneTags(replaced, "ready", [])
+for (const entry of withLaneTagsCases) {
+    test(`withLaneTags: ${entry.name}`, () => {
+        // Arrange
+        const original = entry.original
+        const snapshot = structuredClone(original)
 
-    // Assert
-    assert.deepEqual(added, { board: ["gui"], lanes: { doing: ["other"], ready: ["core"] } })
-    assert.deepEqual(replaced, { board: ["gui"], lanes: { doing: ["other"], ready: ["bug"] } })
-    assert.deepEqual(cleared, { board: ["gui"], lanes: { doing: ["other"] } })
-    assert.deepEqual(original, snapshot)
-    assert.deepEqual(sharedWithLaneTags(original, "ready", ["core"]), added)
-})
+        // Act
+        const actual = model.withLaneTags(original, entry.column, entry.tags)
+
+        // Assert
+        assert.deepEqual(actual, entry.expected)
+        assert.deepEqual(original, snapshot)
+        assert.deepEqual(
+            sharedWithLaneTags(original, entry.column as Parameters<typeof sharedWithLaneTags>[1], entry.tags),
+            actual,
+        )
+    })
+}
 
 const chipCases: Array<{ name: string; tags: string[]; width: number; expected: string }> = [
     { name: "no tags", tags: [], width: 32, expected: "" },
@@ -3213,20 +3249,29 @@ for (const entry of chipCases) {
     })
 }
 
-test("tagChipLine and tagFilterLabel match the shared TUI formatting", () => {
+test("tagChipLine matches the shared TUI formatting for overflowing tags", () => {
     // Arrange
     const tags = ["alpha", "beta", "gamma", "delta", "epsilon"]
+    const width = 32
+
+    // Act
+    const actual = model.tagChipLine(tags, width)
+
+    // Assert
+    assert.equal(actual, sharedTagChipLine(tags, width))
+    assert.match(actual, / \+[0-9]+$/)
+})
+
+test("tagFilterLabel matches the shared TUI formatting for long board tags", () => {
+    // Arrange
     const filters: TagFilters = { board: ["alpha", "beta", "gamma", "delta"], lanes: {} }
 
     // Act
-    const chip = model.tagChipLine(tags, 32)
-    const label = model.tagFilterLabel(filters)
+    const actual = model.tagFilterLabel(filters)
 
     // Assert
-    assert.equal(chip, sharedTagChipLine(tags, 32))
-    assert.equal(label, sharedTagFilterLabel(filters))
-    assert.match(chip, / \+[0-9]+$/)
-    assert.match(label, /^: #alpha/)
+    assert.equal(actual, sharedTagFilterLabel(filters))
+    assert.match(actual, /^: #alpha/)
 })
 
 const filterLabelCases: Array<{ name: string; filters: TagFilters; expected: string }> = [
@@ -3250,7 +3295,29 @@ for (const entry of filterLabelCases) {
         // Assert
         assert.equal(actual, entry.expected)
         assert.equal(actual, sharedTagFilterLabel(filters))
-        assert.equal(model.boardTagButtonLabel(filters), `Tags${actual}`)
+    })
+}
+
+const boardTagButtonLabelCases: Array<{ name: string; filters: TagFilters; expected: string }> = [
+    { name: "no board tags", filters: { board: [], lanes: {} }, expected: "Tags" },
+    { name: "one board tag", filters: { board: ["gui"], lanes: {} }, expected: "Tags: #gui" },
+    {
+        name: "long board tags truncate",
+        filters: { board: ["alpha", "beta", "gamma", "delta"], lanes: {} },
+        expected: `Tags${sharedTagFilterLabel({ board: ["alpha", "beta", "gamma", "delta"] })}`,
+    },
+]
+
+for (const entry of boardTagButtonLabelCases) {
+    test(`boardTagButtonLabel: ${entry.name}`, () => {
+        // Arrange
+        const filters = entry.filters
+
+        // Act
+        const actual = model.boardTagButtonLabel(filters)
+
+        // Assert
+        assert.equal(actual, entry.expected)
     })
 }
 
@@ -3303,30 +3370,40 @@ for (const entry of truncateCases) {
     })
 }
 
-test("columnTasksFor applies search and board and column tags", () => {
-    // Arrange
-    const tasks = [
-        task("T-0001", { status: "ready", title: "Alpha", tags: ["gui", "bug"] }),
-        task("T-0002", { status: "ready", title: "Alpha", tags: ["gui"] }),
-        task("T-0003", { status: "ready", title: "Beta", tags: ["gui", "bug"] }),
-        task("T-0004", { status: "doing", title: "Alpha", tags: ["gui"] }),
-    ]
-    const filters: TagFilters = { board: ["GUI"], lanes: { ready: ["bug"] } }
+const columnTasksForTagCases: Array<{ name: string; column: string; expected: string[] }> = [
+    {
+        name: "ready column applies search and board and column tags",
+        column: "ready",
+        expected: ["T-0001"],
+    },
+    {
+        name: "doing column applies board tags without another column's tags",
+        column: "doing",
+        expected: ["T-0004"],
+    },
+]
 
-    // Act
-    const ready = model.columnTasksFor(tasks, "ready", "alpha", filters)
-    const doing = model.columnTasksFor(tasks, "doing", "alpha", filters)
+for (const entry of columnTasksForTagCases) {
+    test(`columnTasksFor tag projection: ${entry.name}`, () => {
+        // Arrange
+        const tasks = [
+            task("T-0001", { status: "ready", title: "Alpha", tags: ["gui", "bug"] }),
+            task("T-0002", { status: "ready", title: "Alpha", tags: ["gui"] }),
+            task("T-0003", { status: "ready", title: "Beta", tags: ["gui", "bug"] }),
+            task("T-0004", { status: "doing", title: "Alpha", tags: ["gui"] }),
+        ]
+        const filters: TagFilters = { board: ["GUI"], lanes: { ready: ["bug"] } }
 
-    // Assert
-    assert.deepEqual(
-        ready.map((entry) => entry.id),
-        ["T-0001"],
-    )
-    assert.deepEqual(
-        doing.map((entry) => entry.id),
-        ["T-0004"],
-    )
-})
+        // Act
+        const actual = model.columnTasksFor(tasks, entry.column, "alpha", filters)
+
+        // Assert
+        assert.deepEqual(
+            actual.map((item) => item.id),
+            entry.expected,
+        )
+    })
+}
 
 test("boardModel applies search AND board tag filters AND column tag filters", () => {
     // Arrange
@@ -3390,9 +3467,8 @@ test("boardModel keeps tagged cards aside from untagged cards and collapses long
     const ready = projected.columns.find((column) => column.id === "ready")
     const taggedCard = ready?.items.find((item) => item.id === "T-0001")
     const untaggedCard = ready?.items.find((item) => item.id === "T-0002")
-    assert.match(taggedCard?.tagLine ?? "", /^#alpha /)
+    assert.equal(taggedCard?.tagLine, sharedTagChipLine(longTags, 32))
     assert.match(taggedCard?.tagLine ?? "", / \+[0-9]+$/)
-    assert.equal(model.displayWidth(taggedCard?.tagLine ?? ""), 32)
     assert.equal(untaggedCard?.tagLine, "")
 })
 
@@ -3491,41 +3567,98 @@ for (const entry of tagControlCases) {
     })
 }
 
-test("columnTagButtonLabel and tag input helpers match shared behavior", () => {
+const columnTagButtonLabelCases: Array<{ name: string; filters: TagFilters; column: string; expected: string }> = [
+    {
+        name: "counts tags on a filtered column",
+        filters: { board: ["gui"], lanes: { ready: ["core"] } },
+        column: "ready",
+        expected: "#1",
+    },
+    {
+        name: "uses a bare marker on an unfiltered column",
+        filters: { board: ["gui"], lanes: { ready: ["core"] } },
+        column: "doing",
+        expected: "#",
+    },
+]
+
+for (const entry of columnTagButtonLabelCases) {
+    test(`columnTagButtonLabel: ${entry.name}`, () => {
+        // Arrange
+        const filters = entry.filters
+
+        // Act
+        const actual = model.columnTagButtonLabel(filters, entry.column)
+
+        // Assert
+        assert.equal(actual, entry.expected)
+    })
+}
+
+test("withBoardTagInput replaces board tags and keeps column tags", () => {
     // Arrange
-    const base: TagFilters = { board: ["gui"], lanes: { ready: ["core"] } }
-    const columnLabels = ["ready", "doing"].map((column) => model.columnTagButtonLabel(base, column))
-    const boardLabel = model.boardTagButtonLabel(base)
-    const withBoard = model.withBoardTagInput(base, "#bug, docs")
-    const withColumn = model.withColumnTagInput(base, "doing", "ops")
+    const filters: TagFilters = { board: ["gui"], lanes: { ready: ["core"] } }
 
     // Act
-    const labels = { columnLabels, boardLabel, withBoard, withColumn }
+    const actual = model.withBoardTagInput(filters, "#bug, docs")
 
     // Assert
-    assert.deepEqual(labels.columnLabels, ["#1", "#"])
-    assert.equal(labels.boardLabel, "Tags: #gui")
-    assert.deepEqual(labels.withBoard, { board: ["bug", "docs"], lanes: { ready: ["core"] } })
-    assert.deepEqual(labels.withColumn, { board: ["gui"], lanes: { ready: ["core"], doing: ["ops"] } })
+    assert.deepEqual(actual, { board: ["bug", "docs"], lanes: { ready: ["core"] } })
 })
 
-test("cardModel and CARD_TAG_WIDTH expose the projected tag line", () => {
+test("withColumnTagInput sets one column's tags and keeps board and other columns", () => {
     // Arrange
-    const tagged = task("T-0001", { tags: ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"] })
-    const untagged = task("T-0002")
+    const filters: TagFilters = { board: ["gui"], lanes: { ready: ["core"] } }
 
     // Act
-    const actual = {
-        width: model.CARD_TAG_WIDTH,
-        tagged: model.cardModel(tagged).tagLine,
-        untagged: model.cardModel(untagged).tagLine,
-        cardTagLine: model.cardTagLine(tagged),
-    }
+    const actual = model.withColumnTagInput(filters, "doing", "ops")
 
     // Assert
-    assert.equal(actual.width, 32)
-    assert.match(actual.tagged, /^#alpha /)
-    assert.match(actual.tagged, / \+[0-9]+$/)
-    assert.equal(actual.untagged, "")
-    assert.equal(actual.cardTagLine, actual.tagged)
+    assert.deepEqual(actual, { board: ["gui"], lanes: { ready: ["core"], doing: ["ops"] } })
+})
+
+test("CARD_TAG_WIDTH is the chip line width", () => {
+    // Arrange
+    const expected = 32
+
+    // Act
+    const actual = model.CARD_TAG_WIDTH
+
+    // Assert
+    assert.equal(actual, expected)
+})
+
+test("cardModel projects a collapsed tag line for a tagged task", () => {
+    // Arrange
+    const input = task("T-0001", { tags: ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"] })
+
+    // Act
+    const actual = model.cardModel(input).tagLine
+
+    // Assert
+    assert.match(actual, /^#alpha /)
+    assert.match(actual, / \+[0-9]+$/)
+})
+
+test("cardModel projects an empty tag line for an untagged task", () => {
+    // Arrange
+    const input = task("T-0002")
+
+    // Act
+    const actual = model.cardModel(input).tagLine
+
+    // Assert
+    assert.equal(actual, "")
+})
+
+test("cardTagLine matches the shared chip line for a tagged task", () => {
+    // Arrange
+    const tags = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"]
+    const input = task("T-0001", { tags })
+
+    // Act
+    const actual = model.cardTagLine(input)
+
+    // Assert
+    assert.equal(actual, sharedTagChipLine(tags, 32))
 })

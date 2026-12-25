@@ -381,46 +381,103 @@ test("columnTasksFor returns a new list and leaves the input tasks unchanged", (
     assert.equal(JSON.stringify(input), snapshot)
 })
 
-test("cardTagLine renders chips and a +N overflow, and nothing without tags", () => {
+test("cardTagLine collapses long tag lists into a bounded overflow line", () => {
     // Arrange
     const many = card("T-9", "ready", ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"])
 
     // Act
-    const lines = [cardTagLine(many), cardTagLine(card("T-8", "ready")), cardTagLine(card("T-7", "ready", ["gui"]))]
+    const line = cardTagLine(many)
 
     // Assert
-    assert.match(lines[0], /^#alpha .* \+\d+$/)
-    assert.ok(lines[0].length <= CARD_TAG_WIDTH)
-    assert.equal(lines[1], "")
-    assert.equal(lines[2], "#gui")
+    assert.match(line, /^#alpha .* \+\d+$/)
+    assert.ok(line.length <= CARD_TAG_WIDTH)
 })
 
-test("tag button labels name the active filters", () => {
+test("cardTagLine renders nothing for an untagged card", () => {
+    // Arrange
+    const untagged = card("T-8", "ready")
+
+    // Act
+    const line = cardTagLine(untagged)
+
+    // Assert
+    assert.equal(line, "")
+})
+
+test("cardTagLine renders one chip for a single tag", () => {
+    // Arrange
+    const single = card("T-7", "ready", ["gui"])
+
+    // Act
+    const line = cardTagLine(single)
+
+    // Assert
+    assert.equal(line, "#gui")
+})
+
+test("boardTagButtonLabel is bare without board filters", () => {
+    // Arrange
+    const filters = NO_TAG_FILTERS
+
+    // Act
+    const label = boardTagButtonLabel(filters)
+
+    // Assert
+    assert.equal(label, "Tags")
+})
+
+test("boardTagButtonLabel names the active board filter", () => {
     // Arrange
     const filters = { board: ["gui"], lanes: { ready: ["bug", "x"] } }
 
     // Act
-    const labels = [
-        boardTagButtonLabel(NO_TAG_FILTERS),
-        boardTagButtonLabel(filters),
-        columnTagButtonLabel(filters, "ready"),
-        columnTagButtonLabel(filters, "doing"),
-    ]
+    const label = boardTagButtonLabel(filters)
 
     // Assert
-    assert.deepEqual(labels, ["Tags", "Tags: #gui", "#2", "#"])
+    assert.equal(label, "Tags: #gui")
 })
 
-test("typed tag input replaces board and column filters without touching the other", () => {
+test("columnTagButtonLabel counts the active tags for its column", () => {
+    // Arrange
+    const filters = { board: ["gui"], lanes: { ready: ["bug", "x"] } }
+
+    // Act
+    const label = columnTagButtonLabel(filters, "ready")
+
+    // Assert
+    assert.equal(label, "#2")
+})
+
+test("columnTagButtonLabel is bare for an unfiltered column", () => {
+    // Arrange
+    const filters = { board: ["gui"], lanes: { ready: ["bug", "x"] } }
+
+    // Act
+    const label = columnTagButtonLabel(filters, "doing")
+
+    // Assert
+    assert.equal(label, "#")
+})
+
+test("withBoardTagInput replaces board tags and keeps column filters", () => {
     // Arrange
     const start = { board: ["gui"], lanes: { ready: ["bug"] } }
 
     // Act
     const board = withBoardTagInput(start, "#A, b")
-    const column = withColumnTagInput(start, "ready", "")
 
     // Assert
     assert.deepEqual(board, { board: ["a", "b"], lanes: { ready: ["bug"] } })
+})
+
+test("withColumnTagInput clears one column without touching board or other columns", () => {
+    // Arrange
+    const start = { board: ["gui"], lanes: { ready: ["bug"] } }
+
+    // Act
+    const column = withColumnTagInput(start, "ready", "")
+
+    // Assert
     assert.deepEqual(column, { board: ["gui"], lanes: {} })
 })
 
@@ -445,8 +502,18 @@ test("a column filter ignores tags set for other columns", () => {
 
     // Act
     const ready = columnTasksFor(TAGGED, "ready", "", filters)
+
+    // Assert
+    assert.equal(ready.length, 3)
+})
+
+test("a column filter applies only to its own column", () => {
+    // Arrange
+    const filters = { board: [], lanes: { doing: ["nope"] } }
+
+    // Act
     const doing = columnTasksFor(TAGGED, "doing", "", filters)
 
     // Assert
-    assert.deepEqual([ready.length, doing.length], [3, 0])
+    assert.equal(doing.length, 0)
 })

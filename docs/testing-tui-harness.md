@@ -117,7 +117,10 @@ host and never changes the user's OpenCode layout or edits `drafts.sqlite`.
 - `desktop-interaction.test.tsx`: true external-boundary tests for the command
   palette path, narrow popup without a shell tab, press-only versus release/click
   sorting, the sort dialog, task detail as an overlay with the board mounted,
-  closing via the UI control and host dismissal, and restoring the narrow popup. A `?state=timeout` scenario returns the host's bare `timeout` RPC
+  closing via the UI control and host dismissal, and restoring the narrow popup.
+  Narrow-width cases in the sidebar, popup, and Inbox layouts also filter the
+  whole board and a single column by tag, asserting non-matching cards are
+  hidden, matching cards remain, and card tag chips stay inside card bounds. A `?state=timeout` scenario returns the host's bare `timeout` RPC
   failure and asserts the panel shows the bounded, actionable retry message instead
   of the opaque host text. A `?state=missing` scenario returns an uninitialized
   `ensure` result and asserts the missing-board guidance, while
