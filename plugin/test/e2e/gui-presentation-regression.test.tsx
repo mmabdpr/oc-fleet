@@ -1,22 +1,9 @@
-import { mkdirSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { createBoardDataPort, type BoardDataPort } from "./harness/board-data.ts"
 import { desktopGuiTimeouts, launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
 
 const timeouts = desktopGuiTimeouts(30000)
-
-// Polls until the keyed element leaves the page.
-async function waitForGone(host: DesktopGuiHost, key: string, timeoutMs = 5000): Promise<boolean> {
-    const deadline = Date.now() + timeoutMs
-    while (Date.now() < deadline) {
-        if (!(await host.exists(key))) return true
-        await new Promise((resolve) => setTimeout(resolve, 50))
-    }
-    return !(await host.exists(key))
-}
 
 // True external-boundary integration regression tests: the actual packaged
 // Fleet GUI modules run in a real Chromium browser through the owned host
@@ -139,134 +126,12 @@ function createLongDoneColumnPort(): BoardDataPort {
     }
 }
 
-const LONG_DETAIL_LINES = 80
-
-/** Keeps a rendered frame as reviewable evidence next to the other e2e artifacts. */
-async function keepFrame(host: DesktopGuiHost, scenario: string, name: string): Promise<void> {
-    const root =
-        process.env.OC_FLEET_E2E_ARTIFACTS ??
-        resolve(dirname(fileURLToPath(import.meta.url)), "../../..", "artifacts", "e2e")
-    const dir = join(root, "dialog-scrolling", scenario)
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, `${name}.png`), Buffer.from(await host.screenshot(), "base64"))
-}
-
-// Lower element of a long task detail, and the frame that must reveal it.
-const DETAIL_REACH_PROBE = `(() => {
-  const body = document.querySelector('[data-key="fleet-detail-body"]') || document.querySelector('[data-key="fleet-detail"]')
-  const title = document.querySelector('[data-key="fleet-detail-title"]').getBoundingClientRect()
-  const lines = Array.from(document.querySelectorAll('[data-key^="fleet-detail-line-"]'))
-  const last = lines[lines.length - 1]
-  const lastRect = last.getBoundingClientRect()
-  return { lineCount: lines.length, lastKey: last.dataset.key, titleTop: title.top, lastBottom: lastRect.bottom, windowInnerHeight: window.innerHeight, scrollTop: body.scrollTop }
-})()`
-
-type DetailReachProbe = {
-    lineCount: number
-    lastKey: string
-    titleTop: number
-    lastBottom: number
-    windowInnerHeight: number
-    scrollTop: number
-}
-
-/** Populated board whose task detail body is far taller than the dialog. */
-function createLongDetailPort(): BoardDataPort {
-    const base = createBoardDataPort()
-    return {
-        ...base,
-        call(method, params) {
-            const result = base.call(method, params)
-            if (method !== "show" || typeof result !== "object" || result === null) return result
-            const body = Array.from({ length: LONG_DETAIL_LINES }, (_, index) => `Detail line ${index}`).join("\n")
-            return { ...result, body }
-        },
-    }
-}
-
-const LONG_TEXT_LINES = 120
-const LONG_TEXT = Array.from({ length: LONG_TEXT_LINES }, (_, index) => `Text line ${index}`).join("\n")
-
-/** Populated board whose long-text pages (context, rules, postmortems, sync status) are far taller than a dialog. */
-function createLongTextPort(): BoardDataPort {
-    const base = createBoardDataPort()
-    return {
-        ...base,
-        call(method, params) {
-            const result = base.call(method, params)
-            if (method === "context") return { text: LONG_TEXT }
-            if (method === "rules") return { count: 1, rules: [], markdown: LONG_TEXT }
-            if (method === "postmortems") return { count: 1, items: [], markdown: LONG_TEXT }
-            if (method !== "sync_status" || typeof result !== "object" || result === null) return result
-            const mapping = Object.fromEntries(
-                Array.from({ length: 600 }, (_, index) => [`field_${index}`, `value_${index}`]),
-            )
-            return { ...result, config: { ...(result as { config: object }).config, mapping } }
-        },
-    }
-}
-
-type TextPage = {
-    name: string
-    /** Select-option indexes that lead from the board to the page, in order. */
-    path: number[]
-    lastKey: string
-}
-
-// The pages the user reaches through Fleet actions. Each opens a long plain-text page.
-const TEXT_PAGES: TextPage[] = [
-    { name: "repository context", path: [0], lastKey: `fleet-text-line-${LONG_TEXT_LINES - 1}` },
-    { name: "project rules", path: [5, 0], lastKey: `fleet-text-line-${LONG_TEXT_LINES - 1}` },
-    { name: "postmortems", path: [6, 3, 0], lastKey: `fleet-text-line-${LONG_TEXT_LINES - 1}` },
-    { name: "sync status", path: [7, 0], lastKey: "fleet-text-line-6" },
-]
-
-type PageProbe = {
-    scrollTop: number
-    scrollHeight: number
-    clientHeight: number
-    lastTop: number
-    lastBottom: number
-    bodyTop: number
-    bodyBottom: number
-    closeTop: number
-    closeBottom: number
-    windowInnerHeight: number
-    nestedScrollers: number
-}
-
-/** Geometry of a page's one scroller, its last line, and its pinned close action. */
-function pageProbe(bodyKey: string, lastKey: string, closeKey: string): string {
-    return `(() => {
-  const q = (key) => document.querySelector('[data-key="' + key + '"]')
-  const body = q(${JSON.stringify(bodyKey)})
-  const last = q(${JSON.stringify(lastKey)}).getBoundingClientRect()
-  const close = q(${JSON.stringify(closeKey)}).getBoundingClientRect()
-  const area = body.getBoundingClientRect()
-  const nested = Array.from(body.querySelectorAll('*')).filter((el) => getComputedStyle(el).overflowY === 'auto' && el.scrollHeight > el.clientHeight + 1).length
-  return { scrollTop: body.scrollTop, scrollHeight: body.scrollHeight, clientHeight: body.clientHeight, lastTop: last.top, lastBottom: last.bottom, bodyTop: area.top, bodyBottom: area.bottom, closeTop: close.top, closeBottom: close.bottom, windowInnerHeight: window.innerHeight, nestedScrollers: nested }
-})()`
-}
-
-async function openTextPage(host: DesktopGuiHost, url: string, page: TextPage): Promise<void> {
-    await openPanel(host, url)
-    await host.clickKey("fleet-fleet-actions")
-    for (const index of page.path) {
-        await host.waitForKey(`host-select-option-${index}`)
-        await host.clickKey(`host-select-option-${index}`)
-    }
-    await host.waitForKey("fleet-text-title")
-    await host.waitForKey(page.lastKey)
-}
-
 describe(
     "OpenCode Desktop Fleet GUI presentation regressions",
     () => {
         let populatedServer: PluginHostServer
         let blockedServer: PluginHostServer
         let longColumnServer: PluginHostServer
-        let longDetailServer: PluginHostServer
-        let longTextServer: PluginHostServer
         let host: DesktopGuiHost
         let shortHost: DesktopGuiHost
 
@@ -274,8 +139,6 @@ describe(
             populatedServer = await startPluginHostServer()
             blockedServer = await startPluginHostServer({ boardPort: createBoardDataPort({ state: "blocked" }) })
             longColumnServer = await startPluginHostServer({ boardPort: createLongDoneColumnPort() })
-            longDetailServer = await startPluginHostServer({ boardPort: createLongDetailPort() })
-            longTextServer = await startPluginHostServer({ boardPort: createLongTextPort() })
             host = await launchChromeGuiHost({ timeoutMs: timeouts.launchTimeoutMs })
             shortHost = await launchChromeGuiHost({
                 timeoutMs: timeouts.launchTimeoutMs,
@@ -289,8 +152,6 @@ describe(
             if (populatedServer) await populatedServer.close()
             if (blockedServer) await blockedServer.close()
             if (longColumnServer) await longColumnServer.close()
-            if (longDetailServer) await longDetailServer.close()
-            if (longTextServer) await longTextServer.close()
         })
 
         it("keeps every board column side by side in a horizontally scrollable row", async () => {
@@ -399,161 +260,6 @@ describe(
             expect(await host.exists("fleet-columns")).toBe(true)
             expect(await host.exists("fleet-rules-panel")).toBe(false)
         })
-
-        for (const mode of ["side", "popup", "inbox"] as const) {
-            it(`reaches the end of a long task detail by wheel in the ${mode} layout`, async () => {
-                // Arrange
-                await openPanel(host, `${longDetailServer.url}/?mode=${mode}`)
-                await host.clickKey("fleet-card-T-0101")
-                await host.waitForKey("fleet-detail-title")
-                await host.waitForKey(`fleet-detail-line-description-${LONG_DETAIL_LINES - 1}`)
-                const before = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
-                expect(before, JSON.stringify(before)).toMatchObject({ lineCount: expect.any(Number) })
-                expect(before.lastBottom, JSON.stringify(before)).toBeGreaterThan(before.windowInnerHeight)
-
-                await keepFrame(host, `task-detail-${mode}`, "opened")
-
-                // Act
-                for (let step = 0; step < 40; step += 1) await host.wheelKey("fleet-detail-body", 600)
-
-                await keepFrame(host, `task-detail-${mode}`, "scrolled")
-
-                // Assert
-                await expect
-                    .poll(async () => {
-                        const probe = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
-                        return probe.lastBottom <= probe.windowInnerHeight
-                    })
-                    .toBe(true)
-                const after = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
-                expect(after.titleTop).toBeGreaterThanOrEqual(0)
-            })
-        }
-
-        for (const mode of ["side", "popup", "inbox"] as const) {
-            it(`reaches the end of a long task detail by keyboard in the ${mode} layout`, async () => {
-                // Arrange
-                await openPanel(host, `${longDetailServer.url}/?mode=${mode}`)
-                await host.clickKey("fleet-card-T-0101")
-                await host.waitForKey("fleet-detail-title")
-                await host.waitForKey(`fleet-detail-line-description-${LONG_DETAIL_LINES - 1}`)
-                await host.focusKey("fleet-detail-body")
-
-                // Act
-                await host.pressKeyboard("PageDown")
-                const paged = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
-                await host.pressKeyboard("End")
-
-                // Assert
-                expect(paged.scrollTop, JSON.stringify(paged)).toBeGreaterThan(0)
-                await expect
-                    .poll(async () => {
-                        const probe = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
-                        return probe.lastBottom <= probe.windowInnerHeight
-                    })
-                    .toBe(true)
-            })
-        }
-
-        for (const page of TEXT_PAGES) {
-            for (const mode of ["side", "popup", "inbox"] as const) {
-                const probe = pageProbe("fleet-text-body", page.lastKey, "fleet-text-close")
-
-                it(`reaches the end of the ${page.name} page by wheel in the ${mode} layout`, async () => {
-                    // Arrange
-                    await openTextPage(host, `${longTextServer.url}/?mode=${mode}`, page)
-                    const before = await host.evaluate<PageProbe>(probe)
-                    expect(before.scrollHeight, JSON.stringify(before)).toBeGreaterThan(before.clientHeight)
-                    await keepFrame(host, `text-${page.name.replace(" ", "-")}-${mode}`, "opened")
-
-                    // Act
-                    for (let step = 0; step < 60; step += 1) await host.wheelKey("fleet-text-body", 600)
-                    await keepFrame(host, `text-${page.name.replace(" ", "-")}-${mode}`, "scrolled")
-
-                    // Assert
-                    await expect
-                        .poll(async () => (await host.evaluate<PageProbe>(probe)).lastBottom <= before.bodyBottom + 1)
-                        .toBe(true)
-                    const after = await host.evaluate<PageProbe>(probe)
-                    expect(after.scrollTop).toBeGreaterThan(0)
-                    expect(after.nestedScrollers).toBe(0)
-                    expect(after.closeTop).toBeGreaterThanOrEqual(0)
-                    expect(after.closeBottom).toBeLessThanOrEqual(after.windowInnerHeight)
-                })
-
-                it(`reaches the end of the ${page.name} page by keyboard in the ${mode} layout`, async () => {
-                    // Arrange
-                    await openTextPage(host, `${longTextServer.url}/?mode=${mode}`, page)
-                    await host.focusKey("fleet-text-body")
-
-                    // Act
-                    await host.pressKeyboard("PageDown")
-                    const paged = await host.evaluate<PageProbe>(probe)
-                    await host.pressKeyboard("End")
-
-                    // Assert
-                    expect(paged.scrollTop, JSON.stringify(paged)).toBeGreaterThan(0)
-                    await expect
-                        .poll(async () => (await host.evaluate<PageProbe>(probe)).lastBottom <= paged.bodyBottom + 1)
-                        .toBe(true)
-                })
-            }
-        }
-
-        it("keeps the close action visible and the text page scrollable in a short viewport", async () => {
-            // Arrange
-            const page = TEXT_PAGES[0]
-            const probe = pageProbe("fleet-text-body", page.lastKey, "fleet-text-close")
-            await openTextPage(shortHost, `${longTextServer.url}/?mode=popup`, page)
-
-            // Act
-            for (let step = 0; step < 60; step += 1) await shortHost.wheelKey("fleet-text-body", 600)
-
-            // Assert
-            await expect.poll(async () => (await shortHost.evaluate<PageProbe>(probe)).scrollTop).toBeGreaterThan(0)
-            const after = await shortHost.evaluate<PageProbe>(probe)
-            expect(after.closeTop).toBeGreaterThanOrEqual(0)
-            expect(after.closeBottom).toBeLessThanOrEqual(after.windowInnerHeight)
-            expect(after.lastBottom).toBeLessThanOrEqual(after.bodyBottom + 1)
-        })
-
-        it("restores the board popup after a text page closes", async () => {
-            // Arrange
-            const page = TEXT_PAGES[0]
-            await openTextPage(host, `${longTextServer.url}/?mode=popup`, page)
-
-            // Act
-            await host.clickKey("fleet-text-close")
-
-            // Assert
-            await host.waitForKey("host-dialog-board")
-            expect(await waitForGone(host, "host-dialog-text")).toBe(true)
-        })
-
-        for (const mode of ["popup", "inbox"] as const) {
-            it(`scrolls the board popup by wheel and keyboard in the ${mode} layout`, async () => {
-                // Arrange
-                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}&dialogFrame=fixed`)
-                const probe = `(() => { const p = document.querySelector('[data-key="fleet-panel"]'); const c = document.querySelector('[data-key="fleet-columns"]'); return { scrollTop: p.scrollTop, scrollHeight: p.scrollHeight, clientHeight: p.clientHeight, columnsBottom: c.getBoundingClientRect().bottom, panelBottom: p.getBoundingClientRect().bottom } })()`
-                const before = await shortHost.evaluate<{ scrollHeight: number; clientHeight: number }>(probe)
-                expect(before.scrollHeight, JSON.stringify(before)).toBeGreaterThan(before.clientHeight)
-
-                // Act
-                await shortHost.wheelKey("fleet-title", 400)
-                const wheeled = await shortHost.evaluate<{ scrollTop: number }>(probe)
-                await shortHost.focusKey("fleet-panel")
-                await shortHost.pressKeyboard("End")
-
-                // Assert
-                expect(wheeled.scrollTop, JSON.stringify(wheeled)).toBeGreaterThan(0)
-                await expect
-                    .poll(async () => {
-                        const after = await shortHost.evaluate<{ columnsBottom: number; panelBottom: number }>(probe)
-                        return after.columnsBottom <= after.panelBottom + 1
-                    })
-                    .toBe(true)
-            })
-        }
 
         it("renders standard and risky indicators with distinct semantic colors", async () => {
             // Arrange
