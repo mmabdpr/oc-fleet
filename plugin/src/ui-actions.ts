@@ -25,6 +25,7 @@ const ATTACHMENT_MEDIA_TYPES: Record<string, string> = {
     jpeg: "image/jpeg",
     gif: "image/gif",
     webp: "image/webp",
+    svg: "image/svg+xml",
     pdf: "application/pdf",
     json: "application/json",
     txt: "text/plain",
