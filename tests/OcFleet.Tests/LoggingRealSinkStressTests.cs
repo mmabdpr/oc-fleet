@@ -1,3 +1,4 @@
+using OcFleet.Core;
 using OcFleet.Core.Logging;
 using OcFleet.Diagnostics;
 using OcFleet.Diagnostics.LogStorage;
@@ -263,12 +264,11 @@ public sealed class LoggingRealSinkStressTests
         {
             Directory.Move(root, relocated);
             await File.WriteAllTextAsync(root, "occupied");
-            await using var pipeline = LoggingComposition.CreatePipeline(
+            await using var pipeline = CreateDeterministicPipeline(
                 PipelineOptions(attempts: 2),
                 components.Sink,
                 clock,
-                catalog,
-                new FleetRedactor());
+                catalog);
             var spec = LoggingPipelineTests.FlushSpec();
 
             // Act
@@ -335,12 +335,11 @@ public sealed class LoggingRealSinkStressTests
                     .Count(name => name.EndsWith(".ndjson", StringComparison.Ordinal)
                         || name.EndsWith(".ndjson.open", StringComparison.Ordinal)));
             Assert.True(Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson").Length >= 1);
-            await using var pipeline = LoggingComposition.CreatePipeline(
+            await using var pipeline = CreateDeterministicPipeline(
                 PipelineOptions(attempts: 2),
                 components.Sink,
                 clock,
-                catalog,
-                new FleetRedactor());
+                catalog);
             var spec = new LogEventSpec(
                 "logging.test",
                 LogLevel.Info,
@@ -374,6 +373,25 @@ public sealed class LoggingRealSinkStressTests
         {
             LogStorageFixtures.DeleteQuietly(root);
         }
+    }
+
+    // The failure-classification tests keep the real sink but replace the
+    // pipeline's wall-clock retry budget with a manual time source, so a loaded
+    // host can never turn a counted sink failure into a budget timeout.
+    private static LogPipeline CreateDeterministicPipeline(
+        LogPipelineOptions options,
+        ILogSink sink,
+        IClock clock,
+        LogCatalog catalog)
+    {
+        return new LogPipeline(
+            sink,
+            new BoundedLogQueue(LogQueueLimits.Producer, new MonitorLogQueueGate()),
+            catalog,
+            new FleetRedactor(),
+            clock,
+            new ManualLogTimeSource(),
+            options);
     }
 
     private static LogPipelineOptions PipelineOptions(
