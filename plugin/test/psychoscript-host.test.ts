@@ -167,6 +167,26 @@ async function runCommand(command: PsychoscriptCommandSpec, task: FakeTask): Pro
     await task.runAll()
 }
 
+async function waitForDialogOpen(fixture: PsychoscriptHostFixture, id: string): Promise<void> {
+    const deadline = Date.now() + 1000
+    while (Date.now() < deadline) {
+        if (fixture.dialogCalls.some((call) => call.kind === "open" && call.id === id)) return
+        await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    throw new Error(`dialog did not open: ${id}`)
+}
+
+function textCloseHandler(fixture: PsychoscriptHostFixture): () => void {
+    const textDialog = fixture.dialogs.find((entry) => entry.id === "text")
+    if (!textDialog) throw new Error("plugin did not register the text dialog")
+    const node = textDialog.render(createFakeView().view, { data: { title: "Context", body: "long text" } })
+    const close = node ? findUiNode(node, "fleet-text-close")?.props.onPress : undefined
+    if (typeof close !== "function") throw new Error("missing text close handler")
+    return () => {
+        close()
+    }
+}
+
 async function emitRoutedSession(
     fixture: PsychoscriptHostFixture,
     task: FakeTask,
@@ -268,6 +288,7 @@ test("the plugin registers one panel, one dialog, and palette commands for every
         { id: detailDialog.id, title: detailDialog.title, size: detailDialog.size },
         { id: "task", title: "Task details", size: "x-large" },
     )
+    assert.equal(typeof dialog.onDismiss, "function")
     assert.equal(typeof detailDialog.onDismiss, "function")
     assert.equal(hostModule.TASK_DIALOG_ID, "task")
     assert.deepEqual(
@@ -552,6 +573,67 @@ test("dismissing the task detail dialog clears the open detail state", async () 
     assert.equal(
         detailDialog.render(createFakeView().view, { data: { sessionId: "ses_main", directory: "/repo" } }),
         null,
+    )
+})
+
+test("a dismissed task detail is not reopened when the next long text page closes", async () => {
+    // Arrange
+    const longText = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n")
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: rpcWith({
+            board_tasks: { result: [sampleTask] },
+            context: { result: { text: longText } },
+        }),
+    })
+    const { task, panel, detailDialog, command } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    if (typeof detailDialog.onDismiss !== "function") throw new Error("task detail has no dismissal handler")
+    detailDialog.onDismiss()
+    await task.runAll()
+    fixture.dialogCalls.length = 0
+    const contextRun = runCommand(command("context"), task)
+    await waitForDialogOpen(fixture, "text")
+    const close = textCloseHandler(fixture)
+
+    // Act
+    close()
+    await contextRun
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) => (call.kind === "open" ? `open:${call.id}` : call.kind)),
+        ["open:text", "close"],
+    )
+})
+
+test("a dismissed board popup is not reopened when the next long text page closes", async () => {
+    // Arrange
+    const longText = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n")
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        narrow: true,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: rpcWith({ context: { result: { text: longText } } }),
+    })
+    const { task, dialog, command } = await startedPlugin(fixture)
+    await runCommand(command("open"), task)
+    if (typeof dialog.onDismiss !== "function") throw new Error("board popup has no dismissal handler")
+    dialog.onDismiss()
+    fixture.dialogCalls.length = 0
+    const contextRun = runCommand(command("context"), task)
+    await waitForDialogOpen(fixture, "text")
+    const close = textCloseHandler(fixture)
+
+    // Act
+    close()
+    await contextRun
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) => (call.kind === "open" ? `open:${call.id}` : call.kind)),
+        ["open:text", "close"],
     )
 })
 

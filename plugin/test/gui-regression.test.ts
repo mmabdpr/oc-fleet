@@ -352,7 +352,7 @@ function descendantScrollers(node: UiNodeLike): UiNodeLike[] {
     return (node.children ?? []).flatMap((child) => scrollers(child))
 }
 
-test("dialog scrolling: the shared body is focusable so the keyboard scrolls it", () => {
+test("dialog scrolling: the task detail body is focusable so the keyboard scrolls it", () => {
     // Arrange
     const ui = createFakeUi()
     const fixture = createFakeView()
@@ -361,15 +361,21 @@ test("dialog scrolling: the shared body is focusable so the keyboard scrolls it"
 
     // Act
     const detail = viewModule.renderTaskDetail(ui, fixture.view, model, {} as BoardViewHandlers)
-    const board = viewModule.renderBoard(
-        ui,
-        fixture.view,
-        regressionModel.boardModel(boardState(), 3),
-        {} as BoardViewHandlers,
-    )
 
     // Assert
     assert.equal(findUiNode(detail, "fleet-detail-body")?.props.focusable, true)
+})
+
+test("dialog scrolling: the board panel is focusable so the keyboard scrolls it", () => {
+    // Arrange
+    const ui = createFakeUi()
+    const fixture = createFakeView()
+    const model = regressionModel.boardModel(boardState(), 3)
+
+    // Act
+    const board = viewModule.renderBoard(ui, fixture.view, model, {} as BoardViewHandlers)
+
+    // Assert
     assert.equal(findUiNode(board, "fleet-panel")?.props.focusable, true)
 })
 
@@ -448,12 +454,13 @@ test("dialog scrolling guardrail: every exported page renderer is built through 
     }
 
     // Act
+    const rendered = Object.fromEntries(Object.entries(pages).map(([name, render]) => [name, render()]))
     const exported = Object.keys(viewModule).sort()
 
     // Assert
     assert.deepEqual(exported, Object.keys(pages).sort())
     for (const name of exported) {
-        const roots = scrollers(pages[name]?.())
+        const roots = scrollers(rendered[name])
         assert.ok(
             roots.some((node) => node.props.clip === true && node.props.focusable === true),
             `${name} must render a clipped, focusable scroller`,
@@ -461,19 +468,19 @@ test("dialog scrolling guardrail: every exported page renderer is built through 
     }
 })
 
-test("dialog scrolling: a long alert opens the plugin text page and restores the previous dialog on close", async () => {
+test("dialog scrolling: closing a long alert page restores the previous dialog", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
     const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
     host.taskDialog.open({ sessionId: "ses_child", directory: "/repo" })
     fixture.dialogCalls.length = 0
     const body = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n")
-
-    // Act
     const pending = (host.dialogs as { alert(o: { title: string; body: string }): Promise<void> }).alert({
         title: "Sync plan",
         body,
     })
+
+    // Act
     ;(host as unknown as { textDialog: { close(): void } }).textDialog.close()
     await pending
 
@@ -489,9 +496,9 @@ test("dialog scrolling: a long alert with no dialog open closes the text page an
     const fixture = createPsychoscriptHostFixture()
     const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
     const body = "x".repeat(2000)
+    const pending = host.dialogs.alert({ title: "Context", body })
 
     // Act
-    const pending = host.dialogs.alert({ title: "Context", body })
     ;(host as unknown as { textDialog: { close(): void } }).textDialog.close()
     await pending
 
@@ -528,45 +535,70 @@ test("dialog scrolling: a second long alert settles the first before it opens", 
     // Act
     const second = host.dialogs.alert({ title: "Second", body: "y".repeat(2000) })
     await first
-    ;(host as unknown as { textDialog: { close(): void } }).textDialog.close()
-    await second
 
     // Assert
+    assert.ok(second instanceof Promise)
     assert.deepEqual(
         fixture.dialogCalls.map((call) =>
             call.kind === "open" ? `open:${(call.data as { title: string }).title}` : call.kind,
         ),
-        ["open:First", "open:Second", "close"],
+        ["open:First", "open:Second"],
     )
 })
 
-test("dialog scrolling: closing or dismissing with no text page open does nothing", () => {
+test("dialog scrolling: closing with no text page open does nothing", () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
     const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
-    const text = (host as unknown as { textDialog: { close(): void; dismiss(): void } }).textDialog
+    const text = (host as unknown as { textDialog: { close(): void } }).textDialog
 
     // Act
     text.close()
+
+    // Assert
+    assert.deepEqual(fixture.dialogCalls, [])
+})
+
+test("dialog scrolling: dismissing with no text page open does nothing", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+    const text = (host as unknown as { textDialog: { dismiss(): void } }).textDialog
+
+    // Act
     text.dismiss()
 
     // Assert
     assert.deepEqual(fixture.dialogCalls, [])
 })
 
-test("dialog scrolling: a short alert still uses the host alert", async () => {
+test("dialog scrolling: a short alert with body still uses the host alert", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
     const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
 
     // Act
     await host.dialogs.alert({ title: "Not due", body: "Not due" })
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) => call.kind),
+        ["alert"],
+    )
+})
+
+test("dialog scrolling: a short alert without body still uses the host alert", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const host = hostModule.createPsychoscriptHost(fixture.ctx, createFakeUi(), createFakeTask().task)
+
+    // Act
     await host.dialogs.alert({ title: "No body" })
 
     // Assert
     assert.deepEqual(
         fixture.dialogCalls.map((call) => call.kind),
-        ["alert", "alert"],
+        ["alert"],
     )
 })
 

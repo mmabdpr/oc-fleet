@@ -127,6 +127,7 @@ module.exports = plugin.defineWindow((ctx) => {
         id: DIALOG_ID,
         title: "Fleet board",
         size: "x-large",
+        onDismiss: () => host.dialogDismissed(),
         render: (view, props) => {
             const data = props.data || {}
             startBackgroundRefresh()
@@ -139,6 +140,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: "Task details",
         size: "x-large",
         onDismiss: () => {
+            host.dialogDismissed()
             host.spawn(() => controller.dismissDetail())
         },
         render: (view, props) => {

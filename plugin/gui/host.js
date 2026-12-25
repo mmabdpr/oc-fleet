@@ -58,9 +58,20 @@ function createPsychoscriptHost(ctx, ui, task) {
         Dialog.Close()
     }
 
+    // The host already dismissed the plugin-owned dialog, so there is nothing
+    // left to restore after a text page closes.
+    function dialogDismissed() {
+        current = null
+    }
+
     function restore(pending) {
-        if (pending.previous) Dialog.Open(pending.previous.id, pending.previous.data)
-        else Dialog.Close()
+        if (pending.previous) {
+            current = pending.previous
+            Dialog.Open(pending.previous.id, pending.previous.data)
+        } else {
+            current = null
+            Dialog.Close()
+        }
     }
 
     const textDialog = {
@@ -77,7 +88,12 @@ function createPsychoscriptHost(ctx, ui, task) {
             const pending = pendingText
             if (!pending) return
             pendingText = null
-            if (pending.previous) Dialog.Open(pending.previous.id, pending.previous.data)
+            if (pending.previous) {
+                current = pending.previous
+                Dialog.Open(pending.previous.id, pending.previous.data)
+            } else {
+                current = null
+            }
             pending.resolve()
         },
     }
@@ -215,6 +231,7 @@ function createPsychoscriptHost(ctx, ui, task) {
         closePopup() {
             closeDialog()
         },
+        dialogDismissed,
         taskDialog: {
             open(data) {
                 openDialog(TASK_DIALOG_ID, { sessionId: data.sessionId, directory: data.directory })
