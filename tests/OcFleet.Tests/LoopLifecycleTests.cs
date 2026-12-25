@@ -591,3 +591,118 @@ public sealed class LoopLifecycleClearCandidateTests
         Assert.Equal((null, 2L), (restored.Candidate, restored.Generation));
     }
 }
+
+/// <summary>Test kind: state-based unit tests of the retired-session fence.</summary>
+public sealed class LoopLifecycleFenceTests
+{
+    [Fact]
+    public void FenceRetiresThePlacementAndCandidateAndPersistsInOneWrite()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_a", 2));
+        var lifecycle = store.Open();
+
+        // Act
+        var fenced = lifecycle.Fence(" ses_a ");
+
+        // Assert
+        Assert.True(fenced);
+        Assert.Equal((null, null, 3L), (lifecycle.Placement, lifecycle.Candidate, lifecycle.Generation));
+        Assert.Equal(["ses_a"], store.Saves.Single().Fenced);
+        Assert.True(lifecycle.IsFenced("ses_a"));
+    }
+
+    [Fact]
+    public void FenceKeepsAnUnrelatedPlacementAndCandidate()
+    {
+        // Arrange
+        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 0)).Open();
+
+        // Act
+        _ = lifecycle.Fence("ses_old");
+
+        // Assert
+        Assert.Equal(("ses_a", "ses_b"), (lifecycle.Placement, lifecycle.Candidate));
+    }
+
+    [Fact]
+    public void FenceIsIdempotentAndIgnoresBlankSessions()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore();
+        var lifecycle = store.Open();
+        _ = lifecycle.Fence("ses_a");
+
+        // Act
+        var again = lifecycle.Fence("ses_a");
+        var blank = lifecycle.Fence("  ");
+
+        // Assert
+        Assert.False(again);
+        Assert.False(blank);
+        Assert.Single(store.Saves);
+    }
+
+    [Fact]
+    public void PlaceStoresTheSessionButRefusesAFencedOrBlankOne()
+    {
+        // Arrange
+        var lifecycle = new RecordingLifecycleStore().Open();
+        _ = lifecycle.Fence("ses_old");
+
+        // Act
+        var placed = lifecycle.Place("ses_new");
+        var refused = lifecycle.Place("ses_old");
+        var blank = lifecycle.Place(" ");
+
+        // Assert
+        Assert.True(placed);
+        Assert.False(refused);
+        Assert.False(blank);
+        Assert.Equal("ses_new", lifecycle.Placement);
+    }
+
+    [Fact]
+    public void IsFencedIsFalseForBlankNullAndUnknownSessions()
+    {
+        // Arrange
+        var lifecycle = new RecordingLifecycleStore().Open();
+
+        // Act and Assert
+        Assert.False(lifecycle.IsFenced(null));
+        Assert.False(lifecycle.IsFenced(" "));
+        Assert.False(lifecycle.IsFenced("ses_x"));
+        Assert.Empty(lifecycle.Fenced);
+    }
+
+    [Fact]
+    public void FencedListIsRestoredCleanedAndBoundedToTheCapacity()
+    {
+        // Arrange
+        var stored = Enumerable.Range(0, LoopLifecycle.FencedCapacity + 5).Select(i => $"ses_{i}").Append(" ").Append("ses_70").ToArray();
+        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Fenced: stored)).Open();
+
+        // Act
+        var kept = lifecycle.Fenced;
+
+        // Assert
+        Assert.Equal(LoopLifecycle.FencedCapacity, kept.Count);
+        Assert.False(lifecycle.IsFenced("ses_0"));
+        Assert.True(lifecycle.IsFenced("ses_70"));
+    }
+
+    [Fact]
+    public void FenceDropsTheOldestEntryBeyondTheCapacity()
+    {
+        // Arrange
+        var stored = Enumerable.Range(0, LoopLifecycle.FencedCapacity).Select(i => $"ses_{i}").ToArray();
+        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Fenced: stored)).Open();
+
+        // Act
+        _ = lifecycle.Fence("ses_new");
+
+        // Assert
+        Assert.False(lifecycle.IsFenced("ses_0"));
+        Assert.True(lifecycle.IsFenced("ses_new"));
+    }
+}

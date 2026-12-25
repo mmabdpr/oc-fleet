@@ -15,7 +15,7 @@ public sealed partial class EngineTests
 {
     private static readonly string[] ExemptRoutes =
     [
-        "ping", "loop_preflight", "loop_restart_plan", "loop_lease_status", "loop_lease_acquire", "loop_lease_release", "loop_create_reserve", "loop_create_resolve", "loop_create_release", "loop_candidate_read", "loop_candidate_clear",
+        "ping", "loop_preflight", "loop_restart_plan", "loop_lease_status", "loop_lease_acquire", "loop_lease_release", "loop_create_reserve", "loop_create_resolve", "loop_create_release", "loop_candidate_read", "loop_candidate_clear", "loop_fence", "loop_place",
         "loop_status", "loop_reset", "loop_pause", "loop_resume", "loop_ticker",
         "sync_enable", "sync_status", "sync_disable", "tool", "rules", "rule_show",
         "rule_add", "rule_update", "rule_archive", "postmortems", "postmortem_show", "postmortem_add",

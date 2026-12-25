@@ -953,6 +953,7 @@ internal sealed class FleetEngine(
         var route = Routes.TryGetValue(method, out var found)
             ? found
             : throw new FleetException($"unknown method {method}", "unknown_method");
+        RejectFencedCaller(method, parameters);
         PrepareRequest(route.Lifecycle, method, parameters);
         return route.Handle(parameters);
     }
@@ -995,6 +996,8 @@ internal sealed class FleetEngine(
         ["loop_create_release"] = new(BoardLifecycle.Exempt, p => LoopCreateRelease(p)),
         ["loop_candidate_read"] = new(BoardLifecycle.Exempt, _ => LoopCandidateRead()),
         ["loop_candidate_clear"] = new(BoardLifecycle.Exempt, p => LoopCandidateClear(p)),
+        ["loop_fence"] = new(BoardLifecycle.Exempt, p => LoopFence(p)),
+        ["loop_place"] = new(BoardLifecycle.Exempt, p => LoopPlace(p)),
         ["loop_stall_observe"] = new(BoardLifecycle.Bound, p => LoopStallObserve(p)),
         ["loop_stall_outcome"] = new(BoardLifecycle.Bound, p => LoopStallOutcome(p)),
         ["loop_refresh_observe"] = new(BoardLifecycle.Bound, p => LoopRefreshObserve(p)),
@@ -1590,6 +1593,73 @@ internal sealed class FleetEngine(
             ? "cleared"
             : _lifecycle.Generation != expected ? "stale" : "none";
         return new { action, generation = _lifecycle.Generation, candidate = _lifecycle.Candidate };
+    }
+
+    /// <summary>Methods a retired loop session may never call.</summary>
+    private static readonly HashSet<string> FencedGuarded = new(StringComparer.Ordinal)
+    {
+        "claim", "claim_next", "tool", "loop_decision", "loop_tick",
+    };
+
+    /// <summary>
+    /// Refuses a claim, tool call, or tick report from a retired loop session
+    /// before any counter, board, or loop state is touched.
+    /// </summary>
+    private void RejectFencedCaller(string method, JsonElement parameters)
+    {
+        if (FencedGuarded.Contains(method) && _lifecycle.IsFenced(Param(parameters, "session")))
+        {
+            throw new FleetException(
+                "this Fleet loop session was retired by a restart; it may not claim tasks or report ticks",
+                "loop_fenced");
+        }
+    }
+
+    /// <summary>
+    /// Command: retires a loop session. It is recorded durably, dropped as the
+    /// placement or candidate, and every task it still owns is requeued even
+    /// when the host reports it alive. Idempotent.
+    /// </summary>
+    private object LoopFence(JsonElement parameters)
+    {
+        var fenced = _lifecycle.Fence(Required(parameters, "session"));
+        var requeued = RequeueFencedOwners();
+        return new
+        {
+            action = fenced ? "fenced" : "already_fenced",
+            generation = _lifecycle.Generation,
+            requeued = requeued.Select(static released => released.Id).ToArray(),
+        };
+    }
+
+    /// <summary>Command: records the replacement as the loop placement; a fenced session is refused.</summary>
+    private object LoopPlace(JsonElement parameters)
+    {
+        var placed = _lifecycle.Place(Required(parameters, "session"));
+        return new { action = placed ? "placed" : "refused", generation = _lifecycle.Generation, placement = _lifecycle.Placement };
+    }
+
+    /// <summary>Releases every in-progress task owned by a fenced session, whatever the host reports.</summary>
+    private IReadOnlyList<RecoveredTask> RequeueFencedOwners()
+    {
+        var fenced = _lifecycle.Fenced;
+        if (fenced.Count == 0 || !ports.Paths.HasBoard(_root))
+        {
+            return [];
+        }
+
+        // Releasing owned tasks is the one board write a fence performs, so it
+        // binds the board itself; a fence before any session was retired never does.
+        OpenBoard();
+        var owned = Board().ListTasks(TaskStatus.Doing, false, null, false, null)
+            .Where(task => task.OwnerSession is { } owner && fenced.Contains(owner))
+            .ToDictionary(
+                task => task.Id,
+                task => SessionLiveness.Missing with { Claim = new ObservedClaim(task.OwnerSession, task.LeaseUntil, task.Attempts) },
+                StringComparer.Ordinal);
+        return owned.Count == 0
+            ? []
+            : Board().RecoverDeadOwners(new SessionLivenessMap(owned), "fleet-loop-fence");
     }
 
     private static long RequiredGeneration(JsonElement parameters) =>
@@ -2283,6 +2353,7 @@ internal sealed class FleetEngine(
     {
         var actor = Param(parameters, "actor") ?? "opencode";
         var recovered = Board().Recover(actor);
+        recovered = [.. recovered, .. RequeueFencedOwners()];
         if (Has(parameters, "owner_liveness"))
         {
             var liveness = SessionLivenessMap.Parse(parameters.GetProperty("owner_liveness"));
