@@ -41,12 +41,12 @@ export class DesktopGuiHostUnavailableError extends Error {
 }
 
 const KEYBOARD_KEYS = {
-    PageUp: 33,
-    PageDown: 34,
-    End: 35,
-    Home: 36,
-    ArrowUp: 38,
-    ArrowDown: 40,
+    PageUp: { vk: 33, command: "scrollPageUp" },
+    PageDown: { vk: 34, command: "scrollPageDown" },
+    End: { vk: 35, command: "scrollToEndOfDocument" },
+    Home: { vk: 36, command: "scrollToBeginningOfDocument" },
+    ArrowUp: { vk: 38, command: "scrollLineUp" },
+    ArrowDown: { vk: 40, command: "scrollLineDown" },
 } as const
 
 export type KeyboardKeyName = keyof typeof KEYBOARD_KEYS
@@ -551,8 +551,10 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
                 if (!focused) throw new Error(`browser element cannot take focus: ${key}`)
             },
             async pressKeyboard(name) {
-                const event = { key: name, code: name, windowsVirtualKeyCode: KEYBOARD_KEYS[name] }
-                await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...event })
+                const { vk, command } = KEYBOARD_KEYS[name]
+                const event = { key: name, code: name, windowsVirtualKeyCode: vk }
+                // The editing command makes the browser run its native scroll for the key.
+                await send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...event, commands: [command] })
                 await send("Input.dispatchKeyEvent", { type: "keyUp", ...event })
             },
             async typeText(text) {

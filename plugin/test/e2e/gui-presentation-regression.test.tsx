@@ -218,7 +218,7 @@ const TEXT_PAGES: TextPage[] = [
     { name: "repository context", path: [0], lastKey: `fleet-text-line-${LONG_TEXT_LINES - 1}` },
     { name: "project rules", path: [5, 0], lastKey: `fleet-text-line-${LONG_TEXT_LINES - 1}` },
     { name: "postmortems", path: [6, 3, 0], lastKey: `fleet-text-line-${LONG_TEXT_LINES - 1}` },
-    { name: "sync status", path: [7, 0], lastKey: "fleet-text-line-7" },
+    { name: "sync status", path: [7, 0], lastKey: "fleet-text-line-6" },
 ]
 
 type PageProbe = {
