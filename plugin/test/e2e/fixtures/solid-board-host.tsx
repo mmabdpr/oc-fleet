@@ -73,6 +73,8 @@ export function mountBoard(plugin: Anything): void {
                     get value() {
                         return value()
                     },
+                    ready: () => true,
+                    set: (next: unknown) => set(next),
                     update: (change: (draft: Anything) => void) => {
                         const draft = structuredClone(value())
                         change(draft)
@@ -111,18 +113,22 @@ export function mountBoard(plugin: Anything): void {
         toast: { show: () => undefined },
         ui: { Button, Dialog },
     }
-    plugin.main(ctx)
-    plugin.setup(ctx)
-    const open = added.find((entry) => entry.token === Command && entry.spec.id === "open")?.spec
     // The real-browser host waits for this signal before a navigation counts as loaded.
     const signalReady = (error: string) => {
         host.dataset.solidBoardReady = "true"
         ;(globalThis as Anything).__fleetHost = { ready: true, error }
     }
-    void Promise.resolve()
-        .then(() => open.run())
-        .then(
-            () => signalReady(""),
-            (error: unknown) => signalReady(String(error)),
-        )
+    try {
+        plugin.main(ctx)
+        plugin.setup(ctx)
+        const open = added.find((entry) => entry.token === Command && entry.spec.id === "open")?.spec
+        void Promise.resolve()
+            .then(() => open.run())
+            .then(
+                () => signalReady(""),
+                (error: unknown) => signalReady(String(error)),
+            )
+    } catch (error) {
+        signalReady(String(error))
+    }
 }

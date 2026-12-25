@@ -3442,4 +3442,65 @@ describe("Solid board host shim readiness (contract tests)", () => {
         // Assert
         expect(signal).toEqual({ ready: true, error: "Error: open failed" })
     })
+
+    it("exposes the ready storage store the board uses for persisted sort state", async () => {
+        // Arrange
+        const mount = document.createElement("div")
+        mount.id = "host"
+        document.body.append(mount)
+        const { Command, mountBoard } = await import("./fixtures/solid-board-host.tsx")
+        type ProbeStore = {
+            value: { count: number }
+            ready(): boolean
+            set(next: { count: number }): void
+            update(change: (draft: { count: number }) => void): void
+        }
+        let store: ProbeStore | undefined
+        const plugin = {
+            i18n: { en: {} },
+            main() {},
+            setup(ctx: {
+                add(token: unknown, factory: () => unknown): void
+                storage: { store(name: string, options: { initial: { count: number } }): ProbeStore }
+            }) {
+                store = ctx.storage.store("probe", { initial: { count: 1 } })
+                ctx.add(Command, () => ({ id: "open", run: async () => {} }))
+            },
+        }
+        delete (globalThis as { __fleetHost?: Signal }).__fleetHost
+
+        // Act
+        mountBoard(plugin)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        // Assert
+        expect(store?.ready()).toBe(true)
+        expect(store?.value).toEqual({ count: 1 })
+        expect(typeof store?.set).toBe("function")
+        expect(typeof store?.update).toBe("function")
+        delete (globalThis as { __fleetHost?: Signal }).__fleetHost
+    })
+
+    it("reports a synchronous setup failure instead of leaving the page unready", async () => {
+        // Arrange
+        const mount = document.createElement("div")
+        mount.id = "host"
+        document.body.append(mount)
+        const { mountBoard } = await import("./fixtures/solid-board-host.tsx")
+        const plugin = {
+            i18n: { en: {} },
+            main() {},
+            setup() {
+                throw new Error("setup failed")
+            },
+        }
+        delete (globalThis as { __fleetHost?: Signal }).__fleetHost
+
+        // Act
+        mountBoard(plugin)
+
+        // Assert
+        expect(browserSignal()).toEqual({ ready: true, error: "Error: setup failed" })
+        delete (globalThis as { __fleetHost?: Signal }).__fleetHost
+    })
 })
