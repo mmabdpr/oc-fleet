@@ -232,6 +232,7 @@ public sealed class LoggingCatalogManifestTests
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     public void DefinitionRejectsBlankAliasTarget(string target)
     {
         // Arrange
