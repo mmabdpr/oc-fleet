@@ -226,7 +226,8 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             const body = host.text()
             expect(body).toContain("Backlog")
             expect(body).toContain("Ready")
-            expect(body).toContain("Doing")
+            expect(body).toContain("In progress")
+            expect(body).not.toContain("Doing")
             expect(body).toContain("T-0101")
             expect(body).toContain("T-0102")
             expect(body).toContain("T-0201")
@@ -307,11 +308,11 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             const lines = host.screen.lines()
             const titleIndex = titleRow - 1
             expect(lines[titleIndex]).toContain("T-0103  Backlog gamma with …")
-            expect(lines[titleIndex - 1]).toContain("┌──────────────────────────────┐")
+            expect(lines[titleIndex - 1]).toContain("┌─────────────────────────────────┐")
             expect(lines[titleIndex + 1]).toContain("P20 · S · standard · @coord…")
             expect(lines[titleIndex + 2]).toContain("#42-with-a-very-long-sync-r…")
             expect(lines[titleIndex + 3]).toContain("owner coordinator-with-a-lo…")
-            expect(lines[titleIndex + 4]).toContain("└──────────────────────────────┘")
+            expect(lines[titleIndex + 4]).toContain("└─────────────────────────────────┘")
             expect(lines[titleIndex + 5]).toContain("████████")
         },
         TEST_TIMEOUT_MS,
@@ -467,6 +468,27 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             await host.screen.flush()
             expect(host.text()).toContain("y link sorts")
             expect(host.text()).not.toContain("y sort sync")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "shows workspace context and orchestrator wording in the TUI help dialog",
+        async () => {
+            // Arrange
+            const host = await openBoard()
+
+            // Act
+            host.write("?")
+
+            // Assert
+            await host.waitForText("Fleet: TUI help")
+            await host.waitForText("c orchestrator")
+            await host.waitForText("workspace context")
+            await host.screen.flush()
+            expect(host.text()).toContain("/fleet context       workspace context")
+            expect(host.text()).toContain("direction · y link sorts · l loop · c orchestrator.")
+            expect(host.text()).not.toContain("c coordinator")
         },
         TEST_TIMEOUT_MS,
     )

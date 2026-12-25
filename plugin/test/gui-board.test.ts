@@ -40,6 +40,17 @@ test("BOARD_COLUMNS lists the seven board lanes in display order", () => {
     assert.deepEqual(ids, ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"])
 })
 
+test("BOARD_COLUMNS labels the doing lane In progress while keeping its wire id", () => {
+    // Arrange
+    const columns = BOARD_COLUMNS
+
+    // Act
+    const doing = columns.find((column) => column.id === "doing")
+
+    // Assert
+    assert.equal(doing?.title, "In progress")
+})
+
 test("spinnerFrame walks the frame string and nextSpinnerIndex wraps", () => {
     const first = spinnerFrame(0)
     const second = spinnerFrame(1)

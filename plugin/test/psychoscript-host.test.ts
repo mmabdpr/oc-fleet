@@ -341,6 +341,18 @@ test("the palette command toggles the Fleet panel in the Inbox layout with no ro
     assert.equal(task.queue.length, 0)
 })
 
+test("the context palette command uses the workspace label", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const task = createFakeTask()
+
+    // Act
+    const { command } = startPlugin(fixture, task)
+
+    // Assert
+    assert.equal(command("context").title, "Fleet: Workspace context")
+})
+
 test("the palette command surfaces layout service failures from the command failure double", () => {
     // Arrange
     const { fixture, command } = startPlugin(createFailingLayoutHostFixture())
@@ -1394,6 +1406,36 @@ test("the coordinator entry in Fleet actions opens the parent session through th
 
     // Act
     await activateButton(panel, task, "fleet-fleet-actions")
+
+    // Assert
+    assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_parent", focus: true }])
+})
+
+test("the open loop toolbar action opens the loop session through the tab boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ loop: { session: "ses_loop", parent: "ses_parent", running: true } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.tabOpenCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-open-loop")
+
+    // Assert
+    assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_loop", focus: true }])
+})
+
+test("the orchestrator toolbar action opens the parent session through the tab boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ loop: { session: "ses_loop", parent: "ses_parent", running: true } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.tabOpenCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-open-coordinator")
 
     // Assert
     assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_parent", focus: true }])

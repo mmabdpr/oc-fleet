@@ -8,7 +8,7 @@
 const BOARD_COLUMNS = Object.freeze([
     { id: "backlog", title: "Backlog" },
     { id: "ready", title: "Ready" },
-    { id: "doing", title: "Doing" },
+    { id: "doing", title: "In progress" },
     { id: "review", title: "Review" },
     { id: "blocked", title: "Blocked" },
     { id: "done", title: "Done" },
@@ -29,7 +29,7 @@ const SORT_CHOICES = Object.freeze([
 const SORT_COLUMN_TITLES = Object.freeze({
     backlog: "Backlog",
     ready: "Ready",
-    doing: "Doing",
+    doing: "In progress",
     review: "Review",
     blocked: "Blocked",
     done: "Done",
@@ -320,7 +320,7 @@ function riskColor(risk) {
 function countsLine(status) {
     const paused = status.paused ? `PAUSED${status.paused_reason ? ` · ${status.paused_reason}` : ""} · ` : ""
     const counts = status.counts || {}
-    return `${paused}${counts.ready || 0} ready · ${counts.doing || 0} doing · ${counts.review || 0} review · ${counts.blocked || 0} blocked · ${counts.done || 0} done`
+    return `${paused}${counts.ready || 0} ready · ${counts.doing || 0} in progress · ${counts.review || 0} review · ${counts.blocked || 0} blocked · ${counts.done || 0} done`
 }
 
 function loadLine(status) {
@@ -812,7 +812,7 @@ function boardModel(state, signalVersion) {
         notice: state.notice || "",
         hasLoop: Boolean(loop && loop.session),
         coordinator: coordinatorId(loop, state.sessionId || ""),
-        coordinatorLabel: coordinatorLabel(loop, state.sessionId || "", "Open coordinator", "Return to coordinator"),
+        coordinatorLabel: coordinatorLabel(loop, state.sessionId || "", "Open orchestrator", "Return to orchestrator"),
         columns,
         detail,
         rules,

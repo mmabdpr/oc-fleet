@@ -227,9 +227,21 @@ unitCases("sortKeyLabel", (choice: string) => model.sortKeyLabel(choice), [
 unitCases("sortDialogTitle", (column: string) => model.sortDialogTitle(column), [
     { name: "backlog", input: "backlog", expected: "Sort Backlog" },
     { name: "ready", input: "ready", expected: "Sort Ready" },
+    { name: "doing", input: "doing", expected: "Sort In progress" },
     { name: "archived", input: "archived", expected: "Sort Archived" },
     { name: "unknown title-cases", input: "customlane", expected: "Sort Customlane" },
 ])
+
+test("BOARD_COLUMNS labels the doing lane In progress while keeping its wire id", () => {
+    // Arrange
+    const columns = model.BOARD_COLUMNS
+
+    // Act
+    const doing = columns.find((column) => column.id === "doing")
+
+    // Assert
+    assert.equal(doing?.title, "In progress")
+})
 
 unitCases("sortLinkLabel", (sync: boolean) => model.sortLinkLabel(sync), [
     { name: "linked sorts", input: true, expected: "Link sorts: on" },
@@ -724,17 +736,17 @@ unitCases("countsLine", (status: BoardStatus) => model.countsLine(status), [
             paused_reason: "maintenance",
             counts: { ready: 2, doing: 1, review: 3, blocked: 4, done: 5 },
         },
-        expected: "PAUSED · maintenance · 2 ready · 1 doing · 3 review · 4 blocked · 5 done",
+        expected: "PAUSED · maintenance · 2 ready · 1 in progress · 3 review · 4 blocked · 5 done",
     },
     {
         name: "defaults missing counts to zero",
         input: {},
-        expected: "0 ready · 0 doing · 0 review · 0 blocked · 0 done",
+        expected: "0 ready · 0 in progress · 0 review · 0 blocked · 0 done",
     },
     {
         name: "renders a paused status without a reason",
         input: { paused: true, counts: {} },
-        expected: "PAUSED · 0 ready · 0 doing · 0 review · 0 blocked · 0 done",
+        expected: "PAUSED · 0 ready · 0 in progress · 0 review · 0 blocked · 0 done",
     },
 ])
 
@@ -803,17 +815,17 @@ unitCases(
 unitCases(
     "coordinatorLabel",
     (input: { loop: { session: string }; sessionId: string }) =>
-        model.coordinatorLabel(input.loop, input.sessionId, "Open coordinator", "Return to coordinator"),
+        model.coordinatorLabel(input.loop, input.sessionId, "Open orchestrator", "Return to orchestrator"),
     [
         {
             name: "labels the loop session as return",
             input: { loop: { session: "ses_child" }, sessionId: "ses_child" },
-            expected: "Return to coordinator",
+            expected: "Return to orchestrator",
         },
         {
             name: "labels another session as open",
             input: { loop: { session: "ses_child" }, sessionId: "ses_parent" },
-            expected: "Open coordinator",
+            expected: "Open orchestrator",
         },
     ],
 )
@@ -1869,7 +1881,7 @@ test("boardModel projects a loaded mobile board with filters, detail, rules, and
     assert.equal(projected.filterCountText, "1 match")
     assert.equal(projected.region, "rules")
     assert.equal(projected.coordinator, "ses_parent")
-    assert.equal(projected.coordinatorLabel, "Return to coordinator")
+    assert.equal(projected.coordinatorLabel, "Return to orchestrator")
     assert.equal(projected.hasLoop, true)
     assert.equal(projected.viewLabel, "Side panel")
     assert.equal(projected.tick.includes("paused: operator"), true)
@@ -1927,7 +1939,22 @@ test("boardModel labels the coordinator link for the coordinator's own session",
     const projected = model.boardModel(state, 0)
 
     // Assert
-    assert.equal(projected.coordinatorLabel, "Return to coordinator")
+    assert.equal(projected.coordinatorLabel, "Return to orchestrator")
+})
+
+test("boardModel labels the coordinator link for another session as open orchestrator", () => {
+    // Arrange
+    const state = readyState({
+        sessionId: "ses_worker",
+        loop: { session: "ses_loop", parent: "ses_parent" },
+    })
+
+    // Act
+    const projected = model.boardModel(state, 0)
+
+    // Assert
+    assert.equal(projected.coordinator, "ses_parent")
+    assert.equal(projected.coordinatorLabel, "Open orchestrator")
 })
 
 test("boardModel supplies defaults for missing tasks, sort, placement, view mode, and detail tasks", () => {

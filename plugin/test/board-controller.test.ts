@@ -2216,7 +2216,7 @@ test("context requires a workspace", async () => {
     assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
 })
 
-test("context shows the repository context in an alert", async () => {
+test("context shows the workspace context in an alert", async () => {
     // Arrange
     const harness = await readyHarness({ contextText: "branch main · clean" })
 
@@ -2225,7 +2225,7 @@ test("context shows the repository context in an alert", async () => {
 
     // Assert
     assert.deepEqual(harness.calls.query.at(-1), { root: "/repo", method: "context", params: {} })
-    assert.deepEqual(harness.calls.alerts, [{ title: "Repository context", body: "branch main · clean" }])
+    assert.deepEqual(harness.calls.alerts, [{ title: "Workspace context", body: "branch main · clean" }])
 })
 
 test("context falls back to a placeholder when no context text is returned", async () => {
@@ -2236,7 +2236,7 @@ test("context falls back to a placeholder when no context text is returned", asy
     await harness.controller.context()
 
     // Assert
-    assert.deepEqual(harness.calls.alerts, [{ title: "Repository context", body: "No context." }])
+    assert.deepEqual(harness.calls.alerts, [{ title: "Workspace context", body: "No context." }])
 })
 
 test("context reports query failures as a toast", async () => {
@@ -2262,7 +2262,7 @@ test("fleetActions returns when the action selection is cancelled", async () => 
     assert.equal(state.rules.open, false)
 })
 
-test("fleetActions opens repository context", async () => {
+test("fleetActions opens workspace context", async () => {
     // Arrange
     const harness = await readyHarness({ selects: ["context"] })
 
@@ -2270,7 +2270,28 @@ test("fleetActions opens repository context", async () => {
     await harness.controller.fleetActions()
 
     // Assert
-    assert.equal(harness.calls.alerts.at(-1)?.title, "Repository context")
+    assert.equal(harness.calls.alerts.at(-1)?.title, "Workspace context")
+})
+
+test("fleetActions offers workspace context and orchestrator labels", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: [null] })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.selects[0]?.title, "Fleet actions")
+    assert.deepEqual(harness.calls.selects[0]?.options, [
+        { value: "context", label: "Workspace context" },
+        { value: "loop", label: "Open loop" },
+        { value: "coordinator", label: "Orchestrator" },
+        { value: "task", label: "Task actions" },
+        { value: "open_rules", label: "Open rules panel" },
+        { value: "rules", label: "Project rules" },
+        { value: "maintenance", label: "Maintenance" },
+        { value: "sync", label: "Board sync" },
+    ])
 })
 
 test("fleetActions opens the loop session", async () => {
@@ -2351,7 +2372,7 @@ test("openLoop opens the loop session tab", async () => {
     assert.deepEqual(harness.calls.tabs, ["ses_child"])
 })
 
-test("openCoordinator reports when no coordinator session exists", async () => {
+test("openCoordinator reports when no orchestrator session exists", async () => {
     // Arrange
     const harness = await readyHarness({ loop: { session: "ses_child" } })
 
@@ -2359,10 +2380,10 @@ test("openCoordinator reports when no coordinator session exists", async () => {
     harness.controller.openCoordinator()
 
     // Assert
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "No coordinator session.", variant: "default" })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "No orchestrator session.", variant: "default" })
 })
 
-test("openCoordinator treats the coordinator's own session as no parent link", async () => {
+test("openCoordinator treats the orchestrator's own session as no parent link", async () => {
     // Arrange
     const harness = await readyHarness({
         loop: { session: "ses_child", parent: "ses_child" },
@@ -2373,7 +2394,7 @@ test("openCoordinator treats the coordinator's own session as no parent link", a
     harness.controller.openCoordinator()
 
     // Assert
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "No coordinator session.", variant: "default" })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "No orchestrator session.", variant: "default" })
 })
 
 test("openCoordinator falls back to the shell loop after a failed board load", async () => {
@@ -3735,11 +3756,10 @@ test("rulesMenu adds a rule", async () => {
     assert.deepEqual(harness.calls.notify.at(-1), { text: "Rule added", variant: "success" })
 })
 
-test("rulesMenu offers exactly the engine rule kinds", async () => {
+test("rulesMenu offers canonical rule kinds and records a policy rule through the write port", async () => {
     // Arrange
-    const engineKinds = ["convention", "policy", "prevention", "requirement"]
     const harness = await readyHarness({
-        prompts: ["Rule title", "Rule text"],
+        prompts: ["Policy title", "Policy text"],
         selects: ["add", "policy", "must"],
     })
 
@@ -3747,8 +3767,29 @@ test("rulesMenu offers exactly the engine rule kinds", async () => {
     await harness.controller.rulesMenu()
 
     // Assert
-    const offered = (harness.calls.selects[1]?.options ?? []).map((option: { value: string }) => option.value)
-    assert.deepEqual([...offered].sort(), engineKinds)
+    assert.deepEqual(harness.calls.selects[0]?.options, [
+        { value: "list", label: "List rules" },
+        { value: "add", label: "Add rule" },
+        { value: "update", label: "Update rule" },
+        { value: "archive", label: "Archive rule" },
+        { value: "review", label: "Periodic rules review status / create" },
+    ])
+    assert.deepEqual(harness.calls.selects[1]?.options, [
+        { value: "requirement", label: "Requirement" },
+        { value: "policy", label: "Policy" },
+        { value: "convention", label: "Convention" },
+        { value: "prevention", label: "Prevention" },
+    ])
+    assert.equal(
+        harness.calls.selects.some((select) => select.options?.some((option) => option.value === "forbidden")),
+        false,
+    )
+    assert.deepEqual(harness.calls.command.at(-1), {
+        root: "/repo",
+        method: "rule_add",
+        params: { title: "Policy title", text: "Policy text", kind: "policy", severity: "must" },
+    })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Rule added", variant: "success" })
 })
 
 test("rulesMenu delegates review", async () => {

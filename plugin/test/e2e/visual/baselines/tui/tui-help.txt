@@ -1,0 +1,44 @@
+                                                                                                                                [ host panel: panel ]
+ Fleet board  [ view: panel ]  [ close ]  /repo
+
+
+ [ tick ]  [ pause ]  [ restart loop ]
+
+ distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
+   Ready     ██████░░░░░░ 3
+   Review    ░░░░░░░░░░░░ 0
+   Blocked   ░░░░░░░░░░░░ 0
+   Cancelled ░░░░░░░░░░░░ 0
+ quota healthy
+ capacity unknown                               Fleet: TUI help                                    esc
+ needs tick: no
+                                                /fleet open          board panel
+ [ refresh ] [ actions ] [ filter ] [ tags ]    /fleet add           add backlog task
+                                                /fleet run           force a tick
+ ┌───────────────────────────────────┐ ┌─────   /fleet loop          focus the loop session              ────────┐ ┌─────────────────────────────────
+ │ Backlog     Desc ↓ Last changed 3 │ │ Read   /fleet pause/resume  pause or resume auto-ticks          anged 0 │ │ Review      Desc ↓ Last changed
+ │┌─────────────────────────────────┐│ │┌────   /fleet restart-loop  replace the background loop                 │ │ —
+ ││ T-0102  Backlog beta            ││ ││ T-0   session                                                          │ │
+ ││ P30 · S · standard              ││ ││ P30   /fleet task          select a task and act                       │ │
+ ││ backlog                         ││ ││ rea   /fleet rules         rules menu                                  │ │
+ │└─────────────────────────────────┘│ │└────   /fleet maintenance   reviews and postmortems                     │ │
+ │┌─────────────────────────────────┐│ │┌────   /fleet sync          board sync plan/status/now (                │ │
+ ││ T-0103  Backlog gamma with …    ││ ││ T-0   alias: boardsync)                                                │ │
+ ││ P20 · S · standard · @coord…    ││ ││ P20   /fleet refresh       refresh the board and status                │ │
+ ││ #42-with-a-very-long-sync-r…    ││ ││ rea   /fleet context       workspace context                           │ │
+ ││ owner coordinator-with-a-lo…    ││ │└────   /fleet init          initialize Fleet                            │ │
+ │└─────────────────────────────────┘│ │┌────   /fleet close         close this panel                            │ │
+ │┌─────────────────────────────────┐│ ││ T-0                                                                    │ │
+ ││ T-0101  Backlog alpha           ││ ││ P10   View: /fleet view toggles centered popup and side                │ │
+ ││ P10 · S · standard              ││ ││ rea   panel; /fleet popup or /fleet panel selects one.                 │ │
+ ││ backlog                         ││ │└────   Board: ↑↓ task · ←→ lane · enter open · a actions · r            │ │
+ │└─────────────────────────────────┘│ │        refresh/check again · / filter · v view · esc close.             │ │
+ └───────────────────────────────────┘ └─────   Board controls: t tick · p pause/resume · s sort · d     ────────┘ └─────────────────────────────────
+                                                direction · y link sorts · l loop · c orchestrator.
+                                                Detail: esc / backspace / b back · ↑↓ scroll · a
+                                                actions · [ ] select attachment · u add · o open · x
+                                                remove · wheel scroll.
+ ████████████████████████████████████████████   Escape: close a dialog/prompt first, then go back from
+                                                detail, then close the board.
+ ↑↓ task · ←→ lane · enter open · a actions     Mouse works everywhere: click a lane, card, action, or   t maintenance · /fleet sync
+                                                [ back ].

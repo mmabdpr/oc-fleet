@@ -818,6 +818,23 @@ describe("deterministic board data port (state-based unit tests)", () => {
         expect(result).toEqual(expected)
     })
 
+    it("serves an opt-in loop session and parent override from the port", () => {
+        // Arrange
+        const port = createBoardDataPort({ loop: { session: "s-loop", parent: "s-parent", running: true } })
+
+        // Act
+        const result = port.loop()
+
+        // Assert
+        expect(result).toEqual({
+            paused: false,
+            ticks: 0,
+            session: "s-loop",
+            parent: "s-parent",
+            running: true,
+        })
+    })
+
     it("adds an attachment with supplied metadata", () => {
         // Arrange
         const port = createBoardDataPort()

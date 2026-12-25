@@ -306,7 +306,7 @@ export function countsLine(status: Status): string {
     const review = status.counts.review ?? 0
     const blocked = status.counts.blocked ?? 0
     const done = status.counts.done ?? 0
-    return `${paused}${ready} ready · ${doing} doing · ${review} review · ${blocked} blocked · ${done} done`
+    return `${paused}${ready} ready · ${doing} in progress · ${review} review · ${blocked} blocked · ${done} done`
 }
 
 export function loadLine(status: Status): string {

@@ -181,13 +181,13 @@ export const HELP_TEXT = [
     "/fleet maintenance   reviews and postmortems",
     "/fleet sync          board sync plan/status/now (alias: boardsync)",
     "/fleet refresh       refresh the board and status",
-    "/fleet context       repository context",
+    "/fleet context       workspace context",
     "/fleet init          initialize Fleet",
     "/fleet close         close this panel",
     "",
     "View: /fleet view toggles centered popup and side panel; /fleet popup or /fleet panel selects one.",
     "Board: ↑↓ task · ←→ lane · enter open · a actions · r refresh/check again · / filter · v view · esc close.",
-    "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c coordinator.",
+    "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c orchestrator.",
     "Detail: esc / backspace / b back · ↑↓ scroll · a actions · [ ] select attachment · u add · o open · x remove · wheel scroll.",
     "Escape: close a dialog/prompt first, then go back from detail, then close the board.",
     "Mouse works everywhere: click a lane, card, action, or [ back ].",
@@ -428,7 +428,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         try {
             const snapshot = (await ports.call("context")) as { text?: string }
             await ports.dialog.alert({
-                title: "Fleet: repository context",
+                title: "Fleet: workspace context",
                 message: snapshot.text ?? "No context.",
             })
         } catch (error) {

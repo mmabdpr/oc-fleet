@@ -80,6 +80,8 @@ module.exports = plugin.defineWindow((ctx) => {
             refreshDetail: () => host.spawn(() => controller.refreshDetail()),
             backDetail: () => host.spawn(() => controller.backDetail()),
             jumpDetail: (id, index) => host.spawn(() => controller.jumpDetail(id, index)),
+            openLoop: () => controller.openLoop(),
+            openCoordinator: () => controller.openCoordinator(),
         }
     }
 
@@ -234,8 +236,8 @@ module.exports = plugin.defineWindow((ctx) => {
 
     host.addCommand({
         id: "context",
-        title: "Fleet: Show context",
-        description: "Show the current Fleet repository context",
+        title: "Fleet: Workspace context",
+        description: "Show the current Fleet workspace context",
         keywords: "fleet context status",
         section: "session",
         run: () => routedAction(() => controller.context()),

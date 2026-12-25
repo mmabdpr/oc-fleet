@@ -47,7 +47,7 @@ export const SORT_CHOICES: ReadonlyArray<{ id: SortChoice; label: string; short:
 const SORT_COLUMN_TITLES: Readonly<Record<string, string>> = {
     backlog: "Backlog",
     ready: "Ready",
-    doing: "Doing",
+    doing: "In progress",
     review: "Review",
     blocked: "Blocked",
     done: "Done",

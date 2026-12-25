@@ -693,7 +693,7 @@ function BoardPanel(props: {
                     <Show when={coordinator()}>
                         <text fg={muted} onMouseDown={openCoordinator}>
                             {line(
-                                `${board().loop?.session === currentSession() ? "Return to coordinator" : "Open coordinator"}  [ open ]`,
+                                `${board().loop?.session === currentSession() ? "Return to orchestrator" : "Open orchestrator"}  [ open ]`,
                             )}
                         </text>
                     </Show>
@@ -835,7 +835,7 @@ function BoardPanel(props: {
                         <text fg={muted}>{line("/fleet maintenance · /fleet sync")}</text>
                         <text fg={muted}>{line("g board tags · f lane tags")}</text>
                         <text fg={muted}>{line("t tick · p pause/resume · s sort · d direction · y link sorts")}</text>
-                        <text fg={muted}>{line("l loop · c coordinator · click/wheel work")}</text>
+                        <text fg={muted}>{line("l loop · c orchestrator · click/wheel work")}</text>
                         <text fg={muted} onMouseDown={props.onClose}>
                             [ close ]
                         </text>
@@ -905,7 +905,7 @@ function BoardColumns(props: {
                         return (
                             <box
                                 flexDirection="column"
-                                width={34}
+                                width={37}
                                 flexShrink={0}
                                 border
                                 borderColor={props.focusLane === lane.id ? color() : muted}

@@ -644,10 +644,25 @@ test("the board sync command keeps the shared y shortcut and link sorts wording"
     assert.equal(command.title, "Fleet: Toggle link sorts")
     assert.ok(
         HELP_TEXT.includes(
-            "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c coordinator.",
+            "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c orchestrator.",
         ),
     )
     assert.doesNotMatch(command.title, /sort sync/i)
+})
+
+test("the coordinator key command is labelled Open orchestrator while keeping its wire id and port", () => {
+    // Arrange
+    const calls: string[] = []
+    const commands = boardCommands(fakeBoardPorts(calls))
+
+    // Act
+    const command = commands.find((item) => item.id === "oc-fleet.board.coordinator")!
+    command.run()
+
+    // Assert
+    assert.equal(command.title, "Fleet: Open orchestrator")
+    assert.equal(command.bind, "c")
+    assert.deepEqual(calls, ["coordinator"])
 })
 
 test("l opens the loop session", () => {

@@ -206,14 +206,14 @@ test("coordinator helpers pick a parent outside the current session", () => {
 test("countsLine renders counts, the paused marker, and zero defaults", () => {
     // Arrange
     const cases: Array<{ status: Status; expected: string }> = [
-        { status: status(), expected: "1 ready · 2 doing · 3 review · 4 blocked · 5 done" },
+        { status: status(), expected: "1 ready · 2 in progress · 3 review · 4 blocked · 5 done" },
         {
             status: status({ paused: true }),
-            expected: "PAUSED · 1 ready · 2 doing · 3 review · 4 blocked · 5 done",
+            expected: "PAUSED · 1 ready · 2 in progress · 3 review · 4 blocked · 5 done",
         },
         {
             status: { ...status(), counts: {} },
-            expected: "0 ready · 0 doing · 0 review · 0 blocked · 0 done",
+            expected: "0 ready · 0 in progress · 0 review · 0 blocked · 0 done",
         },
     ]
 
@@ -1873,7 +1873,7 @@ test("counts line shows the pause reason", () => {
     const line = countsLine(paused)
 
     // Assert
-    assert.equal(line, "PAUSED · maintenance · 1 ready · 2 doing · 3 review · 4 blocked · 5 done")
+    assert.equal(line, "PAUSED · maintenance · 1 ready · 2 in progress · 3 review · 4 blocked · 5 done")
 })
 
 test("tick line shows the pause reason instead of hidden reasons", () => {

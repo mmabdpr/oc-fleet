@@ -360,7 +360,7 @@ export function boardCommands(ports: BoardCommandPorts): TuiKeyCommand[] {
         },
         {
             id: "oc-fleet.board.coordinator",
-            title: "Fleet: Open coordinator",
+            title: "Fleet: Open orchestrator",
             group: "Fleet",
             bind: "c",
             run: ports.coordinator,

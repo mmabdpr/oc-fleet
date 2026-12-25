@@ -815,7 +815,7 @@ export async function rulesMenu(api: ActionApi, refresh?: () => void | Promise<v
                 { value: "add", title: "Add rule" },
                 { value: "update", title: "Update rule" },
                 { value: "archive", title: "Archive rule" },
-                { value: "review", title: "Rules review status / create" },
+                { value: "review", title: "Periodic rules review status / create" },
             ],
             "list",
         )

@@ -87,8 +87,8 @@ function createMemoryStorage(): Storage {
     }
 }
 
-function createRouteHost() {
-    const [route, setRoute] = createSignal<Route>({ type: "session", sessionID: "s-1" })
+function createRouteHost(initialSessionID: string) {
+    const [route, setRoute] = createSignal<Route>({ type: "session", sessionID: initialSessionID })
     return {
         data: route,
         navigate(destination: Parameters<NonNullable<HostServices["route"]["navigate"]>>[0]) {
@@ -134,6 +134,7 @@ function HarnessApp(props: {
     renderer: CliRenderer
     cols: number
     rows: number
+    initialSessionID: string
     fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 }) {
     const dialog = useDialog()
@@ -145,7 +146,7 @@ function HarnessApp(props: {
     const panels = usePanel()
     panels.setWidth(props.cols)
 
-    const routeHost = createRouteHost()
+    const routeHost = createRouteHost(props.initialSessionID)
     const client = OpenCode.make({
         baseUrl: "http://tui-host.test",
         fetch: props.fetchImpl,
@@ -344,10 +345,14 @@ async function main() {
     const workflowPort = statePath ? createWorkflowBoardPort(persistSnapshot) : undefined
     if (workflowPort) persistSnapshot(workflowPort.snapshot())
     const fixtureState = process.env.TUI_HOST_STATE ?? "populated"
+    const scenario = process.env.TUI_HOST_SCENARIO
+    const initialSessionID = scenario === "orchestrator-return" ? "s-loop" : "s-1"
+    const loopOverride = scenario ? { session: "s-loop", parent: "s-parent", running: true } : undefined
     const port: BoardDataPort =
         workflowPort ??
         createBoardDataPort({
             state: fixtureState === "empty" ? "empty" : fixtureState === "blocked" ? "blocked" : "populated",
+            loop: loopOverride,
         })
     const fetchImpl =
         fixtureState === "loading"
@@ -368,7 +373,13 @@ async function main() {
                             <ClipboardProvider value={clipboard}>
                                 <DialogProvider>
                                     <PanelProvider>
-                                        <HarnessApp renderer={renderer} cols={cols} rows={rows} fetchImpl={fetchImpl} />
+                                        <HarnessApp
+                                            renderer={renderer}
+                                            cols={cols}
+                                            rows={rows}
+                                            initialSessionID={initialSessionID}
+                                            fetchImpl={fetchImpl}
+                                        />
                                     </PanelProvider>
                                 </DialogProvider>
                             </ClipboardProvider>

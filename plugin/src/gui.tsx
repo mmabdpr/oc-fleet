@@ -128,7 +128,7 @@ const definition = Plugin.define({
             "command.resume": "Fleet: Resume auto ticks",
             "command.restartLoop": "Fleet: Restart loop session",
             "command.add": "Fleet: Add task",
-            "command.context": "Fleet: Repository context",
+            "command.context": "Fleet: Workspace context",
             "board.refresh": "Refresh",
             "board.viewSide": "Side panel",
             "board.viewPopup": "Popup",
@@ -143,8 +143,8 @@ const definition = Plugin.define({
             "board.noSession": "Open a session first.",
             "board.loop": "Fleet loop",
             "board.openLoop": "Open loop",
-            "board.openCoordinator": "Open coordinator",
-            "board.returnCoordinator": "Return to coordinator",
+            "board.openCoordinator": "Open orchestrator",
+            "board.returnCoordinator": "Return to orchestrator",
             "board.search": "Filter tasks…",
             "board.noTasks": "No tasks",
             "board.notInitialized": "No Fleet board in this workspace",
@@ -821,7 +821,8 @@ export function Board(props: {
             display: "flex",
             "justify-content": "space-between",
             "align-items": "center",
-            padding: "7px 8px",
+            padding: "7px 2px",
+            "font-size": "11px",
             "font-weight": "600",
             "border-bottom": "1px solid var(--border-weak, #2a2a2a)",
             "flex-shrink": "0",
@@ -1025,7 +1026,7 @@ export function Board(props: {
                                 <div style={s.column}>
                                     <div style={s.columnHeader}>
                                         <span>{column.title}</span>
-                                        <div style={{ display: "flex", gap: "4px", "align-items": "center" }}>
+                                        <div style={{ display: "flex", gap: "0px", "align-items": "center" }}>
                                             <Show when={sort()}>
                                                 {(current) => (
                                                     <ctx.ui.Button

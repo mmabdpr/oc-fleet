@@ -4,7 +4,7 @@ export const LANES = [
     { id: "all", title: "All" },
     { id: "backlog", title: "Backlog" },
     { id: "ready", title: "Ready" },
-    { id: "doing", title: "Doing" },
+    { id: "doing", title: "In progress" },
     { id: "review", title: "Review" },
     { id: "blocked", title: "Blocked" },
     { id: "done", title: "Done" },

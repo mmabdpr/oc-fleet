@@ -15,7 +15,7 @@ import { createBoardDataPort } from "./harness/board-data.ts"
 import { launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { diffDesignTokens, GUI_DESIGN_TOKEN_EXPRESSION, type DesignTokenBaseline } from "./harness/design-tokens.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
-import { launchTuiHost, supportsRealTerminalHost } from "./harness/terminal-host.ts"
+import { launchTuiHost, supportsRealTerminalHost, type TuiHostScenario } from "./harness/terminal-host.ts"
 import {
     diffGuiBaseline,
     diffTuiBaseline,
@@ -141,6 +141,25 @@ async function captureTokenGui(
     return { capture: { geometry, screenshotBase64 }, tokens }
 }
 
+async function recordGuiEvidence(scenario: string, capture: GuiCapture): Promise<void> {
+    await writeFileEnsured(
+        join(artifactsDir, "gui", `${scenario}.json`),
+        `${JSON.stringify(capture.geometry, null, 2)}\n`,
+    )
+    await writeFileEnsured(
+        join(artifactsDir, "screenshots", "gui", `${scenario}.png`),
+        Buffer.from(capture.screenshotBase64, "base64"),
+    )
+}
+
+async function openProjectRules(host: DesktopGuiHost): Promise<void> {
+    await host.clickKey("fleet-fleet-actions")
+    await host.waitForKey("host-select-dialog")
+    await waitForGuiText(host, "host-select-title", "Fleet actions")
+    await host.clickKey("host-select-option-5")
+    await waitForGuiText(host, "host-select-title", "Project rules")
+}
+
 async function waitForGuiText(host: DesktopGuiHost, key: string, expected: string): Promise<void> {
     const deadline = Date.now() + 5000
     let last = ""
@@ -158,6 +177,7 @@ type TuiCaptureOptions = {
     state?: "populated" | "empty" | "loading" | "error" | "blocked"
     viewMode: "panel" | "popup"
     overlay?: boolean
+    scenario?: TuiHostScenario
 }
 
 function tuiAnalysisOptions(options: TuiCaptureOptions): TuiLayoutOptions {
@@ -180,6 +200,7 @@ async function captureTui(
         cols: options.cols,
         rows: options.rows,
         state: options.state ?? "populated",
+        scenario: options.scenario,
         timeoutMs: 15000,
     })
     try {
@@ -591,6 +612,179 @@ describe("Desktop Fleet GUI visual layout regression", () => {
         },
         TEST_TIMEOUT_MS,
     )
+
+    it(
+        "shows canonical workspace context and orchestrator labels in Fleet actions",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-fleet-actions")
+                await host.waitForKey("host-select-dialog")
+            })
+            await recordGuiEvidence("gui-actions-menu", capture)
+
+            // Assert
+            expect(analyzeGuiLayout(capture.geometry)).toEqual([])
+            expect(await wideHost.text("host-select-title")).toBe("Fleet actions")
+            expect(await wideHost.text("host-select-option-0")).toBe("Workspace context")
+            expect(await wideHost.text("host-select-option-2")).toBe("Orchestrator")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "reports no orchestrator session from Fleet actions",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+            await wideHost.navigate(url)
+            await wideHost.clickKey("host-command-open")
+            await wideHost.waitForKey("fleet-title")
+            await wideHost.waitForKey("fleet-card-T-0101")
+
+            // Act
+            await wideHost.clickKey("fleet-fleet-actions")
+            await wideHost.waitForKey("host-select-dialog")
+            await waitForGuiText(wideHost, "host-select-title", "Fleet actions")
+            await wideHost.clickKey("host-select-option-2")
+            await wideHost.waitForKey("host-toast")
+
+            // Assert
+            expect(await wideHost.text("host-toast")).toContain("No orchestrator session.")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "shows the periodic rules review entry in the rules menu",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&prompt=Demo`
+
+            // Act
+            const rulesCapture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], openProjectRules)
+
+            // Assert
+            await recordGuiEvidence("gui-rules-menu", rulesCapture)
+            expect(analyzeGuiLayout(rulesCapture.geometry)).toEqual([])
+            expect(await wideHost.text("host-select-title")).toBe("Project rules")
+            expect(await wideHost.text("host-select-option-4")).toBe("Periodic rules review status / create")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "offers canonical rule kinds without a forbidden option in the rule kind dialog",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&prompt=Demo`
+
+            // Act
+            const kindCapture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await openProjectRules(host)
+                await host.clickKey("host-select-option-1")
+                await waitForGuiText(host, "host-select-title", "Rule kind")
+            })
+
+            // Assert
+            await recordGuiEvidence("gui-rule-kind-menu", kindCapture)
+            expect(analyzeGuiLayout(kindCapture.geometry)).toEqual([])
+            expect(await wideHost.text("host-select-title")).toBe("Rule kind")
+            expect(await wideHost.text("host-select-option-0")).toBe("Requirement")
+            expect(await wideHost.text("host-select-option-1")).toBe("Policy")
+            expect(await wideHost.text("host-select-option-2")).toBe("Convention")
+            expect(await wideHost.text("host-select-option-3")).toBe("Prevention")
+            expect(await wideHost.exists("host-select-option-4")).toBe(false)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "shows the workspace context dialog from Fleet actions",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-fleet-actions")
+                await host.waitForKey("host-select-dialog")
+                await waitForGuiText(host, "host-select-title", "Fleet actions")
+                await host.clickKey("host-select-option-0")
+                await host.waitForKey("host-alert-dialog")
+            })
+            await recordGuiEvidence("gui-context-dialog", capture)
+
+            // Assert
+            expect(analyzeGuiLayout(capture.geometry)).toEqual([])
+            expect(await wideHost.text("host-alert-title")).toBe("Workspace context")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "keeps the default loop reply idle and hides orchestrator actions",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"])
+
+            // Assert
+            expect(analyzeGuiLayout(capture.geometry)).toEqual([])
+            expect(await wideHost.exists("fleet-open-loop")).toBe(false)
+            expect(await wideHost.exists("fleet-open-coordinator")).toBe(false)
+            expect(await wideHost.text("fleet-tick-line")).toBe("needs tick: no")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "renders the Open orchestrator action for a loop parent outside the current session without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&loop=orchestrator-open`
+
+            // Act
+            const capture = await captureGui(wideHost, url, [
+                "fleet-title",
+                "fleet-card-T-0101",
+                "fleet-open-coordinator",
+            ])
+            await recordGuiEvidence("gui-orchestrator-open", capture)
+
+            // Assert
+            expect(analyzeGuiLayout(capture.geometry)).toEqual([])
+            expect(await wideHost.text("fleet-open-loop")).toBe("Open loop")
+            expect(await wideHost.text("fleet-open-coordinator")).toBe("Open orchestrator")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "renders the Return to orchestrator action inside the Fleet loop session without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&loop=orchestrator-return`
+
+            // Act
+            const capture = await captureGui(wideHost, url, [
+                "fleet-title",
+                "fleet-card-T-0101",
+                "fleet-open-coordinator",
+            ])
+            await recordGuiEvidence("gui-orchestrator-return", capture)
+
+            // Assert
+            expect(analyzeGuiLayout(capture.geometry)).toEqual([])
+            expect(await wideHost.text("fleet-open-coordinator")).toBe("Return to orchestrator")
+        },
+        TEST_TIMEOUT_MS,
+    )
 })
 
 describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI visual layout regression", () => {
@@ -723,6 +917,78 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
 
             // Assert
             await expectTuiBaseline("tui-sort-dialog", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the Open orchestrator action in the panel without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "panel",
+                scenario: "orchestrator-open",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["Fleet loop", "Open"])
+
+            // Assert
+            await expectTuiBaseline("tui-orchestrator-open", frame, options)
+            expect(frame).toContain("Open orchestrator")
+            expect(frame).not.toContain("Open coordinator")
+            expect(frame).not.toContain("c coordinator")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the Return to orchestrator action inside the Fleet loop session without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "panel",
+                scenario: "orchestrator-return",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["Fleet loop", "Return"])
+
+            // Assert
+            await expectTuiBaseline("tui-orchestrator-return", frame, options)
+            expect(frame).toContain("Return to orchestrator")
+            expect(frame).not.toContain("Return to coordinator")
+            expect(frame).not.toContain("c coordinator")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the TUI help dialog with workspace context and orchestrator shortcuts without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "panel",
+                overlay: true,
+            }
+
+            // Act
+            const frame = await captureTui(options, ["T-0102"], async (host) => {
+                host.write("?")
+                await host.waitForText("Fleet: TUI help")
+            })
+
+            // Assert
+            await expectTuiBaseline("tui-help", frame, options)
+            expect(frame).toContain("workspace context")
+            expect(frame).toContain("c orchestrator")
+            expect(frame).not.toContain("c coordinator")
         },
         TEST_TIMEOUT_MS,
     )
