@@ -110,6 +110,7 @@ internal sealed class VmRunnerService(
         var driver = Prepare(request.Root, policy);
         driver.Check();
         driver.VerifyIsolation();
+        // Arbitrary exec is not proven idempotent and stays fail-closed with no transient retry.
         var result = driver.Execute(new ExecCommand(
             request.Arguments,
             request.WorkingDirectory,
@@ -494,10 +495,14 @@ internal sealed class VmRunnerService(
 
     private static void CleanStaleRuns(IVmDriver driver, string guestRoot, string runId)
     {
+        // Removing stale run directories and logs is idempotent and the caller holds the run lock,
+        // so the identical root cleanup is retried on a transient guest-exec failure. The current
+        // run's files are preserved on every attempt.
         var result = driver.Execute(new ExecCommand(
             ["sh", "-c", AgentScripts.CleanStaleRuns(guestRoot, "/tmp", runId)],
             "/",
-            AsRoot: true));
+            AsRoot: true,
+            RetryTransient: true));
         if (!result.Succeeded)
         {
             throw new DriverUnavailableException(
@@ -777,6 +782,8 @@ internal sealed class VmRunnerService(
             var workingDirectory = step.RelativeDirectory == "."
                 ? repo
                 : $"{repo}/{step.RelativeDirectory}";
+            // Only dependency installation is idempotent enough to retry on a transient
+            // guest-exec failure; suite commands can have side effects and stay fail-closed.
             var result = driver.Execute(new ExecCommand(
                 step.Arguments,
                 workingDirectory,
