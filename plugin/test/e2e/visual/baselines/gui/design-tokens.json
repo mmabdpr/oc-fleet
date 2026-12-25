@@ -71,11 +71,11 @@
   },
   "risk-risky": {
     "text": "risky",
-    "color": "rgb(224, 108, 117)",
+    "color": "rgb(248, 113, 113)",
     "fontSize": "10px",
     "borderTopWidth": "0px",
     "borderTopStyle": "none",
-    "borderTopColor": "rgb(224, 108, 117)",
+    "borderTopColor": "rgb(248, 113, 113)",
     "borderRadius": "0px",
     "padding": "0px"
   },
@@ -91,11 +91,11 @@
   },
   "risk-unclassified": {
     "text": "unclassified",
-    "color": "rgb(136, 136, 136)",
+    "color": "rgb(154, 160, 166)",
     "fontSize": "10px",
     "borderTopWidth": "0px",
     "borderTopStyle": "none",
-    "borderTopColor": "rgb(136, 136, 136)",
+    "borderTopColor": "rgb(154, 160, 166)",
     "borderRadius": "0px",
     "padding": "0px"
   },
