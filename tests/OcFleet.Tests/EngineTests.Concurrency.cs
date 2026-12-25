@@ -288,6 +288,98 @@ public sealed partial class EngineTests
             rejected.GetProperty("error").GetProperty("message").GetString());
     }
 
+    // Test kind: contract test. Engine clients rely on the primary code first in
+    // codes, followed by alternates, matching the CLI JSON error codes for the
+    // same failure (the CLI test pins the identical literal list).
+    [Fact]
+    public async Task Host_DispatchFleetExceptionWithAlternates_ReturnsPrimaryThenAlternateCodes()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Factory.EngineFor("/cwd").Handler = (_, _) => throw FleetException.NotInProgress("T-0001");
+        harness.Console.Enqueue("{\"id\":\"r\",\"method\":\"heartbeat\"}");
+
+        // Act
+        await harness.Run();
+
+        // Assert
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("not_in_progress", error.GetProperty("code").GetString());
+        Assert.Equal(
+            ["not_in_progress", "task_not_in_progress"],
+            error.GetProperty("codes").EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray());
+        Assert.Equal(FleetException.NotInProgress("T-0001").Message, error.GetProperty("message").GetString());
+    }
+
+    // Test kind: contract test. A failure without alternates still carries codes
+    // holding exactly the primary code.
+    [Fact]
+    public async Task Host_DispatchFleetExceptionWithoutAlternates_ReturnsOnlyPrimaryInCodes()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Factory.EngineFor("/cwd").Handler = (_, _) => throw new FleetException("bad input", "invalid_params");
+        harness.Console.Enqueue("{\"id\":\"r\",\"method\":\"add\"}");
+
+        // Act
+        await harness.Run();
+
+        // Assert
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("bad input", error.GetProperty("message").GetString());
+        Assert.Equal("invalid_params", error.GetProperty("code").GetString());
+        Assert.Equal(
+            ["invalid_params"],
+            error.GetProperty("codes").EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray());
+    }
+
+    // Test kind: contract test. The log-ingest catch site shares the payload
+    // builder, so alternates reach log clients too.
+    [Fact]
+    public async Task Host_LogIngestFleetExceptionWithAlternates_ReturnsCodes()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        logging.IngestHandler = (_, _) => throw FleetException.NotInProgress("T-0001");
+        harness.Console.Enqueue("{\"id\":\"l\",\"method\":\"log_ingest\",\"params\":{}}");
+
+        // Act
+        await harness.Run();
+
+        // Assert
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("not_in_progress", error.GetProperty("code").GetString());
+        Assert.Equal(
+            ["not_in_progress", "task_not_in_progress"],
+            error.GetProperty("codes").EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray());
+    }
+
+    // Test kind: contract test. Generic and invalid-request payloads keep the
+    // exact { message, code } shape, so the codes field stays specific to fleet errors.
+    [Fact]
+    public async Task Host_NonFleetErrors_KeepMessageAndCodeOnly()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Factory.EngineFor("/cwd").Handler = (method, _) => method == "add"
+            ? throw new JsonException("bad payload")
+            : throw new InvalidOperationException("kaput");
+        harness.Console.Enqueue("{\"id\":\"a\",\"method\":\"add\"}");
+        harness.Console.Enqueue("{\"id\":\"b\",\"method\":\"tick\"}");
+
+        // Act
+        await harness.Run();
+
+        // Assert
+        var shapes = harness.Console.Responses()
+            .Select(item => item.GetProperty("error").EnumerateObject().Select(property => property.Name).ToArray())
+            .ToArray();
+        Assert.Equal(2, shapes.Length);
+        Assert.All(shapes, names => Assert.Equal(["message", "code"], names));
+    }
+
     [Fact]
     public async Task Host_WhenLoggingFailsWhileRejectingARequest_StillAnswersWithAnError()
     {

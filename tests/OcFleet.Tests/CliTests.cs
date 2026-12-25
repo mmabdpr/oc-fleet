@@ -99,6 +99,10 @@ public sealed class CliTests
         Assert.Contains("\"code\": \"not_in_progress\"", harness.Console.Output);
         Assert.Contains("\"codes\": [", harness.Console.Output);
         Assert.Contains("\"task_not_in_progress\"", harness.Console.Output);
+        using var document = System.Text.Json.JsonDocument.Parse(harness.Console.Output);
+        Assert.Equal(
+            ["not_in_progress", "task_not_in_progress"],
+            document.RootElement.GetProperty("codes").EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray());
     }
 
     [Fact]

@@ -268,9 +268,7 @@ internal sealed class EngineHost(
                 kind,
                 exception.Code,
                 dispatchStarted);
-            await state.Output.WriteAsync(
-                new { id, error = new { message = exception.Message, code = exception.Code } })
-                .ConfigureAwait(false);
+            await state.Output.WriteAsync(new { id, error = ErrorPayload(exception) }).ConfigureAwait(false);
         }
         catch (JsonException exception)
         {
@@ -436,9 +434,7 @@ internal sealed class EngineHost(
         }
         catch (FleetException exception)
         {
-            await state.Output.WriteAsync(
-                new { id, error = new { message = exception.Message, code = exception.Code } })
-                .ConfigureAwait(false);
+            await state.Output.WriteAsync(new { id, error = ErrorPayload(exception) }).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -447,6 +443,10 @@ internal sealed class EngineHost(
                 .ConfigureAwait(false);
         }
     }
+
+    // The primary code stays first in codes, matching the CLI JSON error shape.
+    private static object ErrorPayload(FleetException exception) =>
+        new { message = exception.Message, code = exception.Code, codes = exception.AlsoCodes.Prepend(exception.Code) };
 
     private static string ResolveRequestRoot(
         IEnginePaths paths,
