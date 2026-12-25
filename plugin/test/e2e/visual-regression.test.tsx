@@ -141,6 +141,18 @@ async function captureTokenGui(
     return { capture: { geometry, screenshotBase64 }, tokens }
 }
 
+async function recordGuiEvidence(scenario: string, capture: GuiCapture): Promise<void> {
+    await writeFileEnsured(
+        join(artifactsDir, "gui", `${scenario}.json`),
+        `${JSON.stringify(capture.geometry, null, 2)}\n`,
+    )
+    await writeFileEnsured(
+        join(artifactsDir, "screenshots", "gui", `${scenario}.png`),
+        Buffer.from(capture.screenshotBase64, "base64"),
+    )
+    expect(analyzeGuiLayout(capture.geometry)).toEqual([])
+}
+
 async function waitForGuiText(host: DesktopGuiHost, key: string, expected: string): Promise<void> {
     const deadline = Date.now() + 5000
     let last = ""
@@ -588,6 +600,108 @@ describe("Desktop Fleet GUI visual layout regression", () => {
                     expect.stringContaining("risk-unclassified.color"),
                 ]),
             )
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "shows canonical workspace context and orchestrator labels in Fleet actions",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-fleet-actions")
+                await host.waitForKey("host-select-dialog")
+            })
+            await recordGuiEvidence("gui-actions-menu", capture)
+
+            // Assert
+            expect(await wideHost.text("host-select-title")).toBe("Fleet actions")
+            expect(await wideHost.text("host-select-option-0")).toBe("Workspace context")
+            expect(await wideHost.text("host-select-option-2")).toBe("Orchestrator")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "reports no orchestrator session from Fleet actions",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+            await wideHost.navigate(url)
+            await wideHost.clickKey("host-command-open")
+            await wideHost.waitForKey("fleet-title")
+            await wideHost.waitForKey("fleet-card-T-0101")
+
+            // Act
+            await wideHost.clickKey("fleet-fleet-actions")
+            await wideHost.waitForKey("host-select-dialog")
+            await waitForGuiText(wideHost, "host-select-title", "Fleet actions")
+            await wideHost.clickKey("host-select-option-2")
+            await wideHost.waitForKey("host-toast")
+
+            // Assert
+            expect(await wideHost.text("host-toast")).toContain("No orchestrator session.")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "shows the periodic rules review entry and canonical rule kinds in the rules dialogs",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&prompt=Demo`
+            const openProjectRules = async (host: DesktopGuiHost) => {
+                await host.clickKey("fleet-fleet-actions")
+                await host.waitForKey("host-select-dialog")
+                await waitForGuiText(host, "host-select-title", "Fleet actions")
+                await host.clickKey("host-select-option-5")
+                await waitForGuiText(host, "host-select-title", "Project rules")
+            }
+
+            // Act
+            const rulesCapture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], openProjectRules)
+            await recordGuiEvidence("gui-rules-menu", rulesCapture)
+            expect(await wideHost.text("host-select-title")).toBe("Project rules")
+            expect(await wideHost.text("host-select-option-4")).toBe("Periodic rules review status / create")
+            const kindCapture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await openProjectRules(host)
+                await host.clickKey("host-select-option-1")
+                await waitForGuiText(host, "host-select-title", "Rule kind")
+            })
+            await recordGuiEvidence("gui-rule-kind-menu", kindCapture)
+
+            // Assert
+            expect(await wideHost.text("host-select-title")).toBe("Rule kind")
+            expect(await wideHost.text("host-select-option-0")).toBe("Requirement")
+            expect(await wideHost.text("host-select-option-1")).toBe("Policy")
+            expect(await wideHost.text("host-select-option-2")).toBe("Convention")
+            expect(await wideHost.text("host-select-option-3")).toBe("Prevention")
+            expect(await wideHost.exists("host-select-option-4")).toBe(false)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "shows the workspace context dialog from Fleet actions",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await host.clickKey("fleet-fleet-actions")
+                await host.waitForKey("host-select-dialog")
+                await waitForGuiText(host, "host-select-title", "Fleet actions")
+                await host.clickKey("host-select-option-0")
+                await host.waitForKey("host-alert-dialog")
+            })
+            await recordGuiEvidence("gui-context-dialog", capture)
+
+            // Assert
+            expect(await wideHost.text("host-alert-title")).toBe("Workspace context")
         },
         TEST_TIMEOUT_MS,
     )

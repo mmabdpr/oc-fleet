@@ -60,7 +60,12 @@ type PromptRecord = {
     title: string
     options?: { description?: string; placeholder?: string; value?: string }
 }
-type SelectRecord = { title: string; values: unknown[]; current?: unknown }
+type SelectRecord = {
+    title: string
+    values: unknown[]
+    options: Array<{ value: unknown; title: string }>
+    current?: unknown
+}
 type ConfirmRecord = {
     title: string
     message: string
@@ -109,6 +114,7 @@ function fakeApi(options: FakeOptions = {}) {
             selectRecords.push({
                 title,
                 values: selectOptions.map((item) => item.value),
+                options: selectOptions.map((item) => ({ value: item.value, title: item.title })),
                 current,
             })
             return options.selects?.[selectIndex++] as T | undefined
@@ -844,16 +850,41 @@ test("rulesMenu adds rules after validating title, text, kind, and severity", as
     assert.equal(added.selectRecords[2].current, "must")
 })
 
-test("rulesMenu offers exactly the engine rule kinds", async () => {
+test("rulesMenu offers canonical rule kinds and records a policy rule through the write port", async () => {
     // Arrange
-    const engineKinds = ["convention", "policy", "prevention", "requirement"]
-    const fake = fakeApi({ selects: ["add", "policy", "must"], prompts: ["Title", "Text"] })
+    const fake = fakeApi({
+        selects: ["add", "policy", "must"],
+        prompts: ["Policy title", "Policy text"],
+    })
 
     // Act
     await rulesMenu(fake.api)
 
     // Assert
-    assert.deepEqual([...fake.selectRecords[1].values].map(String).sort(), engineKinds)
+    assert.deepEqual(fake.selectRecords[0].options, [
+        { value: "list", title: "List rules" },
+        { value: "add", title: "Add rule" },
+        { value: "update", title: "Update rule" },
+        { value: "archive", title: "Archive rule" },
+        { value: "review", title: "Periodic rules review status / create" },
+    ])
+    assert.deepEqual(fake.selectRecords[1].options, [
+        { value: "requirement", title: "Requirement" },
+        { value: "policy", title: "Policy" },
+        { value: "convention", title: "Convention" },
+        { value: "prevention", title: "Prevention" },
+    ])
+    assert.equal(
+        fake.selectRecords.some((record) => record.options.some((option) => option.value === "forbidden")),
+        false,
+    )
+    assert.deepEqual(fake.calls, [
+        {
+            method: "rule_add",
+            params: { title: "Policy title", text: "Policy text", kind: "policy", severity: "must" },
+        },
+    ])
+    assert.deepEqual(fake.toasts, [{ message: "Rule added", variant: "success" }])
 })
 
 test("rulesMenu reviews rule status and skips or creates the review task", async () => {
@@ -1738,6 +1769,7 @@ test("syncMenu normalizes malformed stored sync config to safe defaults", async 
     assert.equal(fake.selectRecords[1].current, "bidirectional")
     assert.equal(fake.prompts[4].options?.value, "Todo")
     assert.equal(fake.prompts[5].options?.value, "Todo")
+    assert.equal(fake.prompts[6].options?.value, "In Progress")
     assert.equal(fake.prompts[7].options?.value, "In Review")
     assert.deepEqual(fake.calls.at(-1), {
         method: "sync_plan",

@@ -196,21 +196,25 @@ function boardHarness(
         status?: () => Status
         loop?: () => LoopInfo | null
         tick?: Handler
+        t?: (key: string) => string
     } = {},
 ) {
     const tasks = options.tasks ?? []
     const statusValue = options.status ?? (() => status())
     const loopValue = options.loop ?? (() => loopInfo())
-    return createHarness({
-        ensure: () => ({ result: { ok: true, initialized: true } }),
-        board_tasks: () => ({ result: tasks }),
-        status: () => ({ result: statusValue() }),
-        loop: () => loopValue(),
-        ...(options.tick ? { tick: options.tick } : {}),
-        log: () => Promise.reject(new Error("log down")),
-        list: () => ({ result: tasks }),
-        add: () => ({ result: { id: "T-0100", title: "new", status: "ready" } }),
-    })
+    return createHarness(
+        {
+            ensure: () => ({ result: { ok: true, initialized: true } }),
+            board_tasks: () => ({ result: tasks }),
+            status: () => ({ result: statusValue() }),
+            loop: () => loopValue(),
+            ...(options.tick ? { tick: options.tick } : {}),
+            log: () => Promise.reject(new Error("log down")),
+            list: () => ({ result: tasks }),
+            add: () => ({ result: { id: "T-0100", title: "new", status: "ready" } }),
+        },
+        options.t,
+    )
 }
 
 function divByText(container: HTMLElement, text: string, style?: (element: HTMLElement) => boolean) {
@@ -229,7 +233,7 @@ function clickableCard(container: HTMLElement, text: string) {
     return found
 }
 
-function createHarness(handlers: Record<string, Handler> = {}) {
+function createHarness(handlers: Record<string, Handler> = {}, translate: (key: string) => string = (key) => key) {
     const calls: Array<{ method: string; input: Record<string, unknown> }> = []
     const logs: Array<{ root: string; records: Array<{ event: string; attrs: Record<string, unknown> }> }> = []
     const bridge = {
@@ -298,7 +302,7 @@ function createHarness(handlers: Record<string, Handler> = {}) {
     const registrations: Registration[] = []
 
     const shell: ShellContext = {
-        t: (key) => key,
+        t: translate,
         main: () => bridge,
         ui: { Button: FakeButton, Dialog: FakeDialog },
         dialogs: {
@@ -408,7 +412,7 @@ function providedBridge() {
 function commandRegistration(harness: ReturnType<typeof createHarness>, id: string) {
     const commands = harness.registrations
         .filter((item) => item.token === Command)
-        .map((item) => item.factory() as { id: string; run: () => unknown })
+        .map((item) => item.factory() as { id: string; run: () => unknown; title?: string })
     const found = commands.find((item) => item.id === id)
     if (!found) throw new Error(`command not found: ${id}`)
     return found
@@ -440,7 +444,11 @@ function hasButton(container: HTMLElement, text: string): boolean {
     return buttons(container).some((item) => item.textContent === text)
 }
 
-const SORTABLE_COLUMNS = ["Backlog", "Ready", "Doing", "Review", "Blocked", "Done", "Cancelled"]
+const SORTABLE_COLUMNS = ["Backlog", "Ready", "In progress", "Review", "Blocked", "Done", "Cancelled"]
+const translate = (key: string) => {
+    const catalog = (plugin as unknown as { i18n?: { en?: Record<string, string> } }).i18n
+    return catalog?.en?.[key] ?? key
+}
 const SORT_STATE_COLUMNS = ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled", "archived"]
 
 function columnHeader(container: HTMLElement, title: string): HTMLElement {
@@ -1608,9 +1616,9 @@ describe("gui setup actions (collaboration tests)", () => {
         expect(harness.toasts.at(-1)?.description).toBe("T-0100 created.")
     })
 
-    it("shows repository context when the context command runs", async () => {
+    it("shows workspace context when the context command runs", async () => {
         // Arrange
-        const harness = createHarness({ context: () => ({ result: { text: "repository context" } }) })
+        const harness = createHarness({ context: () => ({ result: { text: "workspace context" } }) })
         harness.setup.sessions.current.mockReturnValue(session())
         plugin.setup!(harness.setup as never)
         const context = commandRegistration(harness, "context")
@@ -1621,7 +1629,36 @@ describe("gui setup actions (collaboration tests)", () => {
         // Assert
         expect(harness.dialogs.alert).toHaveBeenCalledWith({
             title: "command.context",
-            description: "repository context",
+            description: "workspace context",
+        })
+    })
+
+    it("registers the context command with the translated workspace title", () => {
+        // Arrange
+        const harness = createHarness({}, translate)
+        plugin.setup!(harness.setup as never)
+
+        // Act
+        const context = commandRegistration(harness, "context")
+
+        // Assert
+        expect(context.title).toBe("Fleet: Workspace context")
+    })
+
+    it("shows the translated workspace context alert", async () => {
+        // Arrange
+        const harness = createHarness({ context: () => ({ result: { text: "workspace context" } }) }, translate)
+        harness.setup.sessions.current.mockReturnValue(session())
+        plugin.setup!(harness.setup as never)
+        const context = commandRegistration(harness, "context")
+
+        // Act
+        await context.run()
+
+        // Assert
+        expect(harness.dialogs.alert).toHaveBeenCalledWith({
+            title: "Fleet: Workspace context",
+            description: "workspace context",
         })
     })
 
@@ -2245,6 +2282,44 @@ describe("gui board interactions (collaboration tests)", () => {
 
             // Assert
             expect(harness.tabs).toContainEqual({ server: "srv_1", id: "ses_parent" })
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the translated open orchestrator action", async () => {
+        // Arrange
+        const harness = boardHarness({
+            loop: () => loopInfo({ session: "ses_loop", parent: "ses_parent" }),
+            t: translate,
+        })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            // Act
+            await flush()
+
+            // Assert
+            expect(hasButton(mounted.container, "Open orchestrator")).toBe(true)
+            expect(hasButton(mounted.container, "Open coordinator")).toBe(false)
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders the translated return to orchestrator action", async () => {
+        // Arrange
+        const harness = boardHarness({
+            loop: () => loopInfo({ session: "ses_current", parent: "ses_parent" }),
+            t: translate,
+        })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            // Act
+            await flush()
+
+            // Assert
+            expect(hasButton(mounted.container, "Return to orchestrator")).toBe(true)
+            expect(hasButton(mounted.container, "Return to coordinator")).toBe(false)
         } finally {
             mounted.dispose()
         }

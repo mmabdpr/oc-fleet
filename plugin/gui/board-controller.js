@@ -1013,7 +1013,7 @@ function createBoardController(ports) {
             const response = await ports.bridge.query.call(root, "context", {})
             const text =
                 response.result && typeof response.result.text === "string" ? response.result.text : "No context."
-            await ports.dialogs.alert({ title: "Repository context", body: text })
+            await ports.dialogs.alert({ title: "Workspace context", body: text })
         } catch (error) {
             ports.notify(message(error), "error")
         }
@@ -1031,7 +1031,7 @@ function createBoardController(ports) {
                     { value: "add", label: "Add rule" },
                     { value: "update", label: "Update rule" },
                     { value: "archive", label: "Archive rule" },
-                    { value: "review", label: "Rules review status / create" },
+                    { value: "review", label: "Periodic rules review status / create" },
                 ],
                 "list",
             )
@@ -1494,9 +1494,9 @@ function createBoardController(ports) {
         const choice = await ports.dialogs.select({
             title: "Fleet actions",
             options: [
-                { value: "context", label: "Repository context" },
+                { value: "context", label: "Workspace context" },
                 { value: "loop", label: "Open loop" },
-                { value: "coordinator", label: "Coordinator" },
+                { value: "coordinator", label: "Orchestrator" },
                 { value: "task", label: "Task actions" },
                 { value: "open_rules", label: "Open rules panel" },
                 { value: "rules", label: "Project rules" },
@@ -1532,7 +1532,7 @@ function createBoardController(ports) {
         const loop = board.loop || shell.state().loop
         const parent = coordinatorId(loop, board.sessionId)
         if (!parent) {
-            ports.notify("No coordinator session.", "default")
+            ports.notify("No orchestrator session.", "default")
             return snapshot()
         }
         ports.tabs.openSession(parent)

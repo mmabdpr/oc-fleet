@@ -963,15 +963,15 @@ test("sort direction hints pair labels with direction glyphs", () => {
     assert.deepEqual(hints, ["Asc ↑", "Desc ↓"])
 })
 
-test("sort dialog titles use Title Case column names", () => {
+test("sort dialog titles use canonical column names", () => {
     // Arrange
-    const columns = ["backlog", "done", "custom"]
+    const columns = ["backlog", "doing", "done", "custom"]
 
     // Act
     const titles = columns.map((column) => sortDialogTitle(column))
 
     // Assert
-    assert.deepEqual(titles, ["Sort Backlog", "Sort Done", "Sort Custom"])
+    assert.deepEqual(titles, ["Sort Backlog", "Sort In progress", "Sort Done", "Sort Custom"])
 })
 
 test("sort link labels name the sort linkage explicitly", () => {

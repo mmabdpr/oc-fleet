@@ -1048,8 +1048,8 @@ describe("TUI board shell (state-based render tests)", () => {
 
         try {
             // Assert
-            expect(laneHeader(mounted.container, "Doing")).toContain("Last changed3")
-            const doing = laneText(mounted.container, "Doing")
+            expect(laneHeader(mounted.container, "In progress")).toContain("Last changed3")
+            const doing = laneText(mounted.container, "In progress")
             expect(doing).toContain("T-7001  Doing one")
             expect(doing).toContain("T-7002  Doing two")
             expect(doing).toContain("T-7003  Doing three")
@@ -1089,8 +1089,8 @@ describe("TUI board shell (state-based render tests)", () => {
             await settle()
 
             // Assert
-            expect(laneHeader(mounted.container, "Doing")).toContain("Last changed2")
-            const doing = laneText(mounted.container, "Doing")
+            expect(laneHeader(mounted.container, "In progress")).toContain("Last changed2")
+            const doing = laneText(mounted.container, "In progress")
             expect(doing).toContain("T-6001  Task 1")
             expect(doing).toContain("T-7003  Doing three")
             expect(doing).not.toContain("T-7001")
@@ -1715,14 +1715,14 @@ describe("TUI board interaction wiring", () => {
         wireFullBoard(harness)
         const mounted = await mount(harness)
         try {
-            expect(text(mounted.container)).toContain("Open coordinator  [ open ]")
-            expect(text(mounted.container)).not.toContain("Return to coordinator")
-            press(mounted.container, "Open coordinator")
+            expect(text(mounted.container)).toContain("Open orchestrator  [ open ]")
+            expect(text(mounted.container)).not.toContain("Return to orchestrator")
+            press(mounted.container, "Open orchestrator")
             await settle()
             expect(harness.focusCalls).toContain("s-parent")
 
             harness.setFocusResult(false)
-            press(mounted.container, "Open coordinator")
+            press(mounted.container, "Open orchestrator")
             await settle()
             expect(harness.navigations).toContainEqual({ type: "session", sessionID: "s-parent" })
         } finally {
@@ -1735,8 +1735,8 @@ describe("TUI board interaction wiring", () => {
         wireFullBoard(loopSession)
         const insideLoop = await mount(loopSession)
         try {
-            expect(text(insideLoop.container)).toContain("Return to coordinator  [ open ]")
-            press(insideLoop.container, "Return to coordinator")
+            expect(text(insideLoop.container)).toContain("Return to orchestrator  [ open ]")
+            press(insideLoop.container, "Return to orchestrator")
             await settle()
             expect(loopSession.focusCalls).toContain("s-parent")
         } finally {
@@ -1747,8 +1747,8 @@ describe("TUI board interaction wiring", () => {
         wireFullBoard(coordinatorSession)
         const insideCoordinator = await mount(coordinatorSession)
         try {
-            expect(text(insideCoordinator.container)).not.toContain("Open coordinator")
-            expect(text(insideCoordinator.container)).not.toContain("Return to coordinator")
+            expect(text(insideCoordinator.container)).not.toContain("Open orchestrator")
+            expect(text(insideCoordinator.container)).not.toContain("Return to orchestrator")
         } finally {
             insideCoordinator.dispose()
         }
@@ -3809,7 +3809,7 @@ describe("TUI small-terminal layout and readability (state-based render tests)",
             expect(lines).toContain("↑↓ task · ←→ lane · enter open · a actions")
             expect(lines).toContain("r refresh/check again · / filter · v view · esc close")
             expect(lines).toContain("t tick · p pause/resume · s sort · d direction · y link sorts")
-            expect(lines).toContain("l loop · c coordinator · click/wheel work")
+            expect(lines).toContain("l loop · c orchestrator · click/wheel work")
             expect(lines).toContain("/fleet maintenance · /fleet sync")
         } finally {
             mounted.dispose()

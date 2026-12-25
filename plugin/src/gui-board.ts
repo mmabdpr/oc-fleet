@@ -41,7 +41,7 @@ export function restoredSortState(stored: StoredSortState): SortState {
 export const BOARD_COLUMNS = [
     { id: "backlog", title: "Backlog" },
     { id: "ready", title: "Ready" },
-    { id: "doing", title: "Doing" },
+    { id: "doing", title: "In progress" },
     { id: "review", title: "Review" },
     { id: "blocked", title: "Blocked" },
     { id: "done", title: "Done" },
@@ -77,15 +77,15 @@ export type BoardNavigationPorts = {
 export type BoardNavigationController = {
     /** Open the loop session tab when a loop exists. */
     openLoop(): void
-    /** The loop parent to surface as a coordinator, if it differs from this session. */
+    /** The loop parent to surface as an orchestrator, if it differs from this session. */
     coordinator(): string | undefined
-    /** Open the coordinator session tab when one exists. */
+    /** Open the orchestrator session tab when one exists. */
     openCoordinator(): void
-    /** The label for the coordinator button in its current state. */
+    /** The label for the orchestrator button in its current state. */
     coordinatorButtonLabel(): string
 }
 
-/** Move the board's loop/coordinator tab actions out of the JSX shell. */
+/** Move the board's loop/orchestrator tab actions out of the JSX shell. */
 export function createBoardNavigation(ports: BoardNavigationPorts): BoardNavigationController {
     const coordinator = () => coordinatorId(ports.loop(), ports.sessionId())
 
