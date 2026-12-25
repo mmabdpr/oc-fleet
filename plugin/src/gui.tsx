@@ -821,7 +821,8 @@ export function Board(props: {
             display: "flex",
             "justify-content": "space-between",
             "align-items": "center",
-            padding: "7px 8px",
+            padding: "7px 4px",
+            "font-size": "11px",
             "font-weight": "600",
             "border-bottom": "1px solid var(--border-weak, #2a2a2a)",
             "flex-shrink": "0",
@@ -1025,7 +1026,7 @@ export function Board(props: {
                                 <div style={s.column}>
                                     <div style={s.columnHeader}>
                                         <span>{column.title}</span>
-                                        <div style={{ display: "flex", gap: "4px", "align-items": "center" }}>
+                                        <div style={{ display: "flex", gap: "0px", "align-items": "center" }}>
                                             <Show when={sort()}>
                                                 {(current) => (
                                                     <ctx.ui.Button

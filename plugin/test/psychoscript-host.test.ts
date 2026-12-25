@@ -1399,6 +1399,36 @@ test("the coordinator entry in Fleet actions opens the parent session through th
     assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_parent", focus: true }])
 })
 
+test("the open loop toolbar action opens the loop session through the tab boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ loop: { session: "ses_loop", parent: "ses_parent", running: true } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.tabOpenCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-open-loop")
+
+    // Assert
+    assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_loop", focus: true }])
+})
+
+test("the orchestrator toolbar action opens the parent session through the tab boundary", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ loop: { session: "ses_loop", parent: "ses_parent", running: true } }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.tabOpenCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-open-coordinator")
+
+    // Assert
+    assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_parent", focus: true }])
+})
+
 test("the popup dialog renderer keeps compact fixed-width columns in a horizontal row", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({ routed, tabs: [] })

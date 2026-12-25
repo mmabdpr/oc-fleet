@@ -399,6 +399,18 @@ via the VM runner.
 - **No empty chips.** Card chips (size, risk, priority) are omitted entirely
   when their value is blank, and the GUI layout analyzer reports an
   `empty-chip` violation for any rendered chip element without text.
+- **Glossary label gap and coverage.** Earlier checks asserted stored values and
+  helpers but did not fail when visible GUI or TUI labels drifted from the
+  glossary, and they had no real-host scenarios for the orchestrator open and
+  return actions or the TUI help dialog. Label-source unit tests now assert the
+  canonical visible text and reject deprecated aliases, the GUI layout analyzer
+  rejects wrapped column header controls (`column-header-wrap`), and the
+  real-host visual suite covers the orchestrator open and return actions in both
+  the GUI and TUI, the TUI help dialog, and every changed baseline. The browser
+  fixture enables the orchestrator actions only through the explicit
+  `loop=orchestrator-open` and `loop=orchestrator-return` parameters while the
+  default loop reply stays idle; the TUI fixture uses the matching
+  `TUI_HOST_SCENARIO` values.
 
 ## Before and after screenshots for visual bugs
 

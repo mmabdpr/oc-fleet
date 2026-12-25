@@ -724,6 +724,67 @@ describe("Desktop Fleet GUI visual layout regression", () => {
         },
         TEST_TIMEOUT_MS,
     )
+
+    it(
+        "keeps the default loop reply idle and hides orchestrator actions",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"])
+
+            // Assert
+            expect(analyzeGuiLayout(capture.geometry)).toEqual([])
+            expect(await wideHost.exists("fleet-open-loop")).toBe(false)
+            expect(await wideHost.exists("fleet-open-coordinator")).toBe(false)
+            expect(await wideHost.text("fleet-tick-line")).toBe("needs tick: no")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "renders the Open orchestrator action for a loop parent outside the current session without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&loop=orchestrator-open`
+
+            // Act
+            const capture = await captureGui(wideHost, url, [
+                "fleet-title",
+                "fleet-card-T-0101",
+                "fleet-open-coordinator",
+            ])
+            await recordGuiEvidence("gui-orchestrator-open", capture)
+
+            // Assert
+            expect(analyzeGuiLayout(capture.geometry)).toEqual([])
+            expect(await wideHost.text("fleet-open-loop")).toBe("Open loop")
+            expect(await wideHost.text("fleet-open-coordinator")).toBe("Open orchestrator")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "renders the Return to orchestrator action inside the Fleet loop session without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&loop=orchestrator-return`
+
+            // Act
+            const capture = await captureGui(wideHost, url, [
+                "fleet-title",
+                "fleet-card-T-0101",
+                "fleet-open-coordinator",
+            ])
+            await recordGuiEvidence("gui-orchestrator-return", capture)
+
+            // Assert
+            expect(analyzeGuiLayout(capture.geometry)).toEqual([])
+            expect(await wideHost.text("fleet-open-coordinator")).toBe("Return to orchestrator")
+        },
+        TEST_TIMEOUT_MS,
+    )
 })
 
 describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI visual layout regression", () => {
@@ -872,10 +933,12 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             }
 
             // Act
-            const frame = await captureTui(options, ["Open orchestrator"])
+            const frame = await captureTui(options, ["Fleet loop", "Open"])
 
             // Assert
             await expectTuiBaseline("tui-orchestrator-open", frame, options)
+            expect(frame).toContain("Open orchestrator")
+            expect(frame).not.toContain("coordinator")
         },
         TEST_TIMEOUT_MS,
     )
@@ -892,10 +955,38 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             }
 
             // Act
-            const frame = await captureTui(options, ["Return to orchestrator"])
+            const frame = await captureTui(options, ["Fleet loop", "Return"])
 
             // Assert
             await expectTuiBaseline("tui-orchestrator-return", frame, options)
+            expect(frame).toContain("Return to orchestrator")
+            expect(frame).not.toContain("coordinator")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the TUI help dialog with workspace context and orchestrator shortcuts without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "panel",
+                overlay: true,
+            }
+
+            // Act
+            const frame = await captureTui(options, ["T-0102"], async (host) => {
+                host.write("?")
+                await host.waitForText("Fleet: TUI help")
+            })
+
+            // Assert
+            await expectTuiBaseline("tui-help", frame, options)
+            expect(frame).toContain("workspace context")
+            expect(frame).toContain("c orchestrator")
+            expect(frame).not.toContain("c coordinator")
         },
         TEST_TIMEOUT_MS,
     )

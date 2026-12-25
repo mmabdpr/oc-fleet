@@ -130,6 +130,23 @@ function actionRows(ui, view, model, handlers) {
             handlers.search,
         ),
     ]
+    if (model.hasLoop) {
+        actions.push(btn(ui, view, "fleet-open-loop", "Open loop", "ghost", false, false, handlers.openLoop))
+    }
+    if (model.coordinator) {
+        actions.push(
+            btn(
+                ui,
+                view,
+                "fleet-open-coordinator",
+                model.coordinatorLabel,
+                "ghost",
+                false,
+                false,
+                handlers.openCoordinator,
+            ),
+        )
+    }
     return ui.row({ key: "fleet-actions", w: "full", minW: 0, shrink: true, gap: 6, wrap: true }, actions)
 }
 
@@ -191,7 +208,7 @@ function statusLines(ui, view, model, handlers) {
 
 function columnNode(ui, view, column, handlers, layout) {
     const headerChildren = [
-        txt(ui, `fleet-column-title-${column.id}`, column.title, 14, "text-base", { weight: 600 }),
+        txt(ui, `fleet-column-title-${column.id}`, column.title, 11, "text-base", { weight: 600 }),
         btn(ui, view, `fleet-sort-${column.id}`, column.sortLabel, "ghost", false, false, () =>
             handlers.chooseSort(column.id),
         ),
@@ -210,7 +227,7 @@ function columnNode(ui, view, column, handlers, layout) {
             w: "full",
             minW: 0,
             shrink: true,
-            gap: 4,
+            gap: 0,
             align: "center",
             wrap: true,
         },
@@ -300,7 +317,7 @@ function columnNode(ui, view, column, handlers, layout) {
             shrink: false,
             clip: true,
             gap: 6,
-            pad: 8,
+            pad: 4,
             border: "border-weak",
             radius: 6,
         },
