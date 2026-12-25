@@ -345,28 +345,28 @@ describe(
         for (const mode of ["popup", "inbox"] as const) {
             it(`scrolls the board popup by wheel and keyboard in the ${mode} layout`, async () => {
                 // Arrange
-                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}&dialogFrame=fixed`)
+                await openPanel(tinyHost, `${longColumnServer.url}/?mode=${mode}&dialogFrame=fixed`)
                 const probe = `(() => { const p = document.querySelector('[data-key="fleet-panel"]'); const c = document.querySelector('[data-key="fleet-columns"]'); return { scrollTop: p.scrollTop, scrollHeight: p.scrollHeight, clientHeight: p.clientHeight, columnsBottom: c.getBoundingClientRect().bottom, panelBottom: p.getBoundingClientRect().bottom } })()`
-                const before = await shortHost.evaluate<{ scrollHeight: number; clientHeight: number }>(probe)
+                const before = await tinyHost.evaluate<{ scrollHeight: number; clientHeight: number }>(probe)
                 expect(before.scrollHeight, JSON.stringify(before)).toBeGreaterThan(before.clientHeight)
 
                 // Act
-                await shortHost.wheelKey("fleet-title", 400)
-                const wheeled = await shortHost.evaluate<{ scrollTop: number }>(probe)
-                await shortHost.focusKey("fleet-panel")
-                await shortHost.pressKeyboard("End")
+                await tinyHost.wheelKey("fleet-title", 400)
+                await tinyHost.focusKey("fleet-panel")
+                await tinyHost.pressKeyboard("End")
 
                 // Assert
-                expect(wheeled.scrollTop, JSON.stringify(wheeled)).toBeGreaterThan(0)
+                await expect
+                    .poll(async () => (await tinyHost.evaluate<{ scrollTop: number }>(probe)).scrollTop)
+                    .toBeGreaterThan(0)
                 await expect
                     .poll(async () => {
-                        const after = await shortHost.evaluate<{ columnsBottom: number; panelBottom: number }>(probe)
+                        const after = await tinyHost.evaluate<{ columnsBottom: number; panelBottom: number }>(probe)
                         return after.columnsBottom <= after.panelBottom + 1
                     })
                     .toBe(true)
             })
         }
-
     },
     timeouts.testTimeoutMs,
 )
