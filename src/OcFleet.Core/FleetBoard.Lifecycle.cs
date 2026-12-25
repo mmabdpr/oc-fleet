@@ -342,7 +342,7 @@ public sealed partial class FleetBoard
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
             if (entity.Status != TaskStatus.Doing)
             {
-                throw new FleetException($"{taskId} is not in progress", "not_in_progress");
+                throw FleetException.NotInProgress(taskId);
             }
 
             entity.LeaseUntil = lease;
@@ -1367,7 +1367,7 @@ internal static class SubmitRules
     {
         if (status != TaskStatus.Doing)
         {
-            throw new FleetException($"{taskId} is not in progress", "not_in_progress");
+            throw FleetException.NotInProgress(taskId);
         }
     }
 

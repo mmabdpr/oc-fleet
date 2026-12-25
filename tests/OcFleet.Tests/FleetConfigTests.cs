@@ -158,6 +158,102 @@ public sealed class FleetConfigTests : IDisposable
         Assert.Contains("owner_idle_grace_minutes", error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void DeprecatedIntegrateKeysLoadIntoTheIntegrationSettings()
+    {
+        // Arrange
+        const string json = """{ "integrate_dir": ".fleet/merge", "integrate_test": "make test" }""";
+
+        // Act
+        var config = FleetConfig.Parse(json, "fleet.json", TestFiles.FileSystem);
+
+        // Assert
+        Assert.Equal(".fleet/merge", config.IntegrationDir);
+        Assert.Equal("make test", config.IntegrationTest);
+    }
+
+    [Fact]
+    public void DeprecatedIntegrateKeysMatchingTheCanonicalKeysAreAccepted()
+    {
+        // Arrange
+        const string json = """{ "integration_dir": "a", "integrate_dir": "a", "integration_test": "t", "integrate_test": "t" }""";
+
+        // Act
+        var config = FleetConfig.Parse(json, "fleet.json", TestFiles.FileSystem);
+
+        // Assert
+        Assert.Equal("a", config.IntegrationDir);
+        Assert.Equal("t", config.IntegrationTest);
+    }
+
+    [Fact]
+    public void NullDeprecatedIntegrateDirKeepsTheDefault()
+    {
+        // Arrange
+        const string json = """{ "integrate_dir": null }""";
+
+        // Act
+        var config = FleetConfig.Parse(json, "fleet.json", TestFiles.FileSystem);
+
+        // Assert
+        Assert.Equal(".fleet/integration", config.IntegrationDir);
+    }
+
+    [Theory]
+    [InlineData("""{ "integration_dir": "a", "integrate_dir": "b" }""", "integrate_dir")]
+    [InlineData("""{ "integration_test": "a", "integrate_test": "b" }""", "integrate_test")]
+    public void ConflictingDeprecatedIntegrateKeyIsRejectedNamingBothKeys(string json, string aliasKey)
+    {
+        // Arrange
+        var canonicalKey = aliasKey.Replace("integrate_", "integration_", StringComparison.Ordinal);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => FleetConfig.Parse(json, "fleet.json", TestFiles.FileSystem));
+
+        // Assert
+        Assert.Equal("invalid_config", error.Code);
+        Assert.Contains(aliasKey, error.Message, StringComparison.Ordinal);
+        Assert.Contains(canonicalKey, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SaveWritesOnlyTheCanonicalIntegrationKeys()
+    {
+        // Arrange
+        var config = FleetConfig.Parse("""{ "integrate_dir": "x", "integrate_test": "y" }""", "fleet.json", TestFiles.FileSystem);
+
+        // Act
+        config.Save(_root, TestFiles.FileSystem);
+
+        // Assert
+        var text = File.ReadAllText(Path.Combine(_root, ".fleet", "config.json"));
+        Assert.DoesNotContain("integrate_", text, StringComparison.Ordinal);
+        Assert.Contains("\"integration_dir\": \"x\"", text, StringComparison.Ordinal);
+        Assert.Contains("\"integration_test\": \"y\"", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>True external-boundary integration: a pre-alias config read from a real file.</summary>
+    [Fact]
+    public void PreAliasConfigFileLoadsUnchangedAndIsNotRewritten()
+    {
+        // Arrange
+        var path = Path.Combine(_root, ".fleet", "config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        const string json = """{ "base_branch": "dev", "base_ref": "origin/dev", "integration_dir": ".fleet/int", "integration_test": "make", "auto_promote_local": false }""";
+        File.WriteAllText(path, json);
+
+        // Act
+        var config = FleetConfig.Load(_root, TestFiles.FileSystem);
+
+        // Assert
+        Assert.Equal("dev", config.BaseBranch);
+        Assert.Equal("origin/dev", config.BaseRef);
+        Assert.Equal(".fleet/int", config.IntegrationDir);
+        Assert.Equal("make", config.IntegrationTest);
+        Assert.False(config.AutoPromoteLocal);
+        Assert.Equal(json, File.ReadAllText(path));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

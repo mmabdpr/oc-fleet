@@ -107,8 +107,9 @@ deprecated alias first; these decisions only fix the vocabulary.
 - **Reason:** one word was in use for one state across the stored value, an
   error code, UI labels, and docs.
 - **Compatibility:** the stored status value and configuration key `doing`, and
-  the `not_in_progress` error code, are kept. Any change must emit both names
-  for at least one release.
+  the `not_in_progress` error code, are kept. The error is also emitted under the
+  status name `task_not_in_progress` for at least one release; the old code
+  stays primary.
 
 ### Base branch versus base reference
 
@@ -116,8 +117,10 @@ deprecated alias first; these decisions only fix the vocabulary.
   concept and is a deprecated alias.
 - **Reason:** two keys described the integration base; one term removes the
   ambiguity.
-- **Compatibility:** both configuration keys remain accepted. A later change
-  may make `base_ref` an alias on load; it must not remove it silently.
+- **Compatibility:** both configuration keys remain accepted. `base_ref` is not
+  merged into `base_branch`: it is a resolved-ref candidate tried when the base
+  is resolved, so treating it as the same key would change behavior. Neither key
+  is removed or rewritten.
 
 ### Pull request versus merge request
 
@@ -156,7 +159,8 @@ use in prose.
 - **Decision:** `base_branch` is the configured branch task branches start from
   and merge into. `base_ref` is a reference to resolve to a commit, such as a
   specific base revision; neither is a prose term, which is "base branch".
-- **Compatibility:** both keys remain accepted.
+- **Compatibility:** both keys remain accepted and keep their separate
+  meanings; neither is an alias of the other.
 
 ### Agent versus role
 
