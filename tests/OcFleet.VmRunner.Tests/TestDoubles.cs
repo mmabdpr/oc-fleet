@@ -449,79 +449,142 @@ internal static class TestOutput
 
 internal sealed class FakeRunLock : IRunLock
 {
-    public bool Held { get; set; }
+    private readonly object _gate = new();
+    private readonly HashSet<string> _activeRunIds = new(StringComparer.Ordinal);
+
+    public bool FailAcquire { get; set; }
+
+    public bool FailInspect { get; set; }
+
+    public bool FailAcquireStale { get; set; }
+
+    public bool FailClear { get; set; }
+
+    public bool FailHasOtherActive { get; set; }
+
+    public bool OtherActiveRuns { get; set; }
 
     public int Acquired { get; private set; }
 
     public int Released { get; private set; }
 
-    public List<string> VmIds { get; } = [];
-
-    public bool InUse { get; set; }
-
-    public bool FailMark { get; set; }
-
-    public bool FailClear { get; set; }
-
-    public string Reason { get; set; } = "run-previous";
-
     public int Cleared { get; private set; }
 
-    public IRunLease Recover(string vmId)
+    public List<string> VmIds { get; } = [];
+
+    public List<string> InspectVmIds { get; } = [];
+
+    public List<string> AcquiredRunIds { get; } = [];
+
+    public List<string> ClearedRunIds { get; } = [];
+
+    public List<RunCandidate> StaleAcquired { get; } = [];
+
+    public List<RunCandidate> Candidates { get; } = [];
+
+    public HashSet<string> UnacquirableRunIds { get; } = new(StringComparer.Ordinal);
+
+    public IRunLease Acquire(string vmId, string runId)
     {
-        VmIds.Add(vmId);
-        if (Held)
+        lock (_gate)
         {
-            throw new RunLockHeldException("another VM run holds the run lock");
-        }
-
-        Acquired++;
-        return new Lease(this);
-    }
-
-    public IRunLease Acquire(string vmId)
-    {
-        VmIds.Add(vmId);
-        if (Held)
-        {
-            throw new RunLockHeldException("another VM run holds the run lock");
-        }
-
-        if (InUse)
-        {
-            throw new RunLockUnavailableException("a previous run could not verify that its guest agent stopped");
-        }
-
-        Acquired++;
-        return new Lease(this);
-    }
-
-    private sealed class Lease(FakeRunLock owner) : IRunLease
-    {
-        public void MarkAgentInUse(string reason)
-        {
-            if (owner.FailMark)
+            VmIds.Add(vmId);
+            if (FailAcquire)
             {
-                throw new RunLockUnavailableException("cannot record that the guest agent is in use");
+                throw new RunLockUnavailableException("cannot create a run ownership record");
             }
 
-            owner.InUse = true;
-            owner.Reason = reason;
+            Acquired++;
+            AcquiredRunIds.Add(runId);
+            _activeRunIds.Add(runId);
+            return new Lease(this, vmId, runId);
         }
+    }
 
-        public string? AgentInUseReason => owner.InUse ? owner.Reason : null;
-
-        public void ClearAgentInUse()
+    public IReadOnlyList<RunCandidate> Inspect(string vmId)
+    {
+        lock (_gate)
         {
-            owner.Cleared++;
-            if (owner.FailClear)
+            InspectVmIds.Add(vmId);
+            if (FailInspect)
             {
-                throw new RunLockUnavailableException("cannot clear the guest agent in-use record");
+                throw new RunLockUnavailableException("cannot inspect the run ownership records");
             }
 
-            owner.InUse = false;
+            return [.. Candidates];
+        }
+    }
+
+    public IRunLease? AcquireStale(string vmId, RunCandidate candidate)
+    {
+        lock (_gate)
+        {
+            if (FailAcquireStale)
+            {
+                throw new RunLockUnavailableException("cannot acquire the stale run ownership record");
+            }
+
+            if (UnacquirableRunIds.Contains(candidate.RunId))
+            {
+                return null;
+            }
+
+            StaleAcquired.Add(candidate);
+            Candidates.Remove(candidate);
+            return new Lease(this, vmId, candidate.RunId);
+        }
+    }
+
+    public bool HasOtherActiveRuns(string vmId, string runId)
+    {
+        lock (_gate)
+        {
+            if (FailHasOtherActive)
+            {
+                throw new RunLockUnavailableException("cannot inspect the run ownership records");
+            }
+
+            return OtherActiveRuns
+                || _activeRunIds.Any(active => !string.Equals(active, runId, StringComparison.Ordinal))
+                || Candidates.Any(candidate => candidate.Active && !string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
+        }
+    }
+
+    public bool HasActiveRun(string runId)
+    {
+        lock (_gate)
+        {
+            return _activeRunIds.Contains(runId);
+        }
+    }
+
+    private sealed class Lease(FakeRunLock owner, string vmId, string runId) : IRunLease
+    {
+        public string VmId { get; } = vmId;
+
+        public string RunId { get; } = runId;
+
+        public void Clear()
+        {
+            lock (owner._gate)
+            {
+                if (owner.FailClear)
+                {
+                    throw new RunLockUnavailableException("cannot clear the run ownership record");
+                }
+
+                owner.Cleared++;
+                owner.ClearedRunIds.Add(RunId);
+                owner._activeRunIds.Remove(RunId);
+            }
         }
 
-        public void Dispose() => owner.Released++;
+        public void Dispose()
+        {
+            lock (owner._gate)
+            {
+                owner.Released++;
+            }
+        }
     }
 }

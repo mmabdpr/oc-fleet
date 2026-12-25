@@ -9,12 +9,20 @@ only this tool. There is no secondary script runtime and no alternate VM backend
 
 ## Commands
 
-- `check` reads and validates the local VM policy without booting a VM.
+- `check` reads and validates the local VM policy and driver, then reports the
+  selected VM's run ownership records read-only without booting a VM or changing
+  any record. Active runs are reported and left untouched; stale runs are
+  reported with a read-only guest probe. It exits 0 after a successful policy and
+  driver check.
 - `run --suite <e2e|visual|coverage|all|board>` runs the suite inside the
   selected assigned VM with durable evidence under `artifacts/ui-vm/<run-id>/`.
-- `recover` clears the unsafe in-use record that a failed run leaves behind, but
-  only after the guest is proven to hold no live isolation agent (see "Recovering
-  from an unsafe in-use record").
+  Multiple runs with distinct run ids can run concurrently on the same VM with
+  isolated per-run resources.
+- `recover` clears stale per-run ownership records that failed runs leave behind,
+  but only for runs whose exclusive record it can acquire and only after the
+  guest proves no agent is alive or stops the stale run's agent (see "Recovering
+  from a stale ownership record"). Records held by active runs are reported and
+  left untouched, and `recover` exits 0 when only active runs remain.
 - `exec -- <command...>` runs one command in the selected VM.
 - `provision [--plan|--dry-run|--apply]` plans (default) or installs the guest
   prerequisites in the selected VM; see "Provisioning the selected VM".
@@ -121,14 +129,17 @@ authorize a hosted UI route.
 Evidence goes to a fresh `artifacts/ui-vm/<run-id>/` with `run.log`,
 per-command `.stdout.txt`/`.stderr.txt` under `commands/`, and available copies
 of `artifacts/e2e`, `plugin/coverage`, `plugin/test/e2e/visual/artifacts`, and
-`artifacts/board-prototype`. Reusing an evidence directory is refused. Teardown
-stops only a VM the runner started or resumed itself (a VM that was already
-running is left running, including one found running after a failed start or
-resume command, which is logged as `start_recovered`), and only unless `--keep`
-is set; it does so after suite, collection, or log failures. The guest
-attestation agent is stopped first; an in-use marker beside the host run lock
-stays in place until its exit is verified, and later runs refuse the VM until an
-operator checks the guest and removes the marker named in the error.
+`artifacts/board-prototype`. Reusing an evidence directory is refused. Each run
+uses its own guest workspace, channel directory, temporary directory, log, and
+agent process record, so concurrent runs on the same VM do not share mutable
+paths or ports. Teardown stops the run's own attestation agent, removes only
+that run's exact guest paths (never a glob), and clears the run's ownership
+record only after the agent stop is verified and the guest state is removed.
+Teardown stops only a VM the runner started or resumed itself (a VM that was
+already running is left running, including one found running after a failed
+start or resume command, which is logged as `start_recovered`), and only when
+`--keep` is not set and no other active run record exists for the selected VM;
+it does so after suite, collection, or log failures.
 
 Reviewed visual baseline updates run only through
 `bash scripts/oc-fleet-vm.sh run --update-baselines --review-note "..."` with a
@@ -139,6 +150,22 @@ layout change adds keys, the VM visual gate rejects stale baselines until the
 layout snapshots, screenshots, and manifest are regenerated together through this
 runner; never hand-edit baseline JSON or manifest hashes. See
 [visual regression](testing-visual-regression.md#running-the-gate-and-updating-baselines).
+
+## Concurrent runs and active-run safety
+
+The selected VM can host more than one test run at a time. Each run has a unique
+run id and its own host-local ownership record, and the runner never takes a
+VM-global exclusive lock, so distinct runs are bounded only by real VM capacity.
+Guest resources are isolated per run: workspace
+`/tmp/oc-fleet-ui/<run-id>/repo`, channel directory
+`/var/run/oc-fleet-ui-isolation/<run-id>` holding the socket, ready file, pid
+record, and a per-run temporary directory exposed to suites as `TMPDIR`, plus
+the agent log `/tmp/oc-fleet-ui-attest-<run-id>.log`. `check` and `recover`
+classify records read-only: an active record is reported and its agent is never
+signalled, stopped, or cleared, while only a stale record that recovery
+exclusively acquires can be stopped and removed. A run stops the selected VM
+only when it started or resumed that VM itself and no other active run record
+exists. Old VM-global lock files are ignored.
 
 ## Board app native window checks
 
@@ -226,12 +253,15 @@ and raise the catalog version.
 Parallels occasionally fails a guest `prlctl exec` with exit code 255 and the
 message `PrlJob_GetResult: Invalid argument` even though the guest is healthy.
 The driver retries only read-only probes (the guest user and root identity
-checks, the Node.js lookup, and every provisioning probe and re-probe) when they
-fail with exactly that exit code and message, up to three attempts in total with
-a short pause between them. If the third attempt fails the same way, the last
-result is reported unchanged. Mutating commands, provisioning actions, file
-copies, agent start and stop, and the suite run are never retried, and timeouts
-are never retried.
+checks, the Node.js lookup, and every provisioning probe and re-probe) and
+commands explicitly classified as idempotent run-state commands (dependency
+installation, agent stop, and per-run guest cleanup) when they fail with exactly
+that exit code and message, up to three attempts in total with a short pause
+between them. If the third attempt fails the same way, the last result is
+reported unchanged. The agent launch is fail-closed: it is retried only after a
+read-only check proves the run has no live agent, and an unknown launch outcome
+keeps its ownership record. File copies, provisioning actions, suite runs, and
+timeouts are never retried.
 
 ## Coverage gate and local tests
 
@@ -257,25 +287,43 @@ redacted tail is recorded in `run.log` between `agent_log_begin` and
 `agent_log_end` lines (or as `agent_log=no agent output` when the log is
 missing or empty), and a shortened single-line form is part of the error text.
 
-### Recovering from an unsafe in-use record
+### Recovering from a stale ownership record
 
-When a run cannot verify that its guest agent stopped, it keeps an in-use record
-beside the host run lock and every later run refuses to start. Run
-`bash scripts/oc-fleet-vm.sh recover` to resolve it through the runner:
+Every run creates and exclusively holds a host-local ownership record keyed by
+the selected VM identity and its unique run id, and holds it from before the
+guest agent launches until its exit and guest cleanup are verified. While the
+record handle is held the run is active; a record whose handle is gone is a
+stale candidate. A legacy single-run unsafe marker is treated as a stale
+candidate, and the old VM-global lock file is ignored.
 
-1. It takes the same run lock as `run` and refuses while another run holds it.
-2. With no record it does nothing. Otherwise it reads the run id from the record
-   and rejects a record that does not name a valid run.
-3. A stopped VM cannot hold a live agent, so it counts as verified. A suspended,
+When a run cannot verify that its guest agent stopped, its ownership record
+stays behind and the stale run can be resolved with
+`bash scripts/oc-fleet-vm.sh recover`:
+
+1. It reads the selected VM's ownership records without mutating them. With no
+   records it does nothing and exits 0.
+2. A record whose exclusive handle is still held belongs to an active run. It is
+   reported, its agent and record are never signalled or mutated, and the
+   command continues; a registry containing only active runs exits 0. A stale
+   candidate that becomes active before recovery acquires it is also skipped.
+3. Each stale record is exclusively acquired before inspection, so only one
+   recovery can process it. A record that does not name a valid run id is kept
+   and reported.
+4. A stopped VM cannot hold a live agent, so it counts as verified. A suspended,
    paused, or unknown VM cannot be verified and keeps the record.
-4. A running VM is checked by a read-only guest script. It sends no signal and
+5. A running VM is checked by a read-only guest script. It sends no signal and
    writes nothing. It passes only when the recorded process id is confirmed
    absent (or now belongs to an unrelated process) and no process in the
    listing carries the run marker, so an agent with a missing pid record is
-   still found. A live agent, an empty, invalid, or unreadable record, a probe
-   error, a timeout, or any driver failure keeps the record and exits nonzero.
-5. Only after a verified verdict is written to the run audit log (action
-   `agent-verify`) is the record cleared.
+   still found. If no agent is alive, only that run's exact guest paths are
+   removed. If an agent for that run is still alive, an idempotent stop script
+   re-probes ownership before every signal and stops only a process carrying the
+   run marker, then removes the run's guest paths. A probe error, timeout, or
+   driver failure keeps the record and exits nonzero.
+6. Only after the verified verdict is written to the run audit log (action
+   `agent-verify`) is the acquired record cleared. Records owned by active runs
+   are reported with the `run-active-skip` audit action. There is no PID or
+   authorization override.
 
 ### Transient failures when starting the channel
 
@@ -285,4 +333,4 @@ is not a read-only probe, so it is retried only for exactly this failure (exit
 255, not timed out) and only after the same read-only guest check proves that
 this run has no agent and no pid record, with at most three launch attempts.
 Any other failure, an inconclusive check, or exhausted attempts fails the run
-and keeps the in-use record, which `recover` then resolves.
+and keeps its ownership record, which `recover` then resolves.
