@@ -713,10 +713,10 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             const options: TuiCaptureOptions = { cols: 150, rows: 45, state: "tagged", viewMode: "panel" }
 
             // Act
-            const frame = await captureTui(options, ["T-0102", "#ui #core"])
+            const frame = await captureTui(options, ["T-0102", "#ui #core #docs #release"])
 
             // Assert
-            expect(frame).toMatch(/#ui #core \+\d/)
+            expect(frame).toMatch(/#ui #core #docs #release \+\d/)
             await expectTuiBaseline("tui-tags", frame, options)
         },
         TEST_TIMEOUT_MS,
