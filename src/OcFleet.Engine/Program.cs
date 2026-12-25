@@ -783,7 +783,9 @@ internal sealed class FleetEngineFactory : IEngineFactory
                 new AnyEffortVariantSupport(),
                 new EngineEffortDecisionLog(_fileSystem, _clock),
                 new OpenCodeOverrideReader(_fileSystem, Environment.GetEnvironmentVariable),
-                _loggingHealth),
+                _loggingHealth,
+                new AtomicConfigWriter(_fileSystem),
+                new OpenCodeModelCatalog(_processes, _configs)),
             new AttachmentSourceResolver(HostAttachmentFileSystem.CreateDefault()),
             _stalls.GetOrAdd(root, _ => new LoopStallWatchdog(_clock)),
             _refreshes.GetOrAdd(root, _ => new LoopRefreshTracker(_clock)),
@@ -870,7 +872,9 @@ internal sealed record EnginePorts(
     IEffortVariantSupport? EffortSupport = null,
     IEffortDecisionLog? EffortLog = null,
     IOpenCodeOverrideReader? Overrides = null,
-    IEngineLoggingHealth? LoggingHealth = null);
+    IEngineLoggingHealth? LoggingHealth = null,
+    IEngineConfigWritePort? ConfigWriter = null,
+    IModelCatalogPort? ModelCatalog = null);
 
 /// <summary>
 /// How a dispatch route relates to the board. Zero is deliberately
@@ -955,6 +959,11 @@ internal sealed class FleetEngine(
 
     private Dictionary<string, Route>? _routes;
 
+    private ModelSelectionOperation? _modelSelectionOperation;
+
+    private ModelSelectionOperation _modelSelections =>
+        _modelSelectionOperation ??= ModelSelectionOperation.Create(_root, ports);
+
     /// <summary>
     /// The single dispatch table view: every method is registered together
     /// with its board lifecycle, so a route cannot exist unclassified.
@@ -970,6 +979,8 @@ internal sealed class FleetEngine(
     {
         ["ping"] = new(BoardLifecycle.Exempt, _ => Ping()),
         ["init"] = new(BoardLifecycle.Owner, p => Init(p)),
+        ["model_selections"] = new(BoardLifecycle.Exempt, p => _modelSelections.Query(p)),
+        ["set_model_selections"] = new(BoardLifecycle.Exempt, p => _modelSelections.Set(p)),
         ["status"] = new(BoardLifecycle.Bound, p => Status(p)),
         ["board_tasks"] = new(BoardLifecycle.Bound, p => BoardTasks()),
         ["context"] = new(BoardLifecycle.Bound, p => Context()),

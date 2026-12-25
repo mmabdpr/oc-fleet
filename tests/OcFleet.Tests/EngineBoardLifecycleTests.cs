@@ -20,7 +20,7 @@ public sealed partial class EngineTests
         "sync_enable", "sync_status", "sync_disable", "tool", "rules", "rule_show",
         "rule_add", "rule_update", "rule_archive", "postmortems", "postmortem_show", "postmortem_add",
         "postmortem_update", "postmortem_close", "glossary", "glossary_brief", "glossary_show", "term_add", "term_update", "term_archive", "rules_review_status", "rules_review_complete",
-        "board_review_complete", "export", "doctor",
+        "board_review_complete", "export", "doctor", "model_selections", "set_model_selections",
     ];
 
     private static readonly string[] ProductionProjects = ["OcFleet.Core", "OcFleet.Engine"];

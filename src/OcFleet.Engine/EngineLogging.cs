@@ -56,6 +56,7 @@ internal static class EngineMethods
         "delivery_status",
         "delivery_list",
         "stats",
+        "model_selections",
         "doctor",
     }.ToFrozenSet(StringComparer.Ordinal);
 
