@@ -18,6 +18,10 @@ async function waitForGone(host: DesktopGuiHost, key: string, timeoutMs = 5000):
     return !(await host.exists(key))
 }
 
+function ensure(condition: boolean, message: string): void {
+    if (!condition) throw new Error(message)
+}
+
 // True external-boundary integration regression tests: the actual packaged
 // Fleet GUI modules run in a real Chromium browser through the owned host
 // adapter and deterministic board port. The browser uses an isolated profile
@@ -35,6 +39,15 @@ async function openPanel(host: DesktopGuiHost, url: string): Promise<void> {
     await host.clickKey("host-command-open")
     await host.waitForKey("fleet-title")
     await host.waitForKey("fleet-card-T-0101")
+}
+
+async function openBoardPopup(host: DesktopGuiHost, url: string, mode: "side" | "popup" | "inbox"): Promise<void> {
+    await openPanel(host, url)
+    if (mode === "side") {
+        await host.clickKey("fleet-switch-view")
+        await host.waitForKey("host-dialog-board")
+        await host.waitForKey("fleet-card-T-0101")
+    }
 }
 
 const LONG_DONE_CARDS = 30
@@ -217,9 +230,14 @@ describe(
                 await host.waitForKey("fleet-detail-title")
                 await host.waitForKey(`fleet-detail-line-description-${LONG_DETAIL_LINES - 1}`)
                 const before = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
-                expect(before, JSON.stringify(before)).toMatchObject({ lineCount: expect.any(Number) })
-                expect(before.lastBottom, JSON.stringify(before)).toBeGreaterThan(before.windowInnerHeight)
-
+                ensure(
+                    before.lineCount === LONG_DETAIL_LINES,
+                    `task detail must render every line: ${JSON.stringify(before)}`,
+                )
+                ensure(
+                    before.lastBottom > before.windowInnerHeight,
+                    `task detail must overflow the viewport: ${JSON.stringify(before)}`,
+                )
                 await keepFrame(host, `task-detail-${mode}`, "opened")
 
                 // Act
@@ -237,10 +255,8 @@ describe(
                 const after = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
                 expect(after.titleTop).toBeGreaterThanOrEqual(0)
             })
-        }
 
-        for (const mode of ["side", "popup", "inbox"] as const) {
-            it(`reaches the end of a long task detail by keyboard in the ${mode} layout`, async () => {
+            it(`scrolls a long task detail by PageDown in the ${mode} layout`, async () => {
                 // Arrange
                 await openPanel(host, `${longDetailServer.url}/?mode=${mode}`)
                 await host.clickKey("fleet-card-T-0101")
@@ -255,11 +271,29 @@ describe(
                 await expect
                     .poll(async () => (await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)).scrollTop)
                     .toBeGreaterThan(0)
+            })
+
+            it(`reaches the end of a long task detail by End in the ${mode} layout`, async () => {
+                // Arrange
+                await openPanel(host, `${longDetailServer.url}/?mode=${mode}`)
+                await host.clickKey("fleet-card-T-0101")
+                await host.waitForKey("fleet-detail-title")
+                await host.waitForKey(`fleet-detail-line-description-${LONG_DETAIL_LINES - 1}`)
+                const before = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
+                ensure(
+                    before.lastBottom > before.windowInnerHeight,
+                    `task detail must overflow the viewport: ${JSON.stringify(before)}`,
+                )
+                await host.focusKey("fleet-detail-body")
+
+                // Act
                 await host.pressKeyboard("End")
+
+                // Assert
                 await expect
                     .poll(async () => {
                         const probe = await host.evaluate<DetailReachProbe>(DETAIL_REACH_PROBE)
-                        return probe.lastBottom <= probe.windowInnerHeight
+                        return probe.scrollTop > 0 && probe.lastBottom <= probe.windowInnerHeight
                     })
                     .toBe(true)
             })
@@ -273,7 +307,10 @@ describe(
                     // Arrange
                     await openTextPage(host, `${longTextServer.url}/?mode=${mode}`, page)
                     const before = await host.evaluate<PageProbe>(probe)
-                    expect(before.scrollHeight, JSON.stringify(before)).toBeGreaterThan(before.clientHeight)
+                    ensure(
+                        before.scrollHeight > before.clientHeight,
+                        `${page.name} text page must overflow the dialog: ${JSON.stringify(before)}`,
+                    )
                     await keepFrame(host, `text-${page.name.replace(" ", "-")}-${mode}`, "opened")
 
                     // Act
@@ -291,9 +328,14 @@ describe(
                     expect(after.closeBottom).toBeLessThanOrEqual(after.windowInnerHeight)
                 })
 
-                it(`reaches the end of the ${page.name} page by keyboard in the ${mode} layout`, async () => {
+                it(`scrolls the ${page.name} page by PageDown in the ${mode} layout`, async () => {
                     // Arrange
                     await openTextPage(host, `${longTextServer.url}/?mode=${mode}`, page)
+                    const before = await host.evaluate<PageProbe>(probe)
+                    ensure(
+                        before.scrollHeight > before.clientHeight,
+                        `${page.name} text page must overflow the dialog: ${JSON.stringify(before)}`,
+                    )
                     await host.focusKey("fleet-text-body")
 
                     // Act
@@ -301,11 +343,26 @@ describe(
 
                     // Assert
                     await expect.poll(async () => (await host.evaluate<PageProbe>(probe)).scrollTop).toBeGreaterThan(0)
+                })
+
+                it(`reaches the end of the ${page.name} page by End in the ${mode} layout`, async () => {
+                    // Arrange
+                    await openTextPage(host, `${longTextServer.url}/?mode=${mode}`, page)
+                    const before = await host.evaluate<PageProbe>(probe)
+                    ensure(
+                        before.scrollHeight > before.clientHeight,
+                        `${page.name} text page must overflow the dialog: ${JSON.stringify(before)}`,
+                    )
+                    await host.focusKey("fleet-text-body")
+
+                    // Act
                     await host.pressKeyboard("End")
+
+                    // Assert
                     await expect
                         .poll(async () => {
                             const after = await host.evaluate<PageProbe>(probe)
-                            return after.lastBottom <= after.bodyBottom + 1
+                            return after.scrollTop > 0 && after.lastBottom <= after.bodyBottom + 1
                         })
                         .toBe(true)
                 })
@@ -354,12 +411,15 @@ describe(
   }
 })()`
 
-        for (const mode of ["popup", "inbox"] as const) {
+        for (const mode of ["side", "popup", "inbox"] as const) {
             it(`scrolls the board popup by wheel in the ${mode} layout`, async () => {
                 // Arrange
-                await openPanel(tinyHost, `${longColumnServer.url}/?mode=${mode}&dialogFrame=fixed`)
+                await openBoardPopup(tinyHost, `${longColumnServer.url}/?mode=${mode}&dialogFrame=fixed`, mode)
                 const before = await tinyHost.evaluate<{ scrollHeight: number; clientHeight: number }>(boardPopupProbe)
-                expect(before.scrollHeight, JSON.stringify(before)).toBeGreaterThan(before.clientHeight)
+                ensure(
+                    before.scrollHeight > before.clientHeight,
+                    `board popup must overflow the dialog: ${JSON.stringify(before)}`,
+                )
                 await keepFrame(tinyHost, `board-popup-${mode}`, "opened")
 
                 // Act
@@ -376,7 +436,7 @@ describe(
 
             it(`scrolls the board popup by keyboard in the ${mode} layout`, async () => {
                 // Arrange
-                await openPanel(tinyHost, `${longColumnServer.url}/?mode=${mode}&dialogFrame=fixed`)
+                await openBoardPopup(tinyHost, `${longColumnServer.url}/?mode=${mode}&dialogFrame=fixed`, mode)
                 await tinyHost.focusKey("fleet-panel")
 
                 // Act
