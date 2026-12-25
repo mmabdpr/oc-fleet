@@ -1274,26 +1274,52 @@ test("fleet actions select a task and hand it to the task menu", async () => {
     assert.equal(acted.rec.toasts.at(-1)?.message, "T-1 claimed")
 })
 
-test("fleet actions show help and workspace context", async () => {
+test("fleet actions show help with the TUI key hints", async () => {
+    // Arrange
     const help = fakeDialog()
+
+    // Act
     await createFleetActions(actionPorts({ dialog: help.port }).ports).help()
+
+    // Assert
     assert.equal(help.calls[0].options.title, "Fleet: TUI help")
     assert.equal(help.calls[0].options.message, HELP_TEXT)
     assert.match(HELP_TEXT, /Board: ↑↓ task/)
+})
 
+test("fleet actions show the workspace context dialog", async () => {
+    // Arrange
     const context = fakeDialog()
+
+    // Act
     await createFleetActions(
         actionPorts({ dialog: context.port, call: async () => ({ text: "workspace context" }) }).ports,
     ).showContext()
+
+    // Assert
     assert.equal(context.calls[0].options.title, "Fleet: workspace context")
     assert.equal(context.calls[0].options.message, "workspace context")
+})
 
+test("fleet actions report no context when the workspace returns none", async () => {
+    // Arrange
     const noContext = fakeDialog()
-    await createFleetActions(actionPorts({ dialog: noContext.port, call: async () => ({}) }).ports).showContext()
-    assert.equal(noContext.calls[0].options.message, "No context.")
 
+    // Act
+    await createFleetActions(actionPorts({ dialog: noContext.port, call: async () => ({}) }).ports).showContext()
+
+    // Assert
+    assert.equal(noContext.calls[0].options.message, "No context.")
+})
+
+test("fleet actions report a workspace context failure as a toast", async () => {
+    // Arrange
     const failed = actionPorts({ call: async () => Promise.reject(new Error("context down")) })
+
+    // Act
     await createFleetActions(failed.ports).showContext()
+
+    // Assert
     assert.equal(failed.rec.toasts[0].message, "context down")
 })
 

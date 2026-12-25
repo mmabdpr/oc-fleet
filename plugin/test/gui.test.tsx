@@ -1796,7 +1796,7 @@ describe("gui board rendering (state-based render tests)", () => {
 
             // Assert
             const body = mounted.container.textContent ?? ""
-            expect(body).toContain("1 ready · 2 doing")
+            expect(body).toContain("1 ready · 2 in progress")
             expect(body).toContain("load 2/4 (auto)")
             expect(body).toContain("needs tick: yes · alpha; beta · loop running")
         } finally {

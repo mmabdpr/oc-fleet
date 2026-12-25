@@ -15,6 +15,7 @@ export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "
 
 export type BoardDataPortOptions = {
     state?: BoardFixtureState
+    loop?: Partial<LoopInfo>
 }
 
 export type BoardDataPort = {
@@ -467,6 +468,7 @@ function textParam(value: unknown, fallback: string): string {
 /** Owned deterministic board data port used by the real terminal host fixture. */
 export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDataPort {
     const data = fixtureData(options.state ?? "populated")
+    const loop = options.loop ? { ...loopInfo, ...options.loop } : loopInfo
     const attachments = new Map<string, AttachmentMetadata[]>(
         [...initialAttachments].map(([taskId, items]) => [taskId, items.map((item) => ({ ...item }))]),
     )
@@ -526,7 +528,7 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
             return { initialized: true }
         },
         loop() {
-            return loopInfo
+            return loop
         },
         tick() {
             return { started: false }

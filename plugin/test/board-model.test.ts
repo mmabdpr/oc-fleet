@@ -736,17 +736,17 @@ unitCases("countsLine", (status: BoardStatus) => model.countsLine(status), [
             paused_reason: "maintenance",
             counts: { ready: 2, doing: 1, review: 3, blocked: 4, done: 5 },
         },
-        expected: "PAUSED · maintenance · 2 ready · 1 doing · 3 review · 4 blocked · 5 done",
+        expected: "PAUSED · maintenance · 2 ready · 1 in progress · 3 review · 4 blocked · 5 done",
     },
     {
         name: "defaults missing counts to zero",
         input: {},
-        expected: "0 ready · 0 doing · 0 review · 0 blocked · 0 done",
+        expected: "0 ready · 0 in progress · 0 review · 0 blocked · 0 done",
     },
     {
         name: "renders a paused status without a reason",
         input: { paused: true, counts: {} },
-        expected: "PAUSED · 0 ready · 0 doing · 0 review · 0 blocked · 0 done",
+        expected: "PAUSED · 0 ready · 0 in progress · 0 review · 0 blocked · 0 done",
     },
 ])
 

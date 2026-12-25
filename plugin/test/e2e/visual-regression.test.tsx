@@ -15,7 +15,7 @@ import { createBoardDataPort } from "./harness/board-data.ts"
 import { launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { diffDesignTokens, GUI_DESIGN_TOKEN_EXPRESSION, type DesignTokenBaseline } from "./harness/design-tokens.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
-import { launchTuiHost, supportsRealTerminalHost } from "./harness/terminal-host.ts"
+import { launchTuiHost, supportsRealTerminalHost, type TuiHostScenario } from "./harness/terminal-host.ts"
 import {
     diffGuiBaseline,
     diffTuiBaseline,
@@ -150,7 +150,14 @@ async function recordGuiEvidence(scenario: string, capture: GuiCapture): Promise
         join(artifactsDir, "screenshots", "gui", `${scenario}.png`),
         Buffer.from(capture.screenshotBase64, "base64"),
     )
-    expect(analyzeGuiLayout(capture.geometry)).toEqual([])
+}
+
+async function openProjectRules(host: DesktopGuiHost): Promise<void> {
+    await host.clickKey("fleet-fleet-actions")
+    await host.waitForKey("host-select-dialog")
+    await waitForGuiText(host, "host-select-title", "Fleet actions")
+    await host.clickKey("host-select-option-5")
+    await waitForGuiText(host, "host-select-title", "Project rules")
 }
 
 async function waitForGuiText(host: DesktopGuiHost, key: string, expected: string): Promise<void> {
@@ -170,6 +177,7 @@ type TuiCaptureOptions = {
     state?: "populated" | "empty" | "loading" | "error" | "blocked"
     viewMode: "panel" | "popup"
     overlay?: boolean
+    scenario?: TuiHostScenario
 }
 
 function tuiAnalysisOptions(options: TuiCaptureOptions): TuiLayoutOptions {
@@ -192,6 +200,7 @@ async function captureTui(
         cols: options.cols,
         rows: options.rows,
         state: options.state ?? "populated",
+        scenario: options.scenario,
         timeoutMs: 15000,
     })
     try {
@@ -618,6 +627,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             await recordGuiEvidence("gui-actions-menu", capture)
 
             // Assert
+            expect(analyzeGuiLayout(capture.geometry)).toEqual([])
             expect(await wideHost.text("host-select-title")).toBe("Fleet actions")
             expect(await wideHost.text("host-select-option-0")).toBe("Workspace context")
             expect(await wideHost.text("host-select-option-2")).toBe("Orchestrator")
@@ -649,31 +659,39 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "shows the periodic rules review entry and canonical rule kinds in the rules dialogs",
+        "shows the periodic rules review entry in the rules menu",
         async () => {
             // Arrange
             const url = `${populatedServer.url}/?mode=side&prompt=Demo`
-            const openProjectRules = async (host: DesktopGuiHost) => {
-                await host.clickKey("fleet-fleet-actions")
-                await host.waitForKey("host-select-dialog")
-                await waitForGuiText(host, "host-select-title", "Fleet actions")
-                await host.clickKey("host-select-option-5")
-                await waitForGuiText(host, "host-select-title", "Project rules")
-            }
 
             // Act
             const rulesCapture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], openProjectRules)
+
+            // Assert
             await recordGuiEvidence("gui-rules-menu", rulesCapture)
+            expect(analyzeGuiLayout(rulesCapture.geometry)).toEqual([])
             expect(await wideHost.text("host-select-title")).toBe("Project rules")
             expect(await wideHost.text("host-select-option-4")).toBe("Periodic rules review status / create")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "offers canonical rule kinds without a forbidden option in the rule kind dialog",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side&prompt=Demo`
+
+            // Act
             const kindCapture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
                 await openProjectRules(host)
                 await host.clickKey("host-select-option-1")
                 await waitForGuiText(host, "host-select-title", "Rule kind")
             })
-            await recordGuiEvidence("gui-rule-kind-menu", kindCapture)
 
             // Assert
+            await recordGuiEvidence("gui-rule-kind-menu", kindCapture)
+            expect(analyzeGuiLayout(kindCapture.geometry)).toEqual([])
             expect(await wideHost.text("host-select-title")).toBe("Rule kind")
             expect(await wideHost.text("host-select-option-0")).toBe("Requirement")
             expect(await wideHost.text("host-select-option-1")).toBe("Policy")
@@ -701,6 +719,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             await recordGuiEvidence("gui-context-dialog", capture)
 
             // Assert
+            expect(analyzeGuiLayout(capture.geometry)).toEqual([])
             expect(await wideHost.text("host-alert-title")).toBe("Workspace context")
         },
         TEST_TIMEOUT_MS,
@@ -837,6 +856,46 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
 
             // Assert
             await expectTuiBaseline("tui-sort-dialog", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the Open orchestrator action in the panel without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "panel",
+                scenario: "orchestrator-open",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["Open orchestrator"])
+
+            // Assert
+            await expectTuiBaseline("tui-orchestrator-open", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the Return to orchestrator action inside the Fleet loop session without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "panel",
+                scenario: "orchestrator-return",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["Return to orchestrator"])
+
+            // Assert
+            await expectTuiBaseline("tui-orchestrator-return", frame, options)
         },
         TEST_TIMEOUT_MS,
     )
