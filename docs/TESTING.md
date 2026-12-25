@@ -210,6 +210,26 @@ Checklist for every new or changed test:
 Coverage and Arrange-Act-Assert layout do not show that a test is outcome-based;
 reviewers check the criterion-to-test mapping and the red run instead.
 
+### Why implementation-mirroring tests appear
+
+In a sample of recent changes, a test that only restates the code (style
+values, render keys, prompt text, call shape, reflection or source scans) was
+most common where the process made it the cheapest way to pass. These are the
+causes, with the practice that counters each one:
+
+| Cause | Why it produces mirroring tests | Counter-practice |
+| --- | --- | --- |
+| A coverage gate and an Arrange-Act-Assert gate are the only mechanical checks | Both are satisfied by a test that executes a line and asserts anything about it | Treat them as necessary, not sufficient; add the red run and criterion mapping above |
+| Acceptance criteria stated as implementation facts ("the body sets `min-height: 0`") | The obvious test checks the fact, not the user-visible result | Write criteria as observable outcomes ("long content scrolls with the wheel") |
+| Design notes that list structural checks (keys, schema regexes, field scans) | Authors implement the checklist literally | List outcomes and failure modes first; add a structural check only for a published contract |
+| Author reads the implementation before writing the test | The test is derived from the code path, so it passes by construction | Sketch the test from the criterion first, then read the code |
+| Review guidance that checks test form (kind, layout, one Act) but not whether the test can fail | A well-formed test that cannot fail is approved | Ask of each test: which defect makes it fail? Require the red run |
+| No fault-injection step | Nothing detects a test that survives a broken implementation | Before submitting, break the behavior (revert the fix, flip a branch, return a wrong value) and confirm a test fails |
+
+Reflection, source-text, and prompt-text scans are legitimate guardrails when
+they protect a documented architectural rule (for example, queries never reach a
+write port). They are not substitutes for tests of the behavior the rule serves.
+
 ## Red/green phase
 
 Every change that has testable behavior starts with a failing test. The phase
