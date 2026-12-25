@@ -1,3 +1,4 @@
+import { scrubSessionIds } from "./loop-session.ts"
 import type { PluginLogDropReason, PluginLogOrigin, PluginLogRecord } from "./plugin-log.ts"
 import {
     type EngineClock,
@@ -352,6 +353,7 @@ export class EngineClient {
     private sequence = 0
     private stdout = ""
     private stderr = ""
+    private stderrLine = ""
     private lastError: string | null = null
     private idleTimer: ReturnType<typeof setTimeout> | null = null
     private capabilities: ReadonlySet<string> | null = null
@@ -771,16 +773,14 @@ export class EngineClient {
         this.capabilities = null
         this.stdout = ""
         this.stderr = ""
+        this.stderrLine = ""
         this.lastError = null
         this.logLifecycle("spawn", root)
 
         child.stdout.setEncoding("utf8")
         child.stderr.setEncoding("utf8")
         child.stdout.on("data", (chunk: string) => this.onStdout(chunk))
-        child.stderr.on("data", (chunk: string) => {
-            this.stderr = (this.stderr + chunk).slice(-4_000)
-            console.error(`[oc-fleet engine] ${chunk.trimEnd()}`)
-        })
+        child.stderr.on("data", (chunk: string) => this.onStderr(chunk))
         child.on("error", (error) => {
             this.lastError = `${command.label}: ${error.message}`
             this.failAll(new Error(this.lastError))
@@ -799,12 +799,43 @@ export class EngineClient {
                 clearTimeout(this.idleTimer)
                 this.idleTimer = null
             }
+            this.flushStderrLine()
             const detail = this.stderr.trim()
             const message = `oc-fleet engine exited (${code ?? signal ?? "unknown"})${detail ? `: ${detail}` : ""}`
             this.lastError = message
             this.logLifecycle("exit", root)
             this.failAll(new Error(message))
         })
+    }
+
+    private forwardStderrLine(line: string): void {
+        console.error(`[oc-fleet engine] ${scrubSessionIds(line.trimEnd())}`)
+        this.stderr += `${line}\n`
+        if (this.stderr.length > 4_000) {
+            const tail = this.stderr.slice(-4_000)
+            this.stderr = tail.slice(tail.indexOf("\n") + 1)
+        }
+    }
+
+    private onStderr(chunk: string): void {
+        this.stderrLine += chunk
+        let newline = this.stderrLine.indexOf("\n")
+        while (newline >= 0) {
+            const line = this.stderrLine.slice(0, newline)
+            this.stderrLine = this.stderrLine.slice(newline + 1)
+            this.forwardStderrLine(line)
+            newline = this.stderrLine.indexOf("\n")
+        }
+        this.stderrLine = this.stderrLine.slice(-4_000)
+    }
+
+    private flushStderrLine(): void {
+        if (this.stderrLine.length === 0) {
+            return
+        }
+        const line = this.stderrLine
+        this.stderrLine = ""
+        this.forwardStderrLine(line)
     }
 
     private onStdout(chunk: string): void {
@@ -825,7 +856,7 @@ export class EngineClient {
             try {
                 response = JSON.parse(line) as EngineResponse
             } catch {
-                console.error(`[oc-fleet engine] ignored non-JSON output: ${line}`)
+                console.error(`[oc-fleet engine] ignored non-JSON output: ${scrubSessionIds(line)}`)
                 continue
             }
 

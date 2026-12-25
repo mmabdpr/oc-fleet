@@ -24,6 +24,7 @@ import {
     type EnginePing,
     type EngineStat,
 } from "../src/engine.ts"
+import { sessionRef } from "../src/loop-session.ts"
 import { nodeFilesystem } from "../src/ports.ts"
 import type { EngineEnvironment, EnginePorts, EngineProcess, EngineSpawnOptions } from "../src/ports.ts"
 import { defineEnginePortContracts } from "./contracts/engine-ports.ts"
@@ -978,6 +979,110 @@ test("stdout parsing ignores blanks, invalid JSON, and unknown ids", async (t) =
     child.stdout.emit("data", 'ult":"ok"}\n')
 
     assert.equal(await result, "ok")
+    client.stop()
+})
+
+test("stderr forwarding scrubs a session id split across chunks into whole lines", async (t) => {
+    // Arrange
+    const lines: string[] = []
+    t.mock.method(console, "error", (line: unknown) => {
+        lines.push(String(line))
+    })
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    const pending = client.call("ping")
+    await waitFor(() => child.writes.length === 1, "request write")
+
+    // Act
+    child.stderr.emit("data", "warn for ses_split")
+    child.stderr.emit("data", "_loop_id failed\nsecond line\n")
+
+    // Assert
+    const expected = sessionRef("ses_split_loop_id")
+    assert.ok(lines.some((line) => line.includes(`warn for ${expected} failed`)))
+    assert.ok(lines.some((line) => line.includes("second line")))
+    assert.ok(lines.every((line) => !line.includes("ses_split_loop_id")))
+    respond(child, { id: "req-1", result: "ok" })
+    assert.equal(await pending, "ok")
+    client.stop()
+})
+
+test("stderr flushing at exit scrubs an unterminated line", async (t) => {
+    // Arrange
+    const lines: string[] = []
+    t.mock.method(console, "error", (line: unknown) => {
+        lines.push(String(line))
+    })
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    const pending = client.call("ping")
+    await waitFor(() => child.writes.length === 1, "request write")
+    child.stderr.emit("data", "echo ses_unterminated")
+
+    // Act
+    child.emit("exit", 3, null)
+
+    // Assert
+    const failure = await pending.then(
+        () => undefined,
+        (reason: unknown) => reason,
+    )
+    assert.ok(failure instanceof Error)
+    assert.match(failure.message, /oc-fleet engine exited \(3\)/)
+    assert.ok(lines.some((line) => line.includes(`echo ${sessionRef("ses_unterminated")}`)))
+    assert.ok(lines.every((line) => !line.includes("ses_unterminated")))
+    client.stop()
+})
+
+test("stderr exit detail keeps complete lines so a size cut cannot leave an id fragment", async (t) => {
+    // Arrange
+    const lines: string[] = []
+    t.mock.method(console, "error", (line: unknown) => {
+        lines.push(String(line))
+    })
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    const pending = client.call("ping")
+    await waitFor(() => child.writes.length === 1, "request write")
+    const longLine = `${"x".repeat(4_100)} tail ses_boundary_fragment`
+
+    // Act
+    child.stderr.emit("data", `${longLine}\nfinal line\n`)
+    child.emit("exit", 3, null)
+
+    // Assert
+    const failure = await pending.then(
+        () => undefined,
+        (reason: unknown) => reason,
+    )
+    assert.ok(failure instanceof Error)
+    assert.equal(failure.message, "oc-fleet engine exited (3): final line")
+    assert.ok(lines.some((line) => line.includes(`tail ${sessionRef("ses_boundary_fragment")}`)))
+    assert.ok(lines.every((line) => !line.includes("ses_boundary_fragment")))
+    client.stop()
+})
+
+test("stdout non-JSON output scrubs embedded session ids", async (t) => {
+    // Arrange
+    const lines: string[] = []
+    t.mock.method(console, "error", (line: unknown) => {
+        lines.push(String(line))
+    })
+    const child = new FakeChild()
+    const { client } = makeClient({ children: [child] })
+    const pending = client.call("ping")
+    await waitFor(() => child.writes.length === 1, "request write")
+
+    // Act
+    child.stdout.emit("data", "not json for ses_stdout_echo\n")
+
+    // Assert
+    assert.ok(
+        lines.some((line) => line.includes(`ignored non-JSON output: not json for ${sessionRef("ses_stdout_echo")}`)),
+    )
+    assert.ok(lines.every((line) => !line.includes("ses_stdout_echo")))
+    respond(child, { id: "req-1", result: "ok" })
+    assert.equal(await pending, "ok")
     client.stop()
 })
 

@@ -21,8 +21,9 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import test from "node:test"
-import { LOOP_SESSION_KEY, LOOP_TITLE, loopSessionKey } from "../src/loop-session.ts"
+import { LOOP_SESSION_KEY, LOOP_TITLE, loopRoutingMarkerKey, loopSessionKey, sessionRef } from "../src/loop-session.ts"
 import { nodeFilesystem } from "../src/ports.ts"
+import type { PluginFilesystem } from "../src/ports.ts"
 import { createFileMaintenanceLease } from "../src/server.ts"
 import type { MaintenanceLease } from "../src/server.ts"
 import {
@@ -2358,6 +2359,155 @@ test("paused maintenance clears the failure backoff after a successful compactio
         h.runCleanup()
         await flush()
     }
+})
+
+// Collaboration test: a loop placement failure that echoes a session id is
+// logged through the console wrapper with only its reference.
+test("tick warning scrubs a session id echoed by a rejected loop placement", async () => {
+    // Arrange
+    const h = await harness()
+    h.setEngine("loop_place", () => {
+        throw new Error("place offline for ses_created")
+    })
+    try {
+        // Act
+        await h.handlers().tick({ root: ROOT })
+
+        // Assert
+        const expected = sessionRef("ses_created")
+        const warning = h.logs.warn.find((line) => line.includes("cannot record the loop placement")) ?? ""
+        assert.ok(warning.includes(expected))
+        const lines = [...h.logs.info, ...h.logs.warn, ...h.logs.error]
+        assert.ok(lines.every((line) => !line.includes("ses_created")))
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// Collaboration test: a failed fence wraps the engine error and reaches the
+// rotation warning with only session references.
+test("tick rotation logs a failed fence without the raw id nested in the engine error", async () => {
+    // Arrange
+    const h = await harness()
+    h.setEngine("loop_fence", () => {
+        throw new Error("fence offline for ses_created")
+    })
+    h.setEngine("loop_decision", () => ({ action: "rotate", reason: "exhausted" }))
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /cannot be fenced/)
+        const expected = sessionRef("ses_created")
+        const warning = h.logs.warn.find((line) => line.includes("loop rotation failed")) ?? ""
+        assert.ok(warning.includes(expected))
+        const lines = [...h.logs.info, ...h.logs.warn, ...h.logs.error]
+        assert.ok(lines.every((line) => !line.includes("ses_created")))
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+// Collaboration test: the recovery log path that interpolates error text
+// unredacted still reaches the console with only the session reference.
+test("model recovery error log scrubs a session id echoed by a routing marker failure", async () => {
+    // Arrange
+    const h = await harness()
+    h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+    h.behavior.get = async (sessionID) =>
+        sessionID === "ses_live"
+            ? loopInfo("ses_live", { model: { providerID: "provider-x", id: "old-loop-model" } })
+            : sessionInfo(sessionID)
+    h.behavior.storageSet = async (key, value) => {
+        if (key === loopRoutingMarkerKey(ROOT)) {
+            throw new Error("routing marker denied for ses_live")
+        }
+        h.storage.sets.push([key, value])
+        h.storage.values.set(key, value)
+    }
+    try {
+        // Act
+        await h.tool("fleet_model_recover").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const expected = sessionRef("ses_live")
+        const logged =
+            h.logs.error.find((line) => line.includes("could not record the agent routing fingerprint")) ?? ""
+        assert.ok(logged.includes(expected))
+        const lines = [...h.logs.info, ...h.logs.warn, ...h.logs.error]
+        assert.ok(lines.every((line) => !line.includes("ses_live")))
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+function failingFilesystem(error: Error): PluginFilesystem {
+    const fail = (): never => {
+        throw error
+    }
+    return {
+        ...nodeFilesystem,
+        stat: fail,
+        read: fail,
+        readBytes: fail,
+        append: fail,
+        writeNew: fail,
+        mkdir: fail,
+        rename: fail,
+        link: fail,
+        unlink: fail,
+        remove: fail,
+    }
+}
+
+// Collaboration test: maintenance lease acquisition warnings scrub echoed
+// session ids before reaching the injected warn port.
+test("loop maintenance lease scrubs a session id echoed by an acquire failure", () => {
+    // Arrange
+    const warnings: string[] = []
+    const lease = createFileMaintenanceLease(
+        failingFilesystem(new Error("cannot create lease for ses_lease_acquire")),
+        { now: () => 1_000 },
+        (line) => warnings.push(line),
+    )
+
+    // Act
+    const acquired = lease.tryAcquire(ROOT, "owner-a")
+
+    // Assert
+    assert.equal(acquired, false)
+    assert.equal(warnings.length, 1)
+    const warning = warnings[0] ?? ""
+    assert.ok(warning.includes("cannot use the loop maintenance lease"))
+    assert.ok(warning.includes(sessionRef("ses_lease_acquire")))
+    assert.ok(!warning.includes("ses_lease_acquire"))
+})
+
+// Collaboration test: maintenance lease release warnings scrub echoed session
+// ids before reaching the injected warn port.
+test("loop maintenance lease scrubs a session id echoed by a release failure", () => {
+    // Arrange
+    const warnings: string[] = []
+    const lease = createFileMaintenanceLease(
+        failingFilesystem(new Error("cannot release lease for ses_lease_release")),
+        { now: () => 1_000 },
+        (line) => warnings.push(line),
+    )
+
+    // Act
+    lease.release(ROOT, "owner-a")
+
+    // Assert
+    assert.equal(warnings.length, 1)
+    const warning = warnings[0] ?? ""
+    assert.ok(warning.includes("cannot release the loop maintenance lease"))
+    assert.ok(warning.includes(sessionRef("ses_lease_release")))
+    assert.ok(!warning.includes("ses_lease_release"))
 })
 
 const LOG_CALL = /(?:console\.(?:error|warn|info|log|debug)|logError)\(\s*/.source

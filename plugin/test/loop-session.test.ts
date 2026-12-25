@@ -35,6 +35,7 @@ import {
     selectLoopParent,
     serializeAppliedModel,
     sessionRef,
+    scrubSessionIds,
 } from "../src/loop-session.ts"
 import type {
     AgentModelRouting,
@@ -2282,6 +2283,32 @@ test("sessionRef is a deterministic 12-character hex reference that hides the id
     assert.equal(results[0], results[1])
     assert.ok(!(results[0] ?? "").includes(id))
     assert.notEqual(results[0], results[2])
+})
+
+test("scrubSessionIds replaces multiple, repeated, and punctuated session ids with references", () => {
+    // Arrange
+    const text = "first ses_alpha failed; retry ses_beta-1, then ses_alpha (and ses_gamma_2)."
+
+    // Act
+    const scrubbed = scrubSessionIds(text)
+
+    // Assert
+    const alpha = sessionRef("ses_alpha")
+    assert.equal(
+        scrubbed,
+        `first ${alpha} failed; retry ${sessionRef("ses_beta-1")}, then ${alpha} (and ${sessionRef("ses_gamma_2")}).`,
+    )
+})
+
+test("scrubSessionIds leaves other text unchanged", () => {
+    // Arrange
+    const text = "plain text xses_not_a_token SESSION ses_ and symbols [] {}"
+
+    // Act
+    const scrubbed = scrubSessionIds(text)
+
+    // Assert
+    assert.equal(scrubbed, text)
 })
 
 test("a parentless refusal for an empty session id logs the message unchanged", async () => {

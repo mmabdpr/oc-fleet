@@ -162,6 +162,10 @@ const describeError = (error: unknown): string => {
 export const redactSessionIds = (text: string, ...ids: readonly string[]): string =>
     ids.reduce((result, id) => (id ? result.split(id).join(sessionRef(id)) : result), text)
 
+/** Replace every session id token in free text with its stable reference. */
+export const scrubSessionIds = (text: string): string =>
+    text.replace(/(?<![A-Za-z0-9])ses_[A-Za-z0-9_-]+/g, (token) => sessionRef(token))
+
 /** Error text safe for log lines: any echoed raw session id is replaced by its reference. */
 const logText = (error: unknown, ...ids: readonly string[]): string => redactSessionIds(describeError(error), ...ids)
 
