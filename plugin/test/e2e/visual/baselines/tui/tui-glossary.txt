@@ -1,0 +1,43 @@
+                                                                                                                                [ host panel: panel ]
+ Fleet board  [ view: panel ]  [ close ]  /repo
+
+
+ [ tick ]  [ pause ]  [ restart loop ]
+
+ distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
+   Ready     ██████░░░░░░ 3
+   Review    ░░░░░░░░░░░░ 0
+   Blocked   ░░░░░░░░░░░░ 0
+   Cancelled ░░░░░░░░░░░░ 0
+ quota healthy
+ capacity unknown                               Project glossary                                   esc
+ needs tick: no
+                                                agent
+ [ refresh ] [ actions ] [ filter ] [ tags ]      Prompt file that implements a role.
+                                                  avoid: assistant
+ ┌────────────────────────────────┐ ┌────────                                                             ┌────────────────────────────────┐ ┌───────
+ │ Backlog  Desc ↓ Last changed 3 │ │ Ready     board                                                     │ Review   Desc ↓ Last changed 0 │ │ Blocke
+ │┌──────────────────────────────┐│ │┌───────     Local task store shared by the workspace.               │ —                              │ │ —
+ ││ T-0102  Backlog beta         ││ ││ T-0202     avoid: task board                                       │                                │ │
+ ││ P30 · S · standard           ││ ││ P30 ·                                                              │                                │ │
+ ││ backlog                      ││ ││ ready    change request                                            │                                │ │
+ │└──────────────────────────────┘│ │└───────     Provider-neutral request to merge changes.              │                                │ │
+ │┌──────────────────────────────┐│ │┌───────     avoid: merge request                                    │                                │ │
+ ││ T-0103  Backlog gamma with … ││ ││ T-0203                                                             │                                │ │
+ ││ P20 · S · standard · @coord… ││ ││ P20 ·    workspace                                                 │                                │ │
+ ││ #42-with-a-very-long-sync-r… ││ ││ ready      The shared project folder and its configuration used    │                                │ │
+ ││ owner coordinator-with-a-lo… ││ │└───────   by every session                                          │                                │ │
+ │└──────────────────────────────┘│ │┌───────     in this repository.                                     │                                │ │
+ │┌──────────────────────────────┐│ ││ T-0201     avoid: project folder, shared root directory            │                                │ │
+ ││ T-0101  Backlog alpha        ││ ││ P10 ·                                                              │                                │ │
+ ││ P10 · S · standard           ││ ││ ready                                                              │                                │ │
+ ││ backlog                      ││ │└───────                                                 ok enter    │                                │ │
+ │└──────────────────────────────┘│ │                                                                     │                                │ │
+ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └───────
+
+
+
+
+ ██████████████████████████████████████████████████████████████████████████████▌
+
+ ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync

@@ -1,11 +1,23 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Reviewed GUI/TUI screenshots and card size, risk, and priority tokens. Added and reviewed the missing-board guidance baseline with Check again control, consistent workspace wording, and next-step copy. Refreshed per-column card scroll containers, the TUI restart loop and tag controls with their key hints, and current semantic host risk colors because the shipped UI added those controls and now uses host status tokens. The popup clips lane bottoms and has a taller footer; accepted because every card and control remains whole. Task detail dialog now renders a shared scrollable body (fleet-detail-body) between the pinned header and the content; reviewed the two task detail layout baselines.",
+  "note": "Reviewed read-only glossary views in sidebar popup Inbox and TUI",
   "entries": [
     {
       "path": "gui/design-tokens.json",
       "sha256": "a86ccc67a0a8b8f72dd1bd21a9d6896863ca6e149cdc8dbf3726c79e56421db0"
+    },
+    {
+      "path": "gui/gui-glossary-inbox.json",
+      "sha256": "2b805eb0d817be38373c7b1eded700fc14062ceb31d31fc04e6d6b59a81dae0d"
+    },
+    {
+      "path": "gui/gui-glossary-popup.json",
+      "sha256": "d65e20d6b053b8cd19ca122043bd285400bf15342b3bab2b32d743a7b2d924d8"
+    },
+    {
+      "path": "gui/gui-glossary-side.json",
+      "sha256": "e38c3e1bb91aad5371ad6f1019d5f2a294d9b89ced68036e604cd23abe5483cb"
     },
     {
       "path": "gui/gui-inbox-popup.json",
@@ -62,6 +74,18 @@
     {
       "path": "gui/gui-tokens.json",
       "sha256": "d64fb8a80e30c682dfad4c1936d58e55cee84632d54d0e15a825c7a648a6121f"
+    },
+    {
+      "path": "screenshots/gui/gui-glossary-inbox.png",
+      "sha256": "f665cb1addede69fcc3b4575467a40090ff40bc9aabd352269aa03ee6c063e9b"
+    },
+    {
+      "path": "screenshots/gui/gui-glossary-popup.png",
+      "sha256": "72d3a7a0588131ca0a1840c6e451bbd72579ba0fc63c0563d5d55de7fbd47c72"
+    },
+    {
+      "path": "screenshots/gui/gui-glossary-side.png",
+      "sha256": "27e0b9741f6df0136e5f47512d3198c6514897647b8bcdc80df403ef62566be1"
     },
     {
       "path": "screenshots/gui/gui-inbox-popup.png",
@@ -132,6 +156,10 @@
       "sha256": "d1842cf0bb672db16576aafb1075065e3a1783ba91ad91bd953b99d38506ae65"
     },
     {
+      "path": "screenshots/tui/tui-glossary.svg",
+      "sha256": "39386fd85c3775a08028213e82f3b2816bbda0e602889ef80d3772f771edfdfd"
+    },
+    {
       "path": "screenshots/tui/tui-loading.svg",
       "sha256": "efda1936e2c902a833f0c9bf5e53f565d4038f6ae4ba2f3a91fe787f1e423e39"
     },
@@ -162,6 +190,10 @@
     {
       "path": "tui/tui-error.txt",
       "sha256": "2265b7dec8d0ef92732fadccacf6e09ac69d6401adb75558e14c6d4550fc7c0e"
+    },
+    {
+      "path": "tui/tui-glossary.txt",
+      "sha256": "527ce8542420865bf995cae7a1258652251d2e64e75f375ff4762e7f13f072d9"
     },
     {
       "path": "tui/tui-loading.txt",
