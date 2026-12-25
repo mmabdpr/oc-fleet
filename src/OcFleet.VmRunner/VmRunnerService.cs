@@ -237,7 +237,7 @@ internal sealed class VmRunnerService(
         var startDispatched = false;
         var started = false;
         var agentLaunched = false;
-        var launchProvedNoAgent = false;
+        var launchOutcomeKnown = false;
         var logLines = new List<string>
         {
             $"run_id={runId}",
@@ -291,7 +291,7 @@ internal sealed class VmRunnerService(
                     lease.MarkAgentInUse(runId);
                     agentLaunched = true;
                 },
-                () => launchProvedNoAgent = true,
+                () => launchOutcomeKnown = true,
                 logLines);
             primaryError = RunSuites(driver, request, repo, guestEnvironment, commandsDirectory, logLines);
             if (primaryError is null && request.UpdateBaselines)
@@ -338,7 +338,7 @@ internal sealed class VmRunnerService(
                     {
                         // The in-use record stays in place unless the agent exit is verified, so any
                         // failure here (including an unexpected exception) keeps the VM blocked.
-                        StopChannelAgent(driver, runId, launchProvedNoAgent);
+                        StopChannelAgent(driver, runId, launchOutcomeKnown);
                         lease.ClearAgentInUse();
                     }
                 }
@@ -505,10 +505,17 @@ internal sealed class VmRunnerService(
         }
     }
 
-    private static void StopChannelAgent(IVmDriver driver, string runId, bool launchProvedNoAgent)
+    private static void StopChannelAgent(IVmDriver driver, string runId, bool launchOutcomeKnown)
     {
-        var script = AgentScripts.Stop(ChannelSocket, ChannelReady, AgentScripts.PidPath(ChannelDirectory, runId), runId, launchProvedNoAgent);
-        var result = driver.Execute(new ExecCommand(["sh", "-c", script], "/", AsRoot: true, AuditAction: RecoveryActions.AgentStop));
+        var script = AgentScripts.Stop(ChannelSocket, ChannelReady, AgentScripts.PidPath(ChannelDirectory, runId), runId, launchOutcomeKnown);
+        // A stop lost to a transient guest-exec failure would leave the agent alive and block every
+        // later run, so it is retried; the script probes ownership before each signal.
+        var result = driver.Execute(new ExecCommand(
+            ["sh", "-c", script],
+            "/",
+            AsRoot: true,
+            AuditAction: RecoveryActions.AgentStop,
+            RetryTransient: true));
         if (!result.Succeeded)
         {
             throw new DriverUnavailableException($"cannot stop the guest isolation channel agent: exit {result.ExitCode}");
@@ -521,7 +528,7 @@ internal sealed class VmRunnerService(
         string runId,
         IReadOnlyDictionary<string, string> environment,
         Action agentLaunching,
-        Action agentNotStarted,
+        Action launchResolved,
         List<string> logLines)
     {
         var (rootId, rootAttempts) = ProbeRoot(driver, repo);
@@ -592,11 +599,14 @@ internal sealed class VmRunnerService(
             {
                 if (!launch.TimedOut && launch.StdErr.Contains(AgentScripts.RegistrationFailedMessage, StringComparison.Ordinal))
                 {
-                    agentNotStarted();
+                    launchResolved();
                 }
 
                 throw new DriverUnavailableException($"cannot start the guest isolation channel: exit {launch.ExitCode}");
             }
+
+            // The agent is registered: from here a missing pid record means a stop removed it.
+            launchResolved();
 
             var ready = false;
             for (var attempt = 0; attempt < channelAttempts; attempt++)
