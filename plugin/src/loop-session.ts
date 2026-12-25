@@ -377,8 +377,6 @@ export type QuotaStopIntent = {
 /** The engine's persisted view of the quota stop journal at one generation. */
 export type QuotaStopView = {
     readonly generation: number
-    /** The engine-persisted placement at that generation; null or absent means the engine does not know it. */
-    readonly placement?: string | null
     readonly intent?: QuotaStopIntent | null
 }
 
@@ -404,10 +402,9 @@ export function createQuotaStopPort(
         read: async (projectRoot) => {
             const reply = await call<{
                 generation: number
-                placement?: string | null
                 quota_stop?: QuotaStopIntent | null
             }>("loop_candidate_read", {}, projectRoot)
-            return { generation: reply.generation, placement: reply.placement, intent: reply.quota_stop }
+            return { generation: reply.generation, intent: reply.quota_stop }
         },
         record: (projectRoot, input) => call("loop_quota_stop_record", input, projectRoot),
         ack: (projectRoot, input) => call("loop_quota_stop_ack", input, projectRoot),
@@ -439,11 +436,13 @@ export type QuotaStopDeps = LoopSessionLookupDeps & {
 
 /**
  * Replay the journaled intent, if any. Only the session the intent names can be
- * retired, whether or not it is still tracked. It must belong to this project,
- * and a known engine placement must name it too; an unknown placement does not
- * block. A session that is gone, archived, foreign, or contradicted by the
- * placement is dropped without a host change. A failed lookup or retirement
- * leaves the intent pending, as does a failed acknowledgement.
+ * retired, whether or not it is still tracked. It must belong to this project;
+ * a session that is gone, archived, or foreign is dropped without a host
+ * change. A failed lookup or retirement leaves the intent pending. After a
+ * retirement or drop the journal is read again so the acknowledgement uses the
+ * generation the lifecycle commands advanced to, and an intent another path
+ * already cleared is settled without acknowledging. A failed acknowledgement
+ * leaves the intent pending for the next replay.
  */
 async function replayQuotaStopLeased(projectRoot: string, deps: QuotaStopDeps): Promise<QuotaStopResult> {
     let view: QuotaStopView
@@ -461,12 +460,11 @@ async function replayQuotaStopLeased(projectRoot: string, deps: QuotaStopDeps): 
         return { action: "lookup_failed", id, session, error: logText(error, session) }
     }
     const owned = target?.location?.directory === projectRoot
-    const contradicted = typeof view.placement === "string" && view.placement !== session
-    const outcome: QuotaStopAction = owned && !contradicted ? "retired" : "dropped"
+    const outcome: QuotaStopAction = owned ? "retired" : "dropped"
     if (outcome === "dropped") {
         deps.logError(
             `[oc-fleet] quota stop ${sessionRef(id)} dropped without retiring ${sessionRef(session)}: ` +
-                (owned ? "the engine placement names another session" : "no such session in this project"),
+                "no such session in this project",
         )
     }
     if (outcome === "retired") {
@@ -480,7 +478,9 @@ async function replayQuotaStopLeased(projectRoot: string, deps: QuotaStopDeps): 
         }
     }
     try {
-        const reply = await deps.quotaStop.ack(projectRoot, { generation: view.generation, id })
+        const fresh = await deps.quotaStop.read(projectRoot)
+        if (fresh.intent?.id !== id) return { action: outcome, id, session }
+        const reply = await deps.quotaStop.ack(projectRoot, { generation: fresh.generation, id })
         if (reply.action !== "acked" && reply.action !== "none") return { action: "ack_pending", id, session }
     } catch (error) {
         deps.logError(`[oc-fleet] quota stop ${sessionRef(id)} acknowledgement is pending: ${logText(error, session)}`)
