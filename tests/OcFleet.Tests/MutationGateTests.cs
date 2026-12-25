@@ -1,4 +1,3 @@
-using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -220,6 +219,44 @@ public sealed class MutationGateTests
     }
 
     // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("List<int> items = [];")]
+    [InlineData("Dictionary<string, List<int>> map = [];")]
+    [InlineData("var ok = a<b;")]
+    [InlineData("var ok = a <b;")]
+    [InlineData("var ok = a< b;")]
+    [InlineData("var ok = a>b;")]
+    public void SelectorIgnoresBareAngleBracketsWithoutWhitespaceOnBothSides(string line)
+    {
+        // Arrange
+        var files = new[] { DiffFile("src/A.cs", (1, line)) };
+
+        // Act
+        var selection = MutationSelector.Select(files);
+
+        // Assert
+        Assert.Empty(selection.Mutants);
+        Assert.Empty(selection.Files);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData("< b", "<= b")]
+    [InlineData("a >", "a >=")]
+    public void SelectorMutatesBareAnglesAtLineEdges(string line, string mutated)
+    {
+        // Arrange
+        var files = new[] { DiffFile("src/A.cs", (1, line)) };
+
+        // Act
+        var selection = MutationSelector.Select(files);
+
+        // Assert
+        var mutant = Assert.Single(selection.Mutants);
+        Assert.Equal(mutated, mutant.MutatedLine);
+    }
+
+    // Test kind: state-based unit test.
     [Fact]
     public void SelectorFindsOperatorAfterStringsAndComments()
     {
@@ -317,8 +354,8 @@ public sealed class MutationGateTests
         var selection = MutationSelector.Select(files);
 
         // Assert
-        Assert.Equal(2, selection.Mutants.Count);
-        Assert.Equal([1, 2], selection.Mutants.Select(mutant => mutant.LineNumber));
+        Assert.Equal(3, selection.Mutants.Count);
+        Assert.Equal([1, 2, 3], selection.Mutants.Select(mutant => mutant.LineNumber));
     }
 
     // Test kind: state-based unit test.
@@ -343,7 +380,7 @@ public sealed class MutationGateTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void SelectorCapsOperatorsOnOneLineAtTwoPerFile()
+    public void SelectorReturnsOperatorsInFixedRuleOrderBeforeAttemptCap()
     {
         // Arrange
         var files = new[] { DiffFile("src/A.cs", (5, "var ok = a < b && c == d;")) };
@@ -352,23 +389,49 @@ public sealed class MutationGateTests
         var selection = MutationSelector.Select(files);
 
         // Assert
-        Assert.Equal(2, selection.Mutants.Count);
-        Assert.Equal(["< to <=", "== to !="], selection.Mutants.Select(mutant => mutant.Change));
-        Assert.Equal(5, selection.Mutants[0].LineNumber);
-        Assert.Equal(5, selection.Mutants[1].LineNumber);
+        Assert.Equal(3, selection.Mutants.Count);
+        Assert.Equal(["< to <=", "== to !=", "&& to ||"], selection.Mutants.Select(mutant => mutant.Change));
+        Assert.Equal([5, 5, 5], selection.Mutants.Select(mutant => mutant.LineNumber));
     }
 
     // Test kind: state-based unit test.
     [Fact]
-    public void SelectorCapsAtTwoPerFileAndSixPerTask()
+    public void SelectorCapsAttemptsAtSixPerFileAndEighteenPerTask()
     {
         // Arrange
         var files = new[]
         {
-            DiffFile("src/A.cs", (1, "var a = x < y;"), (2, "var b = x < y;"), (3, "var c = x < y;")),
+            DiffFile(
+                "src/A.cs",
+                (1, "var a = x < y;"),
+                (2, "var b = x < y;"),
+                (3, "var c = x < y;"),
+                (4, "var d = x < y;"),
+                (5, "var e = x < y;"),
+                (6, "var f = x < y;"),
+                (7, "var g = x < y;"),
+                (8, "var h = x < y;")),
             DiffFile("src/Empty.cs", (1, "var empty = 1;")),
-            DiffFile("src/B.cs", (1, "var a = x < y;"), (2, "var b = x < y;"), (3, "var c = x < y;")),
-            DiffFile("src/C.cs", (1, "var a = x < y;"), (2, "var b = x < y;"), (3, "var c = x < y;")),
+            DiffFile(
+                "src/B.cs",
+                (1, "var a = x < y;"),
+                (2, "var b = x < y;"),
+                (3, "var c = x < y;"),
+                (4, "var d = x < y;"),
+                (5, "var e = x < y;"),
+                (6, "var f = x < y;"),
+                (7, "var g = x < y;"),
+                (8, "var h = x < y;")),
+            DiffFile(
+                "src/C.cs",
+                (1, "var a = x < y;"),
+                (2, "var b = x < y;"),
+                (3, "var c = x < y;"),
+                (4, "var d = x < y;"),
+                (5, "var e = x < y;"),
+                (6, "var f = x < y;"),
+                (7, "var g = x < y;"),
+                (8, "var h = x < y;")),
             DiffFile("src/D.cs", (1, "var d = x < y;")),
         };
 
@@ -376,11 +439,11 @@ public sealed class MutationGateTests
         var selection = MutationSelector.Select(files);
 
         // Assert
-        Assert.Equal(6, selection.Mutants.Count);
+        Assert.Equal(18, selection.Mutants.Count);
         Assert.Equal(["src/A.cs", "src/B.cs", "src/C.cs"], selection.Files);
-        Assert.Equal(2, selection.Mutants.Count(mutant => mutant.File == "src/A.cs"));
-        Assert.Equal(2, selection.Mutants.Count(mutant => mutant.File == "src/B.cs"));
-        Assert.Equal(2, selection.Mutants.Count(mutant => mutant.File == "src/C.cs"));
+        Assert.Equal(6, selection.Mutants.Count(mutant => mutant.File == "src/A.cs"));
+        Assert.Equal(6, selection.Mutants.Count(mutant => mutant.File == "src/B.cs"));
+        Assert.Equal(6, selection.Mutants.Count(mutant => mutant.File == "src/C.cs"));
         Assert.DoesNotContain(selection.Mutants, mutant => mutant.File == "src/D.cs");
     }
 
@@ -446,32 +509,75 @@ public sealed class MutationGateTests
     }
 
     // Test kind: state-based unit test.
-    [Theory]
-    [InlineData("fail", MutationGateMode.Fail)]
-    [InlineData("off", MutationGateMode.Off)]
-    public void BoardMutationGateSourceReadsModeFromBoardConfig(string configured, MutationGateMode expected)
+    [Fact]
+    public void MapRuleMatchesStemTestsCoverageAndIntegrationClassesOnly()
     {
         // Arrange
-        var root = Path.Combine(Path.GetTempPath(), "oc-fleet-mutation-source-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(Path.Combine(root, ".fleet"));
-        try
-        {
-            new FleetDbContextFactory(root, create: true).EnsureCreated();
-            var board = TestBoards.Open(root);
-            board.BindConfig(new FleetConfig { MutationGate = configured });
-            var source = new FleetBoardMutationGateSource(board);
+        const string testSource =
+            "namespace OcFleet.Tests;\n"
+            + "public sealed class GateTests { }\n"
+            + "public sealed class RootGateTests { }\n"
+            + "public sealed class GateCoverageTests { }\n"
+            + "public sealed class GateIntegrationTests { }\n"
+            + "public sealed class OtherTests { }\n";
 
-            // Act
-            var mode = source.Mode();
+        // Act
+        var names = MutationTestMapRule.Match("src/OcFleet.Core/Gate.cs", testSource);
 
-            // Assert
-            Assert.Equal(expected, mode);
-        }
-        finally
-        {
-            SqliteConnection.ClearAllPools();
-            Directory.Delete(root, recursive: true);
-        }
+        // Assert
+        Assert.Equal(
+            [
+                "OcFleet.Tests.GateTests.",
+                "OcFleet.Tests.GateCoverageTests.",
+                "OcFleet.Tests.GateIntegrationTests.",
+            ],
+            names);
+        Assert.DoesNotContain("OcFleet.Tests.RootGateTests.", names);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void MapRuleUsesSourceStemBeforeFirstDot()
+    {
+        // Arrange
+        const string testSource =
+            "namespace Tests;\n"
+            + "public sealed class FooTests { }\n"
+            + "public sealed class BarTests { }\n"
+            + "public sealed class FooCoverageTests { }\n"
+            + "public sealed class FooIntegrationTests { }\n";
+
+        // Act
+        var names = MutationTestMapRule.Match("src/Foo.Bar.cs", testSource);
+
+        // Assert
+        Assert.Equal(
+            [
+                "Tests.FooTests.",
+                "Tests.FooCoverageTests.",
+                "Tests.FooIntegrationTests.",
+            ],
+            names);
+        Assert.DoesNotContain("Tests.BarTests.", names);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void MapRuleQualifiesGlobalNamespaceClassesAndIgnoresComments()
+    {
+        // Arrange
+        const string testSource =
+            "// namespace Commented;\n"
+            + "// public sealed class GateTests { }\n"
+            + "* class GateTests { }\n"
+            + "public sealed class RootGateTests { }\n"
+            + "public sealed class GateTests { }\n";
+
+        // Act
+        var names = MutationTestMapRule.Match("src/Gate.cs", testSource);
+
+        // Assert
+        Assert.Equal(["GateTests."], names);
     }
 
     // ------------------------------------------------------------ collaboration
@@ -484,12 +590,14 @@ public sealed class MutationGateTests
         var harness = new Harness(MutationGateMode.Off, [DiffFile("src/A.cs", (1, "var x = a < b;"))]);
 
         // Act
-        var report = harness.Gate.Check("T-1", "head", ["Tests.A"]);
+        var report = harness.Gate.Check("T-1", "head");
 
         // Assert
         Assert.Null(report);
         Assert.Equal(1, harness.Source.Reads);
+        Assert.Equal(0, harness.Diffs.HeadReads);
         Assert.Equal(0, harness.Diffs.Reads);
+        Assert.Empty(harness.Map.Calls);
         Assert.Equal(0, harness.Fixtures.Creates);
         Assert.Equal(0, harness.Process.AvailableCalls);
         Assert.Empty(harness.Process.Calls);
@@ -504,7 +612,7 @@ public sealed class MutationGateTests
         var harness = new Harness(MutationGateMode.Fail, null);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -522,7 +630,7 @@ public sealed class MutationGateTests
         var harness = new Harness(MutationGateMode.Fail, [DiffFile("src/A.cs", (1, "var x = 1;"))]);
 
         // Act
-        var report = harness.Gate.Check("T-1", null, []);
+        var report = harness.Gate.Check("T-1", null);
 
         // Assert
         Assert.NotNull(report);
@@ -547,16 +655,100 @@ public sealed class MutationGateTests
     {
         // Arrange
         var harness = new Harness(MutationGateMode.Fail, [DiffFile("src/A.cs", (4, "var x = a < b;"))]);
+        harness.Map.Results["src/A.cs"] = testName.Length == 0 ? [] : [testName];
 
         // Act
-        var error = Assert.Throws<FleetException>(
-            () => harness.Gate.Check("T-1", "head", testName.Length == 0 ? [] : [testName]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
         Assert.Contains("mapped test", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(harness.Map.Calls);
         Assert.Equal(0, harness.Fixtures.Creates);
         Assert.Equal(0, harness.Process.AvailableCalls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void NullMappedTestsFailUnavailableBeforeAnyProcess()
+    {
+        // Arrange
+        var harness = new Harness(
+            MutationGateMode.Fail,
+            [DiffFile("src/A.cs", (4, "var x = a < b;"), (5, "var y = c < d;"))]);
+        harness.Map.Results["src/A.cs"] = null;
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+
+        // Assert
+        Assert.Equal(MutationGateModes.Unavailable, error.Code);
+        Assert.Contains("src/A.cs", error.Message, StringComparison.Ordinal);
+        Assert.Contains("mapped test", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, harness.Fixtures.Creates);
+        Assert.Equal(0, harness.Process.AvailableCalls);
+        Assert.Empty(harness.Process.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void UnresolvedTaskBranchHeadFailsUnavailableBeforeDiffOrMap()
+    {
+        // Arrange
+        var harness = new Harness(MutationGateMode.Fail, [DiffFile("src/A.cs", (4, "var x = a < b;"))]);
+        harness.Diffs.ResolvedHead = null;
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "supplied"));
+
+        // Assert
+        Assert.Equal(MutationGateModes.Unavailable, error.Code);
+        Assert.Contains("head", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("supplied", harness.Diffs.SuppliedHead);
+        Assert.Equal(0, harness.Diffs.Reads);
+        Assert.Empty(harness.Map.Calls);
+        Assert.Equal(0, harness.Fixtures.Creates);
+        Assert.Equal(0, harness.Process.AvailableCalls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void AllDiscardedMutantsFailUnavailable()
+    {
+        // Arrange
+        var harness = new Harness(MutationGateMode.Fail, [DiffFile("src/A.cs", (4, "var x = a < b;"))]);
+        harness.Process.BuildResults.Enqueue(new MutationProcessResult(0, false));
+        harness.Process.BuildResults.Enqueue(new MutationProcessResult(1, false));
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+
+        // Assert
+        Assert.Equal(MutationGateModes.Unavailable, error.Code);
+        Assert.Contains("discarded", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["build", "test", "build"], harness.Process.Calls.Select(call => call.Kind));
+        Assert.Equal(1, harness.Fixtures.Fixture.Disposes);
+        Assert.Empty(harness.Reporter.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void ProcessTimeoutIsClampedToRemainingWallClock()
+    {
+        // Arrange
+        var harness = new Harness(MutationGateMode.Fail, [DiffFile("src/A.cs", (4, "var x = a < b;"))]);
+        harness.Process.AdvancePerCall = TimeSpan.FromSeconds(400);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+
+        // Assert
+        Assert.Equal(MutationGateModes.Unavailable, error.Code);
+        Assert.Contains("wall-clock", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["build", "test"], harness.Process.Calls.Select(call => call.Kind));
+        Assert.Equal(MutationGate.BaselineTimeoutMilliseconds, harness.Process.Calls[0].TimeoutMilliseconds);
+        Assert.Equal(140_000, harness.Process.Calls[1].TimeoutMilliseconds);
+        Assert.Equal(1, harness.Fixtures.Fixture.Disposes);
     }
 
     // Test kind: collaboration test.
@@ -568,7 +760,7 @@ public sealed class MutationGateTests
         harness.Process.AvailableResult = false;
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -586,7 +778,7 @@ public sealed class MutationGateTests
         harness.Fixtures.CreateException = new InvalidOperationException("no worktree");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -606,7 +798,7 @@ public sealed class MutationGateTests
         harness.Process.BuildResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -625,7 +817,7 @@ public sealed class MutationGateTests
         harness.Process.BuildResults.Enqueue(new MutationProcessResult(-1, true));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -643,7 +835,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -661,7 +853,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(-1, true));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -681,7 +873,7 @@ public sealed class MutationGateTests
 
         // Act
         var error = Assert.Throws<FleetException>(
-            () => harness.Gate.Check("T-1", "head", ["FixtureTests.AttemptBudgetTests"]));
+            () => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Survived, error.Code);
@@ -689,7 +881,7 @@ public sealed class MutationGateTests
         Assert.Contains("src/AttemptBudget.cs", error.Message, StringComparison.Ordinal);
         Assert.Contains("line 4", error.Message, StringComparison.Ordinal);
         Assert.Contains("< to <=", error.Message, StringComparison.Ordinal);
-        Assert.Contains("FixtureTests.AttemptBudgetTests", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Tests.AttemptBudgetTests.", error.Message, StringComparison.Ordinal);
         var fixture = harness.Fixtures.Fixture;
         var applied = Assert.Single(fixture.Applied);
         Assert.Equal(("src/AttemptBudget.cs", 4, "    public static bool CanRetry(int attempt) => attempt <= 3;"), applied);
@@ -714,7 +906,7 @@ public sealed class MutationGateTests
         harness.Process.BuildResults.Enqueue(new MutationProcessResult(2, false));
 
         // Act
-        var report = harness.Gate.Check("T-1", "head", ["Tests.A", "Tests.B"]);
+        var report = harness.Gate.Check("T-1", "head");
 
         // Assert
         Assert.NotNull(report);
@@ -732,8 +924,7 @@ public sealed class MutationGateTests
              MutationGate.MutantTimeoutMilliseconds],
             harness.Process.Calls.Select(call => call.TimeoutMilliseconds));
         Assert.Equal(
-            ["FullyQualifiedName~Tests.A|FullyQualifiedName~Tests.B",
-             "FullyQualifiedName~Tests.A|FullyQualifiedName~Tests.B"],
+            ["FullyQualifiedName~Tests.ATests.", "FullyQualifiedName~Tests.ATests."],
             harness.Process.Calls.Where(call => call.Kind == "test").Select(call => call.Filter));
         Assert.All(harness.Process.Calls, call => Assert.Equal("fixture-root", call.Root));
         var fixture = harness.Fixtures.Fixture;
@@ -747,6 +938,247 @@ public sealed class MutationGateTests
 
     // Test kind: collaboration test.
     [Fact]
+    public void DiscardedMutantsSpareTheCompiledCap()
+    {
+        // Arrange
+        var harness = new Harness(
+            MutationGateMode.Fail,
+            [DiffFile(
+                "src/A.cs",
+                (2, "var a = x < y;"),
+                (3, "var b = x < y;"),
+                (4, "var c = x < y;"),
+                (5, "var d = x < y;"))]);
+        harness.Process.BuildResults.Enqueue(new MutationProcessResult(0, false));
+        harness.Process.BuildResults.Enqueue(new MutationProcessResult(1, false));
+        harness.Process.BuildResults.Enqueue(new MutationProcessResult(0, false));
+        harness.Process.BuildResults.Enqueue(new MutationProcessResult(0, false));
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(0, false));
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
+
+        // Act
+        var report = harness.Gate.Check("T-1", "head");
+
+        // Assert
+        Assert.NotNull(report);
+        Assert.Equal(3, report.Selected);
+        Assert.Equal(2, report.Killed);
+        Assert.Equal(1, report.Discarded);
+        Assert.Equal(
+            ["build", "test", "build", "build", "test", "build", "test"],
+            harness.Process.Calls.Select(call => call.Kind));
+        Assert.Equal(3, harness.Fixtures.Fixture.Applied.Count);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void CompiledPerFileCapStopsAtTwoMutants()
+    {
+        // Arrange
+        var harness = new Harness(
+            MutationGateMode.Fail,
+            [DiffFile("src/A.cs", (2, "var a = x < y;"), (3, "var b = x < y;"), (4, "var c = x < y;"))]);
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(0, false));
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
+
+        // Act
+        var report = harness.Gate.Check("T-1", "head");
+
+        // Assert
+        Assert.NotNull(report);
+        Assert.Equal(2, report.Selected);
+        Assert.Equal(2, report.Killed);
+        Assert.Equal(2, harness.Fixtures.Fixture.Applied.Count);
+        Assert.Equal(
+            ["build", "test", "build", "test", "build", "test"],
+            harness.Process.Calls.Select(call => call.Kind));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void CompiledTaskCapStopsAtSixMutantsAcrossFiles()
+    {
+        // Arrange
+        var harness = new Harness(
+            MutationGateMode.Fail,
+            [
+                DiffFile("src/A.cs", (2, "var a = x < y;"), (3, "var b = x < y;")),
+                DiffFile("src/B.cs", (2, "var a = x < y;"), (3, "var b = x < y;")),
+                DiffFile("src/C.cs", (2, "var a = x < y;"), (3, "var b = x < y;")),
+                DiffFile("src/D.cs", (2, "var a = x < y;"), (3, "var b = x < y;")),
+            ]);
+        for (var i = 0; i < 4; i++)
+        {
+            harness.Process.TestResults.Enqueue(new MutationProcessResult(0, false));
+        }
+
+        for (var i = 0; i < 6; i++)
+        {
+            harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
+        }
+
+        // Act
+        var report = harness.Gate.Check("T-1", "head");
+
+        // Assert
+        Assert.NotNull(report);
+        Assert.Equal(6, report.Selected);
+        Assert.Equal(6, report.Killed);
+        Assert.Equal(0, report.Discarded);
+        Assert.Equal(7, harness.Process.Calls.Count(call => call.Kind == "build"));
+        Assert.Equal(6, harness.Fixtures.Fixture.Applied.Count);
+        Assert.Equal(3, harness.Process.Calls.Count(call => call.Kind == "test" && call.Filter == "FullyQualifiedName~Tests.ATests."));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void AttemptBoundStopsAtSixAttemptsPerFile()
+    {
+        // Arrange
+        var harness = new Harness(
+            MutationGateMode.Fail,
+            [DiffFile(
+                "src/A.cs",
+                (2, "var a = x < y;"),
+                (3, "var b = x < y;"),
+                (4, "var c = x < y;"),
+                (5, "var d = x < y;"),
+                (6, "var e = x < y;"),
+                (7, "var f = x < y;"),
+                (8, "var g = x < y;"),
+                (9, "var h = x < y;"))]);
+        harness.Process.BuildResults.Enqueue(new MutationProcessResult(0, false));
+        for (var i = 0; i < 6; i++)
+        {
+            harness.Process.BuildResults.Enqueue(new MutationProcessResult(1, false));
+        }
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+
+        // Assert
+        Assert.Equal(MutationGateModes.Unavailable, error.Code);
+        Assert.Equal(8, harness.Process.Calls.Count);
+        Assert.Equal(6, harness.Fixtures.Fixture.Applied.Count);
+        Assert.Equal(1, harness.Fixtures.Fixture.Disposes);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void AttemptBoundStopsAtEighteenAttemptsPerTask()
+    {
+        // Arrange
+        var harness = new Harness(
+            MutationGateMode.Fail,
+            [
+                DiffFile("src/A.cs", (2, "var a = x < y;"), (3, "var b = x < y;"), (4, "var c = x < y;"), (5, "var d = x < y;"), (6, "var e = x < y;")),
+                DiffFile("src/B.cs", (2, "var a = x < y;"), (3, "var b = x < y;"), (4, "var c = x < y;"), (5, "var d = x < y;"), (6, "var e = x < y;")),
+                DiffFile("src/C.cs", (2, "var a = x < y;"), (3, "var b = x < y;"), (4, "var c = x < y;"), (5, "var d = x < y;"), (6, "var e = x < y;")),
+                DiffFile("src/D.cs", (2, "var a = x < y;"), (3, "var b = x < y;"), (4, "var c = x < y;"), (5, "var d = x < y;"), (6, "var e = x < y;")),
+            ]);
+        harness.Process.BuildResults.Enqueue(new MutationProcessResult(0, false));
+        for (var i = 0; i < 18; i++)
+        {
+            harness.Process.BuildResults.Enqueue(new MutationProcessResult(1, false));
+        }
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+
+        // Assert
+        Assert.Equal(MutationGateModes.Unavailable, error.Code);
+        Assert.Equal(23, harness.Process.Calls.Count);
+        Assert.Equal(18, harness.Fixtures.Fixture.Applied.Count);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void BaselineRunsEachDistinctFileFilter()
+    {
+        // Arrange
+        var harness = new Harness(
+            MutationGateMode.Fail,
+            [DiffFile("src/A.cs", (2, "var a = x < y;")), DiffFile("src/B.cs", (2, "var b = x < y;"))]);
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(0, false));
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(0, false));
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
+
+        // Act
+        var report = harness.Gate.Check("T-1", "head");
+
+        // Assert
+        Assert.NotNull(report);
+        Assert.Equal(2, report.Killed);
+        Assert.Equal(
+            [
+                "FullyQualifiedName~Tests.ATests.",
+                "FullyQualifiedName~Tests.BTests.",
+                "FullyQualifiedName~Tests.ATests.",
+                "FullyQualifiedName~Tests.BTests.",
+            ],
+            harness.Process.Calls.Where(call => call.Kind == "test").Select(call => call.Filter));
+        Assert.Equal(
+            ["build", "test", "test", "build", "test", "build", "test"],
+            harness.Process.Calls.Select(call => call.Kind));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void BaselineCollapsesDuplicateMappedFileFilters()
+    {
+        // Arrange
+        var harness = new Harness(
+            MutationGateMode.Fail,
+            [DiffFile("src/A.cs", (2, "var a = x < y;")), DiffFile("src/B.cs", (2, "var b = x < y;"))]);
+        harness.Map.Results["src/A.cs"] = ["Tests.SharedTests."];
+        harness.Map.Results["src/B.cs"] = ["Tests.SharedTests."];
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(0, false));
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
+
+        // Act
+        var report = harness.Gate.Check("T-1", "head");
+
+        // Assert
+        Assert.NotNull(report);
+        Assert.Equal(2, report.Killed);
+        Assert.Equal(
+            [
+                "FullyQualifiedName~Tests.SharedTests.",
+                "FullyQualifiedName~Tests.SharedTests.",
+                "FullyQualifiedName~Tests.SharedTests.",
+            ],
+            harness.Process.Calls.Where(call => call.Kind == "test").Select(call => call.Filter));
+        Assert.Equal(
+            ["build", "test", "build", "test", "build", "test"],
+            harness.Process.Calls.Select(call => call.Kind));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void HeadDiffMapAndFixtureUseOnePinnedCommit()
+    {
+        // Arrange
+        var harness = new Harness(MutationGateMode.Fail, [DiffFile("src/A.cs", (4, "var x = a < b;"))]);
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(0, false));
+        harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
+
+        // Act
+        var report = harness.Gate.Check("T-1", "supplied");
+
+        // Assert
+        Assert.NotNull(report);
+        Assert.Equal("supplied", harness.Diffs.SuppliedHead);
+        Assert.Equal("abc123", harness.Diffs.LastHead);
+        Assert.Equal(("abc123", "src/A.cs"), Assert.Single(harness.Map.Calls));
+        Assert.Equal(("T-1", "abc123"), (harness.Fixtures.CreatedTaskId, harness.Fixtures.CreatedHead));
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
     public void MutantBuildTimeoutFailsUnavailable()
     {
         // Arrange
@@ -756,7 +1188,7 @@ public sealed class MutationGateTests
         harness.Process.BuildResults.Enqueue(new MutationProcessResult(-1, true));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -776,7 +1208,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(-1, true));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -795,7 +1227,7 @@ public sealed class MutationGateTests
         harness.Fixtures.Fixture.ApplyException = new InvalidOperationException("write failed");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -815,7 +1247,7 @@ public sealed class MutationGateTests
         harness.Fixtures.Fixture.RestoreException = new InvalidOperationException("restore failed");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -834,7 +1266,7 @@ public sealed class MutationGateTests
         harness.Fixtures.Fixture.DisposeException = new InvalidOperationException("remove failed");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -857,7 +1289,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -882,7 +1314,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head", ["Tests.A"]));
+        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -948,7 +1380,6 @@ public sealed class MutationGateTests
         var call = Assert.Single(gate.Calls);
         Assert.Equal("T-1", call.TaskId);
         Assert.Equal("head", call.Head);
-        Assert.Equal(tests, call.Tests);
         Assert.Equal(["submit"], inner.Calls);
         Assert.Equal("summary", inner.LastSubmit?.Summary);
         Assert.Equal("head", inner.LastSubmit?.Head);
@@ -981,29 +1412,137 @@ public sealed class MutationGateTests
 
     // Test kind: collaboration test.
     [Fact]
-    public void DecoratorPassesOtherCommandsThroughWithoutCallingGate()
+    public void DecoratorPassesAddTaskThroughWithoutCallingGate()
     {
         // Arrange
         var inner = new RecordingWritePort();
         var gate = new RecordingMutationGate();
         var port = new MutationBoardWritePort(inner, gate);
-        var add = new AddTaskRequest { Title = "x" };
-        var update = new UpdateTaskRequest();
 
         // Act
-        _ = port.AddTask(add);
-        _ = port.UpdateTask("T-1", update);
-        _ = port.Refine("T-1", true, "a", update);
+        _ = port.AddTask(new AddTaskRequest { Title = "x" });
+
+        // Assert
+        Assert.Equal(["add"], inner.Calls);
+        Assert.Empty(gate.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void DecoratorPassesUpdateTaskThroughWithoutCallingGate()
+    {
+        // Arrange
+        var inner = new RecordingWritePort();
+        var gate = new RecordingMutationGate();
+        var port = new MutationBoardWritePort(inner, gate);
+
+        // Act
+        _ = port.UpdateTask("T-1", new UpdateTaskRequest());
+
+        // Assert
+        Assert.Equal(["update"], inner.Calls);
+        Assert.Empty(gate.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void DecoratorPassesRefineThroughWithoutCallingGate()
+    {
+        // Arrange
+        var inner = new RecordingWritePort();
+        var gate = new RecordingMutationGate();
+        var port = new MutationBoardWritePort(inner, gate);
+
+        // Act
+        _ = port.Refine("T-1", true, "a", new UpdateTaskRequest());
+
+        // Assert
+        Assert.Equal(["refine"], inner.Calls);
+        Assert.Empty(gate.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void DecoratorPassesClaimNextThroughWithoutCallingGate()
+    {
+        // Arrange
+        var inner = new RecordingWritePort();
+        var gate = new RecordingMutationGate();
+        var port = new MutationBoardWritePort(inner, gate);
+
+        // Act
         _ = port.ClaimNext("o", null, null);
+
+        // Assert
+        Assert.Equal(["claimnext"], inner.Calls);
+        Assert.Empty(gate.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void DecoratorPassesClaimThroughWithoutCallingGate()
+    {
+        // Arrange
+        var inner = new RecordingWritePort();
+        var gate = new RecordingMutationGate();
+        var port = new MutationBoardWritePort(inner, gate);
+
+        // Act
         _ = port.Claim("T-1", "o", null, null);
+
+        // Assert
+        Assert.Equal(["claim"], inner.Calls);
+        Assert.Empty(gate.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void DecoratorPassesFinishThroughWithoutCallingGate()
+    {
+        // Arrange
+        var inner = new RecordingWritePort();
+        var gate = new RecordingMutationGate();
+        var port = new MutationBoardWritePort(inner, gate);
+
+        // Act
         _ = port.Finish("T-1", "s", null, false);
+
+        // Assert
+        Assert.Equal(["finish"], inner.Calls);
+        Assert.Empty(gate.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void DecoratorPassesArchiveThroughWithoutCallingGate()
+    {
+        // Arrange
+        var inner = new RecordingWritePort();
+        var gate = new RecordingMutationGate();
+        var port = new MutationBoardWritePort(inner, gate);
+
+        // Act
         _ = port.Archive("T-1", "r", "a");
+
+        // Assert
+        Assert.Equal(["archive"], inner.Calls);
+        Assert.Empty(gate.Calls);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void DecoratorPassesBlockThroughWithoutCallingGate()
+    {
+        // Arrange
+        var inner = new RecordingWritePort();
+        var gate = new RecordingMutationGate();
+        var port = new MutationBoardWritePort(inner, gate);
+
+        // Act
         _ = port.Block("T-1", "r", "a");
 
         // Assert
-        Assert.Equal(
-            ["add", "update", "refine", "claimnext", "claim", "finish", "archive", "block"],
-            inner.Calls);
+        Assert.Equal(["block"], inner.Calls);
         Assert.Empty(gate.Calls);
     }
 
@@ -1011,7 +1550,7 @@ public sealed class MutationGateTests
 
     // Test kind: contract test over the git diff adapter and a fake git.
     [Fact]
-    public void DiffAdapterRunsUnifiedZeroDiffAgainstBaseAndBranch()
+    public void DiffAdapterRunsUnifiedZeroDiffAgainstBaseAndPinnedHead()
     {
         // Arrange
         var git = new FakeGit(new GitResult(
@@ -1021,32 +1560,95 @@ public sealed class MutationGateTests
         var source = new GitMutationDiffSource(git, "root", () => "origin/main");
 
         // Act
-        var files = source.AddedLines("T-1", null);
+        var files = source.AddedLines("T-1", "abc123");
 
         // Assert
         var line = Assert.Single(Assert.Single(files!).Lines);
         Assert.Equal(4, line.Number);
         Assert.Equal("var x = a < b;", line.Text);
         Assert.Equal(
-            ["-c", "core.quotepath=off", "diff", "--unified=0", "--no-color", "--no-ext-diff", "origin/main...fleet/T-1"],
+            ["-c", "core.quotepath=off", "diff", "--unified=0", "--no-color", "--no-ext-diff", "origin/main...abc123"],
             git.Arguments);
         Assert.Equal("root", git.Root);
     }
 
-    // Test kind: contract test over the git diff adapter and a fake git.
+    // Test kind: contract test over the git head adapter and a fake git.
     [Fact]
-    public void DiffAdapterUsesSubmittedHeadWhenGiven()
+    public void DiffAdapterResolvesTaskBranchCommitWhenNoHeadIsSupplied()
     {
         // Arrange
-        var git = new FakeGit(new GitResult(0, string.Empty, string.Empty));
+        var git = new FakeGit(new GitResult(0, "abc123\n", string.Empty));
         var source = new GitMutationDiffSource(git, "root", () => "main");
 
         // Act
-        var files = source.AddedLines("T-1", "abc123");
+        var head = source.ResolveHead("T-1", null);
 
         // Assert
-        Assert.Empty(files!);
-        Assert.Equal("main...abc123", git.Arguments[^1]);
+        Assert.Equal("abc123", head);
+        Assert.Equal("root", git.Root);
+        Assert.Equal(
+            ["rev-parse", "--verify", "--quiet", "refs/heads/fleet/T-1^{commit}"],
+            git.Arguments);
+    }
+
+    // Test kind: contract test over the git head adapter and a fake git.
+    [Fact]
+    public void DiffAdapterResolveHeadAcceptsMatchingSuppliedHead()
+    {
+        // Arrange
+        var git = new FakeGit(new GitResult(0, " abc123 \n", string.Empty));
+        var source = new GitMutationDiffSource(git, "root", () => "main");
+
+        // Act
+        var head = source.ResolveHead("T-1", "abc123");
+
+        // Assert
+        Assert.Equal("abc123", head);
+    }
+
+    // Test kind: contract test over the git head adapter and a fake git.
+    [Fact]
+    public void DiffAdapterResolveHeadRejectsMismatchedSuppliedHead()
+    {
+        // Arrange
+        var git = new FakeGit(new GitResult(0, "abc123\n", string.Empty));
+        var source = new GitMutationDiffSource(git, "root", () => "main");
+
+        // Act
+        var head = source.ResolveHead("T-1", "def456");
+
+        // Assert
+        Assert.Null(head);
+    }
+
+    // Test kind: contract test over the git head adapter and a fake git.
+    [Fact]
+    public void DiffAdapterResolveHeadReturnsNullWhenTaskBranchIsMissing()
+    {
+        // Arrange
+        var git = new FakeGit(new GitResult(128, string.Empty, "missing"));
+        var source = new GitMutationDiffSource(git, "root", () => "main");
+
+        // Act
+        var head = source.ResolveHead("T-1", null);
+
+        // Assert
+        Assert.Null(head);
+    }
+
+    // Test kind: contract test over the git head adapter and a fake git.
+    [Fact]
+    public void DiffAdapterResolveHeadReturnsNullWhenResolvedOutputIsBlank()
+    {
+        // Arrange
+        var git = new FakeGit(new GitResult(0, "  \n", string.Empty));
+        var source = new GitMutationDiffSource(git, "root", () => "main");
+
+        // Act
+        var head = source.ResolveHead("T-1", null);
+
+        // Assert
+        Assert.Null(head);
     }
 
     // Test kind: contract test over the git diff adapter and a fake git.
@@ -1060,7 +1662,7 @@ public sealed class MutationGateTests
             () => "main");
 
         // Act
-        var files = source.AddedLines("T-1", null);
+        var files = source.AddedLines("T-1", "abc123");
 
         // Assert
         Assert.Null(files);
@@ -1078,19 +1680,111 @@ public sealed class MutationGateTests
             5);
 
         // Act
-        var files = source.AddedLines("T-1", null);
+        var files = source.AddedLines("T-1", "abc123");
 
         // Assert
         Assert.Null(files);
     }
 
+    // ------------------------------------------------------------ contract: test map
+
+    // Test kind: contract test over the git test-map adapter and a fake git.
+    [Fact]
+    public void MapAdapterListsTestTreeReadsEachFileAndDeduplicatesMatches()
+    {
+        // Arrange
+        var git = new FakeGit(
+            new GitResult(
+                0,
+                "tests/OcFleet.Tests/AttemptBudgetTests.cs\n\ntests/OcFleet.Tests/Extra.cs\nREADME.md\n",
+                string.Empty),
+            new GitResult(
+                0,
+                "namespace FixtureTests;\npublic sealed class AttemptBudgetTests { }\n",
+                string.Empty),
+            new GitResult(
+                0,
+                "namespace FixtureTests;\npublic sealed partial class AttemptBudgetTests { }\npublic sealed class AttemptBudgetCoverageTests { }\n",
+                string.Empty));
+        var map = new GitMutationTestMap(git, "root");
+
+        // Act
+        var names = map.MappedTests("abc123", "src/AttemptBudget.cs");
+
+        // Assert
+        Assert.Equal(
+            ["FixtureTests.AttemptBudgetTests.", "FixtureTests.AttemptBudgetCoverageTests."],
+            names);
+        Assert.Equal(3, git.Calls.Count);
+        Assert.Equal(
+            ["ls-tree", "-r", "--name-only", "abc123", "--", "tests/OcFleet.Tests"],
+            git.Calls[0].Arguments);
+        Assert.Equal(
+            ["show", "abc123:tests/OcFleet.Tests/AttemptBudgetTests.cs"],
+            git.Calls[1].Arguments);
+        Assert.Equal(
+            ["show", "abc123:tests/OcFleet.Tests/Extra.cs"],
+            git.Calls[2].Arguments);
+    }
+
+    // Test kind: contract test over the git test-map adapter and a fake git.
+    [Fact]
+    public void MapAdapterReturnsNullWhenTestTreeListingFails()
+    {
+        // Arrange
+        var map = new GitMutationTestMap(
+            new FakeGit(new GitResult(128, string.Empty, "bad tree")),
+            "root");
+
+        // Act
+        var names = map.MappedTests("abc123", "src/A.cs");
+
+        // Assert
+        Assert.Null(names);
+    }
+
+    // Test kind: contract test over the git test-map adapter and a fake git.
+    [Fact]
+    public void MapAdapterReturnsNullWhenTestFileReadFails()
+    {
+        // Arrange
+        var git = new FakeGit(
+            new GitResult(0, "tests/OcFleet.Tests/ATests.cs\n", string.Empty),
+            new GitResult(128, string.Empty, "bad blob"));
+        var map = new GitMutationTestMap(git, "root");
+
+        // Act
+        var names = map.MappedTests("abc123", "src/A.cs");
+
+        // Assert
+        Assert.Null(names);
+    }
+
+    // Test kind: contract test over the git test-map adapter and a fake git.
+    [Fact]
+    public void MapAdapterDoesNotMapRootGateTestsFromGateStem()
+    {
+        // Arrange
+        var git = new FakeGit(
+            new GitResult(0, "tests/OcFleet.Tests/GateTests.cs\n", string.Empty),
+            new GitResult(
+                0,
+                "namespace OcFleet.Tests;\npublic sealed class RootGateTests { }\npublic sealed class GateTests { }\n",
+                string.Empty));
+        var map = new GitMutationTestMap(git, "root");
+
+        // Act
+        var names = map.MappedTests("abc123", "src/Gate.cs");
+
+        // Assert
+        Assert.Equal(["OcFleet.Tests.GateTests."], names);
+    }
+
     // ------------------------------------------------------------ contract: fixture
 
     // Test kind: contract test over the worktree fixture and a fake git.
-    [Theory]
-    [InlineData(null, "fleet/T-1")]
-    [InlineData("abc123", "abc123")]
-    public void WorktreeFixtureCreatesDetachedWorktreeAtHeadOrBranch(string? head, string expectedTip)
+    [Fact]
+    public void WorktreeFixtureCreatesDetachedWorktreeAtPinnedHead()
     {
         // Arrange
         var git = new FakeGit();
@@ -1098,12 +1792,12 @@ public sealed class MutationGateTests
         var port = new GitWorktreeMutationFixture(git, files, "repo");
 
         // Act
-        using var fixture = port.Create("T-1", head);
+        using var fixture = port.Create("T-1", "abc123");
 
         // Assert
         var call = Assert.Single(git.Calls);
         Assert.Equal("repo", call.Root);
-        Assert.Equal(["worktree", "add", "--detach", fixture.Root, expectedTip], call.Arguments);
+        Assert.Equal(["worktree", "add", "--detach", fixture.Root, "abc123"], call.Arguments);
     }
 
     // Test kind: contract test over the worktree fixture and a fake git.
@@ -1267,6 +1961,35 @@ public sealed class MutationGateTests
         Assert.False(Directory.Exists(fixture.Root));
     }
 
+    // Test kind: contract test over the worktree fixture and a fake git.
+    [Fact]
+    public void WorktreeFixtureDisposeDeletesDirectoryBeforePruningRegistration()
+    {
+        // Arrange
+        var git = new FakeGit(
+            new GitResult(0, string.Empty, string.Empty),
+            new GitResult(1, string.Empty, "remove failed"));
+        var files = new RecordingFileSystem();
+        var port = new GitWorktreeMutationFixture(git, files, "repo");
+        var fixture = port.Create("T-1", "head");
+        Directory.CreateDirectory(fixture.Root);
+        var deletedBeforePrune = false;
+        git.OnRun = arguments =>
+        {
+            if (arguments.SequenceEqual(["worktree", "prune"]))
+            {
+                deletedBeforePrune = files.Calls.Contains($"delete-directory:{fixture.Root}");
+            }
+        };
+
+        // Act
+        _ = Assert.Throws<FleetException>(fixture.Dispose);
+
+        // Assert
+        Assert.True(deletedBeforePrune);
+        Assert.Contains($"delete-directory:{fixture.Root}", files.Calls);
+    }
+
     // ------------------------------------------------------------ contract: dotnet
 
     // Test kind: contract test over the dotnet process adapter and a fake runner.
@@ -1329,7 +2052,7 @@ public sealed class MutationGateTests
         Assert.Equal("dotnet", call.FileName);
         Assert.Equal(
             ["test", "tests/OcFleet.Tests/OcFleet.Tests.csproj", "-c", "Release", "--no-build",
-             "--filter", "FullyQualifiedName~Tests.A"],
+             "--filter", "FullyQualifiedName~Tests.A", "--", "RunConfiguration.TreatNoTestsAsError=true"],
             call.Arguments);
         Assert.Equal("fixture-root", call.WorkingDirectory);
         Assert.Equal(60_000, call.TimeoutMilliseconds);
@@ -1375,10 +2098,11 @@ public sealed class MutationGateTests
             Clock = TestClocks.Fixed("2026-01-01T00:00:00Z");
             Source = new FakeSource(mode);
             Diffs = new FakeDiffs(files);
+            Map = new FakeTestMap();
             Fixtures = new FakeFixturePort();
             Process = new FakeTestProcess(Clock);
             Reporter = new FakeReporter();
-            Gate = new MutationGate(Source, Diffs, Fixtures, Process, Reporter, Clock);
+            Gate = new MutationGate(Source, Diffs, Map, Fixtures, Process, Reporter, Clock);
         }
 
         public TestClock Clock { get; }
@@ -1386,6 +2110,8 @@ public sealed class MutationGateTests
         public FakeSource Source { get; }
 
         public FakeDiffs Diffs { get; }
+
+        public FakeTestMap Map { get; }
 
         public FakeFixturePort Fixtures { get; }
 
@@ -1409,12 +2135,47 @@ public sealed class MutationGateTests
 
     private sealed class FakeDiffs(IReadOnlyList<MutationFileLines>? files) : IMutationDiffSource
     {
+        public string? ResolvedHead { get; set; } = "abc123";
+
+        public string? SuppliedHead { get; private set; }
+
+        public string? LastHead { get; private set; }
+
         public int Reads { get; private set; }
 
-        public IReadOnlyList<MutationFileLines>? AddedLines(string taskId, string? head)
+        public int HeadReads { get; private set; }
+
+        public string? ResolveHead(string taskId, string? suppliedHead)
+        {
+            HeadReads++;
+            SuppliedHead = suppliedHead;
+            return ResolvedHead;
+        }
+
+        public IReadOnlyList<MutationFileLines>? AddedLines(string taskId, string head)
         {
             Reads++;
+            LastHead = head;
             return files;
+        }
+    }
+
+    private sealed class FakeTestMap : IMutationTestMap
+    {
+        public Dictionary<string, IReadOnlyList<string>?> Results { get; } = new(StringComparer.Ordinal);
+
+        public List<(string Sha, string File)> Calls { get; } = [];
+
+        public IReadOnlyList<string>? MappedTests(string sha, string file)
+        {
+            Calls.Add((sha, file));
+            if (Results.TryGetValue(file, out var names))
+            {
+                return names;
+            }
+
+            var name = file[(file.LastIndexOf('/') + 1)..].Split('.')[0];
+            return [$"Tests.{name}Tests."];
         }
     }
 
@@ -1426,9 +2187,15 @@ public sealed class MutationGateTests
 
         public int Creates { get; private set; }
 
-        public IMutationFixture Create(string taskId, string? head)
+        public string? CreatedTaskId { get; private set; }
+
+        public string? CreatedHead { get; private set; }
+
+        public IMutationFixture Create(string taskId, string head)
         {
             Creates++;
+            CreatedTaskId = taskId;
+            CreatedHead = head;
             if (CreateException is not null)
             {
                 throw CreateException;
@@ -1545,11 +2312,11 @@ public sealed class MutationGateTests
 
         public Exception? Error { get; set; }
 
-        public List<(string TaskId, string? Head, IReadOnlyList<string> Tests)> Calls { get; } = [];
+        public List<(string TaskId, string? Head)> Calls { get; } = [];
 
-        public MutationGateReport? Check(string taskId, string? head, IReadOnlyList<string> tests)
+        public MutationGateReport? Check(string taskId, string? head)
         {
-            Calls.Add((taskId, head, [.. tests]));
+            Calls.Add((taskId, head));
             if (Error is not null)
             {
                 throw Error;
@@ -1630,11 +2397,14 @@ public sealed class MutationGateTests
 
         public string[] Arguments { get; private set; } = [];
 
+        public Action<string[]>? OnRun { get; set; }
+
         public GitResult Run(string root, params string[] arguments)
         {
             Root = root;
             Arguments = arguments;
             Calls.Add((root, arguments));
+            OnRun?.Invoke(arguments);
             return _results.Count > 0 ? _results.Dequeue() : new GitResult(0, string.Empty, string.Empty);
         }
 

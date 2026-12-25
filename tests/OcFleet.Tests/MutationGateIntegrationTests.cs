@@ -1,4 +1,7 @@
+using Microsoft.Data.Sqlite;
 using OcFleet.Core;
+using OcFleet.Engine;
+using TaskStatus = OcFleet.Core.TaskStatus;
 
 namespace OcFleet.Tests;
 
@@ -76,6 +79,83 @@ public sealed class MutationGateIntegrationTests
         + "    }\n"
         + "}\n";
 
+    private const string ZeroMatchTest =
+        "namespace FixtureTests;\n"
+        + "\n"
+        + "public sealed class AttemptBudgetTests\n"
+        + "{\n"
+        + "}\n";
+
+    // Test kind: true external-boundary integration test through the engine
+    // composition root over real git, SQLite, filesystem, and a recording
+    // process runner.
+    [Fact]
+    public void CompositionOpenRejectsUnmappedChangedFileWithUnavailableAndLeavesStatusUnchanged()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var runner = new RecordingProcessRunner();
+        var board = OpenGateBoard(repo, runner);
+        var task = AddClaimedTask(board);
+        var head = TempRepo.CommitInWorktree(
+            task.Worktree!,
+            ("src/Unmapped.cs", AttemptBudgetSource));
+
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => board.Submit(task.Id, "summary", head, "evidence", ["Submitted.BogusTests"]));
+
+        // Assert
+        Assert.Equal(MutationGateModes.Unavailable, error.Code);
+        Assert.Contains("src/Unmapped.cs", error.Message, StringComparison.Ordinal);
+        Assert.Empty(runner.RunCalls);
+        Assert.Equal(TaskStatus.Doing, board.GetTask(task.Id, includeReviews: false, includeAttachments: false).Status);
+    }
+
+    // Test kind: true external-boundary integration test through the engine
+    // composition root over real git, SQLite, filesystem, and a recording
+    // process runner.
+    [Fact]
+    public void CompositionOpenIgnoresSubmittedTestNamesAndUsesEngineMappedFilter()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var runner = new RecordingProcessRunner()
+            .Respond(new ProcessResult(0, string.Empty, string.Empty))
+            .Respond(new ProcessResult(0, string.Empty, string.Empty))
+            .Respond(new ProcessResult(0, string.Empty, string.Empty))
+            .Respond(new ProcessResult(1, string.Empty, string.Empty));
+        var board = OpenGateBoard(repo, runner);
+        var task = AddClaimedTask(board);
+        var head = TempRepo.CommitInWorktree(
+            task.Worktree!,
+            ("src/AttemptBudget.cs", AttemptBudgetSource),
+            ("tests/OcFleet.Tests/AttemptBudgetTests.cs", BehaviorTest));
+
+        // Act
+        var submitted = board.Submit(task.Id, "summary", head, "evidence", ["Bogus.SubmittedTests"]);
+
+        // Assert
+        Assert.Equal(TaskStatus.Review, submitted.Status);
+        var refreshed = board.GetTask(task.Id, includeReviews: true, includeAttachments: false);
+        var submittedEvent = refreshed.Events!.Single(item => item.Kind == "submitted");
+        Assert.Equal(
+            ["Bogus.SubmittedTests"],
+            submittedEvent.Data.GetProperty("tests").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal(4, runner.RunCalls.Count);
+        var testCalls = runner.RunCalls.Where(call => call.Arguments.Contains("test")).ToArray();
+        Assert.Equal(2, testCalls.Length);
+        Assert.All(testCalls, call =>
+        {
+            var filterIndex = Array.IndexOf(call.Arguments, "--filter");
+            Assert.True(filterIndex >= 0);
+            Assert.Equal("FullyQualifiedName~FixtureTests.AttemptBudgetTests.", call.Arguments[filterIndex + 1]);
+        });
+        Assert.DoesNotContain(
+            runner.RunCalls,
+            call => call.Arguments.Any(argument => argument.Contains("Bogus", StringComparison.Ordinal)));
+    }
+
     // Test kind: true external-boundary integration test over git, filesystem,
     // and the dotnet test process.
     [Fact]
@@ -88,8 +168,7 @@ public sealed class MutationGateIntegrationTests
         var gate = CreateGate(repo.Root, reporter);
 
         // Act
-        var error = Assert.Throws<FleetException>(
-            () => gate.Check("T-1", head, ["FixtureTests.AttemptBudgetTests"]));
+        var error = Assert.Throws<FleetException>(() => gate.Check("T-1", head));
 
         // Assert
         Assert.Equal(MutationGateModes.Survived, error.Code);
@@ -97,7 +176,7 @@ public sealed class MutationGateIntegrationTests
         Assert.Contains("src/AttemptBudget.cs", error.Message, StringComparison.Ordinal);
         Assert.Contains("line 4", error.Message, StringComparison.Ordinal);
         Assert.Contains("< to <=", error.Message, StringComparison.Ordinal);
-        Assert.Contains("FixtureTests.AttemptBudgetTests", error.Message, StringComparison.Ordinal);
+        Assert.Contains("FixtureTests.AttemptBudgetTests.", error.Message, StringComparison.Ordinal);
         Assert.Empty(reporter.Reports);
         Assert.Equal(1, repo.WorktreeCount());
     }
@@ -114,7 +193,7 @@ public sealed class MutationGateIntegrationTests
         var gate = CreateGate(repo.Root, reporter);
 
         // Act
-        var report = gate.Check("T-1", head, ["FixtureTests.AttemptBudgetTests"]);
+        var report = gate.Check("T-1", head);
 
         // Assert
         Assert.NotNull(report);
@@ -126,6 +205,57 @@ public sealed class MutationGateIntegrationTests
         Assert.Equal("T-1", reported.TaskId);
         Assert.Equal(report, reported.Report);
         Assert.Equal(1, repo.WorktreeCount());
+    }
+
+    // Test kind: true external-boundary integration test over git, filesystem,
+    // and the dotnet test process.
+    [Fact]
+    public void ZeroMatchMappedFilterFailsUnavailable()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var head = repo.CommitAttemptBudget("T-1", ZeroMatchTest);
+        var reporter = new RecordingReporter();
+        var gate = CreateGate(repo.Root, reporter);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => gate.Check("T-1", head));
+
+        // Assert
+        Assert.Equal(MutationGateModes.Unavailable, error.Code);
+        Assert.Contains("baseline test", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(reporter.Reports);
+        Assert.Equal(1, repo.WorktreeCount());
+    }
+
+    // Test kind: true external-boundary integration test over SQLite and the
+    // filesystem through the board mutation-gate source.
+    [Theory]
+    [InlineData("fail", MutationGateMode.Fail)]
+    [InlineData("off", MutationGateMode.Off)]
+    public void BoardMutationGateSourceReadsModeFromBoardConfig(string configured, MutationGateMode expected)
+    {
+        // Arrange
+        var root = Path.Combine(Path.GetTempPath(), "oc-fleet-mutation-source-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, ".fleet"));
+        try
+        {
+            new FleetDbContextFactory(root, create: true).EnsureCreated();
+            var board = TestBoards.Open(root);
+            board.BindConfig(new FleetConfig { MutationGate = configured });
+            var source = new FleetBoardMutationGateSource(board);
+
+            // Act
+            var mode = source.Mode();
+
+            // Assert
+            Assert.Equal(expected, mode);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     // Test kind: true external-boundary integration test over git and the
@@ -188,10 +318,43 @@ public sealed class MutationGateIntegrationTests
         Assert.Equal(1, repo.WorktreeCount());
     }
 
+    private static IEngineBoard OpenGateBoard(TempRepo repo, RecordingProcessRunner runner)
+    {
+        _ = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
+        var source = new FleetBoardSource(
+            new FleetRootPaths(TestFiles.FileSystem),
+            TestBoards.Source(new SystemGitProbe()),
+            TestClocks.Real(),
+            TestFiles.FileSystem,
+            new SystemGitProbe(),
+            runner);
+        var board = source.Open(repo.Root) ?? throw new InvalidOperationException("board did not open");
+        var config = FleetConfig.Load(repo.Root, TestFiles.FileSystem);
+        config.MutationGate = "fail";
+        config.TddEnabled = false;
+        config.Wip.Doing = 4;
+        board.BindConfig(config);
+        return board;
+    }
+
+    private static FleetTask AddClaimedTask(IEngineBoard board)
+    {
+        var task = board.AddTask(new AddTaskRequest
+        {
+            Title = "Mutation gate task",
+            Acceptance = "done",
+            Size = TaskSize.S,
+            Touches = ["src/AttemptBudget.cs"],
+            Ready = true,
+        });
+        return board.ClaimTask(task.Id, "worker", null, null);
+    }
+
     private static MutationGate CreateGate(string repoRoot, IMutationGateReporter reporter) =>
         new(
             new FixedSource(MutationGateMode.Fail),
             new GitMutationDiffSource(new SystemGitProbe(), repoRoot, () => "main"),
+            new GitMutationTestMap(new SystemGitProbe(), repoRoot),
             new GitWorktreeMutationFixture(new SystemGitProbe(), new SystemFleetFileSystem(), repoRoot),
             new DotnetMutationTestProcess(new SystemProcessRunner()),
             reporter,
@@ -242,6 +405,25 @@ public sealed class MutationGateIntegrationTests
             GitRunner.Ensure(Root, "checkout", "-q", "-b", FleetBoard.BranchName(taskId));
             Write(path, content);
             return Commit();
+        }
+
+        public static string CommitInWorktree(string worktree, params (string Path, string Content)[] files)
+        {
+            foreach (var (path, content) in files)
+            {
+                var fullPath = Path.Combine(worktree, path.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+                File.WriteAllText(fullPath, content);
+            }
+
+            foreach (var (path, _) in files)
+            {
+                GitRunner.Ensure(worktree, "add", "--", path);
+            }
+
+            GitRunner.Ensure(worktree, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "task");
+            return GitRunner.Out(worktree, ["rev-parse", "HEAD"])
+                   ?? throw new InvalidOperationException("commit head is missing");
         }
 
         public int WorktreeCount() =>
