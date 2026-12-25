@@ -1161,6 +1161,107 @@ async function recoverLoopModelLeased(
     }
 }
 
+/** The persisted replacement-candidate record the engine lifecycle holds. */
+export type LoopCandidateSnapshot = {
+    readonly candidate?: string | null
+    readonly placement?: string | null
+    readonly generation: number
+}
+
+/** Reply of the generation-fenced candidate clear. */
+export type LoopCandidateClearReply = {
+    readonly action: "cleared" | "stale" | "none"
+    readonly generation: number
+}
+
+/** Query port: reads the persisted candidate without writing anything. */
+export type LoopCandidateReader = {
+    readCandidate(projectRoot: string): Promise<LoopCandidateSnapshot>
+}
+
+/** Command port: clears the candidate only at the expected generation. */
+export type LoopCandidateWriter = {
+    clearCandidate(projectRoot: string, generation: number): Promise<LoopCandidateClearReply>
+}
+
+export type LoopCandidatePort = LoopCandidateReader & LoopCandidateWriter
+
+/** Ports candidate cleanup needs; the lease is held by the caller. */
+export type LoopCandidateDeps = LoopSessionLookupDeps & {
+    readonly candidates: LoopCandidatePort
+    archiveSession(sessionID: string): Promise<void>
+    logError(message: string): void
+}
+
+/**
+ * Clear the stored candidate when it still names `candidate`. The clear is
+ * fenced by the generation just read; a stale reply is re-read once and never
+ * forced, so a newer transition is never overwritten.
+ */
+export async function clearLoopCandidate(
+    projectRoot: string,
+    candidate: string,
+    deps: Pick<LoopCandidateDeps, "candidates">,
+): Promise<"cleared" | "none" | "stale"> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        const snapshot = await deps.candidates.readCandidate(projectRoot)
+        if (snapshot.candidate !== candidate) return "none"
+        const reply = await deps.candidates.clearCandidate(projectRoot, snapshot.generation)
+        if (reply.action !== "stale") return reply.action
+    }
+    return "stale"
+}
+
+export type LoopCandidateOutcome = {
+    readonly action: "none" | "committed" | "archived" | "retained" | "stale" | "busy"
+    readonly candidate?: string
+    readonly error?: string
+}
+
+/**
+ * Settle a stored replacement candidate under the loop lease. A candidate that
+ * is the tracked live loop session was committed, so only the record is
+ * cleared. Otherwise the candidate is archived (a session that no longer
+ * exists counts as archived) and the record is cleared only after the archive
+ * is confirmed; a failed archive keeps the record for the next retry. Never
+ * throws.
+ */
+export async function settleLoopCandidate(projectRoot: string, deps: LoopCandidateDeps): Promise<LoopCandidateOutcome> {
+    let candidate: string | null | undefined
+    try {
+        candidate = (await deps.candidates.readCandidate(projectRoot)).candidate
+        if (!candidate) return { action: "none" }
+        const tracked = await findLoopSession(projectRoot, deps)
+        let action: "committed" | "archived" = "committed"
+        if (tracked?.id !== candidate) {
+            action = "archived"
+            const info = await deps.sessionInfo(candidate).catch(() => undefined)
+            if (info) await deps.archiveSession(candidate)
+        }
+        const cleared = await clearLoopCandidate(projectRoot, candidate, deps)
+        return cleared === "stale" ? { action: "stale", candidate } : { action, candidate }
+    } catch (error) {
+        const ids = candidate ? [candidate] : []
+        deps.logError(
+            `[oc-fleet] replacement loop session ${candidate ? sessionRef(candidate) : "record"} is still pending cleanup: ${logText(error, ...ids)}`,
+        )
+        return { action: "retained", ...(candidate ? { candidate } : {}), error: describeError(error) }
+    }
+}
+
+/** Settle a retained candidate under the engine loop lease; reload and restart call this. */
+export function settleLoopCandidateLeased(
+    projectRoot: string,
+    deps: LoopCandidateDeps & { readonly lease: LoopLeasePort },
+): Promise<LoopCandidateOutcome> {
+    return withLoopLease(
+        projectRoot,
+        deps.lease,
+        (): LoopCandidateOutcome => ({ action: "busy" }),
+        () => settleLoopCandidate(projectRoot, deps),
+    )
+}
+
 export type LoopRestartAction = "restarted" | "already_replaced" | "no_session" | "config-error" | "busy" | "failed"
 
 /** The engine's compare-and-swap verdict for one restart request. */
@@ -1202,6 +1303,8 @@ export type LoopRestartDeps = LoopSessionLookupDeps &
         | "logError"
     > & {
         planRestart(input: { current?: string; expected?: string }): Promise<LoopRestartPlan>
+        /** Persisted replacement-candidate record: read to settle, cleared after a commit or confirmed archive. */
+        readonly candidates: LoopCandidatePort
     }
 
 /**
@@ -1301,6 +1404,15 @@ async function restartLoopSessionLeased(
             "open a Fleet session in this project and run fleet_loop_restart again.",
         )
     }
+    // A candidate retained by an earlier failed rollback is settled before a new
+    // one may be recorded; while it cannot be cleared the old loop stays as is.
+    const pending = await settleLoopCandidate(projectRoot, deps)
+    if (pending.action === "retained" || pending.action === "stale") {
+        return unchanged(
+            `the replacement candidate ${pending.candidate ?? "record"} from an earlier restart is still pending cleanup`,
+            "run fleet_loop_restart again once the candidate is archived.",
+        )
+    }
     // Retire first: the old loop is archived before any replacement exists, so a
     // failed archive can never leave two live loop sessions.
     try {
@@ -1324,6 +1436,17 @@ async function restartLoopSessionLeased(
             "The previous loop session was retired and no replacement is live; run fleet_tick to start one with empty context.",
     })
 
+    // Clearing is best effort: a record that stays is settled on the next reload or restart.
+    const dropCandidate = async (sessionID: string): Promise<void> => {
+        try {
+            await clearLoopCandidate(projectRoot, sessionID, deps)
+        } catch (error) {
+            deps.logError(
+                `[oc-fleet] could not clear the replacement candidate ${sessionRef(sessionID)}: ${logText(error, sessionID)}`,
+            )
+        }
+    }
+
     let created: LoopSessionCreated
     try {
         created = await deps.createSession(
@@ -1339,12 +1462,15 @@ async function restartLoopSessionLeased(
         return noLiveLoop(describeError(error))
     }
     if (!created.parentID) {
+        let archived = false
         const refusal = await refuseParentlessLoopSession(created.id, {
             archive: async ({ sessionID }) => {
                 await deps.archiveSession(sessionID)
+                archived = true
             },
         })
         deps.logError(`[oc-fleet] ${redactSessionIds(refusal.message, created.id)}`)
+        if (archived) await dropCandidate(created.id)
         return noLiveLoop(refusal.message)
     }
 
@@ -1356,6 +1482,7 @@ async function restartLoopSessionLeased(
         try {
             await deps.archiveSession(created.id)
         } catch {
+            // Rollback failed: the candidate record stays so a reload or the next restart retries the archive.
             return {
                 ok: false,
                 action: "failed",
@@ -1366,8 +1493,11 @@ async function restartLoopSessionLeased(
                 next_step: `The loop uses session ${created.id}; fix the session storage failure and run fleet_models to confirm.`,
             }
         }
+        await dropCandidate(created.id)
         return noLiveLoop(`Tracking the replacement session ${created.id} failed: ${trackingError}.`)
     }
+    // Committed: the candidate is now the tracked loop session.
+    await dropCandidate(created.id)
 
     let prepareError: unknown
     try {

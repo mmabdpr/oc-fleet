@@ -45,6 +45,10 @@ import {
     loopRoutingMarkerKey,
     loopSessionArchiveFailure,
     redactSessionIds,
+    type LoopCandidateClearReply,
+    type LoopCandidateOutcome,
+    type LoopCandidatePort,
+    type LoopCandidateSnapshot,
     type LoopRestartPlan,
     type LoopRestartResult,
     loopSessionKey,
@@ -53,6 +57,7 @@ import {
     pickLoopParent,
     recoverLoopModel,
     restartLoopSession,
+    settleLoopCandidateLeased,
     rejectedConfigError,
     resolveAgentModels,
     routingFromBinding,
@@ -1072,6 +1077,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return created
     }
 
+    // Engine-backed lifecycle port: the read is a query, the clear is a
+    // generation-fenced command.
+    const loopCandidates: LoopCandidatePort = {
+        readCandidate: (projectRoot) =>
+            enginePort(projectRoot).call<LoopCandidateSnapshot>("loop_candidate_read", {}, projectRoot),
+        clearCandidate: (projectRoot, generation) =>
+            enginePort(projectRoot).call<LoopCandidateClearReply>("loop_candidate_clear", { generation }, projectRoot),
+    }
+
     const loopSessionDeps: LoopSessionDeps = {
         lease: loopLease,
         resolveParent: resolveLoopParent,
@@ -1140,7 +1154,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     // tool calls share the in-flight promise; the file-backed maintenance lease
     // serializes separate plugin instances that serve the same project root, so
     // they cannot both create a replacement when the host lacks model retarget.
-    const loopOperationByRoot = new Map<string, Promise<unknown>>()
+    const loopOperationByRoot = new Map<string, { readonly kind: string; readonly promise: Promise<unknown> }>()
     const modelRecoveryBusy = (): LoopModelRecoveryResult => ({
         ok: false,
         action: "busy",
@@ -1159,10 +1173,19 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         next_step:
             "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_loop_restart.",
     })
-    const withLoopOperation = <T>(projectRoot: string, busy: () => T, run: () => Promise<T>): Promise<T> => {
+    const withLoopOperation = <T>(
+        projectRoot: string,
+        busy: () => T,
+        run: () => Promise<T>,
+        kind = "loop",
+    ): Promise<T> => {
         const running = loopOperationByRoot.get(projectRoot)
         if (running) {
-            return running as Promise<T>
+            // Callers of the same kind share the result; a different kind (such as
+            // the reload cleanup) waits its turn so it never returns another result.
+            if (running.kind === kind) return running.promise as Promise<T>
+            const again = () => withLoopOperation(projectRoot, busy, run, kind)
+            return running.promise.then(again, again)
         }
         // Register the in-flight promise before any wait so duplicate calls
         // share it instead of racing for the shared lease. A compaction in this
@@ -1192,7 +1215,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })().finally(() => {
             loopOperationByRoot.delete(projectRoot)
         })
-        loopOperationByRoot.set(projectRoot, operation)
+        loopOperationByRoot.set(projectRoot, { kind, promise: operation })
         return operation
     }
     // One loop operation per project root at a time. Within this instance
@@ -1211,6 +1234,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         withLoopOperation(projectRoot, loopRestartBusy, () =>
             restartLoopSession(projectRoot, parentSessionID, expectedSession, {
                 ...loopModelRecoveryDeps,
+                candidates: loopCandidates,
                 planRestart: (input) =>
                     enginePort(projectRoot).call<LoopRestartPlan>("loop_restart_plan", input, projectRoot),
             }),
@@ -2910,6 +2934,24 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })
     })
 
+    // After a reload, the first poll that owns the ticker retries cleanup of a
+    // replacement candidate an earlier failed rollback left behind. It is best
+    // effort, runs once per root, and never fails a tick; the tick starts after
+    // it so a replacement is never created beside an unsettled candidate.
+    const candidateSettled = new Set<string>()
+    const settleCandidateOnce = async (projectRoot: string): Promise<void> => {
+        if (candidateSettled.has(projectRoot)) return
+        candidateSettled.add(projectRoot)
+        await withLoopOperation(
+            projectRoot,
+            (): LoopCandidateOutcome => ({ action: "busy" }),
+            () => settleLoopCandidateLeased(projectRoot, { ...loopSessionDeps, candidates: loopCandidates }),
+            "candidate-cleanup",
+        ).catch((error: unknown) => {
+            deps.console.warn(`[oc-fleet] replacement candidate cleanup failed: ${message(error)}`)
+        })
+    }
+
     const timer = deps.setInterval(() => {
         for (const projectRoot of tickRoots) {
             void claimTicker(projectRoot).then((claimed) => {
@@ -2919,9 +2961,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     void watchLoopStall(projectRoot, loopStallDeps).catch((error: unknown) => {
                         deps.console.error(`[oc-fleet] loop stall watch: ${message(error)}`)
                     })
-                    void runTick(projectRoot).catch((error: unknown) => {
-                        deps.console.error(`[oc-fleet] tick loop: ${message(error)}`)
-                    })
+                    void settleCandidateOnce(projectRoot)
+                        .then(() => runTick(projectRoot))
+                        .catch((error: unknown) => {
+                            deps.console.error(`[oc-fleet] tick loop: ${message(error)}`)
+                        })
                     return
                 }
                 // A denied claim means the engine is paused or another live
