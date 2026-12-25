@@ -132,7 +132,8 @@ host and never changes the user's OpenCode layout or edits `drafts.sqlite`.
 The default host serves the packaged Psychoscript modules. For features that
 only exist in the Solid GUI board (`plugin/src/gui.tsx`), start the server with
 `startPluginHostServer({ solidBoard: true })`. The option is off by default and
-never changes the `/` and `/plugin/*.js` routes.
+never changes the `/` and `/plugin/*.js` routes. The board loads only through
+the explicit `/solid/` route; there is no renderer query alias on the default page.
 
 - `GET /solid/` serves `fixtures/solid-board-host.html`, which loads the bundle.
   Query parameters: `mode=sidebar|popup|inbox` (default `sidebar`; any other value returns HTTP 400), `width`, `directory`. Popup and
