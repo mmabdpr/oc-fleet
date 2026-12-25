@@ -166,8 +166,12 @@ Guest resources are isolated per run: workspace
 pid record, a per-run temporary directory `/tmp/oc-fleet-ui-tmp-<run-id>`
 exposed to suites as `TMPDIR` so snap-confined browsers can create their
 profiles inside it, plus the agent log
-`/tmp/oc-fleet-ui-attest-<run-id>.log`. The runner makes the shared
-`/var/run/oc-fleet-ui-isolation` root traversable for the non-root test user even
+`/tmp/oc-fleet-ui-attest-<run-id>.log`. Pass `--guest-root` (for example
+`/var/tmp/oc-fleet-ui`) to place per-run workspaces on a larger guest
+filesystem when the default `/tmp` tmpfs cannot hold two concurrent
+dependency installs; the temporary directory and channel paths remain under
+`/tmp` and `/var/run` so browser confinement is unchanged. The runner makes the
+shared `/var/run/oc-fleet-ui-isolation` root traversable for the non-root test user even
 when the root umask would create it restrictive. `check` and `recover`
 classify records read-only: an active record is reported and its agent is never
 signalled, stopped, or cleared, while only a stale record that recovery
@@ -287,8 +291,9 @@ and raise the catalog version.
 
 Parallels occasionally fails a guest `prlctl exec` with exit code 255 and the
 message `PrlJob_GetResult: Invalid argument` even though the guest is healthy.
-The driver retries only read-only probes (the guest user and root identity
-checks, the Node.js lookup, and every provisioning probe and re-probe) and
+The runner and driver retry only read-only probes (the guest user and root
+identity checks, the Node.js lookup, artifact path existence probes, and every
+provisioning probe and re-probe) and
 commands explicitly classified as idempotent run-state commands (dependency
 installation, agent stop, and per-run guest cleanup) when they fail with exactly
 that exit code and message, up to three attempts in total with a short pause
