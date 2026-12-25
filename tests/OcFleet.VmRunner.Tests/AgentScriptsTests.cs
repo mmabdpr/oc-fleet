@@ -28,7 +28,7 @@ public sealed class AgentScriptsTests
 
     // Test kind: state-based unit test for the per-run guest path layout.
     [Fact]
-    public void PerRunPathsStayInsideTheRunDirectory()
+    public void PerRunPathsAreSpecificToTheRun()
     {
         // Arrange
         // Act
@@ -46,7 +46,7 @@ public sealed class AgentScriptsTests
         Assert.Equal("/var/run/oc-fleet-ui-isolation/run-1/ready", paths.Ready);
         Assert.Equal("/var/run/oc-fleet-ui-isolation/run-1/agent-run-1.pid", paths.Pid);
         Assert.Equal("/tmp/oc-fleet-ui-attest-run-1.log", paths.Log);
-        Assert.Equal("/var/run/oc-fleet-ui-isolation/run-1/tmp", paths.Temp);
+        Assert.Equal("/tmp/oc-fleet-ui-tmp-run-1", paths.Temp);
     }
 
     // Test kind: true external-boundary test running the launch script through a real shell.
@@ -101,7 +101,48 @@ public sealed class AgentScriptsTests
             // Assert
             Assert.Equal(0, exit);
             Assert.True(File.Exists(paths.Pid));
-            Assert.True(Directory.Exists(Path.Combine(paths.Directory, "tmp")));
+            Assert.True(Directory.Exists(paths.Temp));
+            Assert.Equal(
+                UnixFileMode.StickyBit
+                | UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+                | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute,
+                File.GetUnixFileMode(paths.Temp));
+        }
+        finally
+        {
+            RunShell(Stop(paths));
+        }
+    }
+
+    // Test kind: true external-boundary test that the shared channel root stays traversable for
+    // the non-root test user even when the root user's umask would create it restrictive.
+    [Fact]
+    public void LaunchMakesTheSharedChannelRootTraversableForTheNonRootTestUser()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var channelRoot = state.PathFor("channel-root");
+        var paths = new ScriptPaths(Path.Combine(channelRoot, "run-a"), channelRoot);
+        var launch = Launch(paths, Idle);
+        try
+        {
+            // Act
+            var exit = RunShell($"umask 027; {launch}");
+
+            // Assert
+            Assert.Equal(0, exit);
+            var mode = File.GetUnixFileMode(channelRoot);
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+                | UnixFileMode.OtherRead | UnixFileMode.OtherExecute,
+                mode);
         }
         finally
         {
@@ -575,7 +616,9 @@ public sealed class AgentScriptsTests
     {
         var runMarker = marker ?? Marker;
         return AgentScripts.Launch(
+            paths.ChannelRoot,
             paths.Directory,
+            paths.Temp,
             paths.Socket,
             paths.Ready,
             paths.Pid,
@@ -677,8 +720,10 @@ public sealed class AgentScriptsTests
         throw new TimeoutException($"{path} was not written");
     }
 
-    private sealed record ScriptPaths(string Directory)
+    private sealed record ScriptPaths(string Directory, string? SharedRoot = null)
     {
+        public string ChannelRoot => SharedRoot ?? Directory;
+
         public string Socket => Path.Combine(Directory, "attest.sock");
 
         public string Ready => Path.Combine(Directory, "ready");
@@ -686,5 +731,7 @@ public sealed class AgentScriptsTests
         public string Pid => Path.Combine(Directory, "agent.pid");
 
         public string Log => Path.Combine(Directory, "agent.log");
+
+        public string Temp => Path.Combine(Directory, "tmp");
     }
 }

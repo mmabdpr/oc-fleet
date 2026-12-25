@@ -793,7 +793,9 @@ internal sealed class VmRunnerService(
             var pidPath = AgentScripts.RunPidPath(runId);
             var logPath = AgentScripts.LogPath(runId);
             var launchScript = AgentScripts.Launch(
+                AgentScripts.ChannelRoot,
                 channelDirectory,
+                AgentScripts.TempPath(runId),
                 socketPath,
                 readyPath,
                 pidPath,

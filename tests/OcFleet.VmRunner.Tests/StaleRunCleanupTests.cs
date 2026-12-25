@@ -31,6 +31,8 @@ public sealed class StaleRunCleanupTests
             Directory.CreateDirectory(Path.Combine(channelRoot, RunA));
             Directory.CreateDirectory(Path.Combine(channelRoot, RunB));
             Directory.CreateDirectory(logs);
+            Directory.CreateDirectory(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}"));
+            Directory.CreateDirectory(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunB}"));
             File.WriteAllText(Path.Combine(guestRoot, RunB, "repo", "keep.txt"), "b");
             File.WriteAllText(Path.Combine(channelRoot, RunB, "attest.sock"), "b");
             File.WriteAllText(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log"), "a");
@@ -45,9 +47,11 @@ public sealed class StaleRunCleanupTests
             Assert.Equal(0, exit);
             Assert.False(Directory.Exists(Path.Combine(guestRoot, RunA)));
             Assert.False(Directory.Exists(Path.Combine(channelRoot, RunA)));
+            Assert.False(Directory.Exists(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunA}")));
             Assert.False(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunA}.log")));
             Assert.True(File.Exists(Path.Combine(guestRoot, RunB, "repo", "keep.txt")));
             Assert.True(File.Exists(Path.Combine(channelRoot, RunB, "attest.sock")));
+            Assert.True(Directory.Exists(Path.Combine(logs, $"oc-fleet-ui-tmp-{RunB}")));
             Assert.True(Directory.Exists(Path.Combine(guestRoot, "keep-me")));
             Assert.True(File.Exists(Path.Combine(logs, $"oc-fleet-ui-attest-{RunB}.log")));
             Assert.True(File.Exists(Path.Combine(logs, "unrelated.log")));

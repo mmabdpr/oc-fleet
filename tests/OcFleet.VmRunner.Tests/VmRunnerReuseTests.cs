@@ -925,6 +925,7 @@ public sealed class VmRunnerReuseTests
         Assert.True(cleanup.RetryTransient);
         Assert.Contains("/tmp/oc-fleet-ui/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.Contains("/var/run/oc-fleet-ui-isolation/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("/tmp/oc-fleet-ui-tmp-run-old", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("*", cleanup.Arguments[2], StringComparison.Ordinal);
         var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
         Assert.Contains("stale_cleanup=cleared:run-old", log, StringComparison.Ordinal);

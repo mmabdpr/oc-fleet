@@ -866,6 +866,7 @@ public sealed class VmRunnerServiceTests
         Assert.True(cleanup.RetryTransient);
         Assert.Contains("/tmp/guest/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.Contains("/var/run/oc-fleet-ui-isolation/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("/tmp/oc-fleet-ui-tmp-run-001", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.Contains("/tmp/oc-fleet-ui-attest-run-001.log", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("*", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("for p in", cleanup.Arguments[2], StringComparison.Ordinal);

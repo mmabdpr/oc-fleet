@@ -162,9 +162,13 @@ run id and its own host-local ownership record, and the runner never takes a
 VM-global exclusive lock, so distinct runs are bounded only by real VM capacity.
 Guest resources are isolated per run: workspace
 `/tmp/oc-fleet-ui/<run-id>/repo`, channel directory
-`/var/run/oc-fleet-ui-isolation/<run-id>` holding the socket, ready file, pid
-record, and a per-run temporary directory exposed to suites as `TMPDIR`, plus
-the agent log `/tmp/oc-fleet-ui-attest-<run-id>.log`. `check` and `recover`
+`/var/run/oc-fleet-ui-isolation/<run-id>` holding the socket, ready file, and
+pid record, a per-run temporary directory `/tmp/oc-fleet-ui-tmp-<run-id>`
+exposed to suites as `TMPDIR` so snap-confined browsers can create their
+profiles inside it, plus the agent log
+`/tmp/oc-fleet-ui-attest-<run-id>.log`. The runner makes the shared
+`/var/run/oc-fleet-ui-isolation` root traversable for the non-root test user even
+when the root umask would create it restrictive. `check` and `recover`
 classify records read-only: an active record is reported and its agent is never
 signalled, stopped, or cleared, while only a stale record that recovery
 exclusively acquires can be stopped and removed. A run stops the selected VM
@@ -189,8 +193,9 @@ A stale record observed while the VM is stopped is not cleared blindly: it stays
 cleanup-pending and exits 0 without guest commands, because the guest cannot be
 inspected while stopped. When the VM is running again, recovery or a new run's
 start sweep exclusively acquires that stale record and removes only that run's
-exact guest paths (workspace, channel directory, and log; never a glob) before
-clearing the record. If cleanup fails, the record is kept for a later attempt.
+exact guest paths (workspace, channel directory, temporary directory, and log;
+never a glob) before clearing the record. If cleanup fails, the record is kept
+for a later attempt.
 
 Residual risk: an older runner binary does not honor the new per-VM power gate
 and may still stop the VM while a newer run is active. Do not stop a VM that a

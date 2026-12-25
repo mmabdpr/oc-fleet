@@ -365,6 +365,7 @@ public sealed class RecoverTests
         Assert.True(cleanup.RetryTransient);
         Assert.Contains("/tmp/oc-fleet-ui/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.Contains("/var/run/oc-fleet-ui-isolation/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("/tmp/oc-fleet-ui-tmp-run-old", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.DoesNotContain("*", cleanup.Arguments[2], StringComparison.Ordinal);
         var record = Assert.Single(fixture.Audit.Records, item => item.Phase == "recovery" && item.Action == RecoveryActions.AgentVerify);
         Assert.Equal("run-001", record.RunId);

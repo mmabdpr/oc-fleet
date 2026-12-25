@@ -32,21 +32,26 @@ internal static class AgentScripts
     /// <summary>Per-run agent log path in the guest log directory.</summary>
     public static string LogPath(string runId) => $"/tmp/oc-fleet-ui-attest-{runId}.log";
 
-    /// <summary>Per-run temporary directory inside the run's own channel directory.</summary>
-    public static string TempPath(string runId) => $"{ChannelDirectory(runId)}/tmp";
+    /// <summary>
+    /// Per-run temporary directory exposed to the suite as TMPDIR. It lives under the guest's
+    /// shared /tmp so snap-confined browsers can create profiles inside it, while remaining
+    /// unique to each run.
+    /// </summary>
+    public static string TempPath(string runId) => $"/tmp/oc-fleet-ui-tmp-{runId}";
 
     /// <summary>
     /// Removes exactly the guest paths owned by one run identity: its workspace directory, its
-    /// channel directory, and its agent log. Never expands a glob, so concurrent runs and
-    /// unrelated files are untouched. Every removal is idempotent, so repeating the command
-    /// succeeds after a partial or complete cleanup.
+    /// channel directory, its temporary directory, and its agent log. Never expands a glob, so
+    /// concurrent runs and unrelated files are untouched. Every removal is idempotent, so
+    /// repeating the command succeeds after a partial or complete cleanup.
     /// </summary>
     public static string RemoveStaleRun(string guestRoot, string channelRoot, string logDirectory, string runId)
     {
         var guestDirectory = ShellQuote.Quote($"{guestRoot}/{runId}");
         var channelDirectory = ShellQuote.Quote($"{channelRoot}/{runId}");
+        var tempDirectory = ShellQuote.Quote($"{logDirectory}/oc-fleet-ui-tmp-{runId}");
         var logPath = ShellQuote.Quote($"{logDirectory}/oc-fleet-ui-attest-{runId}.log");
-        return $"set -e; rm -rf {guestDirectory}; rm -rf {channelDirectory}; rm -f {logPath}";
+        return $"set -e; rm -rf {guestDirectory}; rm -rf {channelDirectory}; rm -rf {tempDirectory}; rm -f {logPath}";
     }
 
     /// <summary>
@@ -57,7 +62,9 @@ internal static class AgentScripts
     /// registered in time.
     /// </summary>
     public static string Launch(
+        string channelRoot,
         string channelDirectory,
+        string tempDirectory,
         string socketPath,
         string readyPath,
         string pidPath,
@@ -69,9 +76,10 @@ internal static class AgentScripts
         var staging = ShellQuote.Quote(pidPath + ".tmp");
         return "set -e; "
             + $"mkdir -p {ShellQuote.Quote(channelDirectory)}; "
+            + $"chmod 0755 {ShellQuote.Quote(channelRoot)}; "
             + $"chmod 0755 {ShellQuote.Quote(channelDirectory)}; "
-            + $"mkdir -p {ShellQuote.Quote(channelDirectory + "/tmp")}; "
-            + $"chmod 1777 {ShellQuote.Quote(channelDirectory + "/tmp")}; "
+            + $"mkdir -p {ShellQuote.Quote(tempDirectory)}; "
+            + $"chmod 1777 {ShellQuote.Quote(tempDirectory)}; "
             + $"rm -f {ShellQuote.Quote(socketPath)} {ShellQuote.Quote(readyPath)} {pidFile} {staging}; "
             + $": > {pidFile}; "
             + $"nohup sh -c {Wrapper} oc-fleet-agent {pidFile} {command} < /dev/null > {ShellQuote.Quote(logPath)} 2>&1 & "
