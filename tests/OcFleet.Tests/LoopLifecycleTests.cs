@@ -706,3 +706,21 @@ public sealed class LoopLifecycleFenceTests
         Assert.True(lifecycle.IsFenced("ses_new"));
     }
 }
+
+/// <summary>Test kind: state-based unit test of placement on a lifecycle that never fenced a session.</summary>
+public sealed class LoopLifecyclePlaceWithoutFenceTests
+{
+    [Fact]
+    public void PlaceStoresTheSessionWhenNothingWasEverFenced()
+    {
+        // Arrange
+        var lifecycle = new RecordingLifecycleStore().Open();
+
+        // Act
+        var placed = lifecycle.Place("ses_new");
+
+        // Assert
+        Assert.True(placed);
+        Assert.Equal("ses_new", lifecycle.Placement);
+    }
+}

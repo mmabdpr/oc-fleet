@@ -3454,7 +3454,8 @@ test("the poll replaces a stalled loop once, interrupts its turn, and records th
         assert.equal(observed?.params.session, "ses_live")
         assert.equal(observed?.params.pending_forms, 0)
         assert.equal(h.engineCalls.filter((call) => call.method === "loop_restart_plan").length, 1)
-        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live"])
+        // One interrupt from the stall handler and one from retiring the old loop.
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live", "ses_live"])
         const outcome = h.engineCalls.find((call) => call.method === "loop_stall_outcome")
         assert.deepEqual(outcome?.params, { session: "ses_live", outcome: "restarted" })
     } finally {
@@ -3502,7 +3503,8 @@ test("the poll replaces a loop through the shared restart path when the engine a
 
         // Assert
         assert.equal(h.engineCalls.filter((call) => call.method === "loop_restart_plan").length, 1)
-        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live"])
+        // One interrupt from the stall handler and one from retiring the old loop.
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live", "ses_live"])
     } finally {
         h.runCleanup()
     }
@@ -4107,6 +4109,206 @@ test("a reload skips candidate cleanup while another operation holds the mainten
 
         // Assert
         assert.deepEqual(candidateClears(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+// Collaboration tests: restarting the loop fences the retired session in the
+// engine before it is archived, stops its in-flight tick, and never lets it
+// report or clear a replacement tick.
+
+test("restart fences the old loop before archiving it, interrupts it, and places the replacement", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        const methods = engineMethods(h)
+        assert.equal(result.action, "restarted")
+        assert.ok(methods.indexOf("loop_fence") >= 0)
+        assert.ok(methods.indexOf("loop_fence") < methods.indexOf("loop_create_reserve"))
+        const fence = h.engineCalls.find((call) => call.method === "loop_fence")
+        assert.deepEqual(fence?.params, { session: "ses_live" })
+        assert.deepEqual(h.sessionCalls.interrupt, ["ses_live"])
+        const place = h.engineCalls.find((call) => call.method === "loop_place")
+        assert.deepEqual(place?.params, { session: "ses_created" })
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("restart refuses to replace a loop the engine could not fence", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.setEngine("loop_fence", () => {
+            throw new Error("fence offline")
+        })
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.ok, false)
+        assert.equal(result.retirement_failed, true)
+        assert.match(String(result.error), /cannot be fenced.*fence offline/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(h.sessionCalls.interrupt, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("restart still replaces the loop when the host interrupt fails and logs the failure", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.behavior.interrupt = async () => {
+            throw new Error("interrupt offline")
+        }
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "restarted")
+        assert.match(h.logs.error.find((line) => line.includes("retire interrupt failed")) ?? "", /interrupt offline/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("restart still places the replacement when the engine placement record fails", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.setEngine("loop_place", () => {
+            throw new Error("place offline")
+        })
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "restarted")
+        assert.match(
+            h.logs.warn.find((line) => line.includes("cannot record the loop placement")) ?? "",
+            /place offline/,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a restart during an in-flight tick leaves the old turn unable to report and the new tick admitted", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        const waited = deferred<void>()
+        h.behavior.wait = async (sessionID) => {
+            if (sessionID === "ses_live") return await waited.promise
+        }
+        const first = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+        await restart(h)
+        const reportsBefore = h.engineCalls.filter((call) => call.method === "loop_tick").length
+
+        // Act
+        waited.resolve()
+        await flush()
+        const next = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(first.session, "ses_live")
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_tick").length, reportsBefore)
+        assert.equal(next.started, true)
+        assert.equal(next.session, "ses_created")
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("a retired loop whose in-flight wait fails posts no tick failure", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        const waited = deferred<void>()
+        h.behavior.wait = async (sessionID) => {
+            if (sessionID === "ses_live") return await waited.promise
+        }
+        await h.handlers().tick({ root: ROOT })
+        await restart(h)
+        const reportsBefore = h.engineCalls.filter((call) => call.method === "loop_tick").length
+
+        // Act
+        waited.reject(new Error("turn aborted"))
+        await flush()
+
+        // Assert
+        assert.equal(h.engineCalls.filter((call) => call.method === "loop_tick").length, reportsBefore)
+        assert.equal(
+            h.logs.error.some((line) => line.includes("tick failed")),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+        await flush()
+    }
+})
+
+test("a tick whose loop is retired before admission does not prompt it", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        let preflights = 0
+        h.setEngine("loop_preflight", async () => {
+            preflights += 1
+            if (preflights === 2) await restart(h)
+            return { initialized: true }
+        })
+
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.deepEqual(result, { started: false, reason: "the loop session was retired during admission" })
+        assert.deepEqual(h.sessionCalls.prompt ?? [], [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a placement the engine refuses does not fail the restart", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        h.setEngine("loop_place", () => ({ action: "refused" }))
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "restarted")
     } finally {
         h.runCleanup()
     }
