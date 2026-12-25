@@ -95,6 +95,7 @@ CQRS:
 - Write: invalid decisions are rejected with a stable error before the checkpoint write.
 - Guardrail: a collaboration test proves a rejection reaches neither port.
 TESTS:
+- Outcome first: each entry names the observable outcome a test asserts, mapped to an acceptance criterion.
 - Verdicts, required fields, limits: state-based unit; table-driven cases.
 - Rejection makes no board call: collaboration; recording ports.
 RISKS: A valid decision near the limit is rejected -> the error names the exact overage.
@@ -176,6 +177,10 @@ Cover these points, in this order, and omit no point:
    declared split is broken. Name the red test target: the user-observed
    behavior the worker must first see fail (red evidence), or state the red
    exemption (documentation-only, mechanical, or no testable behavior).
+   Write TESTS outcome-first: map every acceptance criterion to at least one
+   observable test that fails when its defect returns. Do not plan checks of
+   styles, props, call shapes, or private structure unless they are a
+   published contract, and name that contract.
 6. **Risks** — the concrete failure modes, their blast radius, and the
    smallest mitigation. Do not list generic risks.
 7. **Rollout** — the build, install, reload, migration, or compatibility step
