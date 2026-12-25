@@ -83,6 +83,7 @@ const SHAPE: { [key: string]: Shape } = {
     },
     opencode_bin: "string",
     agent_name: "string",
+    mutation_gate: "string",
     delivery_body: {
         enabled: "bool",
         placeholder_patterns: "strings",

@@ -760,7 +760,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         var engine = new FleetEngine(
             root,
             new EnginePorts(
-                new FleetBoardSource(_paths, boards, _clock, _fileSystem, _boardGit),
+                new FleetBoardSource(_paths, boards, _clock, _fileSystem, _boardGit, _processRunner),
                 _paths,
                 _environment,
                 _git,
@@ -3292,19 +3292,22 @@ internal sealed class FleetBoardSource : IEngineBoardSource
     private readonly IClock _clock;
     private readonly IFleetFileSystem _files;
     private readonly IGit _git;
+    private readonly IProcessRunner _processRunner;
 
     public FleetBoardSource(
         IEnginePaths paths,
         IBoardSource boards,
         IClock clock,
         IFleetFileSystem files,
-        IGit git)
+        IGit git,
+        IProcessRunner? processRunner = null)
     {
         _paths = paths;
         _boards = boards;
         _clock = clock;
         _files = files;
         _git = git;
+        _processRunner = processRunner ?? new SystemProcessRunner();
     }
 
     public IEngineBoard? Open(string root)
@@ -3321,10 +3324,19 @@ internal sealed class FleetBoardSource : IEngineBoardSource
             new FleetBoardGlossaryAliasSource(board, new FleetGlossary(root, _clock, _files)),
             new GitGlossaryDiffSource(_git, root, board.ResolveBaseRef),
             new GlossaryAliasWarningLines(Console.Error.WriteLine));
+        var mutationGate = new MutationGate(
+            new FleetBoardMutationGateSource(board),
+            new GitMutationDiffSource(_git, root, board.ResolveBaseRef),
+            new GitWorktreeMutationFixture(_git, _files, root),
+            new DotnetMutationTestProcess(_processRunner),
+            new MutationGateReportLines(Console.Error.WriteLine),
+            _clock);
         var commands = new BoardCommandHandler(
             new GlossaryAliasBoardWritePort(
                 new VisualEvidenceBoardWritePort(
-                    new FleetBoardWriteAdapter(board),
+                    new MutationBoardWritePort(
+                        new FleetBoardWriteAdapter(board),
+                        mutationGate),
                     new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))),
                 aliasGate));
         var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));

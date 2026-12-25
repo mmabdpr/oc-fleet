@@ -1,16 +1,15 @@
 # Deterministic mutation gate for changed files
 
-This note evaluates whether the engine should run a deterministic
-mutation or fault-injection check on the files a change adds, and defines the
-shape of that gate if it is adopted. It does not describe a currently enabled
-feature: the recommendation is a bounded, opt-in C# gate delivered as a
-follow-up, not a default submit gate.
+This note defines the opt-in deterministic mutation gate for changed C#
+production files and records why it is bounded and disabled by default. The
+gate is available behind the `mutation_gate` engine setting (`off` by default,
+`fail` to reject a submit on a surviving mutant or an untrustworthy verdict); it
+is not a default submit gate.
 
 ## Decision
 
 A deterministic mutation gate for changed C# production files is **feasible**
-and worth building as an **opt-in** gate. It is **not** recommended as a default
-submit gate now.
+and is implemented as an **opt-in** gate. It is **not** a default submit gate.
 
 The engine already has the three ingredients the gate needs:
 
@@ -54,8 +53,8 @@ the gate can mirror:
 - `GitDiffAddedLines.Parse` returns `AddedFileLines(Path, Lines)` in diff
   order.
 
-The mutation gate should use its own narrow read port of the same shape, with
-the same base-branch comparison and output cap, so unowned git stays behind an
+The mutation gate uses its own narrow read port of the same shape, with the
+same base-branch comparison and output cap, so unowned git stays behind an
 adapter. Unlike the glossary alias gate, which reports a skipped scan when the
 diff is `null`, the opt-in mutation gate must fail closed with
 `mutation_gate_unavailable` when the diff cannot be read.
@@ -73,14 +72,16 @@ submission event, and does not execute worker-supplied commands.
 ```text
 GlossaryAliasBoardWritePort(
     VisualEvidenceBoardWritePort(
-        FleetBoardWriteAdapter(board),
+        MutationBoardWritePort(
+            FleetBoardWriteAdapter(board),
+            mutationGate),
         new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))),
     aliasGate)
 ```
 
-A separate mutation decorator fits in the same chain. It should gate only
-`Submit`, pass `Block` and all other commands through unchanged, and stay a
-separate class from `GlossaryAliasBoardWritePort` and
+`MutationBoardWritePort` is a separate decorator in the same chain. It gates
+only `Submit`, passes `Block` and all other commands through unchanged, and
+stays a separate class from `GlossaryAliasBoardWritePort` and
 `VisualEvidenceBoardWritePort` so each gate keeps its own policy, error code,
 and test suite.
 
@@ -116,16 +117,17 @@ TimedOut)`; the engine already wraps it in `IEngineProcessPort`. The mutation
 gate can use a narrow test-process port over the same boundary instead of a
 shell command string.
 
-## Follow-up gate shape
+## Gate shape
 
 ### Opt-in setting and trigger
 
-Add an opt-in engine setting (for example `mutation_gate` with values `off`
-and `fail`, default `off`). Off performs no diff read, no fixture copy, and no
-process run. The setting is additive: it does not change the red/green TDD
-contract, the mapping or revert records, `docs/TESTING.md`, agent prompts, or
-project rules. When enabled in fail mode, `Submit` is rejected with
-`mutation_survived` or `mutation_gate_unavailable` before the inner write.
+The engine setting `mutation_gate` accepts `off` and `fail` and defaults to
+`off`; absent or unrecognized values keep the gate off. Off performs no diff
+read, no fixture copy, and no process run. The setting is additive: it does not
+change the red/green TDD contract, the mapping or revert records,
+`docs/TESTING.md`, agent prompts, or project rules. When enabled in fail mode,
+`Submit` is rejected with `mutation_survived` or `mutation_gate_unavailable`
+before the inner write.
 
 ### Candidate file selection
 
@@ -207,20 +209,24 @@ the process arguments.
 
 ### Integration point and ports
 
-Add a separate `MutationBoardWritePort`-style decorator implementing
-`IBoardWritePort` beside `GlossaryAliasBoardWritePort` and
-`VisualEvidenceBoardWritePort` in `FleetBoardSource.Open` in
-`src/OcFleet.Engine/Program.cs`. It gates `Submit` only and passes every other
-command through.
+`MutationBoardWritePort` implements `IBoardWritePort` beside
+`GlossaryAliasBoardWritePort` and `VisualEvidenceBoardWritePort` in the engine
+composition root. It gates `Submit` only and passes every other command through.
+The CLI submit command is not gated; the decorator is wired only in the engine
+composition root.
 
-The future gate sits behind three narrow ports, wired at the composition root:
+The gate sits behind three narrow ports, wired at the composition root:
 
-- a git-diff read port for candidate files and added lines (same contract shape
-  as `IGlossaryDiffSource`, with `null` mapped to `mutation_gate_unavailable`);
-- a fixture-copy port that materializes the head commit into an isolated
-  directory, applies and restores one line, and cleans up;
-- a test-process port over `IProcessRunner` that runs the fixed command with a
-  per-run timeout and returns exit code, timed-out state, and output.
+- `IMutationDiffSource` / `GitMutationDiffSource`: a git-diff read port for
+  candidate files and added lines with a unified-0 parser that keeps added line
+  numbers (same base-branch comparison and output cap as the glossary diff
+  source, with `null` mapped to `mutation_gate_unavailable`);
+- `IMutationFixturePort` / `IMutationFixture` / `GitWorktreeMutationFixture`: a
+  detached git worktree at the submitted head that applies and restores one
+  line and removes the worktree on dispose;
+- `IMutationTestProcess` / `DotnetMutationTestProcess`: runs the fixed build and
+  filtered test commands through `IProcessRunner` with explicit argument lists,
+  per-run timeouts, and no shell.
 
 ### Error codes
 
@@ -336,7 +342,11 @@ mutant is killed and the gate allows the submit.
   mapping, and revert evidence.
 - Does not edit agent prompts, `docs/TESTING.md`, the submit mapping or revert
   contract, or project rules.
-- This note requires no build, install, or reload. A follow-up implementation
-  adds the gate, configuration schema and parity checks, tests, and the
-  opt-in setting; it should stay opt-in until measured runtime on changed
-  files is within the cap.
+- The CLI submit command is outside the gate; only the engine write-port chain
+  gates `Submit`.
+- Rollout: rebuild and install the engine, then set `mutation_gate` to `fail` in
+  a workspace to enable the gate. Revert by setting it back to `off`. The
+  configuration schema, plugin acceptance mirror, and shared acceptance vectors
+  carry the setting so the engine and plugin agree on accepted values.
+- The gate stays opt-in until measured runtime on changed files is within the
+  cap.
