@@ -341,6 +341,18 @@ test("the palette command toggles the Fleet panel in the Inbox layout with no ro
     assert.equal(task.queue.length, 0)
 })
 
+test("the context palette command uses the workspace label", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const task = createFakeTask()
+
+    // Act
+    const { command } = startPlugin(fixture, task)
+
+    // Assert
+    assert.equal(command("context").title, "Fleet: Workspace context")
+})
+
 test("the palette command surfaces layout service failures from the command failure double", () => {
     // Arrange
     const { fixture, command } = startPlugin(createFailingLayoutHostFixture())

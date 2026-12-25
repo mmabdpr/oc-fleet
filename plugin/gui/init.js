@@ -236,7 +236,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     host.addCommand({
         id: "context",
-        title: "Fleet: Show context",
+        title: "Fleet: Workspace context",
         description: "Show the current Fleet workspace context",
         keywords: "fleet context status",
         section: "session",
