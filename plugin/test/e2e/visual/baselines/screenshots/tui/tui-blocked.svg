@@ -5,7 +5,7 @@
 <text x="12" y="44" xml:space="preserve"> Fleet board  [ view: panel ]  [ close ]  /repo</text>
 <text x="12" y="62" xml:space="preserve"></text>
 <text x="12" y="80" xml:space="preserve"></text>
-<text x="12" y="98" xml:space="preserve"> [ tick ]  [ pause ]</text>
+<text x="12" y="98" xml:space="preserve"> [ tick ]  [ pause ]  [ restart loop ]</text>
 <text x="12" y="116" xml:space="preserve"></text>
 <text x="12" y="134" xml:space="preserve"> distribution ██▁▁▃▁▁   ready 3 · review 0 · blocked 1</text>
 <text x="12" y="152" xml:space="preserve">   Ready     █████░░░░░░░ 3</text>
@@ -17,7 +17,7 @@
 <text x="12" y="260" xml:space="preserve"> loop idle · ticks 0 · next — · failures 0 · backoff 30s</text>
 <text x="12" y="278" xml:space="preserve">   ████████ 1  Waiting on review approval</text>
 <text x="12" y="296" xml:space="preserve"></text>
-<text x="12" y="314" xml:space="preserve"> [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ Link sorts: on ]</text>
+<text x="12" y="314" xml:space="preserve"> [ refresh ] [ actions ] [ filter ] [ tags ] [ fleet actions ] [ Link sorts: on ]</text>
 <text x="12" y="332" xml:space="preserve"> ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────</text>
 <text x="12" y="350" xml:space="preserve"> │ Backlog  Desc ↓ Last changed 3 │ │ Ready    Desc ↓ Last changed 3 │ │ Doing    Desc ↓ Last changed 0 │ │ Review   Desc ↓ Last changed 0 │ │ Blocke</text>
 <text x="12" y="368" xml:space="preserve"> │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │ —                              │ │ —                              │ │┌──────</text>

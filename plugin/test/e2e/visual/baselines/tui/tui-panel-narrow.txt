@@ -2,7 +2,7 @@
  Fleet board  [ view: panel ]  [ close ]  /repo
 
 
- [ tick ]  [ pause ]
+ [ tick ]  [ pause ]  [ restart loop ]
 
  distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
    Ready     ██████░░░░░░ 3
@@ -12,8 +12,9 @@
  sync not configured
  needs tick: no
 
- [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ Link sorts: on ]
+ [ refresh ] [ actions ] [ filter ] [ tags ] [ fleet actions ]
 
+ [ Link sorts: on ]
  ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────
  │ Backlog  Desc ↓ Last changed 3 │ │ Ready    Desc ↓ Last changed 3 │ │ Doing
  │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │ —
@@ -37,7 +38,6 @@
 
 
 
-
  █████████████████████▌
 
  ↑↓ task · ←→ lane · enter open · a actions
@@ -46,4 +46,4 @@
  r refresh/check again · / filter · v view · esc close
 
 
- /fleet maintenance · /fleet sync
+ /fleet maintenance · /fleet sync  g board tags · f lane tags
