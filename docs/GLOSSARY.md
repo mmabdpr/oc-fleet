@@ -93,6 +93,8 @@ alias rule and are kept for compatibility; see the decisions that follow.
 | integrate | Merge reviewed branches into the local base branch | |
 | deliver | Push a branch and open its change request | |
 | delivery | State of a task's change request | |
+| mutation gate | Opt-in submit gate that seeds deterministic mutants on added C# production lines and rejects a submit on a surviving mutant or an untrustworthy verdict | |
+| mutant | One deterministic fixed-operator change to a single added production line, applied in an isolated fixture copy and classified as killed, discarded, or survived | |
 
 ## Convention decisions
 
