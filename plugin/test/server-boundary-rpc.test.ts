@@ -3886,3 +3886,228 @@ test("a rejected lease release keeps the original operation error", async () => 
         h.runCleanup()
     }
 })
+
+// Collaboration tests for replacement-candidate retention. The engine lifecycle
+// is a stateful recording double of the persisted candidate record (its real
+// behavior is covered by the engine tests); the host session and storage ports
+// are the shared doubles.
+function candidateEngine(h: LoopModelHarness, initial: { candidate?: string | null; generation?: number } = {}) {
+    const state = { candidate: initial.candidate ?? null, generation: initial.generation ?? 1 }
+    h.setEngine("loop_create_resolve", (params) => {
+        state.candidate = params.session as string
+        state.generation += 1
+        return { action: "resolved", generation: state.generation }
+    })
+    h.setEngine("loop_candidate_read", () => ({
+        candidate: state.candidate,
+        placement: null,
+        generation: state.generation,
+    }))
+    h.setEngine("loop_candidate_clear", (params) => {
+        if (params.generation !== state.generation) return { action: "stale", generation: state.generation }
+        if (!state.candidate) return { action: "none", generation: state.generation }
+        state.candidate = null
+        state.generation += 1
+        return { action: "cleared", generation: state.generation }
+    })
+    return state
+}
+
+const candidateClears = (h: LoopModelHarness) => h.engineCalls.filter((call) => call.method === "loop_candidate_clear")
+
+test("fleet_loop_restart commits the replacement and clears the persisted candidate", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        const state = candidateEngine(h)
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "restarted")
+        assert.equal(state.candidate, null)
+        assert.equal(candidateClears(h).length, 1)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart clears the candidate after a confirmed rollback archive", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        const state = candidateEngine(h)
+        h.behavior.storageSet = async () => {
+            throw new Error("storage full")
+        }
+
+        // Act
+        const result = await restart(h)
+
+        // Assert
+        assert.equal(result.action, "failed")
+        assert.ok(h.sessionCalls.update.some((call) => call.sessionID === "ses_created" && call.archived === true))
+        assert.equal(state.candidate, null)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_loop_restart keeps the candidate persisted when staging and rollback both fail, and a reload retries the archive", async () => {
+    // Arrange
+    const first = await loopModelHarness()
+    const second = await loopModelHarness()
+    try {
+        liveLoop(first)
+        planByCompareAndSwap(first)
+        const state = candidateEngine(first)
+        first.behavior.storageSet = async () => {
+            throw new Error("storage full")
+        }
+        first.behavior.update = async (input) => {
+            if (input.sessionID === "ses_created") throw new Error("archive denied")
+        }
+        await restart(first)
+        const retainedAfterFailure = state.candidate
+        const clearsAfterFailure = candidateClears(first).length
+        const reloaded = candidateEngine(second, state)
+        liveLoop(second)
+        second.behavior.get = async (sessionID) => loopInfo(sessionID)
+
+        // Act
+        second.interval()
+        await second.flush(8)
+
+        // Assert
+        assert.equal(retainedAfterFailure, "ses_created")
+        assert.equal(clearsAfterFailure, 0)
+        assert.ok(second.sessionCalls.update.some((call) => call.sessionID === "ses_created" && call.archived === true))
+        assert.equal(reloaded.candidate, null)
+    } finally {
+        first.runCleanup()
+        second.runCleanup()
+    }
+})
+
+test("a reload keeps the candidate when the retried archive fails again", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        const state = candidateEngine(h, { candidate: "ses_stuck" })
+        liveLoop(h)
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        h.behavior.update = async () => {
+            throw new Error("archive denied")
+        }
+
+        // Act
+        h.interval()
+        await h.flush(8)
+
+        // Assert
+        assert.equal(state.candidate, "ses_stuck")
+        assert.deepEqual(candidateClears(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a reload warns instead of failing when the loop lease cannot be taken for candidate cleanup", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setEngine("loop_lease_acquire", () => {
+            throw new Error("engine unavailable")
+        })
+
+        // Act
+        h.interval()
+        await h.flush(8)
+
+        // Assert
+        assert.ok(h.logs.warn.some((line) => line.includes("replacement candidate cleanup failed")))
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a reload retries candidate cleanup only once however many polls follow", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        candidateEngine(h, { candidate: "ses_stuck" })
+        liveLoop(h)
+        h.behavior.get = async (sessionID) => loopInfo(sessionID)
+        let archiveAttempts = 0
+        h.behavior.update = async () => {
+            archiveAttempts += 1
+            throw new Error("archive denied")
+        }
+        h.interval()
+        await h.flush(8)
+
+        // Act
+        h.interval()
+        await h.flush(8)
+
+        // Assert
+        assert.equal(archiveAttempts, 1)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a restart issued during reload cleanup waits for the cleanup instead of sharing its result", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+        const state = candidateEngine(h, { candidate: "ses_stuck" })
+        let release: () => void = () => {}
+        const gate = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        h.behavior.get = async (sessionID) => {
+            if (sessionID === "ses_stuck") await gate
+            return loopInfo(sessionID)
+        }
+        h.interval()
+        await h.flush(2)
+        const pending = restart(h)
+        release()
+
+        // Act
+        const result = await pending
+
+        // Assert
+        assert.equal(result.action, "restarted")
+        assert.equal(state.candidate, null)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("a reload skips candidate cleanup while another operation holds the maintenance lease", async () => {
+    // Arrange
+    const lease = memoryMaintenanceLease()
+    lease.tryAcquire(ROOT, "other-operation")
+    const h = await loopModelHarness({ lease })
+    try {
+        candidateEngine(h, { candidate: "ses_stuck" })
+
+        // Act
+        h.interval()
+        await h.flush(8)
+
+        // Assert
+        assert.deepEqual(candidateClears(h), [])
+    } finally {
+        h.runCleanup()
+    }
+})

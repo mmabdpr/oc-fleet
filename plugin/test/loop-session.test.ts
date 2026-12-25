@@ -24,6 +24,9 @@ import {
     pickLoopParent,
     recoverLoopModel,
     refuseParentlessLoopSession,
+    clearLoopCandidate,
+    settleLoopCandidate,
+    settleLoopCandidateLeased,
     restartLoopSession,
     rotateLoopSession,
     resolveAgentModels,
@@ -39,6 +42,8 @@ import type {
     LoopModelRecoveryDeps,
     LoopModelStatusDeps,
     LoopLeasePort,
+    LoopCandidateClearReply,
+    LoopCandidatePort,
     LoopSessionCreateInput,
     LoopSessionDeps,
     LoopSessionInfo,
@@ -2398,6 +2403,7 @@ test("a restart reports busy and creates nothing while the lease is held", async
     const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, {
         ...fixture.deps,
         planRestart: async () => ({ action: "needs_session" }),
+        candidates: candidateStore().port,
     })
 
     // Assert
@@ -2408,8 +2414,75 @@ test("a restart reports busy and creates nothing while the lease is held", async
 // Retire-first ordering: the old loop session is archived under the lease
 // before any replacement is created, so a failed retirement can never leave
 // two live loop sessions. Test kind: collaboration (fake host ports).
-function restartDeps(fixture: ReturnType<typeof modelRecoveryFixture>) {
-    return { ...fixture.deps, planRestart: async () => ({ action: "needs_session" as const }) }
+function restartDeps(
+    fixture: ReturnType<typeof modelRecoveryFixture>,
+    candidates: LoopCandidatePort = candidateStore().port,
+) {
+    return { ...fixture.deps, candidates, planRestart: async () => ({ action: "needs_session" as const }) }
+}
+
+// In-memory double of the engine lifecycle record: a generation-fenced clear
+// that replies stale when the caller's generation is not the live one.
+function candidateStore(initial: { candidate?: string | null; generation?: number } = {}) {
+    const state = { candidate: initial.candidate ?? null, generation: initial.generation ?? 1 }
+    const clears: number[] = []
+    const hooks: { beforeClear?: () => void; readFails?: boolean } = {}
+    const port: LoopCandidatePort = {
+        readCandidate: async () => {
+            if (hooks.readFails) throw new Error("engine unavailable")
+            return { candidate: state.candidate, placement: null, generation: state.generation }
+        },
+        clearCandidate: async (_projectRoot, generation): Promise<LoopCandidateClearReply> => {
+            clears.push(generation)
+            hooks.beforeClear?.()
+            if (generation !== state.generation) return { action: "stale", generation: state.generation }
+            if (!state.candidate) return { action: "none", generation: state.generation }
+            state.candidate = null
+            state.generation += 1
+            return { action: "cleared", generation: state.generation }
+        },
+    }
+    return { state, clears, hooks, port }
+}
+
+// Create as the fenced create does: the candidate is recorded before the host reply is used.
+function recordingCreate(fixture: ReturnType<typeof modelRecoveryFixture>, store: ReturnType<typeof candidateStore>) {
+    const create = fixture.deps.createSession
+    return async (input: LoopSessionCreateInput, projectRoot: string) => {
+        const created = await create(input, projectRoot)
+        store.state.candidate = created.id
+        store.state.generation += 1
+        return created
+    }
+}
+
+function settleDeps(
+    store: ReturnType<typeof candidateStore>,
+    overrides: { tracked?: string; sessions?: string[]; archive?: (id: string) => Promise<void> } = {},
+) {
+    const calls: string[] = []
+    const sessions = new Set(overrides.sessions ?? [])
+    return {
+        calls,
+        deps: {
+            candidates: store.port,
+            liveSession: () => overrides.tracked,
+            readSessionKey: async () => undefined,
+            readLegacySessionKey: async () => undefined,
+            sessionInfo: async (id: string) =>
+                sessions.has(id) || id === overrides.tracked
+                    ? { id, parentID: "ses_parent", location: { directory: LOOP_ROOT } }
+                    : undefined,
+            archiveSession:
+                overrides.archive ??
+                (async (id: string) => {
+                    calls.push(`archive:${id}`)
+                }),
+            logError: (message: string) => {
+                calls.push(`error:${message}`)
+            },
+        },
+    }
 }
 
 test("a restart retires the old session before creating the replacement", async () => {
@@ -2587,4 +2660,361 @@ test("recovery keeps a live replacement tracked when archiving it fails after a 
     assert.equal(result.session, "ses_new")
     assert.match(result.error ?? "", /archive denied/)
     assert.match(result.next_step, /Archive session ses_new manually/)
+})
+
+// Candidate decision table. Test kind: state-based unit with in-memory ports.
+test("settling finds no candidate and writes nothing", async () => {
+    // Arrange
+    const store = candidateStore()
+    const { deps, calls } = settleDeps(store)
+
+    // Act
+    const outcome = await settleLoopCandidate(LOOP_ROOT, deps)
+
+    // Assert
+    assert.deepEqual(outcome, { action: "none" })
+    assert.deepEqual([store.clears, calls], [[], []])
+})
+
+test("settling archives an untracked candidate and clears it only after the archive", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand" })
+    const { deps, calls } = settleDeps(store, { sessions: ["ses_cand"] })
+
+    // Act
+    const outcome = await settleLoopCandidate(LOOP_ROOT, deps)
+
+    // Assert
+    assert.deepEqual(outcome, { action: "archived", candidate: "ses_cand" })
+    assert.deepEqual(calls, ["archive:ses_cand"])
+    assert.equal(store.state.candidate, null)
+})
+
+test("settling clears a candidate whose session no longer exists without archiving", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_gone" })
+    const { deps, calls } = settleDeps(store)
+
+    // Act
+    const outcome = await settleLoopCandidate(LOOP_ROOT, deps)
+
+    // Assert
+    assert.equal(outcome.action, "archived")
+    assert.deepEqual(calls, [])
+    assert.equal(store.state.candidate, null)
+})
+
+test("settling commits a candidate that is the tracked loop session without archiving it", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_live" })
+    const { deps, calls } = settleDeps(store, { tracked: "ses_live" })
+
+    // Act
+    const outcome = await settleLoopCandidate(LOOP_ROOT, deps)
+
+    // Assert
+    assert.deepEqual(outcome, { action: "committed", candidate: "ses_live" })
+    assert.deepEqual(calls, [])
+    assert.equal(store.state.candidate, null)
+})
+
+test("settling keeps the candidate and does not clear when the archive fails", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand" })
+    const { deps, calls } = settleDeps(store, {
+        sessions: ["ses_cand"],
+        archive: async () => {
+            throw new Error("archive denied")
+        },
+    })
+
+    // Act
+    const outcome = await settleLoopCandidate(LOOP_ROOT, deps)
+
+    // Assert
+    assert.equal(outcome.action, "retained")
+    assert.match(outcome.error ?? "", /archive denied/)
+    assert.equal(store.state.candidate, "ses_cand")
+    assert.deepEqual(store.clears, [])
+    assert.ok(calls.some((call) => call.startsWith("error:") && !call.includes("ses_cand")))
+})
+
+test("settling reports a retained record when the candidate cannot be read", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand" })
+    store.hooks.readFails = true
+    const { deps, calls } = settleDeps(store)
+
+    // Act
+    const outcome = await settleLoopCandidate(LOOP_ROOT, deps)
+
+    // Assert
+    assert.deepEqual([outcome.action, outcome.candidate], ["retained", undefined])
+    assert.ok(calls.some((call) => call.includes("record is still pending cleanup")))
+})
+
+test("a stale clear is re-read once and retried at the new generation", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand", generation: 3 })
+    let bumped = false
+    store.hooks.beforeClear = () => {
+        if (!bumped) {
+            bumped = true
+            store.state.generation += 1
+        }
+    }
+    const { deps } = settleDeps(store)
+
+    // Act
+    const result = await clearLoopCandidate(LOOP_ROOT, "ses_cand", deps)
+
+    // Assert
+    assert.equal(result, "cleared")
+    assert.deepEqual(store.clears, [3, 4])
+})
+
+test("a clear that stays stale is never forced and the candidate is kept", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand", generation: 3 })
+    store.hooks.beforeClear = () => {
+        store.state.generation += 1
+    }
+    const { deps } = settleDeps(store, { sessions: ["ses_cand"] })
+
+    // Act
+    const outcome = await settleLoopCandidate(LOOP_ROOT, deps)
+
+    // Assert
+    assert.deepEqual(outcome, { action: "stale", candidate: "ses_cand" })
+    assert.equal(store.state.candidate, "ses_cand")
+    assert.equal(store.clears.length, 2)
+})
+
+test("a clear leaves a newer candidate alone after a stale reply", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand", generation: 3 })
+    store.hooks.beforeClear = () => {
+        store.state.candidate = "ses_newer"
+        store.state.generation += 1
+    }
+    const { deps } = settleDeps(store)
+
+    // Act
+    const result = await clearLoopCandidate(LOOP_ROOT, "ses_cand", deps)
+
+    // Assert
+    assert.equal(result, "none")
+    assert.equal(store.state.candidate, "ses_newer")
+})
+
+test("a clear reports none when the engine finds nothing to clear", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand" })
+    store.port.clearCandidate = async () => ({ action: "none", generation: 1 })
+    const { deps } = settleDeps(store)
+
+    // Act
+    const result = await clearLoopCandidate(LOOP_ROOT, "ses_cand", deps)
+
+    // Assert
+    assert.equal(result, "none")
+})
+
+test("settling under the lease reports busy and touches nothing while the lease is held", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand" })
+    const { deps, calls } = settleDeps(store, { sessions: ["ses_cand"] })
+
+    // Act
+    const outcome = await settleLoopCandidateLeased(LOOP_ROOT, { ...deps, lease: { acquire: async () => undefined } })
+
+    // Assert
+    assert.equal(outcome.action, "busy")
+    assert.deepEqual(calls, [])
+    assert.equal(store.state.candidate, "ses_cand")
+})
+
+test("settling under the lease archives the candidate and releases the lease", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_cand" })
+    const { deps, calls } = settleDeps(store, { sessions: ["ses_cand"] })
+    const lease = leaseFixture()
+
+    // Act
+    const outcome = await settleLoopCandidateLeased(LOOP_ROOT, { ...deps, lease: lease.port })
+
+    // Assert
+    assert.equal(outcome.action, "archived")
+    assert.deepEqual(calls, ["archive:ses_cand"])
+    assert.equal(lease.state.holder, undefined)
+})
+
+// Restart staging and rollback. Test kind: collaboration (in-memory lifecycle and host doubles).
+test("a restart that commits the replacement clears the candidate", async () => {
+    // Arrange
+    const store = candidateStore()
+    const fixture = modelRecoveryFixture()
+    fixture.deps.createSession = recordingCreate(fixture, store)
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, restartDeps(fixture, store.port))
+
+    // Assert
+    assert.equal(result.action, "restarted")
+    assert.equal(store.state.candidate, null)
+    assert.equal(store.clears.length, 1)
+})
+
+test("a restart whose commit cannot clear the candidate still restarts and logs the failure", async () => {
+    // Arrange
+    const store = candidateStore()
+    const fixture = modelRecoveryFixture()
+    fixture.deps.createSession = recordingCreate(fixture, store)
+    store.port.clearCandidate = async () => {
+        throw new Error("engine unavailable")
+    }
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, restartDeps(fixture, store.port))
+
+    // Assert
+    assert.equal(result.action, "restarted")
+    assert.equal(store.state.candidate, "ses_new")
+    assert.ok(fixture.calls.some((call) => call.startsWith("error:") && call.includes("could not clear")))
+})
+
+test("a restart whose staging fails and rollback archive succeeds clears the candidate", async () => {
+    // Arrange
+    const store = candidateStore()
+    const fixture = modelRecoveryFixture({
+        rememberSession: async () => {
+            throw new Error("storage unavailable")
+        },
+    })
+    fixture.deps.createSession = recordingCreate(fixture, store)
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, restartDeps(fixture, store.port))
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.ok(fixture.calls.includes("archive:ses_new"))
+    assert.equal(store.state.candidate, null)
+})
+
+test("a restart whose staging and rollback archive both fail keeps the candidate persisted", async () => {
+    // Arrange
+    const store = candidateStore()
+    const fixture = modelRecoveryFixture({
+        rememberSession: async () => {
+            throw new Error("storage unavailable")
+        },
+        archiveSession: async () => {
+            throw new Error("archive denied")
+        },
+    })
+    fixture.deps.createSession = recordingCreate(fixture, store)
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, restartDeps(fixture, store.port))
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(result.session, "ses_new")
+    assert.equal(store.state.candidate, "ses_new")
+    assert.deepEqual(store.clears, [])
+})
+
+test("a restart that archives a parentless replacement clears the candidate", async () => {
+    // Arrange
+    const store = candidateStore()
+    const fixture = modelRecoveryFixture()
+    fixture.deps.createSession = recordingCreate(fixture, store)
+    const create = fixture.deps.createSession
+    fixture.deps.createSession = async (input, projectRoot) => ({
+        ...(await create(input, projectRoot)),
+        parentID: undefined,
+    })
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, restartDeps(fixture, store.port))
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(store.state.candidate, null)
+})
+
+test("a restart whose parentless replacement cannot be archived keeps the candidate", async () => {
+    // Arrange
+    const store = candidateStore()
+    const fixture = modelRecoveryFixture({
+        archiveSession: async () => {
+            throw new Error("archive denied")
+        },
+    })
+    const create = recordingCreate(fixture, store)
+    fixture.deps.createSession = async (input, projectRoot) => ({
+        ...(await create(input, projectRoot)),
+        parentID: undefined,
+    })
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, restartDeps(fixture, store.port))
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.equal(store.state.candidate, "ses_new")
+})
+
+test("a restart settles a retained candidate before it retires the old session", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_old_cand" })
+    const fixture = modelRecoveryFixture()
+    const info = fixture.deps.sessionInfo
+    fixture.deps.sessionInfo = async (id) =>
+        id === "ses_old_cand" ? { id, parentID: "ses_parent", location: { directory: LOOP_ROOT } } : info(id)
+
+    // Act
+    await restartLoopSession(LOOP_ROOT, undefined, undefined, restartDeps(fixture, store.port))
+
+    // Assert
+    assert.ok(fixture.calls.indexOf("archive:ses_old_cand") >= 0)
+    assert.ok(fixture.calls.indexOf("archive:ses_old_cand") < fixture.calls.indexOf("retire:ses_loop"))
+})
+
+test("a restart leaves the old session usable while a retained candidate cannot be archived", async () => {
+    // Arrange
+    const store = candidateStore({ candidate: "ses_old_cand" })
+    const fixture = modelRecoveryFixture({
+        archiveSession: async () => {
+            throw new Error("archive denied")
+        },
+    })
+    const info = fixture.deps.sessionInfo
+    fixture.deps.sessionInfo = async (id) =>
+        id === "ses_old_cand" ? { id, parentID: "ses_parent", location: { directory: LOOP_ROOT } } : info(id)
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, restartDeps(fixture, store.port))
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.match(result.error ?? "", /still pending cleanup/)
+    assert.ok(!fixture.calls.includes("retire:ses_loop"))
+    assert.deepEqual(fixture.created, [])
+})
+
+test("a restart refuses to continue when the retained candidate record cannot be read", async () => {
+    // Arrange
+    const store = candidateStore()
+    store.hooks.readFails = true
+    const fixture = modelRecoveryFixture()
+
+    // Act
+    const result = await restartLoopSession(LOOP_ROOT, undefined, undefined, restartDeps(fixture, store.port))
+
+    // Assert
+    assert.equal(result.action, "failed")
+    assert.match(result.error ?? "", /record from an earlier restart/)
+    assert.deepEqual(fixture.created, [])
 })
