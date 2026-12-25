@@ -1598,7 +1598,7 @@ internal sealed class FleetEngine(
     /// <summary>Methods a retired loop session may never call.</summary>
     private static readonly HashSet<string> FencedGuarded = new(StringComparer.Ordinal)
     {
-        "claim", "claim_next", "tool", "loop_decision", "loop_tick",
+        "claim", "claim_next", "tool",
     };
 
     /// <summary>

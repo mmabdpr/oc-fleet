@@ -38,8 +38,6 @@ public sealed partial class EngineCoverageTests
 
     [Theory]
     [InlineData("claim_next")]
-    [InlineData("loop_decision")]
-    [InlineData("loop_tick")]
     [InlineData("tool")]
     public void FencedSessionIsRefusedOnEveryGuardedRoute(string method)
     {
@@ -130,7 +128,7 @@ public sealed partial class EngineCoverageTests
     }
 
     [Fact]
-    public void PlaceRecordsTheReplacementAndRefusesAFencedSession()
+    public void PlaceRecordsTheReplacement()
     {
         // Arrange
         using var harness = new Harness();
@@ -138,11 +136,40 @@ public sealed partial class EngineCoverageTests
 
         // Act
         var placed = Json(harness.Dispatch("loop_place", SessionParams("ses_new")));
-        var refused = Json(harness.Dispatch("loop_place", SessionParams("ses_old")));
 
         // Assert
         Assert.Equal("placed", placed.GetProperty("action").GetString());
-        Assert.Equal("ses_new", refused.GetProperty("placement").GetString());
+        Assert.Equal("ses_new", placed.GetProperty("placement").GetString());
+    }
+
+    [Fact]
+    public void PlaceRefusesAFencedSession()
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("loop_fence", SessionParams("ses_old"));
+
+        // Act
+        var refused = Json(harness.Dispatch("loop_place", SessionParams("ses_old")));
+
+        // Assert
         Assert.Equal("refused", refused.GetProperty("action").GetString());
+    }
+
+    [Fact]
+    public void FenceLeavesAnInProgressTaskWithoutAnOwnerSessionAlone()
+    {
+        // Arrange
+        using var harness = new Harness();
+        var board = TestBoards.Open(harness.Root);
+        var added = board.AddTask(new AddTaskRequest { Title = "unowned", Acceptance = "done", Ready = true });
+        var task = board.ClaimTask(added.Id, "fleet-worker", null, null);
+
+        // Act
+        var reply = Json(harness.Dispatch("loop_fence", SessionParams("ses_old")));
+
+        // Assert
+        Assert.Equal(0, reply.GetProperty("requeued").GetArrayLength());
+        Assert.Equal(TaskStatus.Doing, TestBoards.Open(harness.Root).GetTask(task.Id, false, false).Status);
     }
 }

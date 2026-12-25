@@ -233,6 +233,16 @@ public sealed class FileLoopLifecycleStoreContractTests : IDisposable
     }
 
     [Fact]
+    public void SaveRoundTripsTheFencedList()
+    {
+        var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
+
+        store.Save(new LoopLifecycleCheckpoint("ses_a", null, 3, null, ["ses_old", "ses_older"]));
+
+        Assert.Equal(["ses_old", "ses_older"], store.Read().Fenced);
+    }
+
+    [Fact]
     public void SaveWritesATemporaryFileThenMovesItIntoPlace()
     {
         var files = new RecordingFileSystem();
@@ -626,7 +636,7 @@ public sealed class LoopLifecycleFenceTests
     }
 
     [Fact]
-    public void FenceIsIdempotentAndIgnoresBlankSessions()
+    public void FencingTheSameSessionAgainIsANoOp()
     {
         // Arrange
         var store = new RecordingLifecycleStore();
@@ -635,16 +645,29 @@ public sealed class LoopLifecycleFenceTests
 
         // Act
         var again = lifecycle.Fence("ses_a");
-        var blank = lifecycle.Fence("  ");
 
         // Assert
         Assert.False(again);
-        Assert.False(blank);
         Assert.Single(store.Saves);
     }
 
     [Fact]
-    public void PlaceStoresTheSessionButRefusesAFencedOrBlankOne()
+    public void FencingABlankSessionIsANoOp()
+    {
+        // Arrange
+        var store = new RecordingLifecycleStore();
+        var lifecycle = store.Open();
+
+        // Act
+        var blank = lifecycle.Fence("  ");
+
+        // Assert
+        Assert.False(blank);
+        Assert.Empty(store.Saves);
+    }
+
+    [Fact]
+    public void PlaceStoresTheReplacementSession()
     {
         // Arrange
         var lifecycle = new RecordingLifecycleStore().Open();
@@ -652,27 +675,53 @@ public sealed class LoopLifecycleFenceTests
 
         // Act
         var placed = lifecycle.Place("ses_new");
-        var refused = lifecycle.Place("ses_old");
-        var blank = lifecycle.Place(" ");
 
         // Assert
         Assert.True(placed);
-        Assert.False(refused);
-        Assert.False(blank);
         Assert.Equal("ses_new", lifecycle.Placement);
     }
 
     [Fact]
-    public void IsFencedIsFalseForBlankNullAndUnknownSessions()
+    public void PlaceRefusesAFencedSession()
+    {
+        // Arrange
+        var lifecycle = new RecordingLifecycleStore().Open();
+        _ = lifecycle.Fence("ses_old");
+
+        // Act
+        var refused = lifecycle.Place("ses_old");
+
+        // Assert
+        Assert.False(refused);
+    }
+
+    [Fact]
+    public void PlaceRefusesABlankSession()
     {
         // Arrange
         var lifecycle = new RecordingLifecycleStore().Open();
 
-        // Act and Assert
-        Assert.False(lifecycle.IsFenced(null));
-        Assert.False(lifecycle.IsFenced(" "));
-        Assert.False(lifecycle.IsFenced("ses_x"));
-        Assert.Empty(lifecycle.Fenced);
+        // Act
+        var blank = lifecycle.Place(" ");
+
+        // Assert
+        Assert.False(blank);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    [InlineData("ses_x")]
+    public void IsFencedIsFalseForBlankNullAndUnknownSessions(string? session)
+    {
+        // Arrange
+        var lifecycle = new RecordingLifecycleStore().Open();
+
+        // Act
+        var fenced = lifecycle.IsFenced(session);
+
+        // Assert
+        Assert.False(fenced);
     }
 
     [Fact]

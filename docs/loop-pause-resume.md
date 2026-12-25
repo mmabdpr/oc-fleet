@@ -413,9 +413,10 @@ first fences it in the engine (`loop_fence`), then stops its in-flight turn,
 and only then archives it:
 
 - The fence is stored durably in the loop lifecycle record. From that moment
-  the engine refuses claims, tool calls, loop decisions, and tick reports from
+  the engine refuses claims and tool calls from
   the retired session with the error code `loop_fenced`, before any state is
-  touched. A fence that cannot be stored aborts the restart and leaves the old
+  touched. A tick report or decision from the old turn is dropped by the
+  plugin, which tracks retired sessions. A fence that cannot be stored aborts the restart and leaves the old
   session untouched.
 - Tasks the retired session had already claimed are released back to ready
   immediately, even when the host still reports the session alive. Recovery
