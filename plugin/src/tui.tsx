@@ -142,7 +142,12 @@ export function detachedRunner(spawnProcess: SpawnProcess): (command: string, ar
     }
 }
 
-/** The board's per-attachment size limit, mirrored so the client can precheck. */
+/**
+ * Footer hints shown above the close action, in display order. The popup has a
+ * fixed height and fits two wrapped hint rows (the close action shares the
+ * second), so it drops the mouse hint to make room for the tag hint; the panel
+ * keeps every hint.
+ */
 const FOOTER_HINTS_HEAD = [
     "↑↓ task · ←→ lane · enter open · a actions",
     "r refresh/check again · / filter · v view · esc close",
@@ -151,17 +156,12 @@ const FOOTER_HINTS_HEAD = [
 const TAG_HINT = "g board tags · f lane tags"
 const TICK_HINT = "t tick · p pause/resume · s sort · d direction · y link sorts"
 
-/**
- * Keyboard hints shown above the footer close action, in display order. The
- * popup has a fixed height and fits two wrapped hint rows (the close action
- * shares the second), so it drops the mouse hint to make room for the tag
- * hint; the panel keeps every hint.
- */
 export function footerHintLines(viewMode: ViewMode): string[] {
     const mouse = viewMode === "popup" ? "" : " · click/wheel work"
     return [...FOOTER_HINTS_HEAD, TAG_HINT, TICK_HINT, `l loop · c coordinator${mouse}`]
 }
 
+/** The board's per-attachment size limit, mirrored so the client can precheck. */
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 
 export type LocalFilePorts = {
