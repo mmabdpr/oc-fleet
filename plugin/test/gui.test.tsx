@@ -8,7 +8,7 @@ import { FleetGui } from "../src/gui-ipc"
 import type * as GuiIpc from "../src/gui-ipc"
 import type { BoardTask, GuiSession, LoopInfo, ProjectRule, Status, TaskDetail } from "../src/gui-controller"
 import { defaultSortState, type ColumnSort, type SortKey } from "../src/ui-model"
-import { storedSortState, type StoredSortState } from "../src/gui-board"
+import { CARD_TAG_WIDTH, storedSortState, type StoredSortState } from "../src/gui-board"
 
 const ipc = vi.hoisted(() => ({ callServer: vi.fn(), clearInbox: vi.fn() }))
 
@@ -2298,7 +2298,7 @@ describe("gui board interactions (collaboration tests)", () => {
         }
     })
 
-    it("keeps the tag filter when the search prompt or a sort changes", async () => {
+    it("keeps the tag filter when the board search text changes", async () => {
         // Arrange
         const harness = boardHarness({
             tasks: [
@@ -2320,6 +2320,118 @@ describe("gui board interactions (collaboration tests)", () => {
             // Assert
             expect(hasButton(mounted.container, "Tags: #gui")).toBe(true)
             expect(mounted.container.textContent).not.toContain("Beta")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps the tag filter when a column sort changes", async () => {
+        // Arrange
+        const harness = boardHarness({
+            tasks: [
+                boardTask({ id: "T-0001", title: "Alpha", tags: ["gui"] }),
+                boardTask({ id: "T-0002", title: "Beta" }),
+            ],
+        })
+        harness.dialogs.prompt.mockResolvedValueOnce("gui")
+        harness.dialogs.select.mockResolvedValueOnce("priority")
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            button(mounted.container, "Tags").click()
+            await flush()
+
+            // Act
+            columnSortButton(mounted.container, "Ready").click()
+            await flush()
+
+            // Assert
+            expect(hasButton(mounted.container, "Tags: #gui")).toBe(true)
+            expect(mounted.container.textContent).toContain("Alpha")
+            expect(mounted.container.textContent).not.toContain("Beta")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("keeps the tag filter when a sync refresh reloads the tasks", async () => {
+        // Arrange
+        const harness = boardHarness({
+            tasks: [
+                boardTask({ id: "T-0001", title: "Alpha", tags: ["gui"] }),
+                boardTask({ id: "T-0002", title: "Beta" }),
+            ],
+        })
+        harness.dialogs.prompt.mockResolvedValueOnce("gui")
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            button(mounted.container, "Tags").click()
+            await flush()
+
+            // Act
+            button(mounted.container, "board.refresh").click()
+            await flush()
+
+            // Assert
+            expect(hasButton(mounted.container, "Tags: #gui")).toBe(true)
+            expect(mounted.container.textContent).toContain("Alpha")
+            expect(mounted.container.textContent).not.toContain("Beta")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("isolates a column tag filter from the other columns", async () => {
+        // Arrange
+        const harness = boardHarness({
+            tasks: [
+                boardTask({ id: "T-0001", title: "Alpha", tags: ["gui"] }),
+                boardTask({ id: "T-0002", title: "Beta" }),
+                boardTask({ id: "T-0003", title: "Gamma", status: "doing" }),
+                boardTask({ id: "T-0004", title: "Delta", status: "doing", tags: ["gui"] }),
+            ],
+        })
+        harness.dialogs.prompt.mockResolvedValueOnce("gui").mockResolvedValueOnce("gui")
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+            columnButtons(mounted.container, "Ready")[0].click()
+            await flush()
+
+            // Act
+            columnButtons(mounted.container, "Doing")[0].click()
+            await flush()
+
+            // Assert
+            expect(columnButtons(mounted.container, "Ready")[0].textContent).toBe("#1")
+            expect(columnButtons(mounted.container, "Doing")[0].textContent).toBe("#1")
+            expect(mounted.container.textContent).not.toContain("Beta")
+            expect(mounted.container.textContent).not.toContain("Gamma")
+            expect(mounted.container.textContent).toContain("Alpha")
+            expect(mounted.container.textContent).toContain("Delta")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    it("renders card tags on a single clipped line so narrow columns do not grow taller", async () => {
+        // Arrange
+        const harness = boardHarness({
+            tasks: [boardTask({ id: "T-0001", title: "Alpha", tags: ["alpha", "beta", "gamma", "delta", "epsilon"] })],
+        })
+        const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+        try {
+            await flush()
+
+            // Act
+            const chip = mounted.container.querySelector('[data-testid="card-tags"]') as HTMLElement
+
+            // Assert
+            expect(chip.style.whiteSpace).toBe("nowrap")
+            expect(chip.style.overflow).toBe("hidden")
+            expect(chip.style.textOverflow).toBe("ellipsis")
+            expect((chip.textContent ?? "").length).toBeLessThanOrEqual(CARD_TAG_WIDTH)
         } finally {
             mounted.dispose()
         }

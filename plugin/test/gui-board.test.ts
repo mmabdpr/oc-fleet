@@ -419,3 +419,30 @@ test("typed tag input replaces board and column filters without touching the oth
     assert.deepEqual(board, { board: ["a", "b"], lanes: { ready: ["bug"] } })
     assert.deepEqual(column, { board: ["gui"], lanes: {} })
 })
+
+test("filtering a column then sorting keeps exactly the matching set", () => {
+    // Arrange
+    const input = [card("T-2", "ready", ["gui"]), card("T-1", "ready", ["gui"]), card("T-3", "ready")]
+    const filters = { board: ["gui"], lanes: {} }
+
+    // Act
+    const sorted = columnTasksFor(input, "ready", "", filters).sort((a, b) => a.id.localeCompare(b.id))
+
+    // Assert
+    assert.deepEqual(
+        sorted.map((task) => task.id),
+        ["T-1", "T-2"],
+    )
+})
+
+test("a column filter ignores tags set for other columns", () => {
+    // Arrange
+    const filters = { board: [], lanes: { doing: ["nope"] } }
+
+    // Act
+    const ready = columnTasksFor(TAGGED, "ready", "", filters)
+    const doing = columnTasksFor(TAGGED, "doing", "", filters)
+
+    // Assert
+    assert.deepEqual([ready.length, doing.length], [3, 0])
+})
