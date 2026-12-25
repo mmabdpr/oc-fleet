@@ -771,6 +771,180 @@ describe("gui shell smoke", () => {
             }
         })
 
+        it("opens a read-only glossary listing terms and aliases and never calls a write method", async () => {
+            // Arrange
+            const harness = createHarness({
+                ensure: () => ({ result: { ok: true, initialized: true } }),
+                board_tasks: () => ({ result: [boardTask()] }),
+                status: () => ({ result: status() }),
+                loop: () => loopInfo(),
+                glossary: () => ({
+                    result: {
+                        terms: [
+                            { term: "beta", definition: "Second placeholder.", aliases: ["bb", "b2"] },
+                            { term: "alpha", definition: "First placeholder.", aliases: [] },
+                        ],
+                    },
+                }),
+            })
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            try {
+                await flush()
+
+                // Act
+                button(mounted.container, "board.glossary").click()
+                await flush()
+
+                // Assert
+                const panel = mounted.container.querySelector<HTMLElement>("[data-glossary-panel]")!
+                const text = panel.textContent ?? ""
+                expect(text.indexOf("alpha")).toBeLessThan(text.indexOf("beta"))
+                expect(text).toContain("Second placeholder.")
+                expect(text).toContain("avoid:")
+                expect(text).toContain("bb")
+                expect(text).toContain("2 terms")
+                const methods = harness.calls.map((call) => call.method)
+                expect(methods).toContain("glossary")
+                expect(methods.filter((method) => /^(term_|glossary_show)/.test(method))).toEqual([])
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("shows the glossary empty state", async () => {
+            // Arrange
+            const harness = createHarness({
+                ensure: () => ({ result: { ok: true, initialized: true } }),
+                board_tasks: () => ({ result: [boardTask()] }),
+                status: () => ({ result: status() }),
+                loop: () => loopInfo(),
+                glossary: () => ({ result: { terms: [] } }),
+            })
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            try {
+                await flush()
+
+                // Act
+                button(mounted.container, "board.glossary").click()
+                await flush()
+
+                // Assert
+                expect(mounted.container.textContent).toContain("No glossary terms recorded.")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("shows the glossary error state when the query fails", async () => {
+            // Arrange
+            const harness = createHarness({
+                ensure: () => ({ result: { ok: true, initialized: true } }),
+                board_tasks: () => ({ result: [boardTask()] }),
+                status: () => ({ result: status() }),
+                loop: () => loopInfo(),
+                glossary: () => {
+                    throw new Error("glossary exploded")
+                },
+            })
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            try {
+                await flush()
+
+                // Act
+                button(mounted.container, "board.glossary").click()
+                await flush()
+
+                // Assert
+                expect(mounted.container.textContent).toContain("Glossary unavailable: glossary exploded")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("closes the glossary panel", async () => {
+            // Arrange
+            const harness = createHarness({
+                ensure: () => ({ result: { ok: true, initialized: true } }),
+                board_tasks: () => ({ result: [boardTask()] }),
+                status: () => ({ result: status() }),
+                loop: () => loopInfo(),
+                glossary: () => ({ result: { terms: [{ term: "alpha", definition: "First placeholder." }] } }),
+            })
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            try {
+                await flush()
+                button(mounted.container, "board.glossary").click()
+                await flush()
+
+                // Act
+                button(mounted.container, "Close").click()
+                await flush()
+
+                // Assert
+                expect(mounted.container.querySelector("[data-glossary-panel]")).toBeNull()
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("reloads the open glossary from its Refresh button", async () => {
+            // Arrange
+            let name = "alpha"
+            const harness = createHarness({
+                ensure: () => ({ result: { ok: true, initialized: true } }),
+                board_tasks: () => ({ result: [boardTask()] }),
+                status: () => ({ result: status() }),
+                loop: () => loopInfo(),
+                glossary: () => ({ result: { terms: [{ term: name, definition: "Placeholder." }] } }),
+            })
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            try {
+                await flush()
+                button(mounted.container, "board.glossary").click()
+                await flush()
+                name = "gamma"
+
+                // Act
+                button(mounted.container, "Refresh").click()
+                await flush()
+
+                // Assert
+                const text = mounted.container.querySelector("[data-glossary-panel]")!.textContent ?? ""
+                expect(text).toContain("gamma")
+                expect(text).not.toContain("alpha")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
+        it("refreshes an open glossary when the board refreshes", async () => {
+            // Arrange
+            let name = "alpha"
+            const harness = createHarness({
+                ensure: () => ({ result: { ok: true, initialized: true } }),
+                board_tasks: () => ({ result: [boardTask()] }),
+                status: () => ({ result: status() }),
+                loop: () => loopInfo(),
+                glossary: () => ({ result: { terms: [{ term: name, definition: "Placeholder." }] } }),
+            })
+            const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
+            try {
+                await flush()
+                button(mounted.container, "board.glossary").click()
+                await flush()
+                name = "gamma"
+
+                // Act
+                button(mounted.container, "board.refresh").click()
+                await flush()
+
+                // Assert
+                expect(mounted.container.querySelector("[data-glossary-panel]")!.textContent).toContain("gamma")
+            } finally {
+                mounted.dispose()
+            }
+        })
+
         it("recovers from refresh errors via retry", async () => {
             // Arrange
             let failBoard = true

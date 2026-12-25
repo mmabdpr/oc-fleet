@@ -49,6 +49,7 @@ const UI_ACTION_EVENT_MANIFEST: Readonly<Record<string, string>> = {
     dep: "ui.action.invoke",
     filter: "ui.action.invoke",
     finish: "ui.action.invoke",
+    glossary: "ui.action.invoke",
     fleet_actions: "ui.action.invoke",
     handoff: "ui.action.invoke",
     handle_argument: "ui.action.invoke",

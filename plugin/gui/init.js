@@ -69,6 +69,8 @@ module.exports = plugin.defineWindow((ctx) => {
             fleetActions: () => host.spawn(() => controller.fleetActions()),
             closeRules: () => controller.closeRules(),
             refreshRules: () => host.spawn(() => controller.refreshRules()),
+            closeGlossary: () => controller.closeGlossary(),
+            refreshGlossary: () => host.spawn(() => controller.refreshGlossary()),
             addRule: () => host.spawn(() => controller.addRule()),
             updateRule: (rule) => host.spawn(() => controller.updateRule(rule)),
             archiveRule: (rule) => host.spawn(() => controller.archiveRule(rule)),

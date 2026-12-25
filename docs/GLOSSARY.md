@@ -40,6 +40,16 @@ Writes go only through these commands:
   restores an archived term.
 - `fleet_term_archive` retires a term. Terms are never deleted.
 
+## Viewing the glossary
+
+The board GUI (popup, side panel, and Inbox layouts) opens a read-only glossary
+from **Fleet actions → Open glossary**. It lists the active terms, ordered by
+name, each with its definition and the aliases to avoid. In the terminal UI,
+run `/fleet glossary` for the same list. Both views load the terms through the
+`fleet_glossary` query, refresh with the board, and show explicit loading, empty,
+or error states instead of a blank list. Neither view can add, change, or archive
+a term; use the write commands below for that.
+
 ## How agents use it
 
 The orchestrator loads the applicable terms for a task and includes them under a

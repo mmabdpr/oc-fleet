@@ -132,8 +132,12 @@ async function startedPlugin(
     return plugin
 }
 
-function renderedNode(panel: PsychoscriptPanelSpec, view: FakeView = createFakeView().view): FakeUiNode {
-    const node = panel.render(view, props)
+function renderedNode(
+    panel: PsychoscriptPanelSpec,
+    view: FakeView = createFakeView().view,
+    renderProps: PsychoscriptPanelProps = props,
+): FakeUiNode {
+    const node = panel.render(view, renderProps)
     if (!node) throw new Error("panel render returned no node")
     return node
 }
@@ -145,6 +149,14 @@ async function activateButton(
     view: FakeView = createFakeView().view,
 ): Promise<void> {
     const node = renderedNode(panel, view)
+    const button = findUiNode(node, key)
+    const onPress = button?.props.onPress
+    if (typeof onPress !== "function") throw new Error(`missing button handler: ${key}`)
+    onPress()
+    await task.runAll()
+}
+
+async function pressNodeButton(node: FakeUiNode, key: string, task: FakeTask): Promise<void> {
     const button = findUiNode(node, key)
     const onPress = button?.props.onPress
     if (typeof onPress !== "function") throw new Error(`missing button handler: ${key}`)
@@ -1025,6 +1037,204 @@ test("the rules close button updates the in-process projection without host requ
     assert.equal(fixture.rpcCalls.length, 0)
 })
 
+const glossaryTerms = [
+    { term: "workspace", definition: "Shared root.", aliases: ["working directory"] },
+    { term: "agent", definition: "Prompt file." },
+    { term: "retired", definition: "Old meaning.", aliases: ["old"], status: "archived" },
+]
+
+function glossaryRpc(): HostFixtureOptions["rpc"] {
+    return rpcWith({ glossary: { result: { terms: glossaryTerms } } })
+}
+
+test("Fleet actions appends Open glossary after the existing actions", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({ dialog: { select: () => null } })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-fleet-actions")
+
+    // Assert
+    const select = fixture.dialogCalls.find((call) => call.kind === "select")
+    assert.equal(select?.options?.title, "Fleet actions")
+    assert.deepEqual((select?.options as { options?: unknown } | undefined)?.options, [
+        { value: "context", label: "Repository context" },
+        { value: "loop", label: "Open loop" },
+        { value: "coordinator", label: "Coordinator" },
+        { value: "task", label: "Task actions" },
+        { value: "open_rules", label: "Open rules panel" },
+        { value: "rules", label: "Project rules" },
+        { value: "maintenance", label: "Maintenance" },
+        { value: "sync", label: "Board sync" },
+        { value: "open_glossary", label: "Open glossary" },
+    ])
+})
+
+test("the Open glossary action renders terms in the side panel layout through query ports only", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: glossaryRpc(),
+        dialog: { select: dialogSelecting("open_glossary") },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-fleet-actions")
+
+    // Assert
+    const node = renderedNode(panel)
+    assert.equal(findUiNode(node, "fleet-glossary-panel")?.type, "col")
+    assert.equal(findUiNode(node, "fleet-glossary-title")?.text, "Project glossary")
+    assert.equal(findUiNode(node, "fleet-glossary-term-0-term")?.text, "agent")
+    assert.equal(findUiNode(node, "fleet-glossary-term-1-term")?.text, "workspace")
+    assert.equal(findUiNode(node, "fleet-glossary-term-1-avoid")?.text, "avoid: working directory")
+    assert.equal(findUiNode(node, "fleet-glossary-term-2"), undefined)
+    assert.equal(findUiNode(node, "fleet-columns"), undefined)
+    assert.deepEqual(
+        fixture.rpcCalls.map((call) => ({
+            method: call.method,
+            input: call.input,
+            directory: call.options?.directory,
+        })),
+        [
+            {
+                method: "call",
+                input: { root: "/repo", method: "glossary", params: {} },
+                directory: "/repo",
+            },
+        ],
+    )
+})
+
+test("the Open glossary action renders terms in the popup dialog layout through query ports only", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [],
+        rpc: glossaryRpc(),
+        dialog: { select: dialogSelecting("open_glossary") },
+    })
+    const { task, dialog, command } = startPlugin(fixture)
+    await runCommand(command("open"), task)
+    fixture.rpcCalls.length = 0
+    const data = { sessionId: "ses_main", directory: "/repo" }
+    const before = dialog.render(createFakeView().view, { data })
+    if (!before) throw new Error("board dialog render returned no node")
+
+    // Act
+    await pressNodeButton(before, "fleet-fleet-actions", task)
+
+    // Assert
+    const after = dialog.render(createFakeView().view, { data })
+    if (!after) throw new Error("board dialog render returned no node")
+    assert.equal(findUiNode(after, "fleet-glossary-panel")?.type, "col")
+    assert.equal(findUiNode(after, "fleet-glossary-title")?.text, "Project glossary")
+    assert.equal(findUiNode(after, "fleet-glossary-term-0-term")?.text, "agent")
+    assert.equal(findUiNode(after, "fleet-glossary-term-1-avoid")?.text, "avoid: working directory")
+    assert.deepEqual(
+        fixture.rpcCalls.map((call) => ({
+            method: call.method,
+            input: call.input,
+            directory: call.options?.directory,
+        })),
+        [
+            {
+                method: "call",
+                input: { root: "/repo", method: "glossary", params: {} },
+                directory: "/repo",
+            },
+        ],
+    )
+})
+
+test("the Open glossary action renders terms in the Inbox mobile layout through query ports only", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: glossaryRpc(),
+        dialog: { select: dialogSelecting("open_glossary") },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+    const mobileProps: PsychoscriptPanelProps = { ...props, placement: "mobile", width: 360 }
+
+    // Act
+    await activateButton(panel, task, "fleet-fleet-actions")
+
+    // Assert
+    const node = renderedNode(panel, createFakeView().view, mobileProps)
+    assert.equal(findUiNode(node, "fleet-glossary-panel")?.type, "col")
+    assert.equal(findUiNode(node, "fleet-glossary-title")?.text, "Project glossary")
+    assert.equal(findUiNode(node, "fleet-glossary-term-0-term")?.text, "agent")
+    assert.equal(findUiNode(node, "fleet-columns"), undefined)
+    assert.deepEqual(
+        fixture.rpcCalls.map((call) => ({
+            method: call.method,
+            input: call.input,
+            directory: call.options?.directory,
+        })),
+        [
+            {
+                method: "call",
+                input: { root: "/repo", method: "glossary", params: {} },
+                directory: "/repo",
+            },
+        ],
+    )
+})
+
+test("the glossary refresh button reloads glossary through the query boundary only", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: glossaryRpc(),
+        dialog: { select: dialogSelecting("open_glossary") },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-fleet-actions")
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-glossary-refresh")
+
+    // Assert
+    assert.equal(findUiNode(renderedNode(panel), "fleet-glossary-panel")?.type, "col")
+    assert.deepEqual(
+        fixture.rpcCalls.map((call) => ({
+            method: call.method,
+            input: call.input,
+        })),
+        [{ method: "call", input: { root: "/repo", method: "glossary", params: {} } }],
+    )
+})
+
+test("the glossary close button updates the in-process projection without host requests", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: glossaryRpc(),
+        dialog: { select: dialogSelecting("open_glossary") },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-fleet-actions")
+    fixture.rpcCalls.length = 0
+    const signalFires = fixture.signalFires()
+
+    // Act
+    await activateButton(panel, task, "fleet-glossary-close")
+
+    // Assert
+    assert.equal(fixture.signalFires() > signalFires, true)
+    assert.equal(fixture.rpcCalls.length, 0)
+    assert.equal(findUiNode(renderedNode(panel), "fleet-glossary-panel"), undefined)
+})
+
 test("the add rule button prompts and dispatches rule_add through the command boundary", async () => {
     // Arrange
     const prompts = ["Rule title", "Rule text", "src/**", "npm test"]
@@ -1673,6 +1883,8 @@ function detailHandlers(): BoardViewHandlers {
         openRules: noop,
         closeRules: noop,
         refreshRules: noop,
+        closeGlossary: noop,
+        refreshGlossary: noop,
         addRule: noop,
         updateRule: noop,
         archiveRule: noop,
@@ -1921,6 +2133,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         columns: [],
         detail: null,
         rules: null,
+        glossary: null,
     }
     const noop = () => {}
     const handlers: BoardViewHandlers = {
@@ -1941,6 +2154,8 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         openRules: noop,
         closeRules: noop,
         refreshRules: noop,
+        closeGlossary: noop,
+        refreshGlossary: noop,
         addRule: noop,
         updateRule: noop,
         archiveRule: noop,

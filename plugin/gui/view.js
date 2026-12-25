@@ -482,6 +482,80 @@ function rulesNode(ui, view, rules, handlers) {
     )
 }
 
+function glossaryNode(ui, view, glossary, handlers) {
+    const children = [
+        ui.row(
+            {
+                key: "fleet-glossary-header",
+                w: "full",
+                minW: 0,
+                shrink: true,
+                gap: 6,
+                align: "center",
+                wrap: true,
+            },
+            [
+                txt(ui, "fleet-glossary-title", "Project glossary", 14, "text-base", { weight: 600 }),
+                btn(
+                    ui,
+                    view,
+                    "fleet-glossary-refresh",
+                    "Refresh",
+                    "ghost",
+                    false,
+                    glossary.loading,
+                    handlers.refreshGlossary,
+                ),
+                btn(ui, view, "fleet-glossary-close", "Close", "ghost", false, false, handlers.closeGlossary),
+            ],
+        ),
+    ]
+    if (glossary.loading) {
+        children.push(blockTxt(ui, "fleet-glossary-loading", "Loading glossary…", 12, "text-weak"))
+    }
+    if (glossary.error) children.push(blockTxt(ui, "fleet-glossary-error", glossary.error, 12, "status-danger"))
+    if (glossary.empty) {
+        children.push(blockTxt(ui, "fleet-glossary-empty", "No glossary terms recorded.", 12, "text-weak"))
+    }
+    glossary.terms.forEach((entry, index) => {
+        const termChildren = [
+            blockTxt(ui, `fleet-glossary-term-${index}-term`, entry.term, 13, "text-base", { weight: 600 }),
+            blockTxt(ui, `fleet-glossary-term-${index}-definition`, entry.definition, 12, "text-base"),
+        ]
+        if (entry.avoid) {
+            termChildren.push(blockTxt(ui, `fleet-glossary-term-${index}-avoid`, entry.avoid, 12, "text-weak"))
+        }
+        children.push(
+            ui.col(
+                {
+                    key: `fleet-glossary-term-${index}`,
+                    w: "full",
+                    minW: 0,
+                    shrink: true,
+                    gap: 4,
+                    pad: 8,
+                    border: "border-weak",
+                    radius: 6,
+                },
+                termChildren,
+            ),
+        )
+    })
+    return ui.col(
+        {
+            key: "fleet-glossary-panel",
+            w: "full",
+            minW: 0,
+            shrink: true,
+            gap: 8,
+            pad: 10,
+            border: "border-weak",
+            radius: 6,
+        },
+        children,
+    )
+}
+
 function detailNode(ui, view, detail, handlers) {
     const pinned = [
         ui.row(
@@ -669,6 +743,7 @@ function renderBoard(ui, view, model, handlers) {
             ...statusLines(ui, view, model, handlers),
         ]
         if (model.missing) children.push(missingNode(ui, view, model, handlers))
+        else if (model.glossary) children.push(glossaryNode(ui, view, model.glossary, handlers))
         else if (model.rules) children.push(rulesNode(ui, view, model.rules, handlers))
         else {
             children.push(sortControlsRow(ui, view, model, handlers))
