@@ -170,9 +170,13 @@ profiles inside it, plus the agent log
 `/var/tmp/oc-fleet-ui`) to place per-run workspaces on a larger guest
 filesystem when the default `/tmp` tmpfs cannot hold two concurrent
 dependency installs; the temporary directory and channel paths remain under
-`/tmp` and `/var/run` so browser confinement is unchanged. The runner makes the
-shared `/var/run/oc-fleet-ui-isolation` root traversable for the non-root test user even
-when the root umask would create it restrictive. `check` and `recover`
+`/tmp` and `/var/run` so browser confinement is unchanged. The runner trims
+trailing slashes and rejects any other unsafe `--guest-root` value before it
+creates an ownership record. A valid guest root is stored in the run's
+ownership record as one `guest_root=<path>` line, so recovery and a later start
+sweep remove the workspace under the root that run actually used. The runner
+makes the shared `/var/run/oc-fleet-ui-isolation` root traversable for the
+non-root test user even when the root umask would create it restrictive. `check` and `recover`
 classify records read-only: an active record is reported and its agent is never
 signalled, stopped, or cleared, while only a stale record that recovery
 exclusively acquires can be stopped and removed. A run stops the selected VM
@@ -189,22 +193,33 @@ A new run never takes the old VM-global `vm-<sanitised>.lock` file, so distinct
 new runs stay concurrent. When a legacy `.unsafe` marker exists, `check` and
 `recover` probe the old `vm-<sanitised>.lock` while the marker is held: if the
 old lock is held, the legacy run is active and is reported untouched; only an
-unheld leftover old lock leaves the legacy marker stale. Clearing an ownership
-record treats an already missing path and proven contention with another clearer
-as cleared, while permission and other I/O failures still fail closed.
+unheld leftover old lock leaves the legacy marker stale. Legacy markers record
+no guest root, so recovery always uses the default `/tmp/oc-fleet-ui` for them;
+a workspace left by a legacy run that used a custom guest root must be removed
+manually after checking the guest. Clearing an ownership record treats an
+already missing path and proven contention with another clearer as cleared,
+while permission and other I/O failures still fail closed.
+
+Residual risk: an older runner binary does not honor the new per-VM power gate
+and may still stop the VM while a newer run is active. An older runner also
+takes the old VM-global lock before it writes its `.unsafe` marker, so during
+that short lock-before-marker window a newer `check` or `recover` sees neither
+the legacy lock nor a legacy marker. Do not stop a VM that a legacy-active run
+holds, and avoid mixing an old runner with concurrent new runs until the old
+runner is replaced by the rebuilt runner.
 
 A stale record observed while the VM is stopped is not cleared blindly: it stays
 cleanup-pending and exits 0 without guest commands, because the guest cannot be
 inspected while stopped. When the VM is running again, recovery or a new run's
-start sweep exclusively acquires that stale record and removes only that run's
-exact guest paths (workspace, channel directory, temporary directory, and log;
-never a glob) before clearing the record. If cleanup fails, the record is kept
-for a later attempt.
-
-Residual risk: an older runner binary does not honor the new per-VM power gate
-and may still stop the VM while a newer run is active. Do not stop a VM that a
-legacy-active run holds, and avoid mixing an old runner with concurrent new runs
-until the old runner is replaced by the rebuilt runner.
+start sweep exclusively acquires that stale record, reads and validates its
+recorded guest root, and removes only that run's exact guest paths (workspace
+under the recorded root, channel directory, temporary directory, and log; never
+a glob) before clearing the record. If cleanup fails, the record is kept for a
+later attempt. A running-VM record with a missing, empty, truncated,
+malformed, unreadable, or unsafe guest root keeps the record, sends no guest
+command, and reports the run id; records left empty or partial by an
+interrupted earlier build stay until they are removed manually after checking
+the guest.
 
 ## Board app native window checks
 
@@ -350,22 +365,33 @@ stays behind and the stale run can be resolved with
    candidate that becomes active before recovery acquires it is also skipped.
 3. Each stale record is exclusively acquired before inspection, so only one
    recovery can process it. A record that does not name a valid run id is kept
-   and reported.
+   and reported. For a non-legacy record on a running VM, recovery reads the
+   guest root from the exclusively held record and validates it as an absolute
+   path other than the filesystem root with no empty, `.` or `..` segments,
+   control characters, or Unicode replacement character. A missing, empty,
+   truncated, malformed, unreadable, or unsafe guest root keeps the record and
+   sends no guest command; the error names the run id so an operator can check
+   the guest before removing an empty or partial record manually. Legacy
+   markers record no guest root and use the default `/tmp/oc-fleet-ui` without
+   reading the marker as a record.
 4. When the VM is stopped, the guest cannot be inspected, so the record is
    reported as cleanup-pending and kept instead of cleared; the command exits 0
    without guest commands. A later running-VM recovery or run start sweep
-   exclusively acquires that stale record, removes the run's exact guest paths,
-   and clears it. A suspended, paused, or unknown VM cannot be verified and
-   keeps the record.
+   exclusively acquires that stale record, removes the run's exact guest paths
+   using its recorded guest root, and clears it. A suspended, paused, or unknown
+   VM cannot be verified and keeps the record.
 5. A running VM is checked by a read-only guest script. It sends no signal and
    writes nothing. It passes only when the recorded process id is confirmed
    absent (or now belongs to an unrelated process) and no process in the
    listing carries the run marker, so an agent with a missing pid record is
-   still found. If no agent is alive, only that run's exact guest paths are
-   removed. If an agent for that run is still alive, an idempotent stop script
-   re-probes ownership before every signal and stops only a process carrying the
-   run marker, then removes the run's guest paths. A probe error, timeout, or
-   driver failure keeps the record and exits nonzero.
+   still found. If no agent is alive, only that run's exact guest paths under
+   its recorded guest root are removed. Only a verify exit of 1 that did not
+   time out means an agent for that run is still alive; then an idempotent stop
+   script re-probes ownership before every signal and stops only a process
+   carrying the run marker, then removes the run's guest paths. A timed-out
+   verify or any other verify exit (for example 255) keeps the record and sends
+   no stop or cleanup; a driver failure also keeps the record and exits
+   nonzero.
 6. Only after the verified verdict is written to the run audit log (action
    `agent-verify`) is the acquired record cleared; a cleanup-pending stopped-VM
    verdict is audited without clearing. Records owned by active runs are

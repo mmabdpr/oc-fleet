@@ -85,6 +85,12 @@ internal interface IRunLease : IDisposable
     string RunId { get; }
 
     /// <summary>
+    /// Reads the guest root recorded in this exclusively held record, or null when the record is
+    /// not a well-formed single guest_root line, is already cleared, or cannot be read.
+    /// </summary>
+    string? ReadGuestRoot();
+
+    /// <summary>
     /// Removes only this run's ownership record. Idempotent; throws when the record cannot be
     /// removed so a failed clear is never reported as success.
     /// </summary>
@@ -99,10 +105,11 @@ internal interface IPowerGateLease : IDisposable
 internal interface IRunLock
 {
     /// <summary>
-    /// Creates and exclusively holds a new ownership record for this run on the VM. Distinct run
-    /// identities coexist; a duplicate identity or a storage failure fails closed.
+    /// Creates and exclusively holds a new ownership record for this run on the VM, recording its
+    /// guest root in the held record. Distinct run identities coexist; a duplicate identity or a
+    /// storage failure fails closed, and a write failure removes the new record.
     /// </summary>
-    IRunLease Acquire(string vmId, string runId);
+    IRunLease Acquire(string vmId, string runId, string guestRoot);
 
     /// <summary>
     /// Read-only: lists ownership records for the VM and classifies each as active (its record is

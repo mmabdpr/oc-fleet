@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace OcFleet.VmRunner.Tests;
 
 public sealed class ConcurrentRunTests
@@ -82,11 +80,6 @@ public sealed class ConcurrentRunTests
     [Fact]
     public async Task ActiveRunSurvivesCheckWithExitZero()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         // Arrange
         using var locks = new TestWorkspace();
         using var workspace = new TestWorkspace();
@@ -112,7 +105,6 @@ public sealed class ConcurrentRunTests
         var request = active.Request(skipSetup: true) with { Workspace = workspace.Root };
         var activeService = active.Build();
         var observerService = observer.Build();
-        using var agent = StartFakeAgent(RunA);
         var running = Task.Run(() => activeService.Run(request));
         WaitOrThrow(entered, "the active run to enter its suite");
         int checkExit;
@@ -128,20 +120,13 @@ public sealed class ConcurrentRunTests
         }
 
         var activeExit = await running;
-        try
-        {
-            // Assert
-            Assert.Equal(0, activeExit);
-            Assert.Equal(0, checkExit);
-            Assert.Contains(RunA, observer.Output.ToString(), StringComparison.Ordinal);
-            Assert.DoesNotContain("stop", observer.Driver.Operations);
-            Assert.Empty(observer.Driver.Executes);
-            Assert.False(agent.HasExited);
-        }
-        finally
-        {
-            KillIfRunning(agent);
-        }
+
+        // Assert
+        Assert.Equal(0, activeExit);
+        Assert.Equal(0, checkExit);
+        Assert.Contains(RunA, observer.Output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("stop", observer.Driver.Operations);
+        Assert.Empty(observer.Driver.Executes);
     }
 
     // Test kind: collaboration guardrail; recover reports an active run and leaves its live guest
@@ -149,11 +134,6 @@ public sealed class ConcurrentRunTests
     [Fact]
     public async Task ActiveRunSurvivesRecoverWithExitZero()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         // Arrange
         using var locks = new TestWorkspace();
         using var workspace = new TestWorkspace();
@@ -179,7 +159,6 @@ public sealed class ConcurrentRunTests
         var request = active.Request(skipSetup: true) with { Workspace = workspace.Root };
         var activeService = active.Build();
         var observerService = observer.Build();
-        using var agent = StartFakeAgent(RunA);
         var running = Task.Run(() => activeService.Run(request));
         WaitOrThrow(entered, "the active run to enter its suite");
         int recoverExit;
@@ -195,21 +174,14 @@ public sealed class ConcurrentRunTests
         }
 
         var activeExit = await running;
-        try
-        {
-            // Assert
-            Assert.Equal(0, activeExit);
-            Assert.Equal(0, recoverExit);
-            Assert.Contains(RunA, observer.Output.ToString(), StringComparison.Ordinal);
-            Assert.Contains("left untouched", observer.Output.ToString(), StringComparison.Ordinal);
-            Assert.DoesNotContain("stop", observer.Driver.Operations);
-            Assert.Empty(observer.Driver.Executes);
-            Assert.False(agent.HasExited);
-        }
-        finally
-        {
-            KillIfRunning(agent);
-        }
+
+        // Assert
+        Assert.Equal(0, activeExit);
+        Assert.Equal(0, recoverExit);
+        Assert.Contains(RunA, observer.Output.ToString(), StringComparison.Ordinal);
+        Assert.Contains("left untouched", observer.Output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("stop", observer.Driver.Operations);
+        Assert.Empty(observer.Driver.Executes);
     }
 
     // Test kind: true external-boundary guardrail; check reports an old runner's run as active
@@ -428,19 +400,4 @@ public sealed class ConcurrentRunTests
             throw new TimeoutException($"timed out waiting for {description}");
         }
     }
-
-    private static void KillIfRunning(Process agent)
-    {
-        if (!agent.HasExited)
-        {
-            agent.Kill();
-            agent.WaitForExit();
-        }
-    }
-
-    private static Process StartFakeAgent(string runId) =>
-        Process.Start(new ProcessStartInfo("/bin/sh")
-        {
-            ArgumentList = { "-c", $"exec sh -c 'while :; do sleep 1; done' agent --run {runId}" },
-        }) ?? throw new InvalidOperationException("the fake agent did not start");
 }

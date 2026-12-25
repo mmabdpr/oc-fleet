@@ -374,6 +374,46 @@ public sealed class RecoverTests
         Assert.Contains("cleared", fixture.Output.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration guardrail; a stale run started with a custom guest root keeps that
+    // root in its ownership record, and recovery removes that root's workspace before clearing it.
+    [Fact]
+    public void RecoverRemovesOnlyTheRecordedCustomGuestRootForAStaleRun()
+    {
+        // Arrange
+        const string customRoot = "/var/tmp/oc-fleet-ui-custom";
+        const string runId = "run-custom-root";
+        using var locks = new TestWorkspace();
+        using var workspace = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var producer = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-a", Lock = gate };
+        producer.RunIds.Value = runId;
+        producer.Driver.State = VmPowerState.Running;
+        var defaults = producer.Driver.ExecuteHandler;
+        producer.Driver.ExecuteHandler = command => command.AuditAction == RecoveryActions.AgentStop
+            ? new ProcessResult(5, [], [])
+            : defaults(command);
+        var producerExit = producer.Build().Run(
+            producer.Request(skipSetup: true, guestRoot: customRoot) with { Workspace = workspace.Root });
+        var observer = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
+        observer.Driver.State = VmPowerState.Running;
+        var service = observer.Build();
+
+        // Act
+        var recoverExit = service.Recover(observer.Root);
+
+        // Assert
+        Assert.Equal(1, producerExit);
+        Assert.Equal(0, recoverExit);
+        Assert.Empty(gate.Inspect(SelectedId));
+        var cleanup = Assert.Single(observer.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.True(cleanup.RetryTransient);
+        Assert.Contains($"{customRoot}/{runId}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain($"/tmp/oc-fleet-ui/{runId}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains(AgentScripts.ChannelDirectory(runId), cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains(AgentScripts.TempPath(runId), cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains(AgentScripts.LogPath(runId), cleanup.Arguments[2], StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration test; a live agent owned by the stale run is stopped through the
     // idempotent stop command and only then is the record cleared.
     [Fact]
@@ -399,6 +439,36 @@ public sealed class RecoverTests
         Assert.Contains(AgentScripts.RunPidPath("run-old"), stop.Arguments[2], StringComparison.Ordinal);
         var record = Assert.Single(fixture.Audit.Records, item => item.Phase == "recovery" && item.Action == RecoveryActions.AgentVerify);
         Assert.Contains("was stopped", record.Output, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; a verify that times out or exits with anything other
+    // than a clean zero or a non-timeout one keeps the record and sends no stop or cleanup.
+    [Theory]
+    [InlineData(255, false)]
+    [InlineData(255, true)]
+    [InlineData(1, true)]
+    [InlineData(0, true)]
+    [InlineData(2, false)]
+    public void RecoverKeepsTheRecordWithoutStoppingWhenVerifyTimesOutOrFailsUnexpectedly(int exitCode, bool timedOut)
+    {
+        // Arrange
+        var (fixture, service) = Recovering(
+            VmPowerState.Running,
+            verify: _ => new ProcessResult(exitCode, [], [], timedOut));
+
+        // Act
+        var exit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Empty(fixture.RunLock.ClearedRunIds);
+        Assert.True(fixture.RunLock.HasRecord("run-old"));
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentVerify);
+        Assert.Contains("could not be verified", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("ownership record is kept", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Equal(1, fixture.RunLock.Released);
     }
 
     // Test kind: collaboration guardrail; a stale run whose live agent cannot be stopped keeps
@@ -532,6 +602,39 @@ public sealed class RecoverTests
         Assert.Contains("kept", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration guardrail; empty, truncated, relative, root, parent, replacement,
+    // or malformed guest roots keep the record and send no guest command.
+    [Theory]
+    [InlineData("")]
+    [InlineData("guest_root=/var/tmp/custom")]
+    [InlineData("guest_root=relative/root\n")]
+    [InlineData("guest_root=/\n")]
+    [InlineData("guest_root=/var/tmp/../custom\n")]
+    [InlineData("guest_root=/var/tmp/\uFFFD\n")]
+    [InlineData("not-a-record")]
+    public void RecoverKeepsTheRecordWithoutGuestCommandsWhenItsGuestRootCannotBeRead(string content)
+    {
+        // Arrange
+        using var locks = new TestWorkspace();
+        var vmDirectory = locks.PathFor($"vm-{SelectedId}");
+        Directory.CreateDirectory(vmDirectory);
+        var record = Path.Combine(vmDirectory, "run-run-stale.lock");
+        File.WriteAllText(record, content);
+        var fixture = new VmRunnerServiceTests.ServiceFixture { Lock = new FileRunLock(locks.Root) };
+        fixture.Driver.State = VmPowerState.Running;
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Empty(fixture.Driver.Executes);
+        Assert.True(File.Exists(record));
+        Assert.Contains("guest root", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("run-stale", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration test; a legacy unsafe marker is verified and cleared with legacy paths.
     [Fact]
     public void RecoverVerifiesAndClearsALegacyUnsafeMarker()
@@ -551,6 +654,26 @@ public sealed class RecoverTests
         Assert.Contains(AgentScripts.PidPath("/var/run/oc-fleet-ui-isolation", "run-old"), verify.Arguments[2], StringComparison.Ordinal);
         var cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
         Assert.Contains("/tmp/oc-fleet-ui/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; a legacy marker uses the default guest root without
+    // reading any record content, even when a stale guest-root entry is present for that run id.
+    [Fact]
+    public void RecoverUsesTheDefaultGuestRootForALegacyMarkerWithoutReadingItsRecord()
+    {
+        // Arrange
+        var (fixture, service) = Recovering(VmPowerState.Running, "run-old", legacy: true);
+        fixture.RunLock.GuestRoots["run-old"] = "relative/root";
+
+        // Act
+        var exit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(["run-old"], fixture.RunLock.ClearedRunIds);
+        var cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.Contains("/tmp/oc-fleet-ui/run-old", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("relative/root", cleanup.Arguments[2], StringComparison.Ordinal);
     }
 
     // Test kind: collaboration guardrail with a crash double; a driver failure mid-probe keeps the record.
@@ -1211,6 +1334,30 @@ public sealed class RecoverTests
         // Assert
         Assert.Equal(1, exit);
         Assert.Empty(fixture.RunLock.ClearedRunIds);
+    }
+
+    // Test kind: collaboration test through the CLI dispatch; an invalid guest root is rejected
+    // before any ownership record is created.
+    [Theory]
+    [InlineData("relative/root")]
+    [InlineData("/")]
+    [InlineData("/var/tmp/../escape")]
+    [InlineData("/var/tmp/\uFFFD")]
+    public void CliRunRejectsAnInvalidGuestRootBeforeCreatingARecord(string guestRoot)
+    {
+        // Arrange
+        using var fixture = new CliRecoverFixture();
+        fixture.Driver.State = VmPowerState.Running;
+
+        // Act
+        var exit = fixture.Run(["run", "--skip-setup", "--guest-root", guestRoot]);
+
+        // Assert
+        Assert.Equal(2, exit);
+        Assert.Equal(0, fixture.RunLock.Acquired);
+        Assert.False(fixture.RunLock.HasRecord("run-001"));
+        Assert.Empty(fixture.Driver.Operations);
+        Assert.Contains("guest root", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
     // Test kind: collaboration test; the unknown-command usage text names recover.

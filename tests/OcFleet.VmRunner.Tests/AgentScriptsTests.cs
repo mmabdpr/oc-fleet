@@ -49,6 +49,48 @@ public sealed class AgentScriptsTests
         Assert.Equal("/tmp/oc-fleet-ui-tmp-run-1", paths.Temp);
     }
 
+    // Test kind: state-based unit test for accepted guest root paths.
+    [Theory]
+    [InlineData("/tmp/oc-fleet-ui")]
+    [InlineData("/var/tmp/custom")]
+    [InlineData("/a b/c")]
+    [InlineData("/a/.hidden")]
+    [InlineData("/a/...")]
+    public void GuestRootValidatorAcceptsSafeAbsolutePaths(string guestRoot)
+    {
+        // Arrange
+        // Act
+        var valid = AgentScripts.IsValidGuestRoot(guestRoot);
+
+        // Assert
+        Assert.True(valid);
+    }
+
+    // Test kind: state-based unit test for rejected guest root paths.
+    [Theory]
+    [InlineData("")]
+    [InlineData("/")]
+    [InlineData("relative/root")]
+    [InlineData("//")]
+    [InlineData("/a/")]
+    [InlineData("/a//b")]
+    [InlineData("/.")]
+    [InlineData("/..")]
+    [InlineData("/a/./b")]
+    [InlineData("/a/../b")]
+    [InlineData("/a\nb")]
+    [InlineData("/a\tb")]
+    [InlineData("/a\uFFFD")]
+    public void GuestRootValidatorRejectsUnsafePaths(string guestRoot)
+    {
+        // Arrange
+        // Act
+        var valid = AgentScripts.IsValidGuestRoot(guestRoot);
+
+        // Assert
+        Assert.False(valid);
+    }
+
     // Test kind: true external-boundary test running the launch script through a real shell.
     [Fact]
     public void LaunchRecordsTheAgentProcessIdAfterSetupCompletes()

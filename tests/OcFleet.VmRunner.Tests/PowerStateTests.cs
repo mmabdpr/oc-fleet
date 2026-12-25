@@ -195,10 +195,10 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        using var first = gate.Acquire(SelectedId, "run-a");
+        using var first = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
 
         // Act
-        using var second = gate.Acquire(SelectedId, "run-b");
+        using var second = gate.Acquire(SelectedId, "run-b", AgentScripts.DefaultGuestRoot);
 
         // Assert
         Assert.NotNull(second);
@@ -216,10 +216,10 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        using var first = gate.Acquire(SelectedId, "run-a");
+        using var first = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
 
         // Act
-        var error = Assert.Throws<RunLockHeldException>(() => gate.Acquire(SelectedId, "run-a"));
+        var error = Assert.Throws<RunLockHeldException>(() => gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot));
 
         // Assert
         Assert.Contains("already owns a record", error.Message, StringComparison.Ordinal);
@@ -232,7 +232,7 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        gate.Acquire(SelectedId, "run-a").Dispose();
+        gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot).Dispose();
 
         // Act
         var candidates = gate.Inspect(SelectedId);
@@ -251,7 +251,7 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        gate.Acquire(SelectedId, "run-a").Dispose();
+        gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot).Dispose();
         var candidate = Assert.Single(gate.Inspect(SelectedId));
 
         // Act
@@ -270,7 +270,7 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        gate.Acquire(SelectedId, "run-a").Dispose();
+        gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot).Dispose();
         var candidate = Assert.Single(gate.Inspect(SelectedId));
         using var first = gate.AcquireStale(SelectedId, candidate);
 
@@ -304,8 +304,8 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        using var first = gate.Acquire(SelectedId, "run-a");
-        using var second = gate.Acquire(SelectedId, "run-b");
+        using var first = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
+        using var second = gate.Acquire(SelectedId, "run-b", AgentScripts.DefaultGuestRoot);
 
         // Act
         first.Clear();
@@ -322,7 +322,7 @@ public sealed class PowerStateTests
     {
         // Arrange
         using var state = new TestWorkspace();
-        using var lease = new FileRunLock(state.Root).Acquire(SelectedId, "run-a");
+        using var lease = new FileRunLock(state.Root).Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
         lease.Clear();
 
         // Act
@@ -344,7 +344,7 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        using var lease = gate.Acquire(SelectedId, "run-a");
+        using var lease = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
         var vmDirectory = state.PathFor($"vm-{SelectedId}");
         File.SetUnixFileMode(vmDirectory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try
@@ -372,7 +372,7 @@ public sealed class PowerStateTests
         var gate = new FileRunLock(blocker);
 
         // Act
-        var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId, "run-a"));
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot));
 
         // Assert
         Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
@@ -449,7 +449,7 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root, LockPlatform.Windows);
-        using var first = gate.Acquire(SelectedId, "run-a");
+        using var first = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
 
         // Act
         var error = Assert.Throws<RunLockUnavailableException>(() => gate.Inspect(SelectedId));
@@ -476,7 +476,7 @@ public sealed class PowerStateTests
         try
         {
             // Act
-            var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId, "run-a"));
+            var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot));
 
             // Assert
             Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
@@ -536,7 +536,7 @@ public sealed class PowerStateTests
         try
         {
             // Act
-            var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId, "run-a"));
+            var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot));
 
             // Assert
             Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
@@ -620,7 +620,7 @@ public sealed class PowerStateTests
             FileShare.None);
 
         // Act
-        using var lease = gate.Acquire(SelectedId, "run-a");
+        using var lease = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
 
         // Assert
         Assert.Equal("run-a", lease.RunId);
@@ -746,7 +746,7 @@ public sealed class PowerStateTests
         var gate = new FileRunLock(state.Root);
 
         // Act
-        var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId, runId));
+        var error = Assert.Throws<RunLockUnavailableException>(() => gate.Acquire(SelectedId, runId, AgentScripts.DefaultGuestRoot));
 
         // Assert
         Assert.Contains("safe token", error.Message, StringComparison.Ordinal);
@@ -760,7 +760,7 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        using var own = gate.Acquire(SelectedId, "run-a");
+        using var own = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
 
         // Act
         var other = gate.HasOtherActiveRuns(SelectedId, "run-a");
@@ -776,8 +776,8 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        using var own = gate.Acquire(SelectedId, "run-a");
-        using var peer = gate.Acquire(SelectedId, "run-b");
+        using var own = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
+        using var peer = gate.Acquire(SelectedId, "run-b", AgentScripts.DefaultGuestRoot);
 
         // Act
         var other = gate.HasOtherActiveRuns(SelectedId, "run-a");
@@ -795,7 +795,7 @@ public sealed class PowerStateTests
         var gate = new FileRunLock(state.Root);
 
         // Act
-        using var lease = gate.Acquire("../evil/id", "run-a");
+        using var lease = gate.Acquire("../evil/id", "run-a", AgentScripts.DefaultGuestRoot);
 
         // Assert
         Assert.Equal(["vm-___evil_id"], Directory.GetDirectories(state.Root).Select(Path.GetFileName));
@@ -809,10 +809,10 @@ public sealed class PowerStateTests
         // Arrange
         using var state = new TestWorkspace();
         var gate = new FileRunLock(state.Root);
-        using var first = gate.Acquire(SelectedId, "run-a");
+        using var first = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
 
         // Act
-        using var second = gate.Acquire("99999999-2222-3333-4444-555555555555", "run-a");
+        using var second = gate.Acquire("99999999-2222-3333-4444-555555555555", "run-a", AgentScripts.DefaultGuestRoot);
 
         // Assert
         Assert.NotNull(second);
@@ -1185,7 +1185,7 @@ public sealed class PowerStateTests
                 File.Delete(path);
                 throw new FileNotFoundException("the concurrent clearer removed the record", path);
             });
-        using var lease = gate.Acquire(SelectedId, "run-a");
+        using var lease = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
 
         // Act
         lease.Clear();
@@ -1211,7 +1211,7 @@ public sealed class PowerStateTests
                 Directory.Delete(parent);
                 throw new DirectoryNotFoundException("the concurrent clearer removed the directory");
             });
-        using var lease = gate.Acquire(SelectedId, "run-a");
+        using var lease = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
 
         // Act
         lease.Clear();
@@ -1235,7 +1235,7 @@ public sealed class PowerStateTests
                 File.Delete(path);
                 throw new IOException("sharing violation", unchecked((int)0x80070020));
             });
-        using var lease = gate.Acquire(SelectedId, "run-a");
+        using var lease = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
 
         // Act
         lease.Clear();
@@ -1255,7 +1255,7 @@ public sealed class PowerStateTests
             state.Root,
             LockPlatform.Linux,
             deleteRecord: _ => throw new IOException("disk error", 5));
-        using var lease = gate.Acquire(SelectedId, "run-a");
+        using var lease = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
 
         // Act
         var error = Assert.Throws<RunLockUnavailableException>(lease.Clear);
@@ -1263,6 +1263,216 @@ public sealed class PowerStateTests
         // Assert
         Assert.Contains("cannot clear the run ownership record", error.Message, StringComparison.Ordinal);
         Assert.Equal("run-a", Assert.Single(gate.Inspect(SelectedId)).RunId);
+    }
+
+    // Test kind: true external-boundary test for the exact recorded guest-root format.
+    [Fact]
+    public void FileRunLockAcquireWritesTheGuestRootInTheExactRecordFormat()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        const string guestRoot = "/var/tmp/oc-fleet-ui-custom";
+
+        // Act
+        using (var lease = gate.Acquire(SelectedId, "run-a", guestRoot))
+        {
+        }
+
+        // Assert
+        Assert.Equal(
+            $"guest_root={guestRoot}\n",
+            File.ReadAllText(state.PathFor($"vm-{SelectedId}/run-run-a.lock")));
+    }
+
+    // Test kind: true external-boundary test that a stale lease reads the recorded custom root.
+    [Fact]
+    public void FileRunLockReadsTheRecordedCustomGuestRootThroughAStaleLease()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        const string guestRoot = "/var/tmp/oc-fleet-ui-custom";
+        using (var producer = gate.Acquire(SelectedId, "run-a", guestRoot))
+        {
+        }
+
+        using var stale = gate.AcquireStale(SelectedId, new RunCandidate("run-a", Legacy: false, Active: false))
+            ?? throw new InvalidOperationException("the stale record was not acquired");
+
+        // Act
+        var read = stale.ReadGuestRoot();
+
+        // Assert
+        Assert.Equal(guestRoot, read);
+    }
+
+    // Test kind: true external-boundary test; a guest-root write failure removes the new record
+    // and fails closed.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FileRunLockAcquireRemovesTheRecordWhenWritingTheGuestRootFails(bool denied)
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(
+            state.Root,
+            writeGuestRoot: (_, _) =>
+            {
+                if (denied)
+                {
+                    throw new UnauthorizedAccessException("denied");
+                }
+
+                throw new IOException("disk full");
+            });
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(
+            () => gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot));
+
+        // Assert
+        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
+        Assert.Empty(gate.Inspect(SelectedId));
+        Assert.False(File.Exists(state.PathFor($"vm-{SelectedId}/run-run-a.lock")));
+    }
+
+    // Test kind: true external-boundary test; a failed record removal during a write failure still
+    // reports the storage failure and leaves the unusable record for manual attention.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FileRunLockAcquireStillFailsClosedWhenRemovingAFailedRecordFails(bool denied)
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(
+            state.Root,
+            deleteRecord: _ =>
+            {
+                if (denied)
+                {
+                    throw new UnauthorizedAccessException("denied");
+                }
+
+                throw new IOException("delete failed", 5);
+            },
+            writeGuestRoot: (_, _) => throw new IOException("disk full"));
+
+        // Act
+        var error = Assert.Throws<RunLockUnavailableException>(
+            () => gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot));
+
+        // Assert
+        Assert.Contains("storage error", error.Message, StringComparison.Ordinal);
+        Assert.True(File.Exists(state.PathFor($"vm-{SelectedId}/run-run-a.lock")));
+    }
+
+    // Test kind: true external-boundary test; a guest-root read failure returns null.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FileRunLockReadGuestRootReturnsNullWhenReadingFails(bool denied)
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(
+            state.Root,
+            readGuestRoot: _ =>
+            {
+                if (denied)
+                {
+                    throw new UnauthorizedAccessException("denied");
+                }
+
+                throw new IOException("read failed");
+            });
+        using var lease = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
+
+        // Act
+        var read = lease.ReadGuestRoot();
+
+        // Assert
+        Assert.Null(read);
+    }
+
+    // Test kind: true external-boundary test that a disposed lease cannot read a guest root.
+    [Fact]
+    public void FileRunLockReadGuestRootReturnsNullAfterDispose()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        var lease = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
+
+        // Act
+        lease.Dispose();
+
+        // Assert
+        Assert.Null(lease.ReadGuestRoot());
+    }
+
+    // Test kind: true external-boundary test that a cleared lease cannot read a guest root.
+    [Fact]
+    public void FileRunLockReadGuestRootReturnsNullAfterClear()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(state.Root);
+        using var lease = gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot);
+
+        // Act
+        lease.Clear();
+
+        // Assert
+        Assert.Null(lease.ReadGuestRoot());
+    }
+
+    // Test kind: true external-boundary test that malformed real records read as null.
+    [Theory]
+    [InlineData("")]
+    [InlineData("guest_root=/var/tmp/custom")]
+    [InlineData("not-a-record\n")]
+    [InlineData("guest_root=\n")]
+    [InlineData("guest_root=/var/tmp/custom\n\n")]
+    [InlineData("guest_root=/var/tmp/custom\nextra\n")]
+    public void FileRunLockReadGuestRootReturnsNullForAMalformedRecord(string content)
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var vmDirectory = state.PathFor($"vm-{SelectedId}");
+        Directory.CreateDirectory(vmDirectory);
+        File.WriteAllText(Path.Combine(vmDirectory, "run-run-a.lock"), content);
+        var gate = new FileRunLock(state.Root);
+        using var lease = gate.AcquireStale(SelectedId, new RunCandidate("run-a", Legacy: false, Active: false))
+            ?? throw new InvalidOperationException("the stale record was not acquired");
+
+        // Act
+        var read = lease.ReadGuestRoot();
+
+        // Assert
+        Assert.Null(read);
+    }
+
+    // Test kind: true external-boundary test that an oversized record is rejected by the bounded read.
+    [Fact]
+    public void FileRunLockReadGuestRootRejectsARecordLargerThanTheBound()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var vmDirectory = state.PathFor($"vm-{SelectedId}");
+        Directory.CreateDirectory(vmDirectory);
+        File.WriteAllText(Path.Combine(vmDirectory, "run-run-a.lock"), new string('a', 5000));
+        var gate = new FileRunLock(state.Root);
+        using var lease = gate.AcquireStale(SelectedId, new RunCandidate("run-a", Legacy: false, Active: false))
+            ?? throw new InvalidOperationException("the stale record was not acquired");
+
+        // Act
+        var read = lease.ReadGuestRoot();
+
+        // Assert
+        Assert.Null(read);
     }
 
     // Test kind: state-based unit test for the default lock directory choice.

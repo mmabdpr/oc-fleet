@@ -10,6 +10,32 @@ internal static class AgentScripts
     private const int RegistrationSeconds = 5;
     internal const string RegistrationFailedMessage = "agent registration failed";
     public const string ChannelRoot = "/var/run/oc-fleet-ui-isolation";
+    public const string DefaultGuestRoot = "/tmp/oc-fleet-ui";
+
+    /// <summary>
+    /// True when a guest root is a safe absolute directory path that can be joined with a run
+    /// identity: absolute, not the filesystem root, and with no empty, ".", or ".." segment,
+    /// control character, or Unicode replacement character.
+    /// </summary>
+    public static bool IsValidGuestRoot(string guestRoot)
+    {
+        if (guestRoot.Length < 2
+            || guestRoot[0] != '/'
+            || guestRoot.Any(character => char.IsControl(character) || character == '\uFFFD'))
+        {
+            return false;
+        }
+
+        foreach (var segment in guestRoot[1..].Split('/'))
+        {
+            if (segment.Length == 0 || segment is "." or "..")
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private const string Wrapper =
         "'echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\" && shift && exec \"$@\"'";

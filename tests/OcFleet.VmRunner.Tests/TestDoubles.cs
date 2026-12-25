@@ -503,6 +503,10 @@ internal sealed class FakeRunLock : IRunLock
 
     public List<string> AcquiredRunIds { get; } = [];
 
+    public Dictionary<string, string> AcquiredGuestRoots { get; } = new(StringComparer.Ordinal);
+
+    public Dictionary<string, string?> GuestRoots { get; } = new(StringComparer.Ordinal);
+
     public List<string> ClearedRunIds { get; } = [];
 
     public List<string> PowerGateVmIds { get; } = [];
@@ -513,7 +517,7 @@ internal sealed class FakeRunLock : IRunLock
 
     public HashSet<string> UnacquirableRunIds { get; } = new(StringComparer.Ordinal);
 
-    public IRunLease Acquire(string vmId, string runId)
+    public IRunLease Acquire(string vmId, string runId, string guestRoot)
     {
         lock (_gate)
         {
@@ -525,6 +529,8 @@ internal sealed class FakeRunLock : IRunLock
 
             Acquired++;
             AcquiredRunIds.Add(runId);
+            AcquiredGuestRoots[runId] = guestRoot;
+            GuestRoots[runId] = guestRoot;
             _activeRunIds.Add(runId);
             _records.Add(runId);
             return new Lease(this, vmId, runId);
@@ -647,6 +653,21 @@ internal sealed class FakeRunLock : IRunLock
 
         public string RunId { get; } = runId;
 
+        public string? ReadGuestRoot()
+        {
+            lock (owner._gate)
+            {
+                if (_cleared)
+                {
+                    return null;
+                }
+
+                return owner.GuestRoots.TryGetValue(RunId, out var guestRoot)
+                    ? guestRoot
+                    : AgentScripts.DefaultGuestRoot;
+            }
+        }
+
         public void Clear()
         {
             lock (owner._gate)
@@ -665,6 +686,7 @@ internal sealed class FakeRunLock : IRunLock
                 owner.ClearedRunIds.Add(RunId);
                 owner._activeRunIds.Remove(RunId);
                 owner._records.Remove(RunId);
+                owner.GuestRoots.Remove(RunId);
                 _cleared = true;
             }
         }

@@ -67,7 +67,6 @@ internal sealed class VmRunnerService(
     private const string ChannelReady = ChannelDirectory + "/ready";
     private const string AgentRelativePath = "plugin/test/e2e/harness/isolation-agent.ts";
     private const string BaselinesRelativePath = "plugin/test/e2e/visual/baselines";
-    private const string DefaultGuestRoot = "/tmp/oc-fleet-ui";
 
     private static readonly string[] CopyExcludes =
     [
@@ -249,6 +248,14 @@ internal sealed class VmRunnerService(
                 clearRecord = false;
                 break;
             case VmPowerState.Running:
+                var guestRoot = RecordedGuestRoot(candidate, lease);
+                if (guestRoot is null)
+                {
+                    return KeepRecord(
+                        error,
+                        $"the ownership record for run {runId} does not name a valid guest root; inspect the guest before removing the record manually");
+                }
+
                 var verify = driver.Execute(new ExecCommand(
                     ["sh", "-c", AgentScripts.Verify(paths.PidPath, runId)],
                     "/",
@@ -258,14 +265,14 @@ internal sealed class VmRunnerService(
                     ReadOnlyProbe: true));
                 if (verify.Succeeded)
                 {
-                    if (!RemoveStaleGuestState(driver, runId, out var cleanupFailure))
+                    if (!RemoveStaleGuestState(driver, guestRoot, runId, out var cleanupFailure))
                     {
                         return KeepRecord(error, cleanupFailure);
                     }
 
                     verdict = $"verified: no agent for run {runId} is alive";
                 }
-                else
+                else if (!verify.TimedOut && verify.ExitCode == 1)
                 {
                     var stop = driver.Execute(new ExecCommand(
                         ["sh", "-c", AgentScripts.Stop(paths.SocketPath, paths.ReadyPath, paths.PidPath, runId)],
@@ -280,12 +287,21 @@ internal sealed class VmRunnerService(
                             $"the guest agent for run {runId} could not be stopped (exit {stop.ExitCode}); the ownership record is kept");
                     }
 
-                    if (!RemoveStaleGuestState(driver, runId, out var cleanupFailure))
+                    if (!RemoveStaleGuestState(driver, guestRoot, runId, out var cleanupFailure))
                     {
                         return KeepRecord(error, cleanupFailure);
                     }
 
                     verdict = $"verified: the guest agent for run {runId} was stopped and its guest state was removed";
+                }
+                else
+                {
+                    var detail = verify.TimedOut
+                        ? $"exit {verify.ExitCode}, timed out"
+                        : $"exit {verify.ExitCode}";
+                    return KeepRecord(
+                        error,
+                        $"the guest agent state for run {runId} could not be verified ({detail})");
                 }
 
                 break;
@@ -351,10 +367,21 @@ internal sealed class VmRunnerService(
         }
     }
 
-    private static bool RemoveStaleGuestState(IVmDriver driver, string runId, out string failure)
+    private static string? RecordedGuestRoot(RunCandidate candidate, IRunLease lease)
+    {
+        if (candidate.Legacy)
+        {
+            return AgentScripts.DefaultGuestRoot;
+        }
+
+        var recorded = lease.ReadGuestRoot();
+        return recorded is not null && AgentScripts.IsValidGuestRoot(recorded) ? recorded : null;
+    }
+
+    private static bool RemoveStaleGuestState(IVmDriver driver, string guestRoot, string runId, out string failure)
     {
         var result = driver.Execute(new ExecCommand(
-            ["sh", "-c", AgentScripts.RemoveStaleRun(DefaultGuestRoot, AgentScripts.ChannelRoot, "/tmp", runId)],
+            ["sh", "-c", AgentScripts.RemoveStaleRun(guestRoot, AgentScripts.ChannelRoot, "/tmp", runId)],
             "/",
             AsRoot: true,
             AuditAction: RecoveryActions.RunCleanup,
@@ -367,6 +394,18 @@ internal sealed class VmRunnerService(
 
         failure = string.Empty;
         return true;
+    }
+
+    private static string NormalizeGuestRoot(string guestRoot)
+    {
+        var normalized = (guestRoot.Length == 0 ? AgentScripts.DefaultGuestRoot : guestRoot).TrimEnd('/');
+        if (!AgentScripts.IsValidGuestRoot(normalized))
+        {
+            throw new PolicyDeniedException(
+                "the guest root must be an absolute path other than the filesystem root, without empty, '.' or '..' segments, control characters, or U+FFFD");
+        }
+
+        return normalized;
     }
 
     private static bool KeepRecord(TextWriter error, string problem)
@@ -405,6 +444,7 @@ internal sealed class VmRunnerService(
     public int Run(VmRunRequest request)
     {
         var policy = policyGuard.Require(request.Root);
+        var guestRoot = NormalizeGuestRoot(request.GuestRoot);
         var runId = runIds.Next();
         var runDirectory = Path.Combine(request.ArtifactsRoot, runId);
         if (Directory.Exists(runDirectory))
@@ -412,14 +452,13 @@ internal sealed class VmRunnerService(
             throw new EvidenceException($"evidence directory already exists: {runDirectory}");
         }
 
-        using var lease = runLock.Acquire(policy.SelectedId, runId);
+        using var lease = runLock.Acquire(policy.SelectedId, runId, guestRoot);
         var primaryAudit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
         var recoveryAudit = auditFactory(Path.Combine(runDirectory, "recovery-audit.jsonl"));
         var runAudit = new RecoveryAuditLog(primaryAudit, recoveryAudit);
         var driver = driverFactory(policy, runId, runAudit);
 
         var workspace = Path.GetFullPath(request.Workspace);
-        var guestRoot = request.GuestRoot.Length == 0 ? DefaultGuestRoot : request.GuestRoot;
         var repo = $"{guestRoot}/{runId}/repo";
         var guestEnvironment = GuestEnvironment(runId);
         var commandsDirectory = Path.Combine(runDirectory, "commands");

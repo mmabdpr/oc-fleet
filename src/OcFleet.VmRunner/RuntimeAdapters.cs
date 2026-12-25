@@ -39,7 +39,9 @@ internal sealed class FileRunLock(
     int gateAttempts = 200,
     TimeSpan? gateDelay = null,
     Action<TimeSpan>? gateWait = null,
-    Action<string>? deleteRecord = null) : IRunLock
+    Action<string>? deleteRecord = null,
+    Action<FileStream, string>? writeGuestRoot = null,
+    Func<FileStream, string?>? readGuestRoot = null) : IRunLock
 {
     private readonly LockPlatform _platform =
         platform ?? Detect(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS());
@@ -47,6 +49,12 @@ internal sealed class FileRunLock(
     private readonly TimeSpan _gateDelay = gateDelay ?? TimeSpan.FromMilliseconds(50);
 
     private readonly Action<string> _deleteRecord = deleteRecord ?? RunLockFiles.Delete;
+
+    private readonly Action<FileStream, string> _writeGuestRoot =
+        writeGuestRoot ?? RunLockFiles.WriteGuestRoot;
+
+    private readonly Func<FileStream, string?> _readGuestRoot =
+        readGuestRoot ?? RunLockFiles.ReadGuestRoot;
 
     public static string DefaultDirectory(string localAppData, string tempPath) =>
         Path.Combine(localAppData.Length > 0 ? localAppData : tempPath, "oc-fleet", "vm-locks");
@@ -78,7 +86,7 @@ internal sealed class FileRunLock(
         error is FileNotFoundException or DirectoryNotFoundException
         || (error is IOException io && IsContention(io, platform));
 
-    public IRunLease Acquire(string vmId, string runId)
+    public IRunLease Acquire(string vmId, string runId, string guestRoot)
     {
         if (!IsSafeRunId(runId))
         {
@@ -109,6 +117,24 @@ internal sealed class FileRunLock(
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            throw Unavailable(error);
+        }
+
+        try
+        {
+            _writeGuestRoot(stream, guestRoot);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            stream.Dispose();
+            try
+            {
+                _deleteRecord(path);
+            }
+            catch (Exception cleanupError) when (cleanupError is IOException or UnauthorizedAccessException)
+            {
+            }
+
             throw Unavailable(error);
         }
 
@@ -345,6 +371,23 @@ internal sealed class FileRunLock(
         public string VmId { get; } = vmId;
 
         public string RunId { get; } = runId;
+
+        public string? ReadGuestRoot()
+        {
+            if (_cleared)
+            {
+                return null;
+            }
+
+            try
+            {
+                return owner._readGuestRoot(stream);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ObjectDisposedException)
+            {
+                return null;
+            }
+        }
 
         public void Clear()
         {

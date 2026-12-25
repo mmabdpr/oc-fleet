@@ -1066,6 +1066,146 @@ public sealed class VmRunnerServiceTests
         Assert.Contains(fixture.Driver.CopyIns, entry => entry.Contains("/tmp/oc-fleet-ui/", StringComparison.Ordinal));
     }
 
+    // Test kind: collaboration guardrail; the start sweep removes the recorded custom guest root
+    // of a stale run, clears its record, and still completes the new run.
+    [Fact]
+    public void RunStartSweepRemovesOnlyTheRecordedCustomGuestRootForAStaleRun()
+    {
+        // Arrange
+        const string selectedId = "11111111-2222-3333-4444-555555555555";
+        const string customRoot = "/var/tmp/oc-fleet-ui-custom";
+        const string staleRunId = "run-stale-custom";
+        const string nextRunId = "run-next";
+        using var locks = new TestWorkspace();
+        using var workspace = new TestWorkspace();
+        using var nextWorkspace = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var producer = new ServiceFixture { Root = "/checkout-a", Lock = gate };
+        producer.RunIds.Value = staleRunId;
+        producer.Driver.State = VmPowerState.Running;
+        var defaults = producer.Driver.ExecuteHandler;
+        producer.Driver.ExecuteHandler = command => command.AuditAction == RecoveryActions.AgentStop
+            ? new ProcessResult(5, [], [])
+            : defaults(command);
+        var producerExit = producer.Build().Run(
+            producer.Request(skipSetup: true, guestRoot: customRoot) with { Workspace = workspace.Root });
+        var next = new ServiceFixture { Root = "/checkout-b", Lock = gate };
+        next.RunIds.Value = nextRunId;
+        next.Driver.State = VmPowerState.Running;
+        var request = next.Request(skipSetup: true) with { Workspace = nextWorkspace.Root };
+        var service = next.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, producerExit);
+        Assert.Equal(0, exit);
+        var cleanup = Assert.Single(
+            next.Driver.Executes,
+            command => command.AuditAction == RecoveryActions.RunCleanup
+                && command.Arguments[2].Contains(staleRunId, StringComparison.Ordinal));
+        Assert.True(cleanup.RetryTransient);
+        Assert.Contains($"{customRoot}/{staleRunId}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.DoesNotContain($"/tmp/oc-fleet-ui/{staleRunId}", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Empty(gate.Inspect(selectedId));
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, nextRunId, "run.log"));
+        Assert.Contains($"stale_cleanup=cleared:{staleRunId}", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration guardrail; a stale record with an invalid guest root stays pending
+    // while the new run succeeds and logs the pending cleanup.
+    [Fact]
+    public void RunKeepsAStaleRecordWithAnInvalidGuestRootPendingWhileTheNewRunSucceeds()
+    {
+        // Arrange
+        const string selectedId = "11111111-2222-3333-4444-555555555555";
+        using var locks = new TestWorkspace();
+        using var workspace = new TestWorkspace();
+        var vmDirectory = locks.PathFor($"vm-{selectedId}");
+        Directory.CreateDirectory(vmDirectory);
+        var record = Path.Combine(vmDirectory, "run-run-stale.lock");
+        File.WriteAllText(record, "guest_root=relative/root\n");
+        var fixture = new ServiceFixture { Lock = new FileRunLock(locks.Root) };
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.RunIds.Value = "run-next";
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.True(File.Exists(record));
+        Assert.DoesNotContain(
+            fixture.Driver.Executes,
+            command => command.AuditAction == RecoveryActions.AgentStop
+                && command.Arguments[2].Contains("run-stale", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            fixture.Driver.Executes,
+            command => command.AuditAction == RecoveryActions.RunCleanup
+                && command.Arguments[2].Contains("run-stale", StringComparison.Ordinal));
+        Assert.Contains("guest root", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("run-stale", fixture.Error.ToString(), StringComparison.Ordinal);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, "run-next", "run.log"));
+        Assert.Contains("stale_cleanup=pending:run-stale", log, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for guest root validation before ownership acquisition.
+    [Theory]
+    [InlineData("relative/root")]
+    [InlineData("/")]
+    [InlineData("/var/tmp/../escape")]
+    [InlineData("/var/tmp/\uFFFD")]
+    public void RunRejectsAnInvalidGuestRootBeforeCreatingARecord(string guestRoot)
+    {
+        // Arrange
+        const string selectedId = "11111111-2222-3333-4444-555555555555";
+        using var locks = new TestWorkspace();
+        using var workspace = new TestWorkspace();
+        var gate = new FileRunLock(locks.Root);
+        var fixture = new ServiceFixture { Lock = gate };
+        fixture.Driver.State = VmPowerState.Running;
+        var request = fixture.Request(skipSetup: true, guestRoot: guestRoot) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var error = Assert.Throws<PolicyDeniedException>(() => service.Run(request));
+
+        // Assert
+        Assert.Contains("guest root", error.Message, StringComparison.Ordinal);
+        Assert.Empty(gate.Inspect(selectedId));
+        Assert.Empty(fixture.Driver.Operations);
+        Assert.False(Directory.Exists(request.ArtifactsRoot));
+    }
+
+    // Test kind: state-based unit test for trailing-slash normalization of the guest root.
+    [Theory]
+    [InlineData("/var/tmp/oc-fleet-ui-custom/")]
+    [InlineData("/var/tmp/oc-fleet-ui-custom///")]
+    public void RunTrimsTrailingSlashesFromTheGuestRoot(string guestRoot)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true, guestRoot: guestRoot) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal("/var/tmp/oc-fleet-ui-custom", fixture.RunLock.AcquiredGuestRoots[fixture.RunIds.Value]);
+        Assert.Contains(
+            fixture.Driver.CopyIns,
+            entry => entry.Contains($"/var/tmp/oc-fleet-ui-custom/{fixture.RunIds.Value}/repo", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            fixture.Driver.CopyIns,
+            entry => entry.Contains("/var/tmp/oc-fleet-ui-custom//", StringComparison.Ordinal));
+    }
+
     // Test kind: collaboration test for policy denial before driver dispatch.
     [Fact]
     public void CheckRefusesInvalidPolicyBeforeCreatingDriver()
