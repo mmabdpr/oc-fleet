@@ -136,8 +136,9 @@ never changes the `/` and `/plugin/*.js` routes. The board loads only through
 the explicit `/solid/` route; there is no renderer query alias on the default page.
 
 - `GET /solid/` serves `fixtures/solid-board-host.html`, which loads the bundle.
-  Query parameters: `mode=sidebar|popup|inbox` (default `sidebar`; any other value returns HTTP 400), `width`, `directory`. Popup and
-  Inbox use the popup fallback, as in the real host.
+  Query parameters: `mode=sidebar|popup|inbox` (default `sidebar`; any other
+  value returns HTTP 400), `width`, `directory`. Popup and Inbox use the popup
+  fallback, as in the real host.
 - `GET /solid/board.js` serves an in-memory bundle of `src/gui.tsx` built by the
   injectable `SolidBoardBundler` port (`harness/solid-board-bundle.ts`, default
   adapter: the installed Vite toolchain). A bundler failure returns HTTP 500 with
@@ -151,11 +152,13 @@ the explicit `/solid/` route; there is no renderer query alias on the default pa
 - `createBoardDataPort({ state: "tagged" })` adds deterministic tags to some
   backlog tasks.
 - `desktop-solid-board.test.tsx` mounts the board in the side, popup, and Inbox
-  layouts and checks it stays inside the viewport. `solidBoardTagSelectors`
-  (`harness/solid-board-bundle.ts`) names the tag chip and tag filter selectors;
-  assertions on them belong to the tag feature, because the board renders no tag
-  UI yet. It is a real-host suite and
-  runs only in the assigned VM.
+  layouts and checks that it stays inside the viewport, that its columns share one
+  horizontally scrollable row, and that task detail opens as an overlay (a fixed
+  modal in the popup, a full-panel overlay in the side panel and Inbox).
+  `solidBoardTagSelectors` (`harness/solid-board-bundle.ts`) names the tag chip
+  and tag filter selectors; assertions on them belong to the tag feature,
+  because the board renders no tag UI yet. It is a real-host suite and runs only
+  in the assigned VM.
 
 ### Installed-panel operator verification
 
