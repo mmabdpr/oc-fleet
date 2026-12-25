@@ -1253,7 +1253,7 @@ public sealed class SyncRulesTests
         var candidates = SyncRules.ExportCandidates(board, []).Select(task => task.Id).ToArray();
 
         // Assert
-        Assert.Equal(["T-0001", "T-0002", "T-0003", "T-0004", "T-0005"], candidates);
+        Assert.Equal(["T-0005", "T-0001", "T-0002", "T-0003", "T-0004"], candidates);
     }
 
     [Theory]

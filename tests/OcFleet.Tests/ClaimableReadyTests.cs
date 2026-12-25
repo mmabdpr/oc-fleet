@@ -87,7 +87,7 @@ public sealed class ClaimableReadyStatusTests
         var status = board.StatusSummary();
 
         // Assert
-        Assert.Equal([first.Id, later.Id], status.ClaimableReady);
+        Assert.Equal([later.Id, first.Id], status.ClaimableReady);
     }
 
     [Fact]

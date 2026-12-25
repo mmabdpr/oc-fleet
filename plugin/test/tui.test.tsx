@@ -2519,11 +2519,11 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
             expect(call?.options.title).toBe("Sort Ready")
             expect(selectOptions(call)).toEqual(["default", "priority", "created", "updated", "title", "size"])
             expect(textCount(mounted.container, "Priority")).toBe(8)
-            expect(textCount(mounted.container, "Asc ↑")).toBe(8)
-            expectOrder(mounted.container, ["T-3002", "T-3001", "T-3003"])
+            expect(textCount(mounted.container, "Desc ↓")).toBe(8)
+            expectOrder(mounted.container, ["T-3003", "T-3001", "T-3002"])
             expect(mounted.harness.sort.sync).toBe(true)
-            expect(mounted.harness.sort.active).toEqual({ key: "priority", direction: "asc" })
-            expect(mounted.harness.sort.columns).toEqual(columnsWith({ key: "priority", direction: "asc" }))
+            expect(mounted.harness.sort.active).toEqual({ key: "priority", direction: "desc" })
+            expect(mounted.harness.sort.columns).toEqual(columnsWith({ key: "priority", direction: "desc" }))
         } finally {
             mounted.dispose()
         }
@@ -2735,12 +2735,12 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
             await settle()
 
             // Assert
-            expectOrder(mounted.container, ["T-3002", "T-3001", "T-3003"])
+            expectOrder(mounted.container, ["T-3003", "T-3001", "T-3002"])
             expect(mounted.harness.sort.sync).toBe(false)
-            expect(mounted.harness.sort.active).toEqual({ key: "priority", direction: "asc" })
+            expect(mounted.harness.sort.active).toEqual({ key: "priority", direction: "desc" })
             expect(mounted.harness.sort.columns).toEqual({
                 ...columnsWith({ key: "updated", direction: "desc" }),
-                ready: { key: "priority", direction: "asc" },
+                ready: { key: "priority", direction: "desc" },
             })
         } finally {
             mounted.dispose()
@@ -2792,9 +2792,9 @@ describe("TUI board column sorting (collaboration and state-based render tests)"
                 title: "Sort Ready",
                 current: "default",
             })
-            expectOrder(mounted.container, ["T-3002", "T-3001", "T-3003"])
+            expectOrder(mounted.container, ["T-3003", "T-3001", "T-3002"])
             expect(textCount(mounted.container, "Priority")).toBe(8)
-            expect(textCount(mounted.container, "Asc ↑")).toBe(8)
+            expect(textCount(mounted.container, "Desc ↓")).toBe(8)
         } finally {
             mounted.dispose()
         }
@@ -3249,8 +3249,8 @@ describe("TUI keyboard board controls (collaboration tests)", () => {
 
             // Assert
             expect(harness.dialogs.calls[0]).toMatchObject({ kind: "select", options: { title: "Sort Ready" } })
-            expect(harness.sort.active).toEqual({ key: "priority", direction: "asc" })
-            expect(harness.sort.columns).toMatchObject({ ready: { key: "priority", direction: "asc" } })
+            expect(harness.sort.active).toEqual({ key: "priority", direction: "desc" })
+            expect(harness.sort.columns).toMatchObject({ ready: { key: "priority", direction: "desc" } })
         } finally {
             mounted.dispose()
         }

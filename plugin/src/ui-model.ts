@@ -96,9 +96,10 @@ export function sortKeyShort(choice: SortChoice): string {
     return SORT_CHOICES.find((item) => item.id === choice)!.short
 }
 
-/** The natural first direction for a key: newest-first times, ascending numbers/text. */
+/** The natural first direction for a key: newest-first times, highest-first priority, ascending text and size. */
 export function defaultDirection(key: SortKey): SortDirection {
     switch (key) {
+        case "priority":
         case "created":
         case "updated":
         case "completed":

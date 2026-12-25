@@ -138,6 +138,7 @@ public sealed partial class FleetBoard
         }
 
         var now = FleetTime.Format(_clock.UtcNow);
+        var priority = PriorityScale.Clamp(request.Priority);
         var taskId = WriteWithRetry(_clock, () =>
         {
             using var database = _store.Create();
@@ -147,13 +148,14 @@ public sealed partial class FleetBoard
                 CultureInfo.InvariantCulture);
             var id = $"T-{next:0000}";
             database.SetMeta("next_task", (next + 1).ToString(CultureInfo.InvariantCulture));
+            RescaleActivePriorities(database, id, priority);
             database.Tasks.Add(new TaskEntity
             {
                 Id = id,
                 Title = title,
                 Body = request.Body,
                 Status = status,
-                Priority = request.Priority,
+                Priority = priority,
                 Size = request.Size,
                 Risk = request.Risk,
                 ReviewCount = reviewCount,
@@ -214,7 +216,10 @@ public sealed partial class FleetBoard
                 : FleetValues.NormalizeTouches(request.Touches);
             var size = request.Size ?? task.Size;
             var risk = request.Risk ?? task.Risk;
-            var priority = request.Priority ?? task.Priority;
+            var previousPriority = PriorityScale.Clamp(task.Priority);
+            var priority = request.Priority is null
+                ? task.Priority
+                : PriorityScale.Clamp(request.Priority.Value);
             var iteration = request.Iteration ?? task.Iteration;
             var body = request.Body ?? task.Body;
             var reviewCount = request.ReviewCount is null or < 0
@@ -306,6 +311,14 @@ public sealed partial class FleetBoard
             task.VerifyRequired = verifyRequired;
             task.Body = body;
             task.UpdatedAt = stamp;
+            if (request.Priority is not null
+                && PriorityScale.IsHighPriority(priority)
+                && priority > previousPriority
+                && task.Status is not (TaskStatus.Done or TaskStatus.Cancelled))
+            {
+                RescaleActivePriorities(database, taskId, priority);
+            }
+
             database.LogEvent(_clock, taskId, "updated", request.Actor, new { fields });
             database.SaveChanges();
             transaction.Commit();
@@ -526,13 +539,15 @@ public sealed partial class FleetBoard
 
         var doing = rows
             .Where(static row => row.Status == TaskStatus.Doing)
-            .OrderBy(static row => row.Priority)
+            .OrderByDescending(static row => row.Priority)
             .ThenBy(static row => row.CreatedAt, StringComparer.Ordinal)
+            .ThenBy(static row => row.Id, StringComparer.Ordinal)
             .ToArray();
         var review = rows
             .Where(static row => row.Status == TaskStatus.Review)
-            .OrderBy(static row => row.Priority)
+            .OrderByDescending(static row => row.Priority)
             .ThenBy(static row => row.CreatedAt, StringComparer.Ordinal)
+            .ThenBy(static row => row.Id, StringComparer.Ordinal)
             .ToArray();
         var doneUnintegrated = rows
             .Where(static row => row.Status == TaskStatus.Done && row.IntegratedAt is null)
@@ -540,18 +555,21 @@ public sealed partial class FleetBoard
             .ToArray();
         var blocked = rows
             .Where(static row => row.Status == TaskStatus.Blocked)
-            .OrderBy(static row => row.Priority)
+            .OrderByDescending(static row => row.Priority)
             .ThenBy(static row => row.CreatedAt, StringComparer.Ordinal)
+            .ThenBy(static row => row.Id, StringComparer.Ordinal)
             .ToArray();
         var readyRows = rows
             .Where(static row => row.Status == TaskStatus.Ready)
-            .OrderBy(static row => row.Priority)
+            .OrderByDescending(static row => row.Priority)
             .ThenBy(static row => row.CreatedAt, StringComparer.Ordinal)
+            .ThenBy(static row => row.Id, StringComparer.Ordinal)
             .ToArray();
         var backlogRows = rows
             .Where(static row => row.Status == TaskStatus.Backlog)
-            .OrderBy(static row => row.Priority)
+            .OrderByDescending(static row => row.Priority)
             .ThenBy(static row => row.CreatedAt, StringComparer.Ordinal)
+            .ThenBy(static row => row.Id, StringComparer.Ordinal)
             .ToArray();
 
         var readyIds = readyRows.Select(static row => row.Id).ToArray();
@@ -894,8 +912,9 @@ public sealed partial class FleetBoard
         using var database = _store.Create();
         var rows = database.Tasks
             .AsNoTracking()
-            .OrderBy(task => task.Priority)
+            .OrderByDescending(task => task.Priority)
             .ThenBy(task => task.CreatedAt)
+            .ThenBy(task => task.Id)
             .Select(task => new
             {
                 task.Id,
@@ -1022,7 +1041,10 @@ public sealed partial class FleetBoard
             query = query.Where(task => task.Status == TaskStatus.Ready);
         }
 
-        query = query.OrderBy(task => task.Priority).ThenBy(task => task.CreatedAt);
+        query = query
+            .OrderByDescending(task => task.Priority)
+            .ThenBy(task => task.CreatedAt)
+            .ThenBy(task => task.Id);
         var rows = query.ToList();
         if (archived is { Count: > 0 })
         {
@@ -1558,6 +1580,30 @@ public sealed partial class FleetBoard
         DbUpdateException { InnerException: SqliteException sqlite } => sqlite.SqliteErrorCode is 5 or 6,
         _ => false,
     };
+
+    private static void RescaleActivePriorities(
+        FleetDbContext database,
+        string changedTaskId,
+        int targetPriority)
+    {
+        var active = database.Tasks
+            .Where(task => task.Id != changedTaskId
+                           && task.Status != TaskStatus.Done
+                           && task.Status != TaskStatus.Cancelled)
+            .ToArray();
+        var entries = active
+            .Select(static task => new PriorityScaleEntry(task.Id, task.Priority, task.CreatedAt))
+            .ToArray();
+        var result = PriorityScale.Rescale(targetPriority, entries);
+        foreach (var task in active)
+        {
+            var priority = result.Priorities[task.Id];
+            if (task.Priority != priority)
+            {
+                task.Priority = priority;
+            }
+        }
+    }
 
     internal static T WriteWithRetry<T>(IClock clock, Func<T> action)
     {

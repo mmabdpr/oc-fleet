@@ -161,7 +161,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("TUI interaction th
             // Assert
             await host.waitForTextGone("Sort Backlog")
             await waitForBacklogSortHeader(host, "Priority")
-            await waitForCardOrder(host, ["T-0101", "T-0103", "T-0102"])
+            await waitForCardOrder(host, ["T-0102", "T-0103", "T-0101"])
         },
         TEST_TIMEOUT_MS,
     )

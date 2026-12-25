@@ -185,8 +185,8 @@ public sealed class LifecycleCoverageTests
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
         var board = OpenClaimBoard(repo.Root, git, files);
-        var conflicting = AddTask(board, "conflicting branch", ready: true, priority: 10, touches: ["src/conflict.cs"]);
-        var other = AddTask(board, "claimable", ready: true, priority: 20, touches: ["src/claimable.cs"]);
+        var conflicting = AddTask(board, "conflicting branch", ready: true, priority: 20, touches: ["src/conflict.cs"]);
+        var other = AddTask(board, "claimable", ready: true, priority: 10, touches: ["src/claimable.cs"]);
         var conflictPath = board.WorktreePath(conflicting.Id);
         git.RunHandler = arguments => arguments.Contains(conflictPath)
             ? new GitResult(1, string.Empty, "conflict")
