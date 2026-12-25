@@ -57,6 +57,7 @@ internal sealed class VmRunnerService(
     private const string InstallDependenciesLabel = "install dependencies";
     private const int MaxLaunchAttempts = 3;
     private const int MaxRootProbeAttempts = 3;
+    private const int MaxPathProbeAttempts = 3;
 
     private static readonly string[] TransientLaunchMessages =
     [
@@ -1061,7 +1062,7 @@ internal sealed class VmRunnerService(
         foreach (var relative in paths)
         {
             var guestPath = $"{repo}/{relative}";
-            var existed = driver.PathExists(guestPath);
+            var existed = GuestPathExists(driver, guestPath);
             if (!existed)
             {
                 continue;
@@ -1070,6 +1071,25 @@ internal sealed class VmRunnerService(
             var hostPath = Path.Combine(runDirectory, relative);
             driver.CopyOut(guestPath, hostPath, runDirectory);
             logLines.Add($"artifact={relative}");
+        }
+    }
+
+    /// <summary>
+    /// Probes whether a guest artifact path exists, retrying a bounded number of times for a
+    /// transient hypervisor probe failure. The probe is read-only, so a retry cannot duplicate
+    /// work; a persistent failure is still returned to the caller.
+    /// </summary>
+    private static bool GuestPathExists(IVmDriver driver, string guestPath)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return driver.PathExists(guestPath);
+            }
+            catch (CommandPolicyException) when (attempt < MaxPathProbeAttempts)
+            {
+            }
         }
     }
 

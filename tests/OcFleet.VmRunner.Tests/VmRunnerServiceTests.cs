@@ -642,6 +642,35 @@ public sealed class VmRunnerServiceTests
         Assert.DoesNotContain("timed out", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: collaboration test for bounded retry of a transient guest path probe.
+    [Fact]
+    public void RunRetriesATransientGuestPathProbeDuringArtifactCollection()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var attempts = 0;
+        fixture.Driver.PathExistsHandler = () =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                throw new CommandPolicyException("guest path probe failed with exit 255");
+            }
+
+            return true;
+        };
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(4, attempts);
+    }
+
     // Test kind: collaboration test for captured timeout output.
     [Fact]
     public void RunReportsCollectAndTeardownErrorsAfterSuccessOrFailure()
