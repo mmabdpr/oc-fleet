@@ -27,7 +27,9 @@ public sealed partial class FleetBoard
             {
                 var archived = ArchivedIds();
                 candidates = ListTasks(database, _clock, TaskStatus.Ready, archived: archived)
-                    .Where(static task => task.DepsDone && task.QuotaWait is null)
+                    .Where(static task => task.DepsDone
+                                  && task.QuotaWait is null
+                                  && !task.Tags.Contains(FleetValues.NeedsUserDecisionTag, StringComparer.Ordinal))
                     .ToArray();
                 backlogCandidates = ActionableBacklogTasks(database, archived, capacity);
             }
@@ -172,7 +174,8 @@ public sealed partial class FleetBoard
             task.Touches,
             active,
             capacity,
-            _config.MaxAttempts);
+            _config.MaxAttempts,
+            task.Tags);
 
     internal static string? BacklogPromotionReason(
         string taskId,
@@ -184,7 +187,8 @@ public sealed partial class FleetBoard
         IReadOnlyList<string> touches,
         IReadOnlyList<FleetBoard.ActiveWork> active,
         CapacityPlan capacity,
-        int maxAttempts) =>
+        int maxAttempts,
+        IReadOnlyList<string>? tags = null) =>
         ClaimRules.BacklogReason(
             taskId,
             acceptance,
@@ -195,7 +199,8 @@ public sealed partial class FleetBoard
             touches,
             active,
             capacity,
-            maxAttempts);
+            maxAttempts,
+            tags);
 
     public string ResolveBaseRef()
     {
@@ -1609,7 +1614,8 @@ internal static class ClaimRules
         IReadOnlyList<string> touches,
         IReadOnlyList<FleetBoard.ActiveWork> active,
         CapacityPlan capacity,
-        int maxAttempts)
+        int maxAttempts,
+        IReadOnlyList<string>? tags = null)
     {
         if (string.IsNullOrWhiteSpace(acceptance))
         {
@@ -1637,7 +1643,8 @@ internal static class ClaimRules
             touches,
             active,
             capacity,
-            maxAttempts);
+            maxAttempts,
+            tags);
     }
 
     public static string? ReadyReason(
@@ -1649,11 +1656,17 @@ internal static class ClaimRules
         IReadOnlyList<string> touches,
         IReadOnlyList<FleetBoard.ActiveWork> active,
         CapacityPlan capacity,
-        int maxAttempts)
+        int maxAttempts,
+        IReadOnlyList<string>? tags = null)
     {
         if (status != TaskStatus.Ready)
         {
             return $"status is {status.ToDb()}";
+        }
+
+        if (tags is not null && tags.Contains(FleetValues.NeedsUserDecisionTag, StringComparer.Ordinal))
+        {
+            return "task needs a user decision";
         }
 
         if (!depsDone)

@@ -660,6 +660,161 @@ public sealed class BoardCommandCoverageTests
         Assert.Equal("stuck", blocked.BlockedReason);
     }
 
+    [Theory]
+    [InlineData(TaskStatus.Blocked, false, "status is blocked")]
+    [InlineData(TaskStatus.Blocked, true, "status is blocked")]
+    [InlineData(TaskStatus.Ready, true, "task needs a user decision")]
+    [InlineData(TaskStatus.Ready, false, null)]
+    public void ReadyReasonRefusesBlockedAndUserDecisionTasks(
+        TaskStatus status,
+        bool tagged,
+        string? expected)
+    {
+        // Arrange
+        var capacity = new CapacityPlan
+        {
+            Mode = "auto",
+            MaxTasks = 4,
+            MaxLoad = 4,
+            Load = 0,
+            Reason = "capacity available",
+            Snapshot = new CapacitySnapshot
+            {
+                ProcessorCount = 4,
+                MemoryBytes = 8L << 30,
+                FreeDiskBytes = 16L << 30,
+                TrackedFiles = 1,
+            },
+        };
+        IReadOnlyList<string> tags = tagged ? ["a", FleetValues.NeedsUserDecisionTag] : ["a"];
+
+        // Act
+        var reason = ClaimRules.ReadyReason(
+            "R-0001", status, true, 0, TaskSize.Xs, ["src/a.cs"], [], capacity, 3, tags);
+
+        // Assert
+        Assert.Equal(expected, reason);
+    }
+
+    [Fact]
+    public void ClaimNextSkipsBlockedUserDecisionTaskAndClaimsReadyTask()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var commands = Commands(board);
+        var held = commands.Add(new AddTaskRequest
+        {
+            Title = "Held task",
+            Acceptance = "It works",
+            Tags = [FleetValues.NeedsUserDecisionTag],
+            Priority = 99,
+            Ready = true,
+        });
+        commands.Block(held.Id, "which name?", "fleet");
+        var ready = commands.Add(new AddTaskRequest
+        {
+            Title = "Ready task",
+            Acceptance = "It works",
+            Ready = true,
+        });
+
+        // Act
+        var claimed = commands.ClaimNext("worker", "session-1", 10);
+
+        // Assert
+        Assert.Equal(ready.Id, claimed?.Id);
+        AssertUntouched(board.GetTask(held.Id));
+    }
+
+    [Fact]
+    public void ClaimNextReturnsNullWhenOnlyBlockedUserDecisionTaskRemains()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var commands = Commands(board);
+        var held = commands.Add(new AddTaskRequest
+        {
+            Title = "Held task",
+            Acceptance = "It works",
+            Tags = [FleetValues.NeedsUserDecisionTag],
+            Ready = true,
+        });
+        commands.Block(held.Id, "which name?", "fleet");
+
+        // Act
+        var claimed = commands.ClaimNext("worker", "session-1", 10);
+
+        // Assert
+        Assert.Null(claimed);
+        AssertUntouched(board.GetTask(held.Id));
+    }
+
+    [Fact]
+    public void ClaimNextNeverBlocksReadyUserDecisionTaskAtRetryLimit()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var commands = Commands(board);
+        var held = commands.Add(new AddTaskRequest
+        {
+            Title = "Tagged ready task",
+            Acceptance = "It works",
+            Tags = [FleetValues.NeedsUserDecisionTag],
+            Ready = true,
+        });
+
+        // Act
+        var claimed = commands.ClaimNext("worker", "session-1", 10);
+
+        // Assert
+        Assert.Null(claimed);
+        var after = board.GetTask(held.Id);
+        Assert.Equal(TaskStatus.Ready, after.Status);
+        Assert.Null(after.Owner);
+        Assert.Null(after.Worktree);
+    }
+
+    [Fact]
+    public void ClaimRefusesUserDecisionTaggedReadyTaskWithoutChangingState()
+    {
+        // Arrange
+        using var repo = new TempRepo();
+        var board = TestBoards.Open(repo.Root);
+        var commands = Commands(board);
+        var held = commands.Add(new AddTaskRequest
+        {
+            Title = "Tagged ready task",
+            Acceptance = "It works",
+            Tags = [FleetValues.NeedsUserDecisionTag],
+            Ready = true,
+        });
+
+        // Act
+        var error = Assert.Throws<FleetException>(
+            () => commands.Claim(held.Id, "worker", "session-1", 10));
+
+        // Assert
+        Assert.Equal("not_claimable", error.Code);
+        var after = board.GetTask(held.Id);
+        Assert.Equal(TaskStatus.Ready, after.Status);
+        Assert.Null(after.Owner);
+        Assert.Null(after.Worktree);
+        Assert.Equal(0, after.Attempts);
+    }
+
+    private static void AssertUntouched(FleetTask task)
+    {
+        Assert.Equal(TaskStatus.Blocked, task.Status);
+        Assert.Equal("which name?", task.BlockedReason);
+        Assert.Contains(FleetValues.NeedsUserDecisionTag, task.Tags);
+        Assert.Null(task.Owner);
+        Assert.Null(task.Worktree);
+        Assert.Equal(0, task.Attempts);
+    }
+
     private static BoardCommandHandler Commands(FleetBoard board) =>
         new(new FleetBoardWriteAdapter(board));
 
