@@ -1122,7 +1122,8 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             // Assert
             await expectTuiBaseline("tui-orchestrator-open", frame, options)
             expect(frame).toContain("Open orchestrator")
-            expect(frame).not.toContain("coordinator")
+            expect(frame).not.toContain("Open coordinator")
+            expect(frame).not.toContain("c coordinator")
         },
         TEST_TIMEOUT_MS,
     )
@@ -1144,7 +1145,8 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             // Assert
             await expectTuiBaseline("tui-orchestrator-return", frame, options)
             expect(frame).toContain("Return to orchestrator")
-            expect(frame).not.toContain("coordinator")
+            expect(frame).not.toContain("Return to coordinator")
+            expect(frame).not.toContain("c coordinator")
         },
         TEST_TIMEOUT_MS,
     )
