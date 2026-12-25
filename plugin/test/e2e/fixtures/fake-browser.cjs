@@ -75,15 +75,15 @@ if (mode === "silent" || mode === "stderr-silent") {
             if (expression.includes("globalThis.__fleetHost && globalThis.__fleetHost.error")) {
                 return { result: { value: currentUrl.includes("mode=error") ? "test host error" : "" } }
             }
+            if (expression.includes("el.focus()")) return { result: { value: knownKey(selectorKey(expression)) } }
             if (expression.includes("document.documentElement.scrollWidth")) {
                 return { result: { value: { width: 1280, height: 900 } } }
             }
             if (expression === "__fakeMouseLog") return { result: { value: mouseLog } }
+            if (expression === "__fakeKeyLog") return { result: { value: keyLog } }
             const key = selectorKey(expression)
             if (expression.includes("querySelectorAll")) {
-                const order = key.includes("ready")
-                    ? ["T-0202", "T-0203", "T-0201"]
-                    : ["T-0102", "T-0103", "T-0101"]
+                const order = key.includes("ready") ? ["T-0202", "T-0203", "T-0201"] : ["T-0102", "T-0103", "T-0101"]
                 return { result: { value: order } }
             }
             if (expression.includes("getBoundingClientRect")) {
@@ -107,6 +107,7 @@ if (mode === "silent" || mode === "stderr-silent") {
             return { result: { value: undefined } }
         }
         const mouseLog = []
+        const keyLog = []
         const dispatchMouse = (params) => {
             mouseLog.push({ type: params.type, x: params.x, y: params.y, deltaX: params.deltaX, deltaY: params.deltaY })
             if (params.x !== 60 || params.y !== 40) return { error: { message: "unexpected mouse coordinates" } }
@@ -174,6 +175,12 @@ if (mode === "silent" || mode === "stderr-silent") {
                 }
                 if (method === "Input.dispatchMouseEvent") {
                     respond(socket, { id, ...dispatchMouse(message.params) })
+                    return
+                }
+                if (method === "Input.dispatchKeyEvent") {
+                    const params = message.params
+                    keyLog.push({ type: params.type, key: params.key, vk: params.windowsVirtualKeyCode })
+                    respond(socket, { id, result: {} })
                     return
                 }
                 if (method === "Input.insertText") {
