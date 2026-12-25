@@ -82,6 +82,7 @@ function startPlugin(
     panel: PsychoscriptPanelSpec
     dialog: PsychoscriptDialogSpec
     detailDialog: PsychoscriptDialogSpec
+    textDialog: PsychoscriptDialogSpec
     commands: PsychoscriptCommandSpec[]
     command(id: string): PsychoscriptCommandSpec
 } {
@@ -89,13 +90,17 @@ function startPlugin(
     const panel = fixture.panels[0]
     const dialog = fixture.dialogs.find((entry) => entry.id === "board")
     const detailDialog = fixture.dialogs.find((entry) => entry.id === "task")
-    if (!panel || !dialog || !detailDialog) throw new Error("plugin did not register its panel and dialogs")
+    const textDialog = fixture.dialogs.find((entry) => entry.id === "text")
+    if (!panel || !dialog || !detailDialog || !textDialog) {
+        throw new Error("plugin did not register its panel and dialogs")
+    }
     return {
         fixture,
         task: taskFixture,
         panel,
         dialog,
         detailDialog,
+        textDialog,
         commands: fixture.commands,
         command(id) {
             const found = fixture.commands.find((entry) => entry.id === id)
@@ -263,7 +268,7 @@ test("the plugin registers one panel, one dialog, and palette commands for every
     const task = createFakeTask()
 
     // Act
-    const { panel, dialog, detailDialog, commands, command } = startPlugin(fixture, task)
+    const { panel, dialog, detailDialog, textDialog, commands, command } = startPlugin(fixture, task)
 
     // Assert
     assert.equal(fixture.panels.length, 1)
@@ -288,9 +293,15 @@ test("the plugin registers one panel, one dialog, and palette commands for every
         { id: detailDialog.id, title: detailDialog.title, size: detailDialog.size },
         { id: "task", title: "Task details", size: "x-large" },
     )
+    assert.deepEqual(
+        { id: textDialog.id, title: textDialog.title, size: textDialog.size },
+        { id: "text", title: "Fleet details", size: "x-large" },
+    )
     assert.equal(typeof dialog.onDismiss, "function")
     assert.equal(typeof detailDialog.onDismiss, "function")
+    assert.equal(typeof textDialog.onDismiss, "function")
     assert.equal(hostModule.TASK_DIALOG_ID, "task")
+    assert.equal(hostModule.TEXT_DIALOG_ID, "text")
     assert.deepEqual(
         commands.map((entry) => entry.id),
         ["open", "view", "run", "add", "pause", "resume", "context"],
@@ -634,6 +645,33 @@ test("a dismissed board popup is not reopened when the next long text page close
     assert.deepEqual(
         fixture.dialogCalls.map((call) => (call.kind === "open" ? `open:${call.id}` : call.kind)),
         ["open:text", "close"],
+    )
+})
+
+test("the registered text dialog restores the dialog it replaced when the host dismisses it", async () => {
+    // Arrange
+    const longText = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n")
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        narrow: true,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: rpcWith({ context: { result: { text: longText } } }),
+    })
+    const { task, command, textDialog } = await startedPlugin(fixture)
+    await runCommand(command("open"), task)
+    if (typeof textDialog.onDismiss !== "function") throw new Error("text dialog has no dismissal handler")
+    fixture.dialogCalls.length = 0
+    const contextRun = runCommand(command("context"), task)
+    await waitForDialogOpen(fixture, "text")
+
+    // Act
+    textDialog.onDismiss()
+    await contextRun
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) => (call.kind === "open" ? `open:${call.id}` : call.kind)),
+        ["open:text", "open:board"],
     )
 })
 
@@ -2179,7 +2217,7 @@ test("the host adapter maps an RPC response with json and error fields", () => {
     })
 })
 
-test("the text dialog renders its page and closing or dismissing it with nothing pending is harmless", () => {
+test("the text dialog renders each line of its page", () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture()
     startPlugin(fixture)
@@ -2188,16 +2226,10 @@ test("the text dialog renders its page and closing or dismissing it with nothing
 
     // Act
     const node = textDialog.render(createFakeView().view, { data: { title: "Context", body: "one\ntwo" } })
-    const close = node ? findUiNode(node, "fleet-text-close")?.props.onPress : undefined
-    if (typeof close !== "function") throw new Error("missing close handler")
-    close()
-    textDialog.onDismiss?.()
 
     // Assert
-    assert.equal(textDialog.title, "Fleet details")
-    assert.equal(textDialog.size, "x-large")
+    assert.ok(node && findUiNode(node, "fleet-text-line-0"))
     assert.ok(node && findUiNode(node, "fleet-text-line-1"))
-    assert.equal(hostModule.TEXT_DIALOG_ID, "text")
 })
 
 test("the text dialog renders an empty page when it opens without data", () => {
