@@ -164,9 +164,11 @@ public sealed class EngineLoggingProcessTests
             Assert.Equal(expectedSessionRef, commandDispatch.SessionRef);
             var userAction = Assert.Single(
                 page.Records,
-                record => record.Event == "engine.user.action");
+                record => record.Event == "ui.action.invoke");
             Assert.Equal(LogLevel.Info, userAction.Level);
-            Assert.Equal("loop_pause", userAction.Attributes.Values["method"].Text);
+            Assert.Equal("plugin", userAction.Attributes.Values["origin"].Text);
+            Assert.Equal("loop_pause", userAction.Attributes.Values["action"].Text);
+            Assert.DoesNotContain(page.Records, record => record.Event == "engine.user.action");
             Assert.Equal(commandCorrelation, userAction.CorrelationId);
             Assert.Equal(expectedWorkspaceRef, userAction.WorkspaceRef);
             Assert.Null(userAction.TaskRef);

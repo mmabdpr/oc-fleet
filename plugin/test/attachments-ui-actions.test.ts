@@ -222,6 +222,7 @@ describe("attachment model", () => {
 describe("attachment commands", () => {
     for (const [name, expected] of [
         ["photo.PNG", "image/png"],
+        ["before.svg", "image/svg+xml"],
         ["notes.txt", "text/plain"],
         ["archive.xyz", ""],
         ["no-extension", ""],

@@ -218,6 +218,10 @@ Read the actual diff and the files it touches. Check:
   red test that only asserts internals or a mock call. A task whose brief states
   a red exemption (documentation-only, mechanical, or no testable behavior) needs
   no red evidence;
+- outcome-first tests: Require the criterion-to-test map in the submission, and
+  for each test ask which defect fails this test. A test that restates the
+  implementation or private structure instead of the outcome, unless it is a
+  published contract, is S1. An acceptance criterion with no test is S1;
 - security, data integrity, and failure handling;
 - concurrency and resource ownership;
 - compatibility and maintainability;

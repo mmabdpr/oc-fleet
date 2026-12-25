@@ -11,6 +11,12 @@ public enum TddKind
 
     /// <summary>The task has no testable behavior; a reason is recorded instead.</summary>
     Skip,
+
+    /// <summary>Maps one acceptance criterion (in the reason) to the tests that prove it.</summary>
+    Map,
+
+    /// <summary>The mapped tests fail when the production change is reverted.</summary>
+    Revert,
 }
 
 /// <summary>
@@ -43,6 +49,8 @@ public static class TddRules
         TddKind.Red => "tdd_red",
         TddKind.Green => "tdd_green",
         TddKind.Skip => "tdd_skip",
+        TddKind.Map => "tdd_map",
+        TddKind.Revert => "tdd_revert",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "unknown tdd kind"),
     };
 
@@ -52,6 +60,8 @@ public static class TddRules
         "tdd_red" => "red",
         "tdd_green" => "green",
         "tdd_skip" => "skipped",
+        "tdd_map" => "mapped",
+        "tdd_revert" => "reverted",
         _ => NoPhase,
     };
 
@@ -63,13 +73,26 @@ public static class TddRules
             return string.IsNullOrWhiteSpace(request.Reason) ? "a skip needs a reason" : null;
         }
 
+        if (request.Kind == TddKind.Map)
+        {
+            if (string.IsNullOrWhiteSpace(request.Reason))
+            {
+                return "a map needs the acceptance criterion in the reason";
+            }
+
+            return request.Tests.All(string.IsNullOrWhiteSpace) ? "a map needs the tests that prove the criterion" : null;
+        }
+
         if (string.IsNullOrWhiteSpace(request.Command))
         {
             return "the test command is required";
         }
 
-        return request.Kind == TddKind.Red && request.Tests.All(string.IsNullOrWhiteSpace)
-            ? "red needs the failing tests"
-            : null;
+        return request.Kind switch
+        {
+            TddKind.Red when request.Tests.All(string.IsNullOrWhiteSpace) => "red needs the failing tests",
+            TddKind.Revert when request.Tests.All(string.IsNullOrWhiteSpace) => "revert needs the tests that fail without the change",
+            _ => null,
+        };
     }
 }

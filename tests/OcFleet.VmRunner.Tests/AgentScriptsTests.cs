@@ -453,11 +453,89 @@ public sealed class AgentScriptsTests
         File.WriteAllText(paths.Socket, string.Empty);
 
         // Act
-        var exit = RunShell(AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, Marker, launchProvedNoAgent: true));
+        var exit = RunShell(AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, Marker, launchOutcomeKnown: true));
 
         // Assert
         Assert.Equal(0, exit);
         Assert.False(File.Exists(paths.Socket));
+    }
+
+    // Test kind: true external-boundary test running the real stop script through a shell. A
+    // missing record must not hide an agent that is still alive.
+    [Fact]
+    public void StopFailsWhenTheRecordIsMissingButAnAgentStillCarriesTheRunMarker()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        File.WriteAllText(paths.Socket, string.Empty);
+        using var agent = StartIdleProcess($": --run {Marker}; ");
+        try
+        {
+            // Act
+            var exit = RunShell(AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, Marker, launchOutcomeKnown: true));
+
+            // Assert
+            Assert.NotEqual(0, exit);
+            Assert.True(File.Exists(paths.Socket));
+        }
+        finally
+        {
+            agent.Kill(entireProcessTree: true);
+            agent.WaitForExit();
+        }
+    }
+
+    // Test kind: true external-boundary test that the stop script can be repeated. The runner
+    // retries it when the result of an attempt that already ran is lost in transport.
+    [Fact]
+    public void StopSucceedsWhenRepeatedAfterItAlreadyStoppedTheAgent()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        RunShell(Launch(paths, Idle));
+        var stop = AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, Marker, launchOutcomeKnown: true);
+        RunShell(stop);
+
+        // Act
+        var exit = RunShell(stop);
+
+        // Assert
+        Assert.Equal(0, exit);
+    }
+
+    // Test kind: true external-boundary test that a missing record fails closed when the
+    // processes cannot be listed.
+    [Fact]
+    public void StopFailsWhenTheRecordIsMissingAndTheProcessListingFails()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Arrange
+        using var state = new TestWorkspace();
+        var paths = new ScriptPaths(state.Root);
+        File.WriteAllText(paths.Socket, string.Empty);
+
+        // Act
+        var exit = RunShell("ps() { return 7; }; " + AgentScripts.Stop(paths.Socket, paths.Ready, paths.Pid, Marker, launchOutcomeKnown: true));
+
+        // Assert
+        Assert.NotEqual(0, exit);
+        Assert.True(File.Exists(paths.Socket));
     }
 
     private static Process StartIdleProcess(string prefix = "") =>

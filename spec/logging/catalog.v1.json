@@ -46,7 +46,30 @@
       ]
     },
     {
+      "code": "logging.write_probe",
+      "default_level": "info",
+      "subsystem": "logging",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "process",
+          "kind": "text",
+          "allowed_values": [
+            "plugin",
+            "engine",
+            "cli",
+            "daemon",
+            "tui",
+            "gui",
+            "collector"
+          ]
+        }
+      ]
+    },
+    {
       "code": "logging.probe",
+      "alias_of": "logging.write_probe",
       "default_level": "info",
       "subsystem": "logging",
       "allowed_errors": [],
@@ -254,6 +277,7 @@
     },
     {
       "code": "engine.user.action",
+      "alias_of": "ui.action.invoke",
       "default_level": "info",
       "subsystem": "method",
       "allowed_errors": [],

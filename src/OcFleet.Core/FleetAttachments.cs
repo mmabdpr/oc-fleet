@@ -21,6 +21,7 @@ public static class AttachmentRules
         "image/jpeg",
         "image/gif",
         "image/webp",
+        SvgAttachmentContent.MediaType,
         "application/pdf",
         "application/json",
         "text/plain",

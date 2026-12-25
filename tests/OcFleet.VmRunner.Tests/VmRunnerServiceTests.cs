@@ -145,6 +145,7 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("verify-isolation", fixture.Driver.Operations);
         Assert.Equal(["echo", "hi"], fixture.Driver.Executes[0].Arguments);
         Assert.True(fixture.Driver.Executes[0].AsRoot);
+        Assert.False(fixture.Driver.Executes[0].RetryTransient);
         Assert.Equal("/work", fixture.Driver.Executes[0].WorkingDirectory);
     }
 
@@ -865,6 +866,7 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(0, exit);
         var cleanup = Assert.Single(fixture.Driver.Executes, IsCleanup);
         Assert.True(cleanup.AsRoot);
+        Assert.True(cleanup.RetryTransient);
         Assert.Contains("/tmp/oc-fleet-ui", cleanup.Arguments[2], StringComparison.Ordinal);
         Assert.Contains(fixture.RunIds.Value, cleanup.Arguments[2], StringComparison.Ordinal);
         var cleanupIndex = fixture.Driver.Executes.FindIndex(IsCleanup);
@@ -891,6 +893,107 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(1, exit);
         Assert.Contains("cannot clean stale guest run directories: exit 1: busy", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.Empty(fixture.Driver.CopyIns);
+    }
+
+    // Test kind: collaboration test through the Parallels adapter over a scripted process port;
+    // a transient guest-exec failure on the idempotent stale-run cleanup is retried with the
+    // identical root request before the workspace copy-in.
+    [Fact]
+    public void RunRetriesStaleCleanupOnTransientFailureBeforeCopyIn()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort();
+        var delays = new List<TimeSpan>();
+        var cleanupRequests = new List<ProcessRequest>();
+        process.RunHandler = request =>
+        {
+            if (IsParallelsCleanupRequest(request))
+            {
+                cleanupRequests.Add(request);
+                return cleanupRequests.Count == 1
+                    ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("PrlJob_GetResult: Invalid argument"))
+                    : new ProcessResult(0, [], []);
+            }
+
+            return ParallelsRunResult(request);
+        };
+        var runLock = new FakeRunLock();
+        var service = BuildParallelsService(process, delays, runLock, new StringWriter(), new StringWriter());
+        var request = new VmRunRequest(
+            "/main-root",
+            workspace.Root,
+            "e2e",
+            Path.Combine(workspace.Root, "artifacts"),
+            "/tmp/guest",
+            false,
+            false,
+            "review note enough",
+            SkipSetup: true);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(2, cleanupRequests.Count);
+        Assert.Equal(cleanupRequests[0], cleanupRequests[1]);
+        Assert.All(cleanupRequests, cleanup => Assert.StartsWith("sudo -n ", cleanup.Arguments[^1], StringComparison.Ordinal));
+        Assert.Single(delays);
+        var copyInIndex = process.Requests.FindIndex(entry => entry.AuditAction == "copy-in");
+        Assert.True(copyInIndex > process.Requests.FindLastIndex(IsParallelsCleanupRequest));
+    }
+
+    // Test kind: collaboration test through the Parallels adapter over a scripted process port;
+    // a persistent transient stale-cleanup failure exhausts the bounded attempts and fails closed
+    // before copy-in or launch with no in-use marker.
+    [Fact]
+    public void RunExhaustsStaleCleanupRetriesAndFailsClosedBeforeCopyInOrLaunch()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var process = new FakeProcessPort();
+        var delays = new List<TimeSpan>();
+        var cleanupRequests = new List<ProcessRequest>();
+        process.RunHandler = request =>
+        {
+            if (IsParallelsCleanupRequest(request))
+            {
+                cleanupRequests.Add(request);
+                return new ProcessResult(255, [], Encoding.UTF8.GetBytes("PrlJob_GetResult: Invalid argument"));
+            }
+
+            return ParallelsRunResult(request);
+        };
+        var runLock = new FakeRunLock();
+        var error = new StringWriter();
+        var service = BuildParallelsService(process, delays, runLock, new StringWriter(), error);
+        var request = new VmRunRequest(
+            "/main-root",
+            workspace.Root,
+            "e2e",
+            Path.Combine(workspace.Root, "artifacts"),
+            "/tmp/guest",
+            false,
+            false,
+            "review note enough",
+            SkipSetup: true);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Equal(3, cleanupRequests.Count);
+        Assert.All(cleanupRequests, cleanup => Assert.Equal(cleanupRequests[0], cleanup));
+        Assert.Equal(2, delays.Count);
+        Assert.Contains(
+            "cannot clean stale guest run directories: exit 255: PrlJob_GetResult: Invalid argument",
+            error.ToString(),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(process.Requests, entry => entry.AuditAction == "copy-in");
+        Assert.DoesNotContain(process.Requests, entry => entry.Arguments.Count > 0 && entry.Arguments[^1].Contains("nohup", StringComparison.Ordinal));
+        Assert.False(runLock.InUse);
     }
 
     // Test kind: collaboration test for the guest Node preflight.
@@ -947,6 +1050,264 @@ public sealed class VmRunnerServiceTests
         Assert.All(fixture.Driver.Executes, command => Assert.Equal(30_000, command.TimeoutMilliseconds));
     }
 
+    // Test kind: collaboration test between readiness diagnosis and its driver ports: a guest
+    // current-user authentication failure is reported with its stderr and, when the single
+    // read-only root probe succeeds, guidance that guest tools respond and to check the login.
+    [Fact]
+    public void ReadinessAuthFailureReportsAuthenticationStderrAndLoginGuidanceWhenRootProbeSucceeds()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var authFailure = "Unable to authenticate the user. Make sure that the specified credentials are correct and try again.";
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments is ["true"]
+                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes(authFailure))
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 2);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains(
+            $"did not become ready (last probe exit 255: {authFailure}); root probe succeeded: guest tools respond; check whether the guest test user is logged in",
+            fixture.Error.ToString(),
+            StringComparison.Ordinal);
+        Assert.Equal(2, fixture.Driver.Executes.Count(command => command.Arguments is ["true"]));
+        var rootProbe = Assert.Single(fixture.Driver.RootExecutes);
+        Assert.Equal(["true"], rootProbe.Arguments);
+        Assert.True(rootProbe.ReadOnlyProbe);
+        Assert.Equal(ProcessTimeouts.ProbeMilliseconds, rootProbe.TimeoutMilliseconds);
+    }
+
+    // Test kind: collaboration guardrail test: a readiness failure on an already running VM adds
+    // only one read-only root probe and never copies files, launches or stops an agent, or issues
+    // a power command.
+    [Fact]
+    public void ReadinessFailureOnARunningVmAddsOnlyTheRootProbeAndNoMutation()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments is ["true"]
+                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to authenticate the user."))
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 1);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        var rootProbe = Assert.Single(fixture.Driver.RootExecutes);
+        Assert.Equal(["true"], rootProbe.Arguments);
+        Assert.True(rootProbe.ReadOnlyProbe);
+        Assert.Equal(ProcessTimeouts.ProbeMilliseconds, rootProbe.TimeoutMilliseconds);
+        Assert.DoesNotContain("start", fixture.Driver.Operations);
+        Assert.DoesNotContain("resume", fixture.Driver.Operations);
+        Assert.DoesNotContain("stop", fixture.Driver.Operations);
+        Assert.DoesNotContain("copy-in", fixture.Driver.Operations);
+        Assert.DoesNotContain("copy-out", fixture.Driver.Operations);
+        Assert.DoesNotContain(fixture.Driver.Executes, IsLaunch);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.All(fixture.Driver.Executes, command => Assert.Equal(["true"], command.Arguments));
+    }
+
+    // Test kind: state-based unit test of readiness diagnosis formatting for the root probe result.
+    [Theory]
+    [InlineData(1, "guest tools unavailable", false, "root probe failed with exit 1: guest tools unavailable; cause undetermined, check the guest tools")]
+    [InlineData(124, "timed out waiting", true, "root probe failed with exit 124 (timed out): timed out waiting; cause undetermined, check the guest tools")]
+    [InlineData(1, "", false, "root probe failed with exit 1; cause undetermined, check the guest tools")]
+    [InlineData(2, "password=hunter2", false, "root probe failed with exit 2: password=[REDACTED]; cause undetermined, check the guest tools")]
+    public void ReadinessFailureReportsRootProbeFailure(int exitCode, string stderr, bool timedOut, string expected)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments is ["true"]
+                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to authenticate the user."))
+                : DefaultExecute(command);
+        fixture.Driver.RootHandler = _ => new ProcessResult(exitCode, [], Encoding.UTF8.GetBytes(stderr), timedOut);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 1);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains(
+            $"did not become ready (last probe exit 255: Unable to authenticate the user.); {expected}",
+            fixture.Error.ToString(),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test that a long root probe stderr is bounded to its tail.
+    [Fact]
+    public void ReadinessFailureBoundsLongRootProbeStderrToItsTail()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments is ["true"]
+                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to authenticate the user."))
+                : DefaultExecute(command);
+        fixture.Driver.RootHandler = _ => new ProcessResult(1, [], Encoding.UTF8.GetBytes(new string('x', 700) + "\nroot-end-marker"));
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 1);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        var error = fixture.Error.ToString();
+        Assert.Contains("root probe failed with exit 1: ...", error, StringComparison.Ordinal);
+        Assert.Contains("root-end-marker; cause undetermined, check the guest tools", error, StringComparison.Ordinal);
+        Assert.True(error.Length < 1200);
+    }
+
+    // Test kind: state-based unit test of readiness error formatting for the final guest probe.
+    [Theory]
+    [InlineData(124, "", true, "last probe exit 124 (timed out)")]
+    [InlineData(255, "", false, "last probe exit 255")]
+    [InlineData(255, "token=hunter2\nsecond line", false, "last probe exit 255: token=[REDACTED] | second line")]
+    public void ReadinessFailureReportsLastProbeExitTimeoutAndRedactedStderr(int exitCode, string stderr, bool timedOut, string expected)
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments is ["true"]
+                ? new ProcessResult(exitCode, [], Encoding.UTF8.GetBytes(stderr), timedOut)
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 1);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains($"did not become ready ({expected}); root probe succeeded", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test that a long final probe stderr is bounded to its tail.
+    [Fact]
+    public void ReadinessFailureBoundsLongLastProbeStderrToItsTail()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments is ["true"]
+                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes(new string('x', 700) + "\nprobe-end-marker"))
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 1);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        var error = fixture.Error.ToString();
+        Assert.Contains("did not become ready (last probe exit 255: ...", error, StringComparison.Ordinal);
+        Assert.Contains("probe-end-marker);", error, StringComparison.Ordinal);
+        Assert.True(error.Length < 1000);
+    }
+
+    // Test kind: state-based unit test that a driver error from the root probe is reported as
+    // unavailable without replacing the readiness error, with its message redacted and single-lined.
+    [Fact]
+    public void ReadinessFailureKeepsTheReadinessErrorWhenTheRootProbeThrows()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.State = VmPowerState.Running;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments is ["true"]
+                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to authenticate the user."))
+                : DefaultExecute(command);
+        fixture.Driver.RootHandler = _ => throw new DriverUnavailableException("root transport failed\npassword=hunter2");
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 1);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        var error = fixture.Error.ToString();
+        Assert.Contains("did not become ready (last probe exit 255: Unable to authenticate the user.)", error, StringComparison.Ordinal);
+        Assert.Contains("root probe unavailable: root transport failed | password=[REDACTED]", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("root probe succeeded", error, StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test between readiness retries and the driver: success on a later
+    // attempt ends the wait without any root probe.
+    [Fact]
+    public void ReadinessSuccessOnALaterAttemptSkipsTheRootProbe()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        var attempts = 0;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments is ["true"] && ++attempts < 3
+                ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to authenticate the user."))
+                : DefaultExecute(command);
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 5);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.Equal(3, fixture.Driver.Executes.Count(command => command.Arguments is ["true"]));
+        Assert.Empty(fixture.Driver.RootExecutes);
+    }
+
+    // Test kind: state-based unit test of the readiness attempt bound: zero attempts reports that
+    // no readiness probe was attempted and skips the root probe.
+    [Fact]
+    public void RunWithZeroReadyAttemptsReportsNoReadinessProbeWasAttempted()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        using var workspace = new TestWorkspace();
+        fixture.Driver.State = VmPowerState.Running;
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        var service = fixture.Build(readyAttempts: 0);
+
+        // Act
+        var exit = service.Run(request);
+
+        // Assert
+        Assert.Equal(1, exit);
+        Assert.Contains("the selected VM did not become ready; no readiness probe was attempted", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(fixture.Driver.Executes);
+        Assert.Empty(fixture.Driver.RootExecutes);
+    }
+
     // Test kind: collaboration test for the default ready-window bound.
     [Fact]
     public void RunWaitsThreeHundredReadyProbesByDefault()
@@ -991,6 +1352,66 @@ public sealed class VmRunnerServiceTests
         // Assert
         Assert.Equal(1, exit);
         Assert.Contains("unsupported VM suite", fixture.Error.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: collaboration test that a failing suite step still ends with the agent stopped
+    // and the in-use record cleared once that stop succeeds.
+    [Fact]
+    public void RunClearsTheInUseRecordWhenTheSuiteFailsAndTheAgentStopSucceeds()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        var inner = fixture.Driver.ExecuteHandler;
+        fixture.Driver.ExecuteHandler = command =>
+            command.Arguments[0] == "npm" ? new ProcessResult(1, [], []) : inner(command);
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        Assert.False(fixture.RunLock.InUse);
+    }
+
+    // Test kind: collaboration test that the agent stop is retried by the driver on a transient
+    // guest transport failure; a lost stop command otherwise leaves the agent alive and blocks
+    // every later run.
+    [Fact]
+    public void RunMarksTheAgentStopAsRetryableOnTransientFailure()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.True(teardown.RetryTransient);
+    }
+
+    // Test kind: collaboration test that a confirmed launch lets a repeated teardown accept the
+    // record an earlier attempt already removed.
+    [Fact]
+    public void RunTellsTeardownTheLaunchOutcomeIsKnownAfterASuccessfulLaunch()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        fixture.Build().Run(request);
+
+        // Assert
+        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        Assert.DoesNotContain("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test for main root location.
@@ -1224,6 +1645,68 @@ public sealed class VmRunnerServiceTests
         Assert.True(error.Length < 1000);
     }
 
+    private static bool IsParallelsCleanupRequest(ProcessRequest request) =>
+        request.AuditAction == "exec"
+        && request.Arguments.Count > 0
+        && request.Arguments[^1].Contains("for p in ", StringComparison.Ordinal)
+        && request.Arguments[^1].Contains("rm -rf", StringComparison.Ordinal);
+
+    private static ProcessResult ParallelsRunResult(ProcessRequest request)
+    {
+        if (request.AuditAction == "isolation")
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes(ProcessParallelsTests.ValidIsolationJson("selected-vm")), []);
+        }
+
+        if (request.AuditAction == "state")
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes("[{\"State\":\"running\"}]"), []);
+        }
+
+        if (request.AuditAction == "path-exists")
+        {
+            return new ProcessResult(1, [], []);
+        }
+
+        var line = request.Arguments.Count > 0 ? request.Arguments[^1] : string.Empty;
+        if (line.Contains("command -v node", StringComparison.Ordinal))
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes("/usr/bin/node\n"), []);
+        }
+
+        if (line.Contains("/usr/bin/node --version", StringComparison.Ordinal))
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes("v26.15.1\n"), []);
+        }
+
+        if (line.Contains("id -u", StringComparison.Ordinal))
+        {
+            return new ProcessResult(0, Encoding.UTF8.GetBytes(line.StartsWith("sudo -n ", StringComparison.Ordinal) ? "0\n" : "501\n"), []);
+        }
+
+        return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
+    }
+
+    private static VmRunnerService BuildParallelsService(
+        FakeProcessPort process,
+        List<TimeSpan> delays,
+        FakeRunLock runLock,
+        StringWriter output,
+        StringWriter error)
+    {
+        var policy = new VmPolicy("parallels", "selected-vm", "11111111-2222-3333-4444-555555555555", ["selected-vm", "a", "b"]);
+        var driver = new ParallelsDriver(policy, process, "prlctl", null, string.Empty, false, delays.Add);
+        return new VmRunnerService(
+            new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy))),
+            (_, _, _) => driver,
+            _ => new FakeAuditLog(),
+            runLock,
+            new FakeRunIdSource(),
+            new FakeWaiter(),
+            output,
+            error);
+    }
+
     private static ProcessResult DefaultExecute(ExecCommand command)
     {
         var key = string.Join(' ', command.Arguments);
@@ -1245,9 +1728,9 @@ public sealed class VmRunnerServiceTests
         return new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []);
     }
 
-    // Test kind: state-based unit test of which suite steps are flagged idempotent.
+    // Test kind: state-based unit test of which run-state commands are flagged idempotent.
     [Fact]
-    public void OnlyTheInstallStepIsMarkedRetryableOnTransientFailure()
+    public void OnlyIdempotentRunStateCommandsAreMarkedRetryableOnTransientFailure()
     {
         // Arrange
         var fixture = new ServiceFixture();
@@ -1260,9 +1743,17 @@ public sealed class VmRunnerServiceTests
         // Assert
         var flagged = fixture.Driver.Executes
             .Where(command => command.RetryTransient)
-            .Select(command => string.Join(' ', command.Arguments))
+            .Select(command => command.AuditAction == RecoveryActions.AgentStop
+                ? "agent stop"
+                : IsCleanup(command)
+                    ? "stale cleanup"
+                    : string.Join(' ', command.Arguments))
             .ToList();
-        Assert.Equal(["npm ci"], flagged);
+        Assert.Equal(["stale cleanup", "npm ci", "agent stop"], flagged);
+        Assert.DoesNotContain(fixture.Driver.Executes, command => command.RetryTransient && IsLaunch(command));
+        Assert.All(
+            fixture.Driver.Executes.Where(command => command.Arguments.Count > 0 && command.Arguments[0] == "npm" && command.Arguments is not ["npm", "ci"]),
+            command => Assert.False(command.RetryTransient));
     }
 
     // Test kind: contract test that a persistent install failure reports the exit code and redacted stderr tail.

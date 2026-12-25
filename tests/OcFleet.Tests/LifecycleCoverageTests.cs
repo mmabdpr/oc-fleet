@@ -901,9 +901,11 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(["rev-parse", "HEAD"], headCall.Arguments);
     }
 
+    private static readonly string[] ProvingTests = ["A.B"];
+
     // Test kind: collaboration test. A task with no worktree is gated against
-    // the workspace root: the ancestry question goes to the git port at the
-    // root and the submit is persisted when the recorded red is an ancestor.
+    // the workspace root: the ancestry questions (red, then revert) go to the
+    // git port at the root and the submit is persisted when both are ancestors.
     [Fact]
     public void SubmitWithoutWorktreeAsksGitAboutAncestryAtTheWorkspaceRoot()
     {
@@ -924,6 +926,8 @@ public sealed class LifecycleCoverageTests
         });
         AddEvent(repo.Root, task.Id, "tdd_red", new { command = "dotnet test", tests = Array.Empty<string>(), reason = "fails", head_sha = "red0001" });
         AddEvent(repo.Root, task.Id, "tdd_green", new { command = "dotnet test", tests = Array.Empty<string>(), reason = string.Empty, head_sha = "tip0000" });
+        AddEvent(repo.Root, task.Id, "tdd_map", new { command = string.Empty, tests = ProvingTests, reason = "done", head_sha = "red0001" });
+        AddEvent(repo.Root, task.Id, "tdd_revert", new { command = "dotnet test", tests = ProvingTests, reason = string.Empty, head_sha = "rev0001" });
 
         // Act
         var submitted = board.Submit(task.Id, "done", head: "tip0000", evidence: "tests pass");
@@ -931,9 +935,10 @@ public sealed class LifecycleCoverageTests
         // Assert
         Assert.Equal(TaskStatus.Review, submitted.Status);
         Assert.Equal("tip0000", submitted.HeadSha);
-        var ancestryCall = Assert.Single(git.RunCalls);
-        Assert.Equal(repo.Root, ancestryCall.Root);
-        Assert.Equal(["merge-base", "--is-ancestor", "red0001", "tip0000"], ancestryCall.Arguments);
+        Assert.Equal(2, git.RunCalls.Count);
+        Assert.All(git.RunCalls, call => Assert.Equal(repo.Root, call.Root));
+        Assert.Equal(["merge-base", "--is-ancestor", "red0001", "tip0000"], git.RunCalls[0].Arguments);
+        Assert.Equal(["merge-base", "--is-ancestor", "rev0001", "tip0000"], git.RunCalls[1].Arguments);
     }
 
     // Test kind: collaboration tests. A rejected submit must leave

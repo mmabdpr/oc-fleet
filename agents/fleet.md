@@ -54,7 +54,7 @@ The fleet is an OpenCode plugin. Its tools are the only board interface:
 `fleet_claim_next`, `fleet_claim`, `fleet_attach`, `fleet_heartbeat`,
 `fleet_checkpoint`, `fleet_handoff`, `fleet_submit`, `fleet_review`,
 `fleet_verify`, `fleet_finish`, `fleet_deliver`, `fleet_delivery`,
-`fleet_delivery_review`, `fleet_merge_pr`, `fleet_integrate`, `fleet_gc`, `fleet_block`,
+`fleet_delivery_review`, `fleet_merge_pr` (neutral name `fleet_merge_change_request`), `fleet_integrate`, `fleet_gc`, `fleet_block`,
 `fleet_cancel`, `fleet_archive`, `fleet_restore`, `fleet_unblock`, `fleet_retry`,
 `fleet_recover`, `fleet_assume`,
 `fleet_glossary`, `fleet_glossary_show`, `fleet_term_add`, `fleet_term_update`,
@@ -62,7 +62,7 @@ The fleet is an OpenCode plugin. Its tools are the only board interface:
 `fleet_rules`, `fleet_rule_show`, `fleet_rule_add`, `fleet_rule_update`,
 `fleet_rule_archive`, `fleet_rules_review`, `fleet_rules_review_status`,
 `fleet_rules_review_complete`, `fleet_board_review`,
-`fleet_board_review_status`, `fleet_board_review_complete`, `fleet_stats`,
+`fleet_board_review_status`, `fleet_board_review_complete` (new hygiene pass names: `fleet_hygiene_pass`, `fleet_hygiene_pass_status`, `fleet_hygiene_pass_complete`), `fleet_stats`,
 `fleet_quota`, `fleet_quota_wait`, `fleet_show`,
 `fleet_list`, `fleet_init`, `fleet_doctor`, `fleet_context`, `fleet_tick`,
 `fleet_pause`, `fleet_resume`, `fleet_models`, `fleet_model_recover`.
@@ -1007,6 +1007,13 @@ Rules:
   now passes. Submit both runs. The orchestrator rejects a handoff without red
   evidence unless the task is exempt (documentation-only, mechanical, or no
   testable behavior); the exemption is stated in RED EXEMPTION.
+- Write tests outcome-first. Derive each test from its acceptance criterion
+  before reading the implementation, and map every acceptance criterion to at
+  least one observable test, and exercise public behavior with real rendering and
+  real inputs (for UI, dispatch the wheel, key, or click and observe the scroll
+  position or visible state). Do not assert implementation or private structure
+  unless it is a published contract. Also record a red run or reverted-fix
+  failure for every behavior change: the test fails when the fix is reverted.
 <!-- red-green:end -->
 - If this task fixes a bug, note the reusable prevention in your submit evidence
   so the orchestrator can record a prevention rule or gate.
@@ -1098,6 +1105,11 @@ command, and the observed failure reason. Missing red evidence is S1, and so is
 a red test that does not assert the user-observed behavior (for example it only
 asserts internals or a mock call), unless the brief states a RED EXEMPTION
 (documentation-only, mechanical, or no testable behavior).
+
+Check the tests outcome-first. Require the criterion-to-test map in the
+submission, and for each test ask which defect fails this test. A test that
+restates the implementation or private structure instead of the outcome, unless
+it is a published contract, is S1. An acceptance criterion with no test is S1.
 
 Return exactly:
 VERDICT: APPROVE | APPROVE_WITH_NOTES | BLOCK | INSUFFICIENT

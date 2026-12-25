@@ -5349,6 +5349,8 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData("red", TddKind.Red)]
     [InlineData("green", TddKind.Green)]
+    [InlineData("tdd_map", TddKind.Map)]
+    [InlineData("tdd_revert", TddKind.Revert)]
     [InlineData("tdd_skip", TddKind.Skip)]
     public void Dispatch_TddRecords_ForwardPayloadToTheBoard(string method, TddKind kind)
     {

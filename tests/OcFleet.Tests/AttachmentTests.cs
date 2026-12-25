@@ -110,6 +110,7 @@ public sealed class AttachmentTests : IDisposable
     [InlineData("image/png", "image/png")]
     [InlineData(" IMAGE/PNG ", "image/png")]
     [InlineData("text/markdown", "text/markdown")]
+    [InlineData("image/svg+xml", "image/svg+xml")]
     public void NormalizeMediaTypeAcceptsAllowedTypes(string mediaType, string expected)
     {
         var normalized = AttachmentRules.NormalizeMediaType(mediaType);
@@ -119,7 +120,6 @@ public sealed class AttachmentTests : IDisposable
 
     [Theory]
     [InlineData("application/x-msdownload")]
-    [InlineData("image/svg+xml")]
     [InlineData(" ")]
     [InlineData(null)]
     public void NormalizeMediaTypeRejectsUnknownTypes(string? mediaType)
@@ -127,6 +127,48 @@ public sealed class AttachmentTests : IDisposable
         var error = Assert.Throws<FleetException>(() => AttachmentRules.NormalizeMediaType(mediaType));
 
         Assert.Equal("invalid_attachment_type", error.Code);
+    }
+
+    [Fact]
+    public void AddAttachmentAcceptsBeforeAndAfterSvgScreenshotsAsVisualEvidence()
+    {
+        var visual = _board.AddTask(new AddTaskRequest { Title = "visual host", Tags = ["visual"] });
+        var bytes = System.Text.Encoding.UTF8.GetBytes(
+            """<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text x="1" y="1" xml:space="preserve"> a </text></svg>""");
+
+        var added = new[]
+        {
+            _board.AddAttachment(Request(bytes, visual.Id, "before.svg", "image/svg+xml")),
+            _board.AddAttachment(Request(bytes, visual.Id, "after.svg", "image/svg+xml")),
+        };
+
+        Assert.All(added, attachment => Assert.Equal(bytes, _board.OpenAttachment(visual.Id, attachment.Id)));
+        Assert.Empty(VisualEvidencePolicy.Check(visual, _board.ListAttachments(visual.Id)));
+    }
+
+    [Fact]
+    public void AddAttachmentRejectsUnsafeSvgWithoutLeavingARecordOrFile()
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(
+            """<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>""");
+
+        var error = Assert.Throws<FleetException>(
+            () => _board.AddAttachment(Request(bytes, _task.Id, "before.svg", "image/svg+xml")));
+
+        Assert.Equal("invalid_attachment_content", error.Code);
+        Assert.Empty(_board.ListAttachments(_task.Id));
+        Assert.False(Directory.Exists(Path.Combine(_root, FleetRoot.FleetDir, AttachmentRules.DirectoryName)));
+    }
+
+    [Fact]
+    public void AddAttachmentReportsOversizeSvgAsTooLarge()
+    {
+        var bytes = new byte[AttachmentRules.MaxByteSize + 1];
+
+        var error = Assert.Throws<FleetException>(
+            () => _board.AddAttachment(Request(bytes, _task.Id, "before.svg", "image/svg+xml")));
+
+        Assert.Equal("attachment_too_large", error.Code);
     }
 
     [Fact]

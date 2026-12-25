@@ -76,7 +76,8 @@ public static class LogCatalogJson
             source.Subsystem,
             fields,
             source.AllowedErrors,
-            source.Outcomes);
+            source.Outcomes,
+            source.AliasOf);
     }
 
     private static LogFieldDefinition ToField(CatalogField source)
@@ -108,6 +109,8 @@ public static class LogCatalogJson
     private sealed class CatalogEvent
     {
         public string? Code { get; set; }
+
+        public string? AliasOf { get; set; }
 
         public LogLevel DefaultLevel { get; set; }
 

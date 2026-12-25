@@ -16,6 +16,11 @@ public sealed partial class FleetBoard
         var content = request.Content
                       ?? throw new FleetException("attachment content is required", "invalid_attachment_content");
         AttachmentRules.ValidateSize(content.LongLength);
+        if (mediaType == SvgAttachmentContent.MediaType)
+        {
+            SvgAttachmentContent.Validate(content);
+        }
+
         using (var database = _store.Create())
         {
             _ = RequireTask(database, taskId);
