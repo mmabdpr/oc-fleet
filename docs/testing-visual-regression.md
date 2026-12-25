@@ -18,15 +18,18 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   color, and ancestor keys. `analyzeGuiLayout` checks document and container
   horizontal overflow (board panel, board dialog, select dialog, task dialog
   overlay and frame), viewport overflow, the column contract (`column-layout`,
-  `column-wrap`), clipped columns and headers, card bounds and text spill,
-  column/card overlap, overlapping leaf controls/text, and rejects a `fleet-detail`
+  `column-wrap`), clipped columns and headers, wrapped column header controls
+  (`column-header-wrap`, requiring the title, sort, flip, and count to share one
+  row), card bounds and text spill, column/card overlap, overlapping leaf
+  controls/text, and rejects a `fleet-detail`
   element not descended from both `host-dialog-task` and `host-dialog-task-frame`
   (`task-detail-overlay`). `analyzeTuiLayout` parses the captured terminal frame
   and checks row bounds, lane and card borders and padding, lane header
   integrity, popup border/footer overlap, and content outside the popup.
   `normalizeTuiFrame` makes frames diffable; `renderTerminalFrameSvg` renders a
-  frame as a standalone monochrome SVG (frames carry no ANSI color, so color and
-  contrast review uses the GUI PNGs).
+  frame as a standalone monochrome SVG with an explicit dark background so PNG
+  conversions stay readable (frames carry no ANSI color, so color and contrast
+  review uses the GUI PNGs).
 - `harness/visual-baseline.ts`: platform-tolerant GUI layout fingerprint
   (scenario, viewport width, container width from the panel, board dialog, or task
   dialog frame, column widths and card order, sorted rendered element keys) and
@@ -57,20 +60,24 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   properties including `textAlign`, button variant/pressed/loading) to CSS and
   supports deterministic states through query parameters:
   `mode=side|popup|inbox|no-session|error`, `width=<px>` (default 623),
-  `placement=mobile`, `state=loading|error`, and the seeded regressions
+  `placement=mobile`, `state=loading|error`, the opt-in loop scenarios
+  `loop=orchestrator-open|orchestrator-return`, and the seeded regressions
   `layout=broken|stacked`, `detail=inline`, `design=legacy`. Short-window
   fixture sizing is declarative CSS in `fixtures/plugin-host.html`: a
   `@media (max-height: 330px)` rule matching the test's short viewport gives
   the shell a definite viewport-bounded height so the sidebar and board dialog
   flex into the space below the command bar; taller windows keep their existing
-  sizing. It emulates CSS box
+  sizing. The loop parameters
+  return a running loop session with an orchestrator parent for the open and
+  return actions; the default loop reply stays idle. It emulates CSS box
   layout but does not measure host fonts, so font metrics and text height are
   excluded from baseline geometry. It exposes `dismissDialog()` for host
   dismissal tests and never calls the task dialog callback from `Dialog.Close()`.
   `fixtures/tui-host.tsx` reads `TUI_HOST_STATE`
-  (`populated|empty|loading|error|blocked`) and the optional `TUI_HOST_ACTION`
+  (`populated|empty|loading|error|blocked`), the optional `TUI_HOST_ACTION`
   (`glossary` waits for the `oc-fleet.open` keymap command and runs
-  `/fleet glossary` through the real keymap dispatch).
+  `/fleet glossary` through the real keymap dispatch), and the opt-in
+  `TUI_HOST_SCENARIO` (`orchestrator-open|orchestrator-return`).
 - `harness/board-data.ts` owns the fixture data: populated, empty, blocked (with a
   reason), a token-variant board covering `XS`/`S`/`M`/`L` sizes and
   trivial/standard/risky/unclassified risks, and glossary rows with active terms,
@@ -99,8 +106,13 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   query for the open action. `tui-glossary` runs the TUI glossary action, analyzes
   the dialog as an overlay, and asserts the rendered terms, definitions, and avoid
   aliases.
-- TUI: 150x45 populated panel, empty, loading, error, blocked, and open sort
-  dialog; narrow 80x50 panel and 150x45 popup populated only.
+- GUI actions and menus: captured evidence scenarios cover Fleet actions, the
+  rules menu, the rule kind picker, the workspace context dialog, and the
+  orchestrator open and return actions, each asserting no layout violations and
+  canonical labels.
+- TUI: 150x45 populated panel, empty, loading, error, blocked, open sort dialog,
+  orchestrator open and return actions, and the TUI help dialog; narrow 80x50
+  panel and 150x45 popup populated only.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 

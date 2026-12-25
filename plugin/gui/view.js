@@ -131,6 +131,23 @@ function actionRows(ui, view, model, handlers) {
             handlers.search,
         ),
     ]
+    if (model.hasLoop) {
+        actions.push(btn(ui, view, "fleet-open-loop", "Open loop", "ghost", false, false, handlers.openLoop))
+    }
+    if (model.coordinator) {
+        actions.push(
+            btn(
+                ui,
+                view,
+                "fleet-open-coordinator",
+                model.coordinatorLabel,
+                "ghost",
+                false,
+                false,
+                handlers.openCoordinator,
+            ),
+        )
+    }
     return ui.row({ key: "fleet-actions", w: "full", minW: 0, shrink: true, gap: 6, wrap: true }, actions)
 }
 
@@ -197,7 +214,7 @@ function statusLines(ui, view, model, handlers) {
 }
 
 function columnNode(ui, view, column, handlers, layout, showTagControls) {
-    const headerChildren = [txt(ui, `fleet-column-title-${column.id}`, column.title, 14, "text-base", { weight: 600 })]
+    const headerChildren = [txt(ui, `fleet-column-title-${column.id}`, column.title, 11, "text-base", { weight: 600 })]
     if (showTagControls) {
         headerChildren.push(
             btn(ui, view, `fleet-tag-${column.id}`, column.tagLabel, "ghost", false, false, () =>
@@ -224,7 +241,7 @@ function columnNode(ui, view, column, handlers, layout, showTagControls) {
             w: "full",
             minW: 0,
             shrink: true,
-            gap: 4,
+            gap: 0,
             align: "center",
             wrap: true,
         },
@@ -319,7 +336,7 @@ function columnNode(ui, view, column, handlers, layout, showTagControls) {
             shrink: false,
             clip: true,
             gap: 6,
-            pad: 8,
+            pad: 4,
             border: "border-weak",
             radius: 6,
         },

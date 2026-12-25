@@ -122,6 +122,10 @@ function overlaps(a: VisualRect, b: VisualRect, tolerance: number): boolean {
     return width > tolerance && height > tolerance
 }
 
+function verticalOverlap(a: VisualRect, b: VisualRect): number {
+    return Math.min(bottom(a), bottom(b)) - Math.max(a.y, b.y)
+}
+
 function ancestorKeys(elements: Map<string, VisualElement>, element: VisualElement): string[] {
     const keys: string[] = []
     let key = element.parentKey
@@ -230,7 +234,8 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
         if (element.scrollWidth > element.clientWidth + tolerance) {
             push("clipped-column", element.key, "column content overflows horizontally")
         }
-        const headerKey = `fleet-column-header-${element.key.slice("fleet-column-".length)}`
+        const columnId = element.key.slice("fleet-column-".length)
+        const headerKey = `fleet-column-header-${columnId}`
         const header = elements.get(headerKey)
         if (!header) {
             push("clipped-column", headerKey, "column header is missing")
@@ -240,6 +245,20 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
             }
             if (header.scrollWidth > header.clientWidth + tolerance) {
                 push("clipped-column", headerKey, "column header content overflows horizontally")
+            }
+            const headerControls = [
+                `fleet-column-title-${columnId}`,
+                `fleet-sort-${columnId}`,
+                `fleet-sort-flip-${columnId}`,
+                `fleet-column-count-${columnId}`,
+            ]
+                .map((key) => elements.get(key))
+                .filter((control): control is VisualElement => Boolean(control))
+            const wrapped = headerControls.some((control, index) =>
+                headerControls.slice(index + 1).some((other) => verticalOverlap(control.rect, other.rect) <= tolerance),
+            )
+            if (wrapped) {
+                push("column-header-wrap", headerKey, "column header controls must share one header row")
             }
             for (const child of geometry.elements) {
                 if (!ancestorKeys(elements, child).includes(headerKey)) continue
@@ -572,7 +591,7 @@ export function renderTerminalFrameSvg(frame: string, options: { cols: number; r
         .join("\n")
     return [
         `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
-        `<rect width="100%" height="100%" fill="#0b0f14"/>`,
+        `<rect width="${width}" height="${height}" fill="#0b0f14"/>`,
         `<g fill="#d7dde5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">`,
         escaped,
         `</g>`,
