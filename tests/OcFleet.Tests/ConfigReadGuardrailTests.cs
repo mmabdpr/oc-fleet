@@ -48,6 +48,9 @@ public sealed class ConfigReadGuardrailTests
         // only derives the pause state and never routes models or board policy.
         ["OcFleet.Core/FleetLoop.cs"] = 2,
 
+        // Model selection write port: resolves the config path to replace it atomically (temp file then rename); it never routes models from the file.
+        ["OcFleet.Engine/ModelSelectionOperation.cs"] = 1,
+
         // Backup archive copies the config file bytes verbatim.
         ["OcFleet.Core/FleetBackupArchive.cs"] = 1,
 
