@@ -921,7 +921,7 @@ function BoardColumns(props: {
                         return (
                             <box
                                 flexDirection="column"
-                                width={34}
+                                width={37}
                                 flexShrink={0}
                                 border
                                 borderColor={props.focusLane === lane.id ? color() : muted}

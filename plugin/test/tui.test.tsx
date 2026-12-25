@@ -1127,8 +1127,8 @@ describe("TUI board shell (state-based render tests)", () => {
 
         try {
             // Assert
-            expect(laneHeader(mounted.container, "Doing")).toContain("Last changed3")
-            const doing = laneText(mounted.container, "Doing")
+            expect(laneHeader(mounted.container, "In progress")).toContain("Last changed3")
+            const doing = laneText(mounted.container, "In progress")
             expect(doing).toContain("T-7001  Doing one")
             expect(doing).toContain("T-7002  Doing two")
             expect(doing).toContain("T-7003  Doing three")
@@ -1168,8 +1168,8 @@ describe("TUI board shell (state-based render tests)", () => {
             await settle()
 
             // Assert
-            expect(laneHeader(mounted.container, "Doing")).toContain("Last changed2")
-            const doing = laneText(mounted.container, "Doing")
+            expect(laneHeader(mounted.container, "In progress")).toContain("Last changed2")
+            const doing = laneText(mounted.container, "In progress")
             expect(doing).toContain("T-6001  Task 1")
             expect(doing).toContain("T-7003  Doing three")
             expect(doing).not.toContain("T-7001")

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import type { BoardTask, Delivery } from "../src/tui-types.ts"
 import {
+    LANES,
     bar,
     clamp,
     deliveryBar,
@@ -261,6 +262,18 @@ test("delivery bars cover missing, empty, and partial checks", () => {
     assert.equal(deliveryBar({ checks_total: 0 }, 4), `CI ${bar(0, 1, 4)} —`)
     assert.equal(deliveryBar({ checks_passing: 2, checks_total: 4 }, 4), "CI ██░░ 2/4")
     assert.equal(deliveryBar({ checks_total: 2 }, 2), "CI ░░ 0/2")
+})
+
+test("LANES labels the doing lane In progress while keeping its wire id", () => {
+    // Arrange
+    const lane = LANES.find((item) => item.id === "doing")
+
+    // Act
+    const title = lane?.title
+
+    // Assert
+    assert.equal(lane?.id, "doing")
+    assert.equal(title, "In progress")
 })
 
 test("status tones cover every lane and the default", () => {

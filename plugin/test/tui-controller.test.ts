@@ -804,6 +804,7 @@ test("fleet help uses the link sorts wording for the board shortcut", async () =
             "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c orchestrator.",
         ),
     )
+    assert.match(HELP_TEXT, /\/fleet context\s+workspace context/)
     assert.doesNotMatch(HELP_TEXT, /sort sync/i)
 })
 
@@ -1277,7 +1278,7 @@ test("fleet actions select a task and hand it to the task menu", async () => {
     assert.equal(acted.rec.toasts.at(-1)?.message, "T-1 claimed")
 })
 
-test("fleet actions show help and repository context", async () => {
+test("fleet actions show help and workspace context", async () => {
     const help = fakeDialog()
     await createFleetActions(actionPorts({ dialog: help.port }).ports).help()
     assert.equal(help.calls[0].options.title, "Fleet: TUI help")
@@ -1286,9 +1287,10 @@ test("fleet actions show help and repository context", async () => {
 
     const context = fakeDialog()
     await createFleetActions(
-        actionPorts({ dialog: context.port, call: async () => ({ text: "repo context" }) }).ports,
+        actionPorts({ dialog: context.port, call: async () => ({ text: "workspace context" }) }).ports,
     ).showContext()
-    assert.equal(context.calls[0].options.message, "repo context")
+    assert.equal(context.calls[0].options.title, "Fleet: workspace context")
+    assert.equal(context.calls[0].options.message, "workspace context")
 
     const noContext = fakeDialog()
     await createFleetActions(actionPorts({ dialog: noContext.port, call: async () => ({}) }).ports).showContext()

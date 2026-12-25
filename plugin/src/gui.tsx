@@ -138,7 +138,7 @@ const definition = Plugin.define({
             "command.resume": "Fleet: Resume auto ticks",
             "command.restartLoop": "Fleet: Restart loop session",
             "command.add": "Fleet: Add task",
-            "command.context": "Fleet: Repository context",
+            "command.context": "Fleet: Workspace context",
             "board.refresh": "Refresh",
             "board.viewSide": "Side panel",
             "board.viewPopup": "Popup",

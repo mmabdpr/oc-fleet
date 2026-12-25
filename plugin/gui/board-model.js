@@ -130,7 +130,7 @@ function truncate(value, width) {
 const BOARD_COLUMNS = Object.freeze([
     { id: "backlog", title: "Backlog" },
     { id: "ready", title: "Ready" },
-    { id: "doing", title: "Doing" },
+    { id: "doing", title: "In progress" },
     { id: "review", title: "Review" },
     { id: "blocked", title: "Blocked" },
     { id: "done", title: "Done" },
@@ -151,7 +151,7 @@ const SORT_CHOICES = Object.freeze([
 const SORT_COLUMN_TITLES = Object.freeze({
     backlog: "Backlog",
     ready: "Ready",
-    doing: "Doing",
+    doing: "In progress",
     review: "Review",
     blocked: "Blocked",
     done: "Done",
