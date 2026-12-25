@@ -8,6 +8,7 @@ import { mousePressSequence, mouseReleaseSequence, namedKeySequence } from "./ha
 import { findTextInLines } from "./harness/screen.ts"
 import { SYNC_ACK, scanSyncOutput } from "./harness/sync.ts"
 import {
+    boardRpcOutput,
     createBoardDataPort,
     createBoardFetch,
     createWorkflowBoardPort,
@@ -1601,6 +1602,197 @@ describe("Desktop GUI plugin host server", () => {
         // Assert
         expect(response.status).toBe(404)
         expect(await response.text()).toBe("not found")
+    })
+})
+
+describe("Desktop GUI Solid board host routing (state-based unit tests)", () => {
+    async function statusOf(options: Parameters<typeof startPluginHostServer>[0], path: string): Promise<number> {
+        const custom = await startPluginHostServer(options)
+        try {
+            return (await fetch(`${custom.url}${path}`)).status
+        } finally {
+            await custom.close()
+        }
+    }
+
+    it("serves the bundled Solid board script when the Solid board is enabled", async () => {
+        // Arrange
+        const custom = await startPluginHostServer({ solidBoard: true, solidBundler: async () => "/* solid bundle */" })
+        let status: number | undefined
+        let type: string | null
+        let body: string
+        try {
+            // Act
+            const response = await fetch(`${custom.url}/solid/board.js`)
+            status = response.status
+            type = response.headers.get("content-type")
+            body = await response.text()
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect(status).toBe(200)
+        expect(type).toContain("text/javascript")
+        expect(body).toBe("/* solid bundle */")
+    })
+
+    it("serves the Solid mount page that loads the bundle", async () => {
+        // Arrange
+        const custom = await startPluginHostServer({ solidBoard: true, solidBundler: async () => "" })
+        let status: number | undefined
+        let body: string
+        try {
+            // Act
+            const response = await fetch(`${custom.url}/solid/`)
+            status = response.status
+            body = await response.text()
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect(status).toBe(200)
+        expect(body).toContain('src="/solid/board.js"')
+    })
+
+    it("bundles once and reuses the bundle for later requests", async () => {
+        // Arrange
+        let bundles = 0
+        const custom = await startPluginHostServer({
+            solidBoard: true,
+            solidBundler: async () => `/* ${++bundles} */`,
+        })
+        let second: string
+        try {
+            await fetch(`${custom.url}/solid/board.js`)
+
+            // Act
+            second = await (await fetch(`${custom.url}/solid/board.js`)).text()
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect(second).toBe("/* 1 */")
+    })
+
+    it("does not serve any Solid route unless the Solid board is enabled", async () => {
+        // Arrange
+        const options = { solidBundler: async () => "/* never served */" }
+
+        // Act
+        const statuses = [await statusOf(options, "/solid/board.js"), await statusOf(options, "/solid/")]
+
+        // Assert
+        expect(statuses).toEqual([404, 404])
+    })
+
+    it("keeps the Psychoscript routes unchanged when the Solid board is enabled", async () => {
+        // Arrange
+        const custom = await startPluginHostServer({ solidBoard: true, solidBundler: async () => "" })
+        let page: string
+        let init: string
+        try {
+            // Act
+            page = await (await fetch(`${custom.url}/`)).text()
+            init = await (await fetch(`${custom.url}/plugin/init.js`)).text()
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect(page).toContain("/fixture/plugin-host.js")
+        expect(init).toContain("createPsychoscriptHost")
+    })
+
+    it.each(["/solid/other.js", "/solid/../board.js", "/solid/board.js/extra"])(
+        "serves %s as not found when the Solid board is enabled",
+        async (path) => {
+            // Arrange
+            const options = { solidBoard: true, solidBundler: async () => "" }
+
+            // Act
+            const status = await statusOf(options, path)
+
+            // Assert
+            expect(status).toBe(404)
+        },
+    )
+
+    it("reports a clear 500 instead of hanging when the bundler fails", async () => {
+        // Arrange
+        const custom = await startPluginHostServer({
+            solidBoard: true,
+            solidBundler: async () => {
+                throw new Error("boom")
+            },
+        })
+        let status: number | undefined
+        let body: string
+        try {
+            // Act
+            const response = await fetch(`${custom.url}/solid/board.js`)
+            status = response.status
+            body = await response.text()
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect(status).toBe(500)
+        expect(body).toBe("solid board bundle failed: boom")
+    })
+
+    it("reports a non-error bundler failure as text", async () => {
+        // Arrange
+        const custom = await startPluginHostServer({
+            solidBoard: true,
+            solidBundler: () => Promise.reject("plain failure"),
+        })
+        let body: string
+        try {
+            // Act
+            body = await (await fetch(`${custom.url}/solid/board.js`)).text()
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect(body).toBe("solid board bundle failed: plain failure")
+    })
+})
+
+describe("tagged board fixture (contract tests)", () => {
+    it("serves tagged tasks through the board RPC with tag names", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "tagged" })
+
+        // Act
+        const output = boardRpcOutput(port, "call", { method: "board_tasks" }) as {
+            result: Array<{ id: string; tags?: string[] }>
+        }
+
+        // Assert
+        const tagged = output.result.filter((task) => (task.tags ?? []).length > 0)
+        expect(tagged.map((task) => [task.id, task.tags])).toEqual([
+            ["T-0101", ["gui", "harness"]],
+            ["T-0102", ["gui"]],
+            ["T-0103", ["a-very-long-tag-name-that-must-not-overflow", "gui", "harness"]],
+        ])
+    })
+
+    it("keeps the default populated fixture untagged", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const output = boardRpcOutput(port, "call", { method: "board_tasks" }) as {
+            result: Array<{ tags?: string[] }>
+        }
+
+        // Assert
+        expect(output.result.some((task) => task.tags !== undefined)).toBe(false)
     })
 })
 
