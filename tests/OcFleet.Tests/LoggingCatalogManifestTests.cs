@@ -170,6 +170,200 @@ public sealed class LoggingCatalogManifestTests
         Assert.Equal("minimum", exception.ParamName);
     }
 
+    // Test kind: state-based unit test. Legacy codes stay catalog aliases of
+    // their canonical events and keep their original schema.
+    [Theory]
+    [InlineData("engine.user.action", "ui.action.invoke")]
+    [InlineData("logging.probe", "logging.write_probe")]
+    public void LegacyCodesAreAliasesOfTheirCanonicalEvents(string legacy, string canonical)
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+
+        // Act
+        var foundLegacy = catalog.TryGet(legacy, out var alias);
+        var foundCanonical = catalog.TryGet(canonical, out var target);
+
+        // Assert
+        Assert.True(foundLegacy);
+        Assert.True(foundCanonical);
+        Assert.Equal(canonical, alias.AliasOf);
+        Assert.Null(target.AliasOf);
+    }
+
+    // Test kind: state-based unit test. Persisted pre-rename records still
+    // validate through the alias definition's original field and outcome rules.
+    [Fact]
+    public void LegacyUserActionRecordsStillValidateThroughTheAlias()
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+        var fields = LogFields.From(("method", LogValue.FromText("submit")));
+
+        // Act
+        var found = catalog.TryGet("engine.user.action", out var definition);
+
+        // Assert
+        Assert.True(found);
+        Assert.True(definition.AcceptsFields(fields));
+        Assert.True(definition.AllowsOutcome(LogOutcome.Degraded));
+        Assert.False(definition.AcceptsFields(LogFields.From(("action", LogValue.FromText("submit")))));
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void LegacyProbeRecordsStillValidateThroughTheAlias()
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+        var fields = LogFields.From(("process", LogValue.FromText("engine")));
+
+        // Act
+        var found = catalog.TryGet("logging.probe", out var definition);
+
+        // Assert
+        Assert.True(found);
+        Assert.True(definition.AcceptsFields(fields));
+        Assert.True(definition.AllowsOutcome(null));
+    }
+
+    // Test kind: state-based unit test, table-driven over alias rejection rules
+    // for the compiled definition type.
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void DefinitionRejectsBlankAliasTarget(string target)
+    {
+        // Arrange
+        var fields = new[] { LogFieldDefinition.Token("method") };
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(() => new LogEventDefinition(
+            "logging.test.alias",
+            LogLevel.Info,
+            LogSubsystem.Logging,
+            fields,
+            aliasOf: target));
+
+        // Assert
+        Assert.Equal("aliasOf", exception.ParamName);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void DefinitionRejectsSelfAlias()
+    {
+        // Arrange
+        var fields = new[] { LogFieldDefinition.Token("method") };
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(() => new LogEventDefinition(
+            "logging.test.alias",
+            LogLevel.Info,
+            LogSubsystem.Logging,
+            fields,
+            aliasOf: "logging.test.alias"));
+
+        // Assert
+        Assert.Contains("cannot alias itself", exception.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CatalogRejectsUnknownAliasTarget()
+    {
+        // Arrange
+        var definitions = new[]
+        {
+            new LogEventDefinition("logging.test.a", LogLevel.Info, LogSubsystem.Logging, [], aliasOf: "logging.test.missing"),
+        };
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(() => new LogCatalog(definitions));
+
+        // Assert
+        Assert.Contains("unknown event", exception.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void CatalogRejectsChainedAliases()
+    {
+        // Arrange
+        var definitions = new[]
+        {
+            new LogEventDefinition("logging.test.a", LogLevel.Info, LogSubsystem.Logging, [], aliasOf: "logging.test.b"),
+            new LogEventDefinition("logging.test.b", LogLevel.Info, LogSubsystem.Logging, [], aliasOf: "logging.test.c"),
+            new LogEventDefinition("logging.test.c", LogLevel.Info, LogSubsystem.Logging, []),
+        };
+
+        // Act
+        var exception = Assert.Throws<ArgumentException>(() => new LogCatalog(definitions));
+
+        // Assert
+        Assert.Contains("itself an alias", exception.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test, table-driven over manifest alias errors.
+    [Theory]
+    [InlineData("\"alias_of\": \"\"", "aliasOf")]
+    [InlineData("\"alias_of\": \"logging.test.base\"", null)]
+    public void ManifestLoadAppliesAliasRules(string aliasProperty, string? expectedParam)
+    {
+        // Arrange
+        var json = $$"""
+            {
+              "schema_version": 1,
+              "events": [
+                { "code": "logging.test.base", "default_level": "info", "subsystem": "logging", "fields": [] },
+                { "code": "logging.test.legacy", {{aliasProperty}}, "default_level": "info", "subsystem": "logging", "fields": [] }
+              ]
+            }
+            """;
+
+        // Act
+        var outcome = Record.Exception(() => LogCatalogJson.Load(json));
+
+        // Assert
+        if (expectedParam is null)
+        {
+            Assert.Null(outcome);
+        }
+        else
+        {
+            Assert.Equal(expectedParam, Assert.IsType<ArgumentException>(outcome).ParamName);
+        }
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void ManifestLoadRejectsUnknownSelfAndChainedAliases()
+    {
+        // Arrange
+        string Manifest(string second) => $$"""
+            {
+              "schema_version": 1,
+              "events": [
+                { "code": "logging.test.a", "alias_of": "logging.test.b", "default_level": "info", "subsystem": "logging", "fields": [] },
+                {{second}}
+              ]
+            }
+            """;
+        var unknown = Manifest("""{ "code": "logging.test.z", "default_level": "info", "subsystem": "logging", "fields": [] }""");
+        var chained = Manifest("""{ "code": "logging.test.b", "alias_of": "logging.test.a", "default_level": "info", "subsystem": "logging", "fields": [] }""");
+        var self = Manifest("""{ "code": "logging.test.b", "alias_of": "logging.test.b", "default_level": "info", "subsystem": "logging", "fields": [] }""");
+
+        // Act
+        var results = new[] { unknown, chained, self }
+            .Select(json => Assert.Throws<ArgumentException>(() => LogCatalogJson.Load(json)).Message)
+            .ToArray();
+
+        // Assert
+        Assert.Contains("unknown event", results[0], StringComparison.Ordinal);
+        Assert.Contains("itself an alias", results[1], StringComparison.Ordinal);
+        Assert.Contains("cannot alias itself", results[2], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void RecordJsonMatchesTheGoldenWireFixture()
     {
@@ -256,7 +450,7 @@ public sealed class LoggingCatalogManifestTests
             .ToArray();
 
         // Assert
-        Assert.Equal(29, catalog.Definitions.Count);
+        Assert.Equal(30, catalog.Definitions.Count);
         Assert.Equal(approved.Order(), events.Select(definition => definition.Code).Order());
         Assert.DoesNotContain(catalog.Definitions, definition => definition.Code.StartsWith("board.", StringComparison.Ordinal));
         Assert.Equal(LogLevel.Info, events.Single(def => def.Code == "plugin.rpc.call").DefaultLevel);
@@ -517,7 +711,8 @@ public sealed class LoggingCatalogManifestTests
                 return false;
             }
 
-            if (actual.DefaultLevel != expected.DefaultLevel
+            if (actual.AliasOf != expected.AliasOf
+                || actual.DefaultLevel != expected.DefaultLevel
                 || actual.Subsystem != expected.Subsystem
                 || !actual.AllowedErrors.SetEquals(expected.AllowedErrors)
                 || !actual.AllowedOutcomes.SetEquals(expected.AllowedOutcomes)

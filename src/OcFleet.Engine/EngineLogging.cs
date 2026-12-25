@@ -453,10 +453,12 @@ internal sealed class EngineLog : IEngineLog
     public void UserAction(OperationContext operation, string method, LogOutcome outcome) =>
         Emit(
             operation,
-            "engine.user.action",
+            "ui.action.invoke",
             LogLevel.Info,
             outcome,
-            fields: LogFields.From(("method", LogValue.FromText(method))));
+            fields: LogFields.From(
+                ("origin", LogValue.FromText("plugin")),
+                ("action", LogValue.FromText(method))));
 
     public void RequestReceived(OperationContext operation, string requestId, string? method)
     {

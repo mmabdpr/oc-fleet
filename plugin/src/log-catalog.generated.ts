@@ -6,6 +6,7 @@ export const LOG_CATALOG_SCHEMA_VERSION = 1 as const
 export const LOG_EVENT_CODES = [
     "logging.pipeline.start",
     "logging.pipeline.stop",
+    "logging.write_probe",
     "logging.probe",
     "logging.pipeline.flush",
     "logging.pipeline.dropped",
@@ -74,6 +75,7 @@ export interface LogFieldSchema {
 
 export interface LogEventSchema {
     readonly code: string
+    readonly aliasOf?: string
     readonly defaultLevel: string
     readonly subsystem: string
     readonly allowedErrors: readonly string[]
@@ -110,8 +112,23 @@ export const LOG_EVENTS: Readonly<Record<LogEventCode, LogEventSchema>> = {
             },
         ],
     },
+    "logging.write_probe": {
+        code: "logging.write_probe",
+        defaultLevel: "info",
+        subsystem: "logging",
+        allowedErrors: [],
+        outcomes: [],
+        fields: [
+            {
+                name: "process",
+                kind: "text",
+                allowedValues: ["plugin", "engine", "cli", "daemon", "tui", "gui", "collector"],
+            },
+        ],
+    },
     "logging.probe": {
         code: "logging.probe",
+        aliasOf: "logging.write_probe",
         defaultLevel: "info",
         subsystem: "logging",
         allowedErrors: [],
@@ -271,6 +288,7 @@ export const LOG_EVENTS: Readonly<Record<LogEventCode, LogEventSchema>> = {
     },
     "engine.user.action": {
         code: "engine.user.action",
+        aliasOf: "ui.action.invoke",
         defaultLevel: "info",
         subsystem: "method",
         allowedErrors: [],

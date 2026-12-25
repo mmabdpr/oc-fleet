@@ -130,7 +130,7 @@ Two guards close this:
 - At startup the engine holds the exclusive writer lock, so every open segment
   it recovers belongs to a dead process. It seals them before opening its own
   writer, which returns the identity budget to full.
-- The `logging.probe` catalog event (info level, one closed `process` field
+- The `logging.write_probe` catalog event (info level, one closed `process` field
   naming the producer) is a write-and-read-back marker. `LogWriteProbe` emits it
   with a fresh correlation id through the write port, flushes the pipeline, and
   queries that correlation id back through the query port. It never lists or
@@ -171,9 +171,9 @@ The host records these cataloged events:
 | `engine.host.start` / `engine.host.stop`           | info  | protocol version and bounded uptime                                       |
 | `engine.command.dispatch`                          | info  | method token, outcome, duration, closed error code                        |
 | `engine.query.dispatch`                            | debug | method token, outcome, duration, closed error code                        |
-| `engine.user.action`                               | info  | successful or failed command method token and outcome                     |
+| `ui.action.invoke`                                 | info  | successful or failed command: origin `plugin`, action token, outcome      |
 | `engine.request.rejected`                          | warn  | closed request-shape reason and optional method token                     |
-| `engine.request.received`                          | debug | engine-assigned request id and optional method token                     |
+| `engine.request.received`                          | debug | engine-assigned request id and optional method token                      |
 | `engine.request.started`                           | debug | request id, method, queue wait ms, busy method and age when waiting       |
 | `engine.request.finished`                          | debug | request id, method, queue wait, duration, outcome, closed error code      |
 | `engine.logging.fallback`                          | warn  | store busy or store unavailable                                           |
@@ -246,7 +246,6 @@ building is skipped when Debug is disabled. The one-request-at-a-time model
 behind these fields is described in "Engine request concurrency" in
 [CQRS](CQRS.md).
 
-
 The request loop stays asynchronous and non-blocking: `TryEmit` is a bounded
 queue admission, and request events are dropped and counted rather than waited
 on. Lifecycle and shutdown-accounting events use a three-attempt, one
@@ -277,7 +276,7 @@ rule. Query handlers receive no logging port.
 The engine exposes one write-only cross-process command, `log_ingest`, handled
 by the host request loop before query/command dispatch classification. It
 never reaches `FleetEngine.Dispatch` and emits no `engine.command.dispatch`,
-`engine.user.action`, or `engine.request.rejected` record of its own; malformed
+`ui.action.invoke`, or `engine.request.rejected` record of its own; malformed
 requests return a structured error response without self-logging. `log_ingest`
 is not a query method. `ping` advertises the additive `capabilities:
 ["log_ingest"]` field while the engine protocol stays at version 12, so
@@ -471,14 +470,14 @@ failed read as a reason to show an error instead of the data it already had.
 subsystem `transport`) with closed, bounded attributes and no parameters, paths, or
 secrets:
 
-| Attribute | Meaning |
-| --- | --- |
-| `origin` | `plugin` |
-| `method` | Engine method token |
-| `duration_ms` | Time spent on this attempt, 0 or more |
-| `error_class` | `timeout`, `busy`, `transport`, or `engine` |
-| `attempt` | 1 to 10; the retry number for reads, always 1 for writes |
-| `busy_method` | Method the engine was busy with, when known |
+| Attribute     | Meaning                                                            |
+| ------------- | ------------------------------------------------------------------ |
+| `origin`      | `plugin`                                                           |
+| `method`      | Engine method token                                                |
+| `duration_ms` | Time spent on this attempt, 0 or more                              |
+| `error_class` | `timeout`, `busy`, `transport`, or `engine`                        |
+| `attempt`     | 1 to 10; the retry number for reads, always 1 for writes           |
+| `busy_method` | Method the engine was busy with, when known                        |
 | `busy_age_ms` | How long that method had been running, when the client observed it |
 
 To find the cause of a stale board, search the log for `plugin.engine.rpc_failed`
@@ -494,13 +493,35 @@ with closed `origin`, bounded `reason`, and nonnegative `count` attributes.
 Every field is a closed enum, bounded integer, or bounded token; `origin` is
 closed to `plugin`, `gui`, and `tui`, and `logging.ingress.dropped` reasons are
 closed to `no_engine`, `no_capability`, `queue_full`, `engine_busy`,
-`rejected`, `transport_error`, and `store_unavailable`. The `logging.probe`
+`rejected`, `transport_error`, and `store_unavailable`. The `logging.write_probe`
 event carries one closed `process` field. No `board.*` events are
 defined. Workspace, task, and session references remain top-level record
 fields, not catalog attributes, and no open free-text attribute is admitted.
 The shared golden wire fixture `tests/OcFleet.Tests/golden-ingress-batch.v1.json`
 covers every catalog v1.1 event and can be replayed unchanged by upstream
 producers and process tests.
+
+### Renamed events and catalog aliases
+
+Two event codes were renamed so each concept has one name. The canonical
+codes are emitted by every producer; the old codes stay in the catalog as
+`alias_of` entries that keep their original schema, so records already
+persisted under the old names still validate and can be read.
+
+| Deprecated alias     | Canonical event       | Notes                                                                                           |
+| -------------------- | --------------------- | ----------------------------------------------------------------------------------------------- |
+| `engine.user.action` | `ui.action.invoke`    | The engine labels its command-driven actions with origin `plugin` and the method as the action. |
+| `logging.probe`      | `logging.write_probe` | Same closed `process` field.                                                                    |
+
+Alias rules, enforced by the compiled catalog, the manifest loader, and the
+TypeScript generator: an `alias_of` value must name an existing event, must not
+name the event itself, and must not name another alias. Aliases are retained
+for one release and then removed together with any legacy records that still
+need them. A direct engine caller that is not the plugin is still labelled
+`plugin` because `origin` is a closed enum.
+
+The `not_in_progress` error code is unchanged by this rename: the engine already
+emits both `not_in_progress` and the alternate `task_not_in_progress` code.
 
 ## Quota probe diagnostics and retry policy
 
