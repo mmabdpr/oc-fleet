@@ -114,12 +114,18 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   layout; board dialog and columns absent in the Inbox scenario). Host dismissal
   tests verify `onDismiss` clears the detail state, removes the overlay, and
   restores the board popup in the narrow layout.
-- **Risk and size badges use reviewed semantic tokens.** Standard risk resolves to
-  the link color (`rgb(77, 163, 255)`), risky to danger (`rgb(224, 108, 117)`),
-  trivial to `rgb(152, 195, 121)`, unclassified to `rgb(136, 136, 136)`; risk
-  badges render a visible border; metadata is 10px, with bordered, rounded, padded
-  badge rows, size text in the weak text token, and priority text in the base text
-  token. State-based view tests assert the CSS token fallbacks and color mapping.
+- **Risk and size badges use reviewed semantic tokens.** The semantic host
+  risk-tone mapping resolves standard risk to `status-info`
+  (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),
+  trivial to `status-success` (`rgb(152, 195, 121)`), and unclassified to
+  `text-weak` (`rgb(154, 160, 166)`); the `gui-tokens` baseline records these
+  resolved host colors. Browser-rendered badges keep CSS variable fallbacks
+  (`var(--text-link, #4da3ff)`, `var(--text-danger, #e06c75)`,
+  `var(--text-success, #98c379)`, `var(--text-weak, #888)`) for hosts without
+  those variables. Risk badges render a visible border; metadata is 10px, with
+  bordered, rounded, padded badge rows, size text in the weak text token, and
+  priority text in the base text token. State-based view tests assert the
+  semantic host risk roles and the CSS token fallbacks.
 
 The earlier gates missed wrapped columns, inline detail, and restyled badges
 because baselines recorded no row positions, no overlay ancestry, and no computed
