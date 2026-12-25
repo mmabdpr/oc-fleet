@@ -4,7 +4,7 @@ import { createMutable } from "solid-js/store"
 import { render } from "solid-js/web"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { PluginContextProvider } from "@opencode/plugin/tui"
-import plugin from "../src/tui.tsx"
+import plugin, { footerHintLines } from "../src/tui.tsx"
 import type { BoardStatus, BoardTask, LoopInfo, LoopState, QuotaPlan, Stats, SyncStatus } from "../src/tui-types.ts"
 import { PAGE_SIZE, createFleetActions, type DialogPort, type FleetActionPorts } from "../src/tui-controller.ts"
 import { CARD_CONTENT_WIDTH, displayWidth } from "../src/tui-view.ts"
@@ -995,6 +995,53 @@ describe("TUI board shell (state-based render tests)", () => {
         const mounted = await mount(harness)
         try {
             expect(text(mounted.container)).toContain("WIP 0/0 · ready 0 · review 0 · blocked 0 · done 0")
+        } finally {
+            mounted.dispose()
+        }
+    })
+
+    // State-based unit test of a pure layout helper.
+    it("fits the popup footer hints and close action in two wrapped rows", () => {
+        // Arrange: the popup content width and the flex gap the footer row uses.
+        const contentWidth = 136
+        const gap = 2
+        const closeWidth = displayWidth("[ close ]")
+
+        // Act
+        const hints = footerHintLines("popup")
+
+        // Assert: greedy wrapping packs hints plus the close action into two rows.
+        const rows: number[] = [0]
+        for (const item of [...hints.map((hint) => displayWidth(hint)), closeWidth]) {
+            const last = rows.length - 1
+            if (rows[last] > 0 && rows[last] + gap + item > contentWidth) rows.push(item)
+            else rows[last] = rows[last] > 0 ? rows[last] + gap + item : item
+        }
+        expect(rows).toHaveLength(2)
+        expect(hints).toContain("g board tags · f lane tags")
+    })
+
+    it("keeps the mouse hint in the panel footer", () => {
+        // Arrange / Act
+        const hints = footerHintLines("panel")
+
+        // Assert
+        expect(hints).toContain("l loop · c coordinator · click/wheel work")
+        expect(hints).toContain("g board tags · f lane tags")
+    })
+
+    // Collaboration test through the TUI composition root.
+    it("renders the tag actions and hints in the popup footer", async () => {
+        const harness = createHarness({ viewMode: "popup", width: 150, height: 45 })
+        wireFullBoard(harness)
+        const mounted = await mount(harness)
+        try {
+            const rendered = text(mounted.container)
+            expect(rendered).toContain("[ tags")
+            expect(rendered).toContain("g board tags · f lane tags")
+            expect(rendered).toContain("l loop · c coordinator")
+            expect(rendered).not.toContain("click/wheel work")
+            expect(rendered).toContain("[ close ]")
         } finally {
             mounted.dispose()
         }
