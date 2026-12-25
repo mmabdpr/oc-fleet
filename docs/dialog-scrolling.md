@@ -12,9 +12,9 @@ No host limit prevents scrolling; the host simply does not provide it.
 - The host plugin typings describe `large` and `x-large` dialogs as a
   fixed-height frame. Their body must fill that frame (full height, zero
   minimum height, allowed to shrink); the frame does not grow with its content.
-- A dialog specification has no scroll option. Scrolling comes only from the
-  layout nodes inside it: a column with `scrollY` and `clip` set.
-- Layout boxes accept a `focusable` flag, so a scrolling column can take focus
+- `DialogSpec` has no scroll option. Scrolling comes only from the layout nodes
+  inside it: a column with `scrollY` and `clip` set.
+- Layout node props include `focusable`, so a scrolling column can take focus
   and respond to the arrow keys, Page Up, Page Down, Home, and End.
 - A page that does not scroll itself is therefore clipped by the frame. Before
   this change the board panel scrolled (it set `h: "full"`, `clip`, and
@@ -82,3 +82,4 @@ Run the end-to-end suite in the isolated test VM
 tests open a task detail, the text pages, and the board popup with content much
 taller than the viewport, then scroll them with real wheel input and real key
 presses in the side, popup, and Inbox layouts until the last line is visible.
+Each run keeps a frame before and after scrolling for every page and layout.
