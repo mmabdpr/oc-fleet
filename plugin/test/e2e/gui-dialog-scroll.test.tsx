@@ -386,8 +386,14 @@ describe(
                 await expect
                     .poll(async () => (await tinyHost.evaluate<{ scrollTop: number }>(boardPopupProbe)).scrollTop)
                     .toBeGreaterThan(0)
-                const after = await tinyHost.evaluate<{ columnsBottom: number; panelBottom: number }>(boardPopupProbe)
-                expect(after.columnsBottom).toBeLessThanOrEqual(after.panelBottom + 1)
+                await expect
+                    .poll(async () => {
+                        const after = await tinyHost.evaluate<{ columnsBottom: number; panelBottom: number }>(
+                            boardPopupProbe,
+                        )
+                        return after.columnsBottom <= after.panelBottom + 1
+                    })
+                    .toBe(true)
             })
         }
     },
