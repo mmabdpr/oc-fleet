@@ -7,6 +7,8 @@ namespace OcFleet.Tests;
 /// <summary>
 /// State-based unit tests for the pure record validation and phase derivation.
 /// </summary>
+// Test kind: state-based unit tests of the pure record rules (validation,
+// event kind names and phase read model); no collaborators are involved.
 public sealed class TddRulesTests
 {
     [Theory]
@@ -18,6 +20,13 @@ public sealed class TddRulesTests
     [InlineData(TddKind.Red, "dotnet test", new string[0], "", "failing tests")]
     [InlineData(TddKind.Red, "dotnet test", new[] { " " }, "", "failing tests")]
     [InlineData(TddKind.Skip, "", new string[0], "  ", "reason")]
+    [InlineData(TddKind.Map, "", new[] { "A.B" }, "done", null)]
+    [InlineData(TddKind.Map, "", new[] { "A.B" }, " ", "criterion")]
+    [InlineData(TddKind.Map, "", new string[0], "done", "tests that prove")]
+    [InlineData(TddKind.Map, "", new[] { " " }, "done", "tests that prove")]
+    [InlineData(TddKind.Revert, "dotnet test", new[] { "A.B" }, "", null)]
+    [InlineData(TddKind.Revert, " ", new[] { "A.B" }, "", "command")]
+    [InlineData(TddKind.Revert, "dotnet test", new string[0], "", "fail without the change")]
     public void ValidateReportsTheFirstMissingField(TddKind kind, string command, string[] tests, string reason, string? missing)
     {
         // Arrange
@@ -38,6 +47,8 @@ public sealed class TddRulesTests
     [InlineData("tdd_red", "red")]
     [InlineData("tdd_green", "green")]
     [InlineData("tdd_skip", "skipped")]
+    [InlineData("tdd_map", "mapped")]
+    [InlineData("tdd_revert", "reverted")]
     [InlineData("checkpoint", "none")]
     public void PhaseOfEventKindMapsRecordKinds(string kind, string phase) =>
         Assert.Equal(phase, TddRules.PhaseOf(kind));
@@ -46,6 +57,8 @@ public sealed class TddRulesTests
     [InlineData(TddKind.Red, "tdd_red")]
     [InlineData(TddKind.Green, "tdd_green")]
     [InlineData(TddKind.Skip, "tdd_skip")]
+    [InlineData(TddKind.Map, "tdd_map")]
+    [InlineData(TddKind.Revert, "tdd_revert")]
     public void EventKindNamesTheRecord(TddKind kind, string name) =>
         Assert.Equal(name, TddRules.EventKind(kind));
 
