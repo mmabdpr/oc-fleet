@@ -2626,7 +2626,7 @@ internal sealed class FleetEngine(
             Touches = [],
             Size = TaskSize.Xs,
             Risk = TaskRisk.Standard,
-            Priority = 80,
+            Priority = 30,
             Ready = true,
             Actor = "fleet",
         });
@@ -2672,7 +2672,7 @@ internal sealed class FleetEngine(
             Touches = [],
             Size = TaskSize.Xs,
             Risk = TaskRisk.Standard,
-            Priority = 60,
+            Priority = 40,
             Ready = true,
             Actor = "fleet",
         });

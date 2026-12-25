@@ -1096,7 +1096,7 @@ test("chooseSort applies a column sort choice through the shared projection", as
 
     // Assert
     assert.equal(state.sort.active?.key, "priority")
-    assert.equal(state.sort.active?.direction, "asc")
+    assert.equal(state.sort.active?.direction, "desc")
     assert.equal(state.sort.columns.ready?.key, "priority")
 })
 

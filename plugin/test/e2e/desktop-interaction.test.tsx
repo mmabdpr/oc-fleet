@@ -169,10 +169,10 @@ describe(
             await host.clickKey("host-select-option-1")
 
             // Assert
-            expect(await waitForCards(host, "backlog", ["T-0101", "T-0103", "T-0102"])).toEqual([
-                "T-0101",
-                "T-0103",
+            expect(await waitForCards(host, "backlog", ["T-0102", "T-0103", "T-0101"])).toEqual([
                 "T-0102",
+                "T-0103",
+                "T-0101",
             ])
             expect(await host.text("fleet-sort-backlog")).toBe("Priority")
             expect(await host.exists("host-select-dialog")).toBe(false)

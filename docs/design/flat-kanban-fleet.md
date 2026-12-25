@@ -397,10 +397,23 @@ waiting marker on the card instead of silently stalling flow.
 
 **Options**: strict priority; priority plus age; priority plus size.
 
-**Recommendation**: the ready view orders by priority class, then age, then
-a deterministic tie-break (for example the identifier). **Verified**:
-Kanban keeps only enough vetted work ready to keep everyone busy, and
-consistent small sizing prevents one item clogging the pipeline.
+**Recommendation**: higher numeric priority is more urgent on a bounded 0..100
+scale (default 50, high-priority threshold 80). The ready view and claim
+selection order by priority descending, then age (creation time), then
+identifier. Adding a high-priority task, updating or refining a task to a higher
+high priority, retrying a non-ready high-priority task, or promoting a backlog
+task on claim rescales existing active tasks (anything not done or cancelled) in
+the same serializable board write. Allocation shifts only the block that
+collides with the new clamped target and stops at the first free priority;
+above-target tasks are allocated top-down and never raised. Distinct priority
+groups keep a reserved slot while headroom exists, ties separate by creation time
+and identifier, and saturated overflow keeps that deterministic tie order at the
+lowest available slot rather than leaving 0..100. The changed task receives its
+clamped target, repeated same-priority writes are idempotent, and sync imports
+route through the add path at the default priority 50 rather than a high target.
+Reads never mutate or normalize stored priorities.
+**Verified**: Kanban keeps only enough vetted work ready to keep everyone busy,
+and consistent small sizing prevents one item clogging the pipeline.
 **Assumption**: refinement is a separate, lease-guarded activity that
 produces ready tasks when the ready column is shallow, so the claim path
 stays a pure query.

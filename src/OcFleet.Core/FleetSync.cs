@@ -1086,7 +1086,7 @@ internal static class SyncRules
         board.ListTasks()
             .Where(task => !linkedTaskIds.Contains(task.Id)
                            && task.Status is not (TaskStatus.Done or TaskStatus.Cancelled))
-            .OrderBy(static task => task.Priority)
+            .OrderByDescending(static task => task.Priority)
             .ThenBy(static task => task.CreatedAt)
             .ThenBy(static task => task.Id, StringComparer.Ordinal);
 

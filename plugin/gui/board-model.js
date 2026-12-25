@@ -105,6 +105,7 @@ function sortLinkLabel(sync) {
 
 function defaultDirection(key) {
     switch (key) {
+        case "priority":
         case "created":
         case "updated":
         case "completed":

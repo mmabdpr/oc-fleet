@@ -88,6 +88,7 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
         var backlogCard = Assert.Single(snapshot.Columns[4].Cards);
         Assert.Equal("Later backlog task", backlogCard.Title);
         Assert.Equal("XS", backlogCard.Size);
+        Assert.Equal(80, backlogCard.Priority);
     }
 
     // Test kind: contract test.

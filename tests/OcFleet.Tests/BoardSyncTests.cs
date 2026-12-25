@@ -200,8 +200,8 @@ public sealed class BoardSyncTests
         var pageOne = board.ListTasks(limit: 2);
         var pageTwo = board.ListTasks(limit: 2, offset: 2);
 
-        Assert.Equal(new[] { first.Id, second.Id }, pageOne.Select(task => task.Id));
-        Assert.Equal(new[] { third.Id }, pageTwo.Select(task => task.Id));
+        Assert.Equal(new[] { third.Id, second.Id }, pageOne.Select(task => task.Id));
+        Assert.Equal(new[] { first.Id }, pageTwo.Select(task => task.Id));
     }
 
     [Fact]
