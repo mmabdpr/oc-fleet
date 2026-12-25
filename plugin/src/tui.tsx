@@ -294,6 +294,7 @@ export default Plugin.define({
                 restartLoop: "restart_loop",
                 rules: "rules",
                 maintenance: "maintenance",
+                settings: "settings",
                 sync: "sync",
                 remember: "remember",
                 add: "add",

@@ -821,6 +821,7 @@ test("runFleetArgument dispatches every intent", async () => {
         rules: () => void seen.push("rules"),
         glossary: () => void seen.push("glossary"),
         maintenance: () => void seen.push("maintenance"),
+        settings: () => void seen.push("settings"),
         remember: () => void seen.push("remember"),
         task: () => void seen.push("task"),
         init: () => void seen.push("init"),
@@ -844,6 +845,7 @@ test("runFleetArgument dispatches every intent", async () => {
         "rules",
         "glossary",
         "maintenance",
+        "settings",
         "remember",
         "task",
         "init",
@@ -874,6 +876,7 @@ test("runFleetArgument dispatches every intent", async () => {
         "rules",
         "glossary",
         "maintenance",
+        "settings",
         "remember",
         "task",
         "init",
@@ -1484,6 +1487,34 @@ test("fleet actions route sync to the board sync menu", async () => {
     // Assert
     assert.equal(sync.rec.calls[0].method, "sync_status")
     assert.equal(syncDialog.calls[0].options.title, "Board sync")
+})
+
+test("fleet actions route settings to the settings menu through the engine read model", async () => {
+    // Arrange
+    const dialog = fakeDialog({ selects: [undefined] })
+    const settings = actionPorts({
+        dialog: dialog.port,
+        call: async (method) => (method === "model_selections" ? { roles: [] } : {}),
+    })
+
+    // Act
+    await createFleetActions(settings.ports).handleArgument("settings")
+
+    // Assert
+    assert.equal(settings.rec.calls[0].method, "model_selections")
+    assert.match(String(dialog.calls[0].options.title), /Fleet settings/)
+})
+
+test("fleet actions report an ensure failure before opening settings", async () => {
+    // Arrange
+    const ensureFailure = actionPorts({ ensure: async () => Promise.reject(new Error("ensure down")) })
+
+    // Act
+    await createFleetActions(ensureFailure.ports).handleArgument("settings")
+
+    // Assert
+    assert.equal(ensureFailure.rec.toasts[0].message, "ensure down")
+    assert.equal(ensureFailure.rec.calls.length, 0)
 })
 
 test("fleet actions report an ensure failure before opening board sync", async () => {

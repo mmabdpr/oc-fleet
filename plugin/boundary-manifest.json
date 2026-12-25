@@ -23,6 +23,7 @@
     "src/tui-panel.ts",
     "src/tui-types.ts",
     "src/tui-view.ts",
+    "src/settings-model.ts",
     "src/ui-actions.ts",
     "src/ui-model.ts",
     "src/version-label.ts",

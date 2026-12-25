@@ -1,0 +1,452 @@
+// Test kinds: state-based unit (view-model derivation), collaboration (recording
+// SettingsPort and ActionApi), and a source scan guardrail. Model names below are
+// synthetic placeholders, never real identifiers.
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import test from "node:test"
+import {
+    EFFORT_ROLES,
+    conflictLines,
+    createSettingsPort,
+    deriveSettingsState,
+    offerRecovery,
+    roleLabel,
+    settingsMenu,
+    type SettingsPort,
+    type SettingsSelection,
+    type SettingsView,
+} from "../src/settings-model.ts"
+import type { ActionApi, SelectOption } from "../src/ui-actions.ts"
+
+const VIEW: SettingsView = {
+    roles: [
+        { role: "worker", model: "p/b-model", effort: null, source: "config" },
+        { role: "primary", model: "p/a-model", effort: "high", source: "config", conflicts: [{ role: "primary" }] },
+        { role: "scout", model: "p/b-model", source: "config" },
+        { role: "architect", model: null, effort: null },
+    ],
+    conflicts: [{ role: "primary", model: "x/pin", source_path: "/user/opencode.jsonc" }],
+    effort_levels: ["low", "high"],
+    needs_recovery: false,
+}
+
+type Script = { selects?: unknown[]; prompts?: Array<string | undefined>; confirms?: Array<boolean | undefined> }
+
+function recordingApi(script: Script = {}) {
+    const selects: Array<{ title: string; options: readonly SelectOption<unknown>[]; current?: unknown }> = []
+    const toasts: Array<{ message: string; variant?: string }> = []
+    const confirms: Array<{ title: string; message: string }> = []
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = []
+    let s = 0
+    let p = 0
+    let c = 0
+    const api: ActionApi = {
+        root: "/workspace",
+        async call(method, params) {
+            calls.push({ method, params })
+            return { ok: true }
+        },
+        async alert() {},
+        async confirm(title, message) {
+            confirms.push({ title, message })
+            return script.confirms?.[c++]
+        },
+        async prompt() {
+            return script.prompts?.[p++]
+        },
+        async select<T>(title: string, options: readonly SelectOption<T>[], current?: T) {
+            selects.push({ title, options, current })
+            return script.selects?.[s++] as T | undefined
+        },
+        toast(message, variant) {
+            toasts.push({ message, variant })
+        },
+    }
+    return { api, selects, toasts, confirms, calls }
+}
+
+function recordingPort(options: { views?: SettingsView[]; saveError?: unknown; loadError?: unknown } = {}) {
+    const events: string[] = []
+    const saves: SettingsSelection[] = []
+    let loads = 0
+    const port: SettingsPort = {
+        async load() {
+            events.push("load")
+            if (options.loadError) throw options.loadError
+            return options.views?.[Math.min(loads++, options.views.length - 1)] ?? VIEW
+        },
+        async save(selection) {
+            events.push("save")
+            saves.push(selection)
+            if (options.saveError) throw options.saveError
+            return options.views?.[options.views.length - 1] ?? VIEW
+        },
+        async recover() {
+            events.push("recover")
+            if (options.saveError === "recover") throw new Error("busy")
+        },
+        async restart() {
+            events.push("restart")
+            if (options.saveError === "restart") throw new Error("busy")
+        },
+    }
+    return { port, events, saves }
+}
+
+const RECOVERY_VIEW: SettingsView = { ...VIEW, needs_recovery: true, recovery_hint: "run recovery" }
+
+test("deriveSettingsState lists unique sorted model options and effort support", () => {
+    // Act
+    const state = deriveSettingsState(VIEW)
+
+    // Assert
+    assert.deepEqual(state.modelOptions, ["p/a-model", "p/b-model"])
+    assert.deepEqual(
+        state.roles.map((role) => [role.role, role.supportsEffort, role.conflicted]),
+        [
+            ["worker", false, false],
+            ["primary", true, true],
+            ["scout", false, false],
+            ["architect", true, false],
+        ],
+    )
+    assert.deepEqual(state.effortLevels, ["low", "high"])
+    assert.equal(state.needsRecovery, false)
+    assert.equal(state.recoveryHint, null)
+})
+
+test("deriveSettingsState tolerates an empty read model", () => {
+    // Act
+    const state = deriveSettingsState({})
+
+    // Assert
+    assert.deepEqual(state, {
+        roles: [],
+        conflicts: [],
+        effortLevels: [],
+        modelOptions: [],
+        needsRecovery: false,
+        recoveryHint: null,
+    })
+})
+
+test("EFFORT_ROLES names the reviewer tiers and the architect", () => {
+    assert.deepEqual([...EFFORT_ROLES], ["primary", "secondary", "fallback", "architect"])
+})
+
+test("roleLabel shows model, effort and the global override flag", () => {
+    // Arrange
+    const [worker, primary, , architect] = deriveSettingsState(VIEW).roles
+
+    // Act
+    const labels = [roleLabel(worker), roleLabel(primary), roleLabel(architect)]
+
+    // Assert
+    assert.deepEqual(labels, [
+        "worker: p/b-model",
+        "primary: p/a-model · effort high · overridden globally",
+        "architect: unset · effort default",
+    ])
+})
+
+test("conflictLines names the role, model and source file, with fallbacks", () => {
+    // Arrange
+    const state = deriveSettingsState({ conflicts: [{ role: "worker", model: "x/pin", source_path: "/f.json" }, {}] })
+
+    // Act
+    const lines = conflictLines(state)
+
+    // Assert
+    assert.deepEqual(lines, [
+        "Global override for worker (x/pin) in /f.json is ignored; the fleet config wins.",
+        "Global override for a role (unknown model) in an unknown file is ignored; the fleet config wins.",
+    ])
+})
+
+test("createSettingsPort maps each operation to one server call", async () => {
+    // Arrange
+    const { api, calls } = recordingApi()
+    const port = createSettingsPort(api)
+
+    // Act
+    await port.load()
+    await port.save({ models: { worker: "p/a-model" } })
+    await port.recover()
+    await port.restart()
+
+    // Assert
+    assert.deepEqual(calls, [
+        { method: "model_selections", params: undefined },
+        { method: "set_model_selections", params: { models: { worker: "p/a-model" } } },
+        { method: "model_recover", params: undefined },
+        { method: "loop_restart", params: undefined },
+    ])
+})
+
+test("settingsMenu reports an unavailable read model and shows no menu", async () => {
+    // Arrange
+    const { api, selects, toasts } = recordingApi()
+    const { port } = recordingPort({ loadError: new Error("engine down") })
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.equal(selects.length, 0)
+    assert.deepEqual(toasts, [{ message: "Settings unavailable: engine down", variant: "error" }])
+})
+
+test("settingsMenu lists every role and never writes when dismissed", async () => {
+    // Arrange
+    const { api, selects } = recordingApi({ selects: [undefined] })
+    const { port, events } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(events, ["load"])
+    assert.match(selects[0].title, /Global override for primary \(x\/pin\) in \/user\/opencode\.jsonc/)
+    assert.deepEqual(
+        selects[0].options.map((option) => option.value),
+        ["role:worker", "role:primary", "role:scout", "role:architect", "restart"],
+    )
+})
+
+test("saving a model for a role calls the engine operation exactly once", async () => {
+    // Arrange
+    const { api, toasts } = recordingApi({ selects: ["role:worker", "p/a-model", undefined] })
+    const { port, saves, events } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(saves, [{ models: { worker: "p/a-model" } }])
+    assert.deepEqual(events, ["load", "save", "load"])
+    assert.deepEqual(toasts, [{ message: "Settings saved", variant: "success" }])
+})
+
+test("a typed model reference is saved after the Other choice", async () => {
+    // Arrange
+    const { api } = recordingApi({
+        selects: ["role:worker", "__other__", undefined],
+        prompts: ["  p/typed  "],
+    })
+    const { port, saves } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(saves, [{ models: { worker: "p/typed" } }])
+})
+
+test("a dismissed typed model or model dropdown saves nothing", async () => {
+    // Arrange
+    const { api } = recordingApi({
+        selects: ["role:worker", "__other__", "role:worker", undefined, undefined],
+        prompts: [undefined],
+    })
+    const { port, saves } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(saves, [])
+})
+
+test("effort roles choose between model and effort and save the effort level", async () => {
+    // Arrange
+    const { api, selects } = recordingApi({ selects: ["role:primary", "effort", "low", undefined] })
+    const { port, saves } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(saves, [{ efforts: { primary: "low" } }])
+    assert.deepEqual(
+        selects[2].options.map((option) => option.value),
+        ["low", "high", "__default__"],
+    )
+    assert.equal(selects[2].current, "high")
+})
+
+test("choosing the default effort clears it and a missing effort offers default", async () => {
+    // Arrange
+    const { api, selects } = recordingApi({ selects: ["role:architect", "effort", "__default__", undefined] })
+    const { port, saves } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(saves, [{ efforts: { architect: "" } }])
+    assert.equal(selects[2].current, "__default__")
+})
+
+test("dismissed effort or field dropdowns save nothing", async () => {
+    // Arrange
+    const { api } = recordingApi({
+        selects: ["role:primary", "effort", undefined, "role:primary", undefined, "role:unknown", undefined],
+    })
+    const { port, saves } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(saves, [])
+})
+
+test("a rejected save shows the engine reason, reloads, and does nothing else", async () => {
+    // Arrange
+    const { api, toasts } = recordingApi({ selects: ["role:worker", "p/a-model", undefined] })
+    const { port, events } = recordingPort({ saveError: new Error("invalid model selection: worker unknown") })
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(events, ["load", "save", "load"])
+    assert.deepEqual(toasts, [
+        { message: "Settings not saved: invalid model selection: worker unknown", variant: "error" },
+    ])
+})
+
+test("a non-error rejection is shown as text", async () => {
+    // Arrange
+    const { api, toasts } = recordingApi({ selects: ["role:worker", "p/a-model", undefined] })
+    const { port } = recordingPort({ saveError: "rejected" })
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.equal(toasts[0].message, "Settings not saved: rejected")
+})
+
+test("a save that leaves the loop stale offers recovery and applies it on confirm", async () => {
+    // Arrange
+    const { api, confirms, toasts } = recordingApi({
+        selects: ["role:worker", "p/a-model", undefined],
+        confirms: [true],
+    })
+    const { port, events } = recordingPort({ views: [VIEW, RECOVERY_VIEW] })
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(events, ["load", "save", "recover", "load"])
+    assert.match(confirms[0].message, /run recovery/)
+    assert.deepEqual(
+        toasts.map((toast) => toast.message),
+        ["Settings saved", "Loop recovered"],
+    )
+})
+
+test("declining recovery leaves the loop untouched", async () => {
+    // Arrange
+    const { api } = recordingApi({ confirms: [false] })
+    const { port, events } = recordingPort()
+
+    // Act
+    await offerRecovery(api, port, null)
+
+    // Assert
+    assert.deepEqual(events, [])
+})
+
+test("a failed recovery reports the reason", async () => {
+    // Arrange
+    const { api, toasts, confirms } = recordingApi({ confirms: [true] })
+    const { port } = recordingPort({ saveError: "recover" })
+
+    // Act
+    await offerRecovery(api, port, null)
+
+    // Assert
+    assert.deepEqual(toasts, [{ message: "Loop recovery failed: busy", variant: "error" }])
+    assert.match(confirms[0].message, /does not use the configured model/)
+})
+
+test("the recover entry appears only when recovery is needed and offers it", async () => {
+    // Arrange
+    const { api, selects } = recordingApi({ selects: ["recover", undefined], confirms: [true] })
+    const { port, events } = recordingPort({ views: [RECOVERY_VIEW] })
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.ok(selects[0].options.some((option) => option.value === "recover"))
+    assert.deepEqual(events, ["load", "recover", "load"])
+})
+
+test("restart replaces the loop only after confirmation", async () => {
+    // Arrange
+    const { api, toasts } = recordingApi({ selects: ["restart", "restart", undefined], confirms: [false, true] })
+    const { port, events } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(events, ["load", "load", "restart", "load"])
+    assert.deepEqual(toasts, [{ message: "Loop restarted", variant: "success" }])
+})
+
+test("a failed restart reports the reason", async () => {
+    // Arrange
+    const { api, toasts } = recordingApi({ selects: ["restart", undefined], confirms: [true] })
+    const { port } = recordingPort({ saveError: "restart" })
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(toasts, [{ message: "Loop restart failed: busy", variant: "error" }])
+})
+
+test("guardrail: the settings module never references config file writes", () => {
+    // Arrange
+    const source = readFileSync(new URL("../src/settings-model.ts", import.meta.url), "utf8")
+
+    // Act
+    const offending = source.match(/config\.json|writeFile|node:fs|appendFile|renameSync/g)
+
+    // Assert
+    assert.equal(offending, null)
+})
+
+test("a role without a model offers an empty typed value and no current model", async () => {
+    // Arrange
+    const { api, selects } = recordingApi({
+        selects: ["role:architect", "model", "__other__", undefined],
+        prompts: ["p/typed"],
+    })
+    const { port, saves } = recordingPort()
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.deepEqual(saves, [{ models: { architect: "p/typed" } }])
+    assert.equal(selects[2].current, undefined)
+})
+
+test("recovery without a hint lists the entry without a description", async () => {
+    // Arrange
+    const { api, selects } = recordingApi({ selects: [undefined] })
+    const { port } = recordingPort({ views: [{ ...VIEW, needs_recovery: true }] })
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    const recover = selects[0].options.find((option) => option.value === "recover")
+    assert.equal(recover?.description, undefined)
+})

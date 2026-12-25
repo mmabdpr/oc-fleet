@@ -43,6 +43,7 @@ const QUERY_TOOLS = [
     "fleet_board",
     "fleet_status",
     "fleet_models",
+    "fleet_model_selections",
     "fleet_context",
     "fleet_list",
     "fleet_show",
@@ -74,6 +75,7 @@ const COMMAND_TOOLS = [
     "fleet_pause",
     "fleet_resume",
     "fleet_model_recover",
+    "fleet_set_model_selections",
     "fleet_loop_restart",
     "fleet_tick",
     "fleet_add",
@@ -259,6 +261,8 @@ const PLUGIN_PATH_TOOLS = new Set([
     "fleet_pause",
     "fleet_resume",
     "fleet_models",
+    "fleet_model_selections",
+    "fleet_set_model_selections",
     "fleet_model_recover",
     "fleet_loop_restart",
 ])
@@ -330,6 +334,9 @@ function installEngine(h: Harness, board: EngineBoard): void {
         }
         return { content: JSON.stringify(board.dispatch(name.slice("fleet_".length), input)) }
     })
+    for (const method of ["model_selections", "set_model_selections"]) {
+        h.setEngine(method, () => ({ roles: [], conflicts: [], effort_levels: [], needs_recovery: false }))
+    }
     h.setEngine("ping", () => {
         board.reads.push("ping")
         return { ok: true, root: ROOT, initialized: true, version: ENGINE_VERSION, protocol: ENGINE_PROTOCOL }
@@ -532,7 +539,18 @@ for (const name of QUERY_TOOLS) {
             assertNoBoardMutation(board)
             assertNoSessionCommands(h)
             assertNoStorageWrites(h)
-            if (name === "fleet_models") {
+            if (name === "fleet_model_selections") {
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["model_selections"],
+                )
+                assert.deepEqual(JSON.parse(result.content), {
+                    roles: [],
+                    conflicts: [],
+                    effort_levels: [],
+                    needs_recovery: false,
+                })
+            } else if (name === "fleet_models") {
                 const status = JSON.parse(result.content) as Record<string, unknown>
                 assert.deepEqual(h.engineCalls, [])
                 assert.equal(status.state, "unknown")
@@ -664,6 +682,12 @@ for (const name of COMMAND_TOOLS) {
                     owners: [],
                     dead_owner_requeued: [],
                 })
+            } else if (name === "fleet_set_model_selections") {
+                assert.deepEqual(
+                    h.engineCalls.map((call) => call.method),
+                    ["set_model_selections"],
+                )
+                assert.deepEqual(board.mutations, [])
             } else if (name === "fleet_loop_restart") {
                 const restart = JSON.parse(result.content) as Record<string, unknown>
                 assert.equal(restart.action, "no_session")

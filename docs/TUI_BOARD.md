@@ -44,3 +44,8 @@ bash scripts/oc-fleet-vm.sh run --suite visual
 
 See [the visual regression guide](testing-visual-regression.md) for how to
 review and update baselines.
+
+## Settings
+
+`/fleet settings` (alias `/fleet models`) opens the per-role model and effort
+settings. See [Model and effort selection](MODEL_SELECTION.md#settings-view).

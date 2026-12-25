@@ -1645,6 +1645,52 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
               }
     }
 
+    const formatLoopModel = (model: { providerID: string; id: string; variant?: string }): string =>
+        `${model.providerID}/${model.id}${model.variant ? `#${model.variant}` : ""}`
+
+    // Query: per-role model and effort read model. The live loop model is
+    // always taken from the host session here, never from a caller, so
+    // needs_recovery cannot read false because of a stale client value.
+    const selectionParamsFor = async (projectRoot: string, params: JsonObject): Promise<JsonObject> => {
+        const status = await loopModelStatusFor(projectRoot)
+        const forwarded: JsonObject = { ...params }
+        delete forwarded.loop_model
+        return status.current_model ? { ...forwarded, loop_model: formatLoopModel(status.current_model) } : forwarded
+    }
+
+    const withSelectionConflicts = (projectRoot: string, view: JsonObject): object => {
+        const report = withOverrideReport(projectRoot, {}) as { conflicts?: unknown[] }
+        return Array.isArray(view.conflicts) && view.conflicts.length > 0
+            ? view
+            : { ...view, conflicts: report.conflicts ?? [] }
+    }
+
+    const modelSelectionsFor = async (projectRoot: string, params: JsonObject): Promise<object> => {
+        const view = await enginePort(projectRoot).call<JsonObject>(
+            "model_selections",
+            await selectionParamsFor(projectRoot, params),
+            projectRoot,
+        )
+        return withSelectionConflicts(projectRoot, view)
+    }
+
+    // Command: forwards the selection to the engine, which validates and is
+    // the only writer of the fleet config.
+    const setModelSelectionsFor = async (projectRoot: string, params: JsonObject): Promise<object> => {
+        const view = await enginePort(projectRoot).call<JsonObject>(
+            "set_model_selections",
+            await selectionParamsFor(projectRoot, params),
+            projectRoot,
+        )
+        return withSelectionConflicts(projectRoot, view)
+    }
+
+    const recoverWithOwners = async (projectRoot: string, parent?: string): Promise<object> => {
+        const result = await recoverModelsFor(projectRoot, parent)
+        // A replaced loop may have orphaned workers; reconcile them now.
+        return { ...result, ...(await reconcileOwnersSafely(projectRoot)) }
+    }
+
     // Query only: a status read reports loop-model drift and the explicit
     // recovery step, and never retargets or replaces a session itself.
     const withLoopModelNotice = async (projectRoot: string, content: string): Promise<string> => {
@@ -2276,6 +2322,25 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     return { result: { ok: true } }
                 }
                 const projectRoot = rpcRoot(input)
+                if (method === "model_selections") {
+                    return { result: await modelSelectionsFor(projectRoot, params ?? {}) }
+                }
+                if (method === "set_model_selections") {
+                    return { result: await setModelSelectionsFor(projectRoot, params ?? {}) }
+                }
+                if (method === "model_recover") {
+                    const parent = typeof params?.parent === "string" ? params.parent : undefined
+                    return { result: await recoverWithOwners(projectRoot, parent) }
+                }
+                if (method === "loop_restart") {
+                    const restart = await restartLoopFor(
+                        projectRoot,
+                        typeof params?.parent === "string" ? params.parent : undefined,
+                        typeof params?.expected_session === "string" ? params.expected_session : undefined,
+                    )
+                    const owners = restart.action === "restarted" ? await reconcileOwnersSafely(projectRoot) : {}
+                    return { result: { ...restart, ...owners } }
+                }
                 let result: unknown
                 if (method === "ensure") {
                     result = withPluginVersion(
@@ -2400,6 +2465,19 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return { content }
     }
 
+    const modelSelectionsToolResult = async (projectRoot: string, params: JsonObject): Promise<{ content: string }> => {
+        const content = JSON.stringify(await modelSelectionsFor(projectRoot, params))
+        return { content }
+    }
+
+    const setModelSelectionsToolResult = async (
+        projectRoot: string,
+        params: JsonObject,
+    ): Promise<{ content: string }> => {
+        const content = JSON.stringify(await setModelSelectionsFor(projectRoot, params))
+        return { content }
+    }
+
     const modelRecoverToolResult = async (
         projectRoot: string,
         requestSession: string,
@@ -2473,6 +2551,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
         if (name === "fleet_models") {
             return await modelsToolResult(projectRoot)
+        }
+        if (name === "fleet_model_selections") {
+            return await modelSelectionsToolResult(projectRoot, params)
+        }
+        if (name === "fleet_set_model_selections") {
+            return await setModelSelectionsToolResult(projectRoot, params)
         }
         if (name === "fleet_model_recover") {
             return await modelRecoverToolResult(projectRoot, requestSession)
@@ -2726,6 +2810,7 @@ function syncSchema(required?: string[]): ToolSchema {
 interface FleetToolCommandHandlers {
     readonly fleet_init: ToolHandler
     readonly fleet_model_recover: ToolHandler
+    readonly fleet_set_model_selections: ToolHandler
     readonly fleet_loop_restart: ToolHandler
     readonly fleet_tick: ToolHandler
     readonly fleet_pause: ToolHandler
@@ -2790,6 +2875,7 @@ interface FleetToolQueryHandlers {
     readonly fleet_board: ToolHandler
     readonly fleet_status: ToolHandler
     readonly fleet_models: ToolHandler
+    readonly fleet_model_selections: ToolHandler
     readonly fleet_context: ToolHandler
     readonly fleet_list: ToolHandler
     readonly fleet_show: ToolHandler
@@ -2816,6 +2902,7 @@ function fleetCommandHandlers(handlers: FleetToolHandlers): FleetToolCommandHand
     return {
         fleet_init: runTool("fleet_init"),
         fleet_model_recover: runTool("fleet_model_recover"),
+        fleet_set_model_selections: runTool("fleet_set_model_selections"),
         fleet_loop_restart: runTool("fleet_loop_restart"),
         fleet_tick: runTool("fleet_tick"),
         fleet_pause: runTool("fleet_pause"),
@@ -2884,6 +2971,7 @@ function fleetQueryHandlers(handlers: FleetToolHandlers): FleetToolQueryHandlers
         fleet_board: runTool("fleet_board"),
         fleet_status: runTool("fleet_status"),
         fleet_models: runTool("fleet_models"),
+        fleet_model_selections: runTool("fleet_model_selections"),
         fleet_context: runTool("fleet_context"),
         fleet_list: runTool("fleet_list"),
         fleet_show: runTool("fleet_show"),
@@ -3007,6 +3095,23 @@ function fleetToolEntries(
             description:
                 "Report the live loop session model, whether it matches the configured agent models, and the exact recovery step.",
             input: schema({}),
+        }),
+
+        queryTool(queries.fleet_model_selections, {
+            name: "fleet_model_selections",
+            description:
+                "Read the effective model and effort per role, global override conflicts with their source file, and whether the live loop needs recovery. Never writes.",
+            input: schema({}),
+        }),
+
+        commandTool(commands.fleet_set_model_selections, {
+            name: "fleet_set_model_selections",
+            description:
+                "Validate and save per-role model and effort selections to the fleet config through the engine. Rejects unknown models or efforts and leaves the config unchanged; never recovers the loop.",
+            input: schema({
+                models: { type: "object", additionalProperties: { type: "string" } },
+                efforts: { type: "object", additionalProperties: { type: "string" } },
+            }),
         }),
 
         commandTool(commands.fleet_model_recover, {

@@ -131,6 +131,9 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   and error frames. A real-terminal interaction case clicks `[ restart loop ]`
   and asserts both the rendered running-loop state and the persisted fresh loop
   session.
+- Settings view: the fleet command menu opens Settings in the side, top, and Inbox
+  layouts for the GUI and the terminal board, showing the role dropdowns, an
+  invalid-save error, and the recovery prompt.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 

@@ -65,3 +65,25 @@ reports `needs_recovery`, run `fleet_model_recover` to apply the change.
 | `config_write_failed` | The atomic replace failed; the original is kept. |
 | `invalid_config` | The existing config could not be parsed. |
 | `model_selection_unavailable` | The engine has no write wiring. |
+
+## Settings view
+
+The board offers a Settings view in every layout, including Inbox, on both the
+GUI and the terminal board.
+
+- Terminal: run `/fleet settings` (alias `/fleet models`) or the palette command
+  "Fleet: Settings".
+- GUI: open the fleet command menu and choose "Settings".
+
+The view lists every role with its effective model, effort, and source. Choose
+a role, then pick a model from the dropdown (the models already configured, plus
+"Other model…" to type one) and, for roles that support it, an effort level.
+Global-override conflicts are shown with their source file, and the view reports
+when the live Fleet loop needs recovery and offers a confirmation to run model
+recovery or a loop restart.
+
+Saving goes through the `fleet_set_model_selections` tool, a thin pass-through
+to `set_model_selections`; the view never writes the config file. The read side
+is the `fleet_model_selections` tool, which derives the live loop model on the
+server so `needs_recovery` is accurate. A rejected selection shows the engine
+reason, reloads the current state, and leaves the config unchanged.

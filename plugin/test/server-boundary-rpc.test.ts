@@ -5070,3 +5070,291 @@ test("fleet_models with a pending quota stop issues no command", async () => {
         h.runCleanup()
     }
 })
+
+// ---------------------------------------------------------------------------
+// Settings tools: per-role model and effort selections (tool contract and
+// collaboration with a recording engine port). The engine owns validation and
+// the only config write; the plugin forwards and derives the live loop model.
+// ---------------------------------------------------------------------------
+
+const SELECTIONS_VIEW = { roles: [{ role: "worker" }], conflicts: [], effort_levels: ["low"], needs_recovery: false }
+const SELECTIONS_PIN = { role: "worker" as const, model: "other/pinned", sourcePath: "/user/opencode.jsonc" }
+
+function selectionCalls(h: LoopModelHarness): Array<{ method: string; params: Record<string, unknown> }> {
+    return h.engineCalls.filter((call) => call.method.endsWith("model_selections"))
+}
+
+test("fleet_model_selections forwards the live loop model derived by the server", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h, STALE_LOOP_MODEL)
+        h.setEngine("model_selections", () => SELECTIONS_VIEW)
+
+        // Act
+        const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(selectionCalls(h), [
+            { method: "model_selections", params: { loop_model: "provider-x/old-loop-model" }, root: ROOT },
+        ])
+        assert.deepEqual(JSON.parse(result.content), SELECTIONS_VIEW)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_model_selections includes the variant and omits loop_model without a live loop", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h, CONFIGURED_LOOP_MODEL)
+        h.setEngine("model_selections", () => SELECTIONS_VIEW)
+        await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+        h.storage.values.clear()
+
+        // Act
+        await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(
+            selectionCalls(h).map((call) => call.params),
+            [{ loop_model: "provider-loop/loop-model#fast" }, {}],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_model_selections never writes host state or the engine config", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setEngine("model_selections", () => SELECTIONS_VIEW)
+        const setsBefore = h.storage.sets.length
+
+        // Act
+        await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.equal(h.storage.sets.length, setsBefore)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.deepEqual(
+            h.engineCalls.map((call) => call.method).filter((method) => method.startsWith("set_")),
+            [],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_model_selections reports a global override conflict with its source file", async () => {
+    // Arrange
+    const h = await harness({ config: ROUTED_CONFIG, overrides: { overrides: [SELECTIONS_PIN], unreadable: [] } })
+    try {
+        h.setEngine("model_selections", () => SELECTIONS_VIEW)
+
+        // Act
+        const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        const view = JSON.parse(result.content) as { conflicts: Array<{ source_path: string }> }
+        assert.equal(view.conflicts[0].source_path, "/user/opencode.jsonc")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_model_selections keeps the engine conflicts when it reports any", async () => {
+    // Arrange
+    const h = await harness({ config: ROUTED_CONFIG, overrides: { overrides: [SELECTIONS_PIN], unreadable: [] } })
+    try {
+        const engineConflict = { role: "scout", source_path: "/engine/file.json" }
+        h.setEngine("model_selections", () => ({ ...SELECTIONS_VIEW, conflicts: [engineConflict] }))
+
+        // Act
+        const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual((JSON.parse(result.content) as { conflicts: unknown }).conflicts, [engineConflict])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_set_model_selections is a pass-through that replaces any caller loop_model", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h, STALE_LOOP_MODEL)
+        h.setEngine("set_model_selections", () => ({ ...SELECTIONS_VIEW, needs_recovery: true }))
+
+        // Act
+        const result = await h
+            .tool("fleet_set_model_selections")
+            .execute(
+                { models: { worker: "p/m" }, efforts: { primary: "low" }, loop_model: "caller/stale" },
+                { sessionID: PARENT },
+            )
+
+        // Assert
+        assert.deepEqual(selectionCalls(h), [
+            {
+                method: "set_model_selections",
+                params: {
+                    models: { worker: "p/m" },
+                    efforts: { primary: "low" },
+                    loop_model: "provider-x/old-loop-model",
+                },
+                root: ROOT,
+            },
+        ])
+        assert.equal((JSON.parse(result.content) as { needs_recovery: boolean }).needs_recovery, true)
+        assert.deepEqual(h.sessionCalls.create, [])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_set_model_selections fails closed with the engine reason and recovers nothing", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.setEngine("set_model_selections", () => {
+            throw new Error("invalid model selection: worker unknown model")
+        })
+
+        // Act
+        const result = await h
+            .tool("fleet_set_model_selections")
+            .execute({ models: { worker: "p/missing" } }, { sessionID: PARENT })
+
+        // Assert
+        assert.match(result.content, /^fleet error:.*invalid model selection: worker unknown model/)
+        assert.deepEqual(h.sessionCalls.create, [])
+        assert.equal(
+            h.engineCalls.some((call) => call.method.startsWith("loop_")),
+            false,
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the call RPC serves the settings operations through the same plugin paths", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h, STALE_LOOP_MODEL)
+        h.setEngine("model_selections", () => SELECTIONS_VIEW)
+        h.setEngine("set_model_selections", () => SELECTIONS_VIEW)
+
+        // Act
+        const read = await h.handlers().call({ root: ROOT, method: "model_selections" })
+        const written = await h.handlers().call({
+            root: ROOT,
+            method: "set_model_selections",
+            params: { models: { worker: "p/m" } },
+        })
+
+        // Assert
+        assert.deepEqual(read, { result: SELECTIONS_VIEW })
+        assert.deepEqual(written, { result: SELECTIONS_VIEW })
+        assert.deepEqual(
+            selectionCalls(h).map((call) => call.params.loop_model),
+            ["provider-x/old-loop-model", "provider-x/old-loop-model"],
+        )
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the call RPC recovers the loop models with the supplied parent", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        // Act
+        const { result } = (await h.handlers().call({
+            root: ROOT,
+            method: "model_recover",
+            params: { parent: PARENT },
+        })) as { result: Record<string, unknown> }
+
+        // Assert
+        assert.equal(result.action, "no-live-session")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the call RPC recovers without a parent when none is supplied", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        // Act
+        const { result } = (await h.handlers().call({ root: ROOT, method: "model_recover" })) as {
+            result: Record<string, unknown>
+        }
+
+        // Assert
+        assert.equal(result.action, "no-live-session")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the call RPC restarts the loop with the expected session and parent", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        liveLoop(h)
+        planByCompareAndSwap(h)
+
+        // Act
+        const { result } = (await h.handlers().call({
+            root: ROOT,
+            method: "loop_restart",
+            params: { parent: PARENT, expected_session: "ses_live" },
+        })) as { result: Record<string, unknown> }
+
+        // Assert
+        assert.equal(result.action, "restarted")
+        assert.equal(result.previous_session, "ses_live")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("the call RPC restart without parent or expected session reports no session", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        planByCompareAndSwap(h)
+
+        // Act
+        const { result } = (await h.handlers().call({ root: ROOT, method: "loop_restart" })) as {
+            result: Record<string, unknown>
+        }
+
+        // Assert
+        assert.equal(result.action, "no_session")
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("fleet_model_selections reports no conflicts when the routing config cannot be resolved", async () => {
+    // Arrange
+    const h = await harness({ config: JSON.stringify({ agent_models: { worker: "bad" } }) })
+    try {
+        h.setEngine("model_selections", () => ({ roles: [] }))
+
+        // Act
+        const result = await h.tool("fleet_model_selections").execute({}, { sessionID: PARENT })
+
+        // Assert
+        assert.deepEqual(JSON.parse(result.content), { roles: [], conflicts: [] })
+    } finally {
+        h.runCleanup()
+    }
+})

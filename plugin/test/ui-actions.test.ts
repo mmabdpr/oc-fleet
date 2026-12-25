@@ -297,7 +297,7 @@ test("chooseFleetCommand routes every group and guards missing task and group", 
     await chooseFleetCommand(noGroup.api, task(), "tui")
     assert.equal(noGroup.selectRecords[0].title, "Fleet action group")
     assert.equal(noGroup.selectRecords[0].current, "task")
-    assert.equal(noGroup.selectRecords[0].values.length, 4)
+    assert.equal(noGroup.selectRecords[0].values.length, 5)
 
     const rules = fakeApi({ selects: ["rules", undefined] })
     await chooseFleetCommand(rules.api, undefined, "tui")
@@ -307,6 +307,14 @@ test("chooseFleetCommand routes every group and guards missing task and group", 
     const maintenance = fakeApi({ selects: ["maintenance", undefined] })
     await chooseFleetCommand(maintenance.api, undefined, "gui")
     assert.equal(maintenance.selectRecords[1].title, "Maintenance")
+
+    const settings = fakeApi({
+        selects: ["settings", undefined],
+        call: (method) => (method === "model_selections" ? { roles: [] } : undefined),
+    })
+    await chooseFleetCommand(settings.api, undefined, "gui")
+    assert.equal(settings.selectRecords[1].title, "Fleet settings")
+    assert.deepEqual(settings.calls, [{ method: "model_selections", params: undefined }])
 
     const sync = fakeApi({
         selects: ["sync", undefined],
