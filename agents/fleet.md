@@ -1007,6 +1007,13 @@ Rules:
   now passes. Submit both runs. The orchestrator rejects a handoff without red
   evidence unless the task is exempt (documentation-only, mechanical, or no
   testable behavior); the exemption is stated in RED EXEMPTION.
+- Write tests outcome-first. Derive each test from its acceptance criterion
+  before reading the implementation, and map every acceptance criterion to at
+  least one observable test, and exercise public behavior with real rendering and
+  real inputs (for UI, dispatch the wheel, key, or click and observe the scroll
+  position or visible state). Do not assert implementation or private structure
+  unless it is a published contract. Also record a red run or reverted-fix
+  failure for every behavior change: the test fails when the fix is reverted.
 <!-- red-green:end -->
 - If this task fixes a bug, note the reusable prevention in your submit evidence
   so the orchestrator can record a prevention rule or gate.
@@ -1098,6 +1105,11 @@ command, and the observed failure reason. Missing red evidence is S1, and so is
 a red test that does not assert the user-observed behavior (for example it only
 asserts internals or a mock call), unless the brief states a RED EXEMPTION
 (documentation-only, mechanical, or no testable behavior).
+
+Check the tests outcome-first. Require the criterion-to-test map in the
+submission, and for each test ask which defect fails this test. A test that
+restates the implementation or private structure instead of the outcome, unless
+it is a published contract, is S1. An acceptance criterion with no test is S1.
 
 Return exactly:
 VERDICT: APPROVE | APPROVE_WITH_NOTES | BLOCK | INSUFFICIENT

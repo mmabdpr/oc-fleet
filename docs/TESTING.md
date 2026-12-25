@@ -194,21 +194,26 @@ An audit of recent changes found three recurring patterns:
 
 Checklist for every new or changed test:
 
-1. Map each acceptance criterion to at least one test named after the outcome
+1. Map every acceptance criterion to at least one test named after the outcome
    it protects (for example "task detail scrolls with a mouse wheel").
 2. Write or sketch the test from the criterion before reading the
    implementation, and exercise public behavior through real rendering, real
    inputs, or the real boundary.
 3. Assert results a caller or user can observe: returned values, rendered text,
    scroll position, persisted state. Do not assert style values, internal
-   properties, or call order unless that order is the contract.
-4. Confirm the test fails when the production change is reverted (a red run),
-   and passes with it. Record that run in the submission evidence.
+   properties, private structure, or call order unless that shape is a
+   published contract.
+4. Record a red run or a reverted-fix failure for every behavior change: the
+   test fails when the production change is reverted and passes with it. Ask
+   which defect fails this test; if none does, rewrite it.
 5. Choose inputs from the requirement's whole domain, including the
    neighbouring cases the guard does not mention.
 
 Coverage and Arrange-Act-Assert layout do not show that a test is outcome-based;
-reviewers check the criterion-to-test mapping and the red run instead.
+reviewers check the criterion-to-test mapping and the red run instead. A
+reviewer blocks the change request as S1 when a test restates the
+implementation or private structure instead of the outcome (unless it is a
+published contract), or when an acceptance criterion has no test.
 
 ### Why implementation-mirroring tests appear
 

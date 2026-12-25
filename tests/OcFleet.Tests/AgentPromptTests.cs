@@ -1048,6 +1048,75 @@ public sealed class AgentPromptTests
         Assert.Contains("RED EXEMPTION: <\"none\", or the reason", prompt, StringComparison.Ordinal);
     }
 
+    // Contract kind: outcome-first test guidance is a published prompt contract.
+    [Theory]
+    [InlineData("agents/fleet-architect.md", "Write TESTS outcome-first")]
+    [InlineData("agents/fleet-architect.md", "map every acceptance criterion to at least one observable test")]
+    [InlineData("agents/fleet-architect.md", "styles, props, call shapes, or private structure unless they are a published contract")]
+    [InlineData("agents/fleet-worker.md", "Derive each test from its acceptance criterion before reading the implementation")]
+    [InlineData("agents/fleet-worker.md", "exercise public behavior with real rendering and real inputs")]
+    [InlineData("agents/fleet-worker.md", "dispatch the wheel, key, or click and observe the scroll position or visible state")]
+    [InlineData("agents/fleet-worker.md", "Do not assert implementation or private structure unless it is a published contract")]
+    [InlineData("agents/fleet-worker.md", "record a red run or reverted-fix failure for every behavior change")]
+    [InlineData("agents/fleet-reviewer.md", "Require the criterion-to-test map")]
+    [InlineData("agents/fleet-reviewer.md", "ask which defect fails this test")]
+    [InlineData("agents/fleet-reviewer.md", "restates the implementation or private structure instead of the outcome, unless it is a published contract, is S1")]
+    [InlineData("agents/fleet-reviewer.md", "An acceptance criterion with no test is S1")]
+    public void RolePromptsRequireOutcomeFirstTests(string relativePath, string requiredWording)
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), relativePath);
+
+        // Act
+        var prompt = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains(requiredWording, prompt, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Derive each test from its acceptance criterion before reading the implementation")]
+    [InlineData("exercise public behavior with real rendering and real inputs")]
+    [InlineData("dispatch the wheel, key, or click and observe the scroll position or visible state")]
+    [InlineData("Do not assert implementation or private structure unless it is a published contract")]
+    [InlineData("record a red run or reverted-fix failure for every behavior change")]
+    [InlineData("Require the criterion-to-test map")]
+    [InlineData("ask which defect fails this test")]
+    [InlineData("restates the implementation or private structure instead of the outcome, unless it is a published contract, is S1")]
+    [InlineData("An acceptance criterion with no test is S1")]
+    public void OrchestratorPromptsCarryIdenticalOutcomeFirstWording(string requiredWording)
+    {
+        // Arrange
+        var root = RepositoryRoot();
+
+        // Act
+        var prompts = RootAgentPromptPaths
+            .Select(relativePath => NormalizeWhitespace(File.ReadAllText(Path.Combine(root, relativePath))))
+            .ToArray();
+
+        // Assert
+        Assert.Equal(2, prompts.Length);
+        Assert.All(prompts, prompt => Assert.Contains(requiredWording, prompt, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TestingGuideDocumentsOutcomeFirstMappingAndReviewerBlocks()
+    {
+        // Arrange
+        var path = Path.Combine(RepositoryRoot(), "docs/TESTING.md");
+
+        // Act
+        var guide = NormalizeWhitespace(File.ReadAllText(path));
+
+        // Assert
+        Assert.Contains("Map every acceptance criterion to at least one test", guide, StringComparison.Ordinal);
+        Assert.Contains("unless that shape is a published contract", guide, StringComparison.Ordinal);
+        Assert.Contains("red run or a reverted-fix failure for every behavior change", guide, StringComparison.Ordinal);
+        Assert.Contains("which defect fails this test", guide, StringComparison.Ordinal);
+        Assert.Contains("blocks the change request as S1 when a test restates the implementation or private structure", guide, StringComparison.Ordinal);
+        Assert.Contains("or when an acceptance criterion has no test", guide, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TestingGuideDocumentsRedGreenPhasePublicly()
     {
