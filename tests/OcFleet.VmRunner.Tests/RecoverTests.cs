@@ -602,6 +602,68 @@ public sealed class RecoverTests
         Assert.Contains("kept", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
+    // Test kind: true external-boundary guardrail; Recover ignores an empty run-id record and
+    // clears only the valid stale record while leaving the malformed file untouched.
+    [Fact]
+    public void RecoverIgnoresAnEmptyRunIdRecordAndClearsOnlyTheValidStaleRecord()
+    {
+        // Arrange
+        using var locks = new TestWorkspace();
+        var vmDirectory = locks.PathFor($"vm-{SelectedId}");
+        Directory.CreateDirectory(vmDirectory);
+        var emptyRecord = Path.Combine(vmDirectory, "run-.lock");
+        File.WriteAllText(emptyRecord, "guest_root=/var/tmp/custom\n");
+        var staleRecord = Path.Combine(vmDirectory, "run-run-stale.lock");
+        File.WriteAllText(staleRecord, "guest_root=/var/tmp/custom\n");
+        var gate = new FileRunLock(locks.Root);
+        var fixture = new VmRunnerServiceTests.ServiceFixture { Lock = gate };
+        fixture.Driver.State = VmPowerState.Running;
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Recover(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.False(File.Exists(staleRecord));
+        Assert.True(File.Exists(emptyRecord));
+        Assert.Empty(gate.Inspect(SelectedId));
+        Assert.Empty(fixture.Error.ToString());
+        var cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        Assert.Contains("/var/tmp/custom/run-stale", cleanup.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("run-stale", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
+    // Test kind: true external-boundary read-only guardrail; Check ignores an empty run-id record
+    // and verifies only the valid stale record without mutating either file.
+    [Fact]
+    public void CheckIgnoresAnEmptyRunIdRecordAndVerifiesOnlyTheValidStaleRecord()
+    {
+        // Arrange
+        using var locks = new TestWorkspace();
+        var vmDirectory = locks.PathFor($"vm-{SelectedId}");
+        Directory.CreateDirectory(vmDirectory);
+        var emptyRecord = Path.Combine(vmDirectory, "run-.lock");
+        File.WriteAllText(emptyRecord, "guest_root=/var/tmp/custom\n");
+        var staleRecord = Path.Combine(vmDirectory, "run-run-stale.lock");
+        File.WriteAllText(staleRecord, "guest_root=/var/tmp/custom\n");
+        var fixture = new VmRunnerServiceTests.ServiceFixture { Lock = new FileRunLock(locks.Root) };
+        fixture.Driver.State = VmPowerState.Running;
+        var service = fixture.Build();
+
+        // Act
+        var exit = service.Check(fixture.Root);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.True(File.Exists(emptyRecord));
+        Assert.True(File.Exists(staleRecord));
+        Assert.DoesNotContain("unusable run identity", fixture.Output.ToString(), StringComparison.Ordinal);
+        var verify = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentVerify);
+        Assert.Contains(AgentScripts.RunPidPath("run-stale"), verify.Arguments[2], StringComparison.Ordinal);
+        Assert.Contains("stale run run-stale has no live agent", fixture.Output.ToString(), StringComparison.Ordinal);
+    }
+
     // Test kind: collaboration guardrail; empty, truncated, relative, root, parent, replacement,
     // or malformed guest roots keep the record and send no guest command.
     [Theory]

@@ -1090,4 +1090,37 @@ public sealed class VmRunnerReuseTests
         var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
         Assert.Contains("stale_cleanup=cleared:run-old", log, StringComparison.Ordinal);
     }
+
+    // Test kind: collaboration guardrail; when the VM becomes stopped during the start sweep the
+    // stale record stays cleanup-pending and the run log reports pending rather than cleared.
+    [Fact]
+    public void RunLogsAPendingStaleRecordWhenTheVmStopsDuringTheSweep()
+    {
+        // Arrange
+        var fixture = new ServiceFixture();
+        fixture.Driver.State = VmPowerState.Running;
+        var queries = 0;
+        fixture.Driver.QueryStateCallback = () =>
+        {
+            queries++;
+            if (queries > 1)
+            {
+                fixture.Driver.State = VmPowerState.Stopped;
+            }
+        };
+        fixture.RunLock.Candidates.Add(new RunCandidate("run-old", Legacy: false, Active: false));
+        using var workspace = new TestWorkspace();
+        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+
+        // Act
+        var exit = fixture.Build().Run(request);
+
+        // Assert
+        Assert.Equal(0, exit);
+        Assert.True(fixture.RunLock.HasRecord("run-old"));
+        Assert.Equal(["run-001"], fixture.RunLock.ClearedRunIds);
+        var log = File.ReadAllText(Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value, "run.log"));
+        Assert.Contains("stale_cleanup=pending:run-old", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("stale_cleanup=cleared:run-old", log, StringComparison.Ordinal);
+    }
 }

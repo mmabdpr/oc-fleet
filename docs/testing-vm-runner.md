@@ -225,9 +225,8 @@ under the recorded root, channel directory, temporary directory, and log; never
 a glob) before clearing the record. If cleanup fails, the record is kept for a
 later attempt. A running-VM record with a missing, empty, truncated,
 malformed, unreadable, or unsafe guest root keeps the record, sends no guest
-command, and reports the run id; records with a missing, empty, truncated,
-malformed, unreadable, or unsafe guest root stay until an operator checks the
-guest and removes the record manually.
+command, and reports the run id so an operator can check the guest and remove
+the record manually.
 
 ## Board app native window checks
 

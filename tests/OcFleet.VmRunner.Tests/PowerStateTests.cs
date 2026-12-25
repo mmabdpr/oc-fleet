@@ -1475,6 +1475,30 @@ public sealed class PowerStateTests
         Assert.Null(read);
     }
 
+    // Test kind: true external-boundary test that Inspect ignores an empty run-id record beside a valid record.
+    [Fact]
+    public void FileRunLockInspectIgnoresAnEmptyRunIdRecordBesideAValidRecord()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var vmDirectory = state.PathFor($"vm-{SelectedId}");
+        Directory.CreateDirectory(vmDirectory);
+        var emptyRecord = Path.Combine(vmDirectory, "run-.lock");
+        File.WriteAllText(emptyRecord, "guest_root=/var/tmp/custom\n");
+        File.WriteAllText(Path.Combine(vmDirectory, "run-run-a.lock"), "guest_root=/var/tmp/custom\n");
+        var gate = new FileRunLock(state.Root);
+
+        // Act
+        var candidates = gate.Inspect(SelectedId);
+
+        // Assert
+        var candidate = Assert.Single(candidates);
+        Assert.Equal("run-a", candidate.RunId);
+        Assert.False(candidate.Legacy);
+        Assert.False(candidate.Active);
+        Assert.True(File.Exists(emptyRecord));
+    }
+
     // Test kind: state-based unit test for the default lock directory choice.
     [Theory]
     [InlineData("/data", "/tmp", "/data")]

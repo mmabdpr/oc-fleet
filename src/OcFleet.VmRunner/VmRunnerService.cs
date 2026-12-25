@@ -203,7 +203,8 @@ internal sealed class VmRunnerService(
                 continue;
             }
 
-            if (!RecoverStaleRun(driver, policy, audit, auditRunId, candidate, lease, output, error))
+            if (RecoverStaleRun(driver, policy, audit, auditRunId, candidate, lease, output, error)
+                == StaleRecoveryOutcome.Failed)
             {
                 failed = true;
             }
@@ -228,7 +229,14 @@ internal sealed class VmRunnerService(
         output.WriteLine($"ui-vm: active run {runId} is still running; its record and agent are left untouched");
     }
 
-    private static bool RecoverStaleRun(
+    private enum StaleRecoveryOutcome
+    {
+        Cleared,
+        Pending,
+        Failed,
+    }
+
+    private static StaleRecoveryOutcome RecoverStaleRun(
         IVmDriver driver,
         VmPolicy policy,
         IAuditLog audit,
@@ -325,12 +333,12 @@ internal sealed class VmRunnerService(
         if (!clearRecord)
         {
             output.WriteLine($"ui-vm: {verdict}; the ownership record is kept cleanup-pending");
-            return true;
+            return StaleRecoveryOutcome.Pending;
         }
 
         lease.Clear();
         output.WriteLine($"ui-vm: {verdict}; the ownership record was cleared");
-        return true;
+        return StaleRecoveryOutcome.Cleared;
     }
 
     private static void CleanStaleRuns(
@@ -358,14 +366,10 @@ internal sealed class VmRunnerService(
                 continue;
             }
 
-            if (RecoverStaleRun(driver, policy, audit, ownRunId, candidate, staleLease, output, error))
-            {
-                logLines.Add($"stale_cleanup=cleared:{candidate.RunId}");
-            }
-            else
-            {
-                logLines.Add($"stale_cleanup=pending:{candidate.RunId}");
-            }
+            var outcome = RecoverStaleRun(driver, policy, audit, ownRunId, candidate, staleLease, output, error);
+            logLines.Add(outcome == StaleRecoveryOutcome.Cleared
+                ? $"stale_cleanup=cleared:{candidate.RunId}"
+                : $"stale_cleanup=pending:{candidate.RunId}");
         }
     }
 
@@ -410,10 +414,10 @@ internal sealed class VmRunnerService(
         return normalized;
     }
 
-    private static bool KeepRecord(TextWriter error, string problem)
+    private static StaleRecoveryOutcome KeepRecord(TextWriter error, string problem)
     {
         error.WriteLine($"ui-vm: {problem}; the ownership record is kept");
-        return false;
+        return StaleRecoveryOutcome.Failed;
     }
 
     private static bool IsValidRunId(string runId) =>
