@@ -1187,14 +1187,24 @@ test("glossary lines cut an overlong unbroken word to the width", () => {
     assert.equal(lines.at(-1), "  z")
 })
 
-test("glossary lines show the empty and error states", () => {
+test("glossary lines show the empty state", () => {
     // Arrange
-    const empty = projectGlossary([])
-    const failed = projectGlossary(undefined, "engine down")
+    const view = projectGlossary([])
 
     // Act
-    const lines = [glossaryLines(empty, 40), glossaryLines(failed, 40)]
+    const lines = glossaryLines(view, 40)
 
     // Assert
-    assert.deepEqual(lines, [["No glossary terms recorded."], ["Glossary unavailable: engine down"]])
+    assert.deepEqual(lines, ["No glossary terms recorded."])
+})
+
+test("glossary lines show the error state", () => {
+    // Arrange
+    const view = projectGlossary(undefined, "engine down")
+
+    // Act
+    const lines = glossaryLines(view, 40)
+
+    // Assert
+    assert.deepEqual(lines, ["Glossary unavailable: engine down"])
 })

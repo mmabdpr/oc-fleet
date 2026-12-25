@@ -2166,14 +2166,23 @@ test("staleLine states the age and the log reference", () => {
 function glossaryHarness(respond: () => unknown) {
     const calls: Array<{ method: string; params: Record<string, unknown> }> = []
     const states: Array<{ open: boolean; loading: boolean }> = []
+    let loading = false
+    let resolveSettled!: () => void
+    const settled = new Promise<void>((resolve) => {
+        resolveSettled = resolve
+    })
     const controller = createGlossaryController({
         call: (method, params) => {
             calls.push({ method, params })
             return Promise.resolve(respond()).then((result) => ({ result }))
         },
-        onState: (state) => states.push({ open: state.open, loading: state.loading }),
+        onState: (state) => {
+            states.push({ open: state.open, loading: state.loading })
+            if (state.loading) loading = true
+            else if (state.open && loading) resolveSettled()
+        },
     })
-    return { controller, calls, states }
+    return { controller, calls, states, settled }
 }
 
 test("glossary open loads active terms through the list query only", async () => {
@@ -2187,12 +2196,12 @@ test("glossary open loads active terms through the list query only", async () =>
 
     // Act
     h.controller.open()
-    await h.controller.refresh()
+    await h.settled
 
     // Assert
     assert.deepEqual(
         h.calls.map((call) => call.method),
-        ["glossary", "glossary"],
+        ["glossary"],
     )
     assert.equal(h.controller.state().open, true)
     assert.equal(h.controller.state().loading, false)
@@ -2202,11 +2211,29 @@ test("glossary open loads active terms through the list query only", async () =>
     )
 })
 
+test("glossary refresh reloads terms through the list query only", async () => {
+    // Arrange
+    let name = "alpha"
+    const h = glossaryHarness(() => ({ terms: [{ term: name, definition: "Placeholder." }] }))
+    h.controller.open()
+    await h.settled
+    name = "gamma"
+
+    // Act
+    await h.controller.refresh()
+
+    // Assert
+    assert.deepEqual(
+        h.controller.state().view.entries.map((entry) => entry.term),
+        ["gamma"],
+    )
+})
+
 test("glossary close hides the view and keeps loaded terms", async () => {
     // Arrange
     const h = glossaryHarness(() => ({ terms: [{ term: "a", definition: "A." }] }))
     h.controller.open()
-    await h.controller.refresh()
+    await h.settled
 
     // Act
     h.controller.close()

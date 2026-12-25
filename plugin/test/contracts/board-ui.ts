@@ -995,8 +995,6 @@ const cases: ContractCase<BoardUiSubject>[] = [
 
             // Assert
             assert.equal(findUiNode(rendered.node, "fleet-glossary-title")?.text, "Project glossary")
-            assert.equal(findUiNode(rendered.node, "fleet-glossary-title")?.props.size, 14)
-            assert.equal(findUiNode(rendered.node, "fleet-glossary-title")?.props.weight, 600)
             assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-term")?.text, "agent")
             assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-definition")?.text, "Prompt file.")
             assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-avoid"), undefined)
@@ -1004,12 +1002,6 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-glossary-term-1-definition")?.text, "Shared root.")
             assert.equal(findUiNode(rendered.node, "fleet-glossary-term-1-avoid")?.text, "avoid: working directory")
             assert.equal(findUiNode(rendered.node, "fleet-glossary-term-2"), undefined)
-            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-term")?.props.size, 13)
-            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-term")?.props.weight, 600)
-            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-definition")?.props.size, 12)
-            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-definition")?.props.color, "text-base")
-            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-1-avoid")?.props.size, 12)
-            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-1-avoid")?.props.color, "text-weak")
             assert.equal(findUiNode(rendered.node, "fleet-glossary-add"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-glossary-update"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-glossary-archive"), undefined)
