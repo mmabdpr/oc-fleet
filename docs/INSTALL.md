@@ -342,10 +342,10 @@ unchanged.
 A task that is not in progress now reports the error under two codes: the
 long-standing `not_in_progress` stays the primary `code`, and
 `task_not_in_progress` is added for at least one release. `fleetctl --json`
-errors carry both in a `codes` array, and the message names both. The engine
-RPC error payload still carries only the primary `code` until a follow-up adds
-`codes` there, so engine clients see the new name only in the message text. The
-stored task status value `doing` and the board schema are unchanged. To make
+errors carry both in a `codes` array, and the message names both. Engine RPC
+errors raised as fleet errors carry the same `codes` array next to `message`
+and `code`, with the primary `code` first; generic `engine_error` and invalid
+request payloads are unchanged. The stored task status value `doing` and the board schema are unchanged. To make
 the change active, run `./install.sh`, then reload OpenCode. Rolling back means
 reinstalling the previous release; no data migration is needed.
 
