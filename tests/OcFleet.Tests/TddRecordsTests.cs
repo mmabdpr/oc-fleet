@@ -7,6 +7,8 @@ namespace OcFleet.Tests;
 /// <summary>
 /// State-based unit tests for the pure record validation and phase derivation.
 /// </summary>
+// Test kind: state-based unit tests of the pure record rules (validation,
+// event kind names and phase read model); no collaborators are involved.
 public sealed class TddRulesTests
 {
     [Theory]
