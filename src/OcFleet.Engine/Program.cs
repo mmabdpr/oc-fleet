@@ -1017,6 +1017,8 @@ internal sealed class FleetEngine(
         ["red"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Red)),
         ["green"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Green)),
         ["tdd_skip"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Skip)),
+        ["tdd_map"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Map)),
+        ["tdd_revert"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Revert)),
         ["quota_wait"] = new(BoardLifecycle.Bound, p => QuotaWait(p)),
         ["checkpoint"] = new(BoardLifecycle.Bound, p => Checkpoint(p)),
         ["handoff"] = new(BoardLifecycle.Bound, p => Handoff(p)),

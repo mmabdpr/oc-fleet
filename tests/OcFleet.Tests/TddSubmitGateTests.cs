@@ -16,6 +16,7 @@ public sealed class TddSubmitGateTests : IDisposable
     private const string Tip = "tip0000";
     private const string RedSha = "red0001";
     private const string OtherRedSha = "red0002";
+    private const string RevertSha = "rev0001";
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "oc-fleet-tddgate-" + Guid.NewGuid().ToString("N"));
 
@@ -98,19 +99,161 @@ public sealed class TddSubmitGateTests : IDisposable
         Assert.Contains(board.GetTask(task.Id, includeReviews: true).Events!, item => item.Kind == "submitted");
     }
 
+    // Test kind: collaboration test (fake git port, real board store).
     [Fact]
-    public void SubmitAsksGitWhetherTheRedHeadIsAnAncestorOfTheSubmittedHead()
+    public void SubmitAsksGitAboutTheRedAncestryThenTheRevertAncestryAndNothingElse()
     {
         // Arrange
         var (git, board, task) = Doing("command-match");
+        var worktree = board.WorktreePath(task.Id);
+        git.RunCalls.Clear();
 
         // Act
         _ = board.Submit(task.Id, "done", head: Tip, evidence: "e");
 
         // Assert
-        var call = Assert.Single(git.RunCalls, item => item.Arguments[0] == "merge-base");
-        Assert.Equal(["merge-base", "--is-ancestor", RedSha, Tip], call.Arguments);
-        Assert.Equal(board.WorktreePath(task.Id), call.Root);
+        Assert.Equal(
+            [
+                $"{worktree}|status --porcelain",
+                $"{worktree}|merge-base --is-ancestor {RedSha} {Tip}",
+                $"{worktree}|merge-base --is-ancestor {RevertSha} {Tip}",
+            ],
+            git.RunCalls.Select(call => $"{call.Root}|{string.Join(' ', call.Arguments)}"));
+    }
+
+    // Test kind: state-based unit test of the pure gate. One criterion proven
+    // by tests recorded across several tdd_map events must merge them all.
+    [Fact]
+    public void EvaluateMergesOneCriterionMappedAcrossSeveralMapEvents()
+    {
+        // Arrange
+        var events = new[]
+        {
+            new TddEvidence("tdd_red", "run tests", ["A.B"], "fails", RedSha),
+            new TddEvidence("tdd_green", "run tests", [], string.Empty, Tip),
+            new TddEvidence("tdd_map", string.Empty, ["A.B"], "only", null),
+            new TddEvidence("tdd_map", string.Empty, ["C.D"], "only", null),
+            new TddEvidence("tdd_revert", "run tests", ["C.D"], string.Empty, RevertSha),
+        };
+
+        // Act
+        var code = TddSubmitGate.Evaluate(events, Tip, static (_, _) => true, ["only"]);
+
+        // Assert
+        Assert.Null(code);
+    }
+
+    // Test kind: collaboration test (real board, fake git port): a rejected submit
+    // reports a stable code and leaves status and events unchanged.
+    [Theory]
+    [InlineData("map-missing", "tdd_mapping_required", "tdd_map")]
+    [InlineData("map-partial", "tdd_mapping_incomplete", "second criterion")]
+    [InlineData("revert-missing", "tdd_revert_required", "tdd_revert")]
+    [InlineData("revert-unmapped-test", "tdd_revert_required", "tdd_revert")]
+    [InlineData("revert-not-ancestor", "tdd_revert_required", "tdd_revert")]
+    [InlineData("revert-without-head", "tdd_revert_required", "tdd_revert")]
+    [InlineData("revert-without-tests", "tdd_revert_required", "tdd_revert")]
+    public void SubmitRejectsMissingMappingOrRevertEvidenceWithAnActionableMessage(string scenario, string code, string named)
+    {
+        // Arrange
+        var (_, board, task) = Doing(scenario, "first criterion\n- second criterion");
+        var before = board.GetTask(task.Id, includeReviews: true);
+
+        // Act
+        var error = Assert.Throws<FleetException>(() => board.Submit(task.Id, "done", head: Tip, evidence: "e"));
+
+        // Assert
+        Assert.Equal(code, error.Code);
+        Assert.Contains(named, error.Message, StringComparison.Ordinal);
+        var after = board.GetTask(task.Id, includeReviews: true);
+        Assert.Equal(TaskStatus.Doing, after.Status);
+        Assert.Equal(before.Events!.Count, after.Events!.Count);
+    }
+
+    // Test kind: collaboration test (real board, fake git port).
+    [Theory]
+    [InlineData("full-proof-by-text")]
+    [InlineData("full-proof-by-index")]
+    [InlineData("revert-at-submitted-head")]
+    [InlineData("skip-satisfies-mapping")]
+    public void SubmitAcceptsFullMappingAndRevertEvidenceOrASkip(string scenario)
+    {
+        // Arrange
+        var (_, board, task) = Doing(scenario, "first criterion\n- second criterion");
+
+        // Act
+        var submitted = board.Submit(task.Id, "done", head: Tip, evidence: "e");
+
+        // Assert
+        Assert.Equal(TaskStatus.Review, submitted.Status);
+    }
+
+    // Test kind: state-based unit test of the pure gate.
+    [Fact]
+    public void EvaluateSkipsTheMappingChecksWhenThereAreNoAcceptanceCriteria()
+    {
+        // Arrange
+        var redGreen = new[]
+        {
+            new TddEvidence("tdd_red", "run tests", ["A.B"], "fails", RedSha),
+            new TddEvidence("tdd_green", "run tests", [], string.Empty, Tip),
+        };
+
+        // Act
+        var code = TddSubmitGate.Evaluate(redGreen, Tip, static (_, _) => true, []);
+
+        // Assert
+        Assert.Null(code);
+    }
+
+    // Test kind: state-based unit test.
+    [Theory]
+    [InlineData(null, new string[0])]
+    [InlineData("  ", new string[0])]
+    [InlineData("one\n- two\r\n* three\n\n\u2022 four", new[] { "one", "two", "three", "four" })]
+    public void CriteriaSplitsAcceptanceIntoOneEntryPerLine(string? acceptance, string[] expected)
+    {
+        // Arrange
+        var text = acceptance;
+
+        // Act
+        var criteria = TddSubmitGate.Criteria(text);
+
+        // Assert
+        Assert.Equal(expected, criteria);
+    }
+
+    // Test kind: state-based unit test of the pure gate; fails if the map requirement is dropped.
+    [Fact]
+    public void EvaluateRequiresMappingAndRevertAfterAMatchedRedAndGreen()
+    {
+        // Arrange
+        var redGreen = new[]
+        {
+            new TddEvidence("tdd_red", "run tests", ["A.B"], "fails", RedSha),
+            new TddEvidence("tdd_green", "run tests", [], string.Empty, Tip),
+        };
+        string[] criteria = ["only"];
+
+        // Act
+        var code = TddSubmitGate.Evaluate(redGreen, Tip, static (_, _) => true, criteria);
+
+        // Assert
+        Assert.Equal(TddSubmitGate.MappingRequired, code);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public void FirstUnmappedCriterionIsNullWhenEveryCriterionHasTests()
+    {
+        // Arrange
+        var events = new[] { new TddEvidence("tdd_map", string.Empty, ["A"], "only", null) };
+
+        // Act
+        var missing = TddSubmitGate.FirstUnmappedCriterion(events, ["only"]);
+
+        // Assert
+        Assert.Null(missing);
     }
 
     [Fact]
@@ -152,6 +295,8 @@ public sealed class TddSubmitGateTests : IDisposable
         var board = TestBoards.Open(_root);
         var task = board.ClaimTask(board.AddTask(new AddTaskRequest { Title = "neutral", Acceptance = "done", Ready = true }).Id);
         _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Red, Command = "run tests", Tests = ["A.B"], Reason = "fails" });
+        _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Map, Tests = ["A.B"], Reason = "done" });
+        _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Revert, Command = "run tests", Tests = ["A.B"] });
         File.WriteAllText(Path.Combine(task.Worktree!, "impl.txt"), "impl\n");
         GitRunner.Ensure(task.Worktree!, "add", "impl.txt");
         GitRunner.Ensure(task.Worktree!, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "implement");
@@ -227,11 +372,11 @@ public sealed class TddSubmitGateTests : IDisposable
         Assert.Equal(3, messages.Distinct().Count());
     }
 
-    private (GateGit Git, FleetBoard Board, FleetTask Task) Doing(string scenario)
+    private (GateGit Git, FleetBoard Board, FleetTask Task) Doing(string scenario, string acceptance = "done")
     {
         var git = new GateGit(Tip);
         var board = TestBoards.Open(_root, git);
-        var added = board.AddTask(new AddTaskRequest { Title = "gate", Acceptance = "done", Ready = true });
+        var added = board.AddTask(new AddTaskRequest { Title = "gate", Acceptance = acceptance, Ready = true });
         var worktree = board.WorktreePath(added.Id);
         Directory.CreateDirectory(worktree);
         using (var database = new FleetDbContextFactory(_root).Create())
@@ -242,7 +387,7 @@ public sealed class TddSubmitGateTests : IDisposable
             entity.Owner = "worker";
             entity.OwnerSession = "session";
             entity.LeaseUntil = "2026-12-31T00:00:00Z";
-            foreach (var (kind, json) in Seed(scenario, git))
+            foreach (var (kind, json) in Seed(scenario, git, TddSubmitGate.Criteria(acceptance)))
             {
                 database.Events.Add(new EventEntity
                 {
@@ -260,12 +405,15 @@ public sealed class TddSubmitGateTests : IDisposable
         return (git, board, board.GetTask(added.Id));
     }
 
-    private static List<(string Kind, string Json)> Seed(string scenario, GateGit git)
+    private static List<(string Kind, string Json)> Seed(string scenario, GateGit git, string[] criteria)
     {
         git.Ancestors[RedSha] = 0;
+        git.Ancestors[RevertSha] = 0;
         git.Ancestors[OtherRedSha] = 0;
         var red = Record("tdd_red", "run tests", ["A.B"], "fails", RedSha);
         var green = Record("tdd_green", "run tests", [], string.Empty, Tip);
+        var maps = criteria.Select(item => Record("tdd_map", string.Empty, ["A.B"], item, null)).ToList();
+        var revert = Record("tdd_revert", "run tests", ["A.B"], string.Empty, RevertSha);
         switch (scenario)
         {
             case "no-evidence":
@@ -295,16 +443,39 @@ public sealed class TddSubmitGateTests : IDisposable
             case "skip-malformed":
                 return [red, green, ("tdd_skip", "[]")];
             case "command-match":
-                return [Record("tdd_red", " run tests ", ["A.B"], "fails", RedSha), Record("tdd_green", "run tests", ["Z"], string.Empty, Tip)];
+                return [Record("tdd_red", " run tests ", ["A.B"], "fails", RedSha), Record("tdd_green", "run tests", ["Z"], string.Empty, Tip), .. maps, revert];
             case "tests-match":
-                return [Record("tdd_red", "one", ["B", " A", "A"], "fails", RedSha), Record("tdd_green", "two", ["A", "B"], string.Empty, Tip)];
+                return [Record("tdd_red", "one", ["B", " A", "A"], "fails", RedSha), Record("tdd_green", "two", ["A", "B"], string.Empty, Tip), Record("tdd_map", string.Empty, ["A"], "done", null), Record("tdd_revert", "x", ["A"], string.Empty, RevertSha)];
             case "skip-reason":
                 return [Record("tdd_skip", string.Empty, [], "docs only", null)];
             case "skip-after-red":
                 return [red, Record("tdd_skip", string.Empty, [], "docs only", null)];
             case "second-red-eligible":
                 git.Ancestors[RedSha] = 1;
-                return [red, Record("tdd_red", "run tests", ["A.B"], "fails", OtherRedSha), green];
+                return [red, Record("tdd_red", "run tests", ["A.B"], "fails", OtherRedSha), green, .. maps, revert];
+            case "map-missing":
+                return [red, green, revert];
+            case "map-partial":
+                return [red, green, maps[0], revert];
+            case "revert-missing":
+                return [red, green, .. maps];
+            case "revert-unmapped-test":
+                return [red, green, .. maps, Record("tdd_revert", "run tests", ["Z"], string.Empty, RevertSha)];
+            case "revert-not-ancestor":
+                return [red, green, .. maps, Record("tdd_revert", "run tests", ["A.B"], string.Empty, "rev0002")];
+            case "revert-without-head":
+                return [red, green, .. maps, Record("tdd_revert", "run tests", ["A.B"], string.Empty, null)];
+            case "revert-without-tests":
+                return [red, green, .. maps, Record("tdd_revert", "run tests", [], string.Empty, RevertSha)];
+            case "full-proof-by-text":
+                return [red, green, .. maps, revert];
+            case "full-proof-by-index":
+                return [red, green, Record("tdd_map", string.Empty, ["A.B"], "1", null), Record("tdd_map", string.Empty, ["A.B"], " 2 ", null), revert];
+            case "revert-at-submitted-head":
+                git.Ancestors[Tip] = 0;
+                return [red, green, .. maps, Record("tdd_revert", "run tests", ["A.B"], string.Empty, Tip)];
+            case "skip-satisfies-mapping":
+                return [red, green, Record("tdd_skip", string.Empty, [], "docs only", null)];
             default:
                 throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "unknown scenario");
         }

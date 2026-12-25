@@ -2865,6 +2865,37 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })
 
         editor.add({
+            name: "fleet_tdd_map",
+            description:
+                "Record the acceptance-to-test mapping for one acceptance criterion: put the criterion text (or its 1-based number) in reason and the proving test names in tests. Record one per criterion; the engine stores the claim and does not run the tests.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "tests", "reason"],
+            ),
+            execute: runTool("fleet_tdd_map"),
+        })
+
+        editor.add({
+            name: "fleet_tdd_revert",
+            description:
+                "Record the revert-fails check: the test command you ran with the production change reverted, and the mapped tests that failed. The engine stores the claim and the worktree head of the reverted state; it does not run the command. Never commit the revert.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    command: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "command", "tests"],
+            ),
+            execute: runTool("fleet_tdd_revert"),
+        })
+
+        editor.add({
             name: "fleet_heartbeat",
             description: "Extend a task lease while a worker is still active.",
             input: schema({ id: { type: "string" }, minutes: { type: "integer" } }, ["id"]),

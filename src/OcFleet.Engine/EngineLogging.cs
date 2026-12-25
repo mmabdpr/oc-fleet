@@ -106,6 +106,8 @@ internal static class EngineMethods
         "red",
         "green",
         "tdd_skip",
+        "tdd_map",
+        "tdd_revert",
         "checkpoint",
         "handoff",
         "submit",
