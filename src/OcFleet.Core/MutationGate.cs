@@ -112,12 +112,15 @@ public sealed record MutationSelection(
 /// <summary>
 /// Deterministic fixed-operator selector over added C# production lines. It
 /// walks files and lines in diff order, considers operators in fixed order,
-/// and caps selection at two mutants per file and six per task.
+/// and bounds attempts at six per file and eighteen per task. The gate applies
+/// its own compiled-mutant caps separately.
 /// </summary>
 public static class MutationSelector
 {
     public const int MaxPerFile = 2;
     public const int MaxPerTask = 6;
+    public const int MaxAttemptsPerFile = 6;
+    public const int MaxAttemptsPerTask = 18;
 
     private sealed record OperatorRule(string Token, string Replacement, string Change);
 
@@ -148,9 +151,9 @@ public static class MutationSelector
                 continue;
             }
 
-            var count = 0;
+            var attempts = 0;
             var index = 0;
-            while (index < file.Lines.Count && count < MaxPerFile && mutants.Count < MaxPerTask)
+            while (index < file.Lines.Count && attempts < MaxAttemptsPerFile && mutants.Count < MaxAttemptsPerTask)
             {
                 var line = file.Lines[index];
                 index++;
@@ -159,15 +162,15 @@ public static class MutationSelector
                     continue;
                 }
 
-                var room = Math.Min(MaxPerFile - count, MaxPerTask - mutants.Count);
+                var room = Math.Min(MaxAttemptsPerFile - attempts, MaxAttemptsPerTask - mutants.Count);
                 foreach (var mutant in MutantsForLine(file.Path, line).Take(room))
                 {
                     mutants.Add(mutant);
-                    count++;
+                    attempts++;
                 }
             }
 
-            if (count > 0)
+            if (attempts > 0)
             {
                 sampled.Add(file.Path);
             }
@@ -377,13 +380,13 @@ public static class MutationSelector
             }
         }
 
-        if (c == '<')
+        if (c == '<' && IsBareAngle(line, index))
         {
             rule = 0;
             return 1;
         }
 
-        if (c == '>')
+        if (c == '>' && IsBareAngle(line, index))
         {
             rule = 2;
             return 1;
@@ -396,6 +399,14 @@ public static class MutationSelector
         }
 
         return 0;
+    }
+
+    private static bool IsBareAngle(string line, int index)
+    {
+        var before = index == 0 || char.IsWhiteSpace(line[index - 1]);
+        var next = index + 1;
+        var after = next >= line.Length || char.IsWhiteSpace(line[next]);
+        return before && after;
     }
 
     private static bool IsPrefixNegation(string line, int index)
@@ -491,17 +502,19 @@ public sealed class FleetBoardMutationGateSource(FleetBoard board) : IMutationGa
 public interface IMutationGate
 {
     /// <summary>Returns the report for a completed run, or null when the gate is off.</summary>
-    MutationGateReport? Check(string taskId, string? head, IReadOnlyList<string> tests);
+    MutationGateReport? Check(string taskId, string? head);
 }
 
 /// <summary>
-/// Opt-in deterministic mutation gate: reads the added lines, selects fixed
+/// Opt-in deterministic mutation gate: resolves one pinned task head, reads
+/// added lines and mapped test classes from that commit, selects fixed
 /// operators, runs the fixed build and filtered mapped test command on an
 /// isolated fixture, and rejects a surviving mutant or any untrustworthy run.
 /// </summary>
 public sealed class MutationGate(
     IMutationGateSource source,
     IMutationDiffSource diffs,
+    IMutationTestMap testMap,
     IMutationFixturePort fixtures,
     IMutationTestProcess processes,
     IMutationGateReporter reporter,
@@ -509,7 +522,8 @@ public sealed class MutationGate(
 {
     public const int BaselineTimeoutMilliseconds = 180_000;
     public const int MutantTimeoutMilliseconds = 60_000;
-    public const int WallClockCapSeconds = 600;
+    public const int WallClockCapSeconds = 540;
+    private const int WallClockCapMilliseconds = WallClockCapSeconds * 1000;
 
     private enum MutantOutcome
     {
@@ -517,14 +531,21 @@ public sealed class MutationGate(
         Discarded,
     }
 
-    public MutationGateReport? Check(string taskId, string? head, IReadOnlyList<string> tests)
+    public MutationGateReport? Check(string taskId, string? head)
     {
         if (source.Mode() == MutationGateMode.Off)
         {
             return null;
         }
 
-        var added = diffs.AddedLines(taskId, head);
+        var started = clock.UtcNow;
+        var headSha = diffs.ResolveHead(taskId, head);
+        if (headSha is null)
+        {
+            throw Unavailable(taskId, "the task branch head could not be resolved");
+        }
+
+        var added = diffs.AddedLines(taskId, headSha);
         if (added is null)
         {
             throw Unavailable(taskId, "the changed-line diff could not be read");
@@ -538,34 +559,47 @@ public sealed class MutationGate(
             return empty;
         }
 
-        var filter = MutationTestFilter.Build(tests);
-        if (filter is null)
-        {
-            throw Unavailable(taskId, "the submit has no safe mapped test names for the changed files");
-        }
-
+        var mapped = MapCandidateFiles(taskId, headSha, selection);
+        CheckWallClock(taskId, started);
         if (!processes.Available())
         {
             throw Unavailable(taskId, "the dotnet executable is not available");
         }
 
-        var started = clock.UtcNow;
         IMutationFixture? fixture = null;
         FleetException? failure = null;
         MutationGateReport? report = null;
         try
         {
-            CheckWallClock(taskId, started);
-            fixture = CreateFixture(taskId, head);
-            RunBaseline(taskId, fixture.Root, filter, started);
+            fixture = CreateFixture(taskId, headSha);
+            var baselineFilters = selection.Files
+                .Select(file => mapped[file].Filter)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            RunBaseline(taskId, fixture.Root, baselineFilters, started);
             var killed = 0;
             var discarded = 0;
+            var compiledTotal = 0;
+            var compiledByFile = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var mutant in selection.Mutants)
             {
+                if (compiledTotal >= MutationSelector.MaxPerTask)
+                {
+                    break;
+                }
+
+                if (compiledByFile.GetValueOrDefault(mutant.File) >= MutationSelector.MaxPerFile)
+                {
+                    continue;
+                }
+
                 CheckWallClock(taskId, started);
-                if (RunMutant(taskId, fixture, mutant, filter, tests) == MutantOutcome.Killed)
+                var mapping = mapped[mutant.File];
+                if (RunMutant(taskId, fixture, mutant, mapping.Filter, mapping.Tests, started) == MutantOutcome.Killed)
                 {
                     killed++;
+                    compiledTotal++;
+                    compiledByFile[mutant.File] = compiledByFile.GetValueOrDefault(mutant.File) + 1;
                 }
                 else
                 {
@@ -574,9 +608,14 @@ public sealed class MutationGate(
             }
 
             CheckWallClock(taskId, started);
+            if (killed == 0 && discarded > 0)
+            {
+                throw Unavailable(taskId, "all selected mutants were discarded");
+            }
+
             report = new MutationGateReport(
                 selection.Files,
-                selection.Mutants.Count,
+                killed + discarded,
                 killed,
                 discarded,
                 ElapsedMilliseconds(started));
@@ -611,7 +650,33 @@ public sealed class MutationGate(
         return report;
     }
 
-    private IMutationFixture CreateFixture(string taskId, string? head)
+    private Dictionary<string, (string Filter, IReadOnlyList<string> Tests)> MapCandidateFiles(
+        string taskId,
+        string head,
+        MutationSelection selection)
+    {
+        var mapped = new Dictionary<string, (string Filter, IReadOnlyList<string> Tests)>(StringComparer.Ordinal);
+        foreach (var file in selection.Files)
+        {
+            var tests = testMap.MappedTests(head, file);
+            if (tests is null || tests.Count == 0)
+            {
+                throw Unavailable(taskId, $"the pinned head has no mapped test class for {file}");
+            }
+
+            var filter = MutationTestFilter.Build(tests);
+            if (filter is null)
+            {
+                throw Unavailable(taskId, $"the mapped test names for {file} are not safe");
+            }
+
+            mapped[file] = (filter, tests);
+        }
+
+        return mapped;
+    }
+
+    private IMutationFixture CreateFixture(string taskId, string head)
     {
         try
         {
@@ -623,10 +688,14 @@ public sealed class MutationGate(
         }
     }
 
-    private void RunBaseline(string taskId, string root, string filter, DateTimeOffset started)
+    private void RunBaseline(
+        string taskId,
+        string root,
+        IReadOnlyList<string> filters,
+        DateTimeOffset started)
     {
         CheckWallClock(taskId, started);
-        var build = processes.Build(root, BaselineTimeoutMilliseconds);
+        var build = processes.Build(root, TimeoutFor(BaselineTimeoutMilliseconds, started));
         if (build.TimedOut)
         {
             throw Unavailable(taskId, "the baseline build timed out");
@@ -637,16 +706,19 @@ public sealed class MutationGate(
             throw Unavailable(taskId, "the baseline build failed");
         }
 
-        CheckWallClock(taskId, started);
-        var test = processes.Test(root, filter, BaselineTimeoutMilliseconds);
-        if (test.TimedOut)
+        foreach (var filter in filters)
         {
-            throw Unavailable(taskId, "the baseline test run timed out");
-        }
+            CheckWallClock(taskId, started);
+            var test = processes.Test(root, filter, TimeoutFor(BaselineTimeoutMilliseconds, started));
+            if (test.TimedOut)
+            {
+                throw Unavailable(taskId, "the baseline test run timed out");
+            }
 
-        if (test.ExitCode != 0)
-        {
-            throw Unavailable(taskId, "the baseline test run failed");
+            if (test.ExitCode != 0)
+            {
+                throw Unavailable(taskId, "the baseline test run failed");
+            }
         }
     }
 
@@ -655,7 +727,8 @@ public sealed class MutationGate(
         IMutationFixture fixture,
         MutationMutant mutant,
         string filter,
-        IReadOnlyList<string> tests)
+        IReadOnlyList<string> tests,
+        DateTimeOffset started)
     {
         try
         {
@@ -668,7 +741,8 @@ public sealed class MutationGate(
                 throw Unavailable(taskId, $"cannot apply mutant to {mutant.File}: {exception.Message}");
             }
 
-            var build = processes.Build(fixture.Root, MutantTimeoutMilliseconds);
+            CheckWallClock(taskId, started);
+            var build = processes.Build(fixture.Root, TimeoutFor(MutantTimeoutMilliseconds, started));
             if (build.TimedOut)
             {
                 throw Unavailable(taskId, $"the mutant build timed out for {mutant.File}");
@@ -679,7 +753,8 @@ public sealed class MutationGate(
                 return MutantOutcome.Discarded;
             }
 
-            var test = processes.Test(fixture.Root, filter, MutantTimeoutMilliseconds);
+            CheckWallClock(taskId, started);
+            var test = processes.Test(fixture.Root, filter, TimeoutFor(MutantTimeoutMilliseconds, started));
             if (test.TimedOut)
             {
                 throw Unavailable(taskId, $"the mutant test run timed out for {mutant.File}");
@@ -704,6 +779,12 @@ public sealed class MutationGate(
         {
             throw Unavailable(taskId, $"the mutation gate exceeded its {WallClockCapSeconds} s wall-clock cap");
         }
+    }
+
+    private int TimeoutFor(int stepMilliseconds, DateTimeOffset started)
+    {
+        var remaining = WallClockCapMilliseconds - ElapsedMilliseconds(started);
+        return (int)Math.Min(stepMilliseconds, remaining);
     }
 
     private long ElapsedMilliseconds(DateTimeOffset started) =>
@@ -743,7 +824,7 @@ public sealed class MutationBoardWritePort(IBoardWritePort inner, IMutationGate 
         string evidence,
         IReadOnlyList<string> tests)
     {
-        _ = gate.Check(taskId, head, tests);
+        _ = gate.Check(taskId, head);
         return inner.Submit(taskId, summary, head, evidence, tests);
     }
 

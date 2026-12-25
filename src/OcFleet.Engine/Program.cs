@@ -3327,6 +3327,7 @@ internal sealed class FleetBoardSource : IEngineBoardSource
         var mutationGate = new MutationGate(
             new FleetBoardMutationGateSource(board),
             new GitMutationDiffSource(_git, root, board.ResolveBaseRef),
+            new GitMutationTestMap(_git, root),
             new GitWorktreeMutationFixture(_git, _files, root),
             new DotnetMutationTestProcess(_processRunner),
             new MutationGateReportLines(Console.Error.WriteLine),

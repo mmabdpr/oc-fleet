@@ -1,16 +1,24 @@
+using System.Text.RegularExpressions;
+
 namespace OcFleet.Core;
 
-/// <summary>Narrow read port over the base-to-head diff; unowned git stays behind it.</summary>
+/// <summary>Narrow read port over the pinned task head and base-to-head diff; unowned git stays behind it.</summary>
 public interface IMutationDiffSource
 {
     /// <summary>
-    /// Added lines with new-side line numbers per file, or null when the diff
-    /// cannot be read (no branch, git failure, or too large).
+    /// Resolves the task branch commit and rejects a supplied head that does
+    /// not match it, returning null when the branch or commit is unavailable.
     /// </summary>
-    IReadOnlyList<MutationFileLines>? AddedLines(string taskId, string? head);
+    string? ResolveHead(string taskId, string? suppliedHead);
+
+    /// <summary>
+    /// Added lines with new-side line numbers per file at the pinned head, or
+    /// null when the diff cannot be read (git failure or too large).
+    /// </summary>
+    IReadOnlyList<MutationFileLines>? AddedLines(string taskId, string head);
 }
 
-/// <summary>Adapter that reads added lines and line numbers with <c>git diff --unified=0</c>.</summary>
+/// <summary>Adapter that resolves the pinned head and reads added lines with <c>git diff --unified=0</c>.</summary>
 public sealed class GitMutationDiffSource(
     IGit git,
     string root,
@@ -19,9 +27,33 @@ public sealed class GitMutationDiffSource(
 {
     public const int DefaultMaxBytes = 4 * 1024 * 1024;
 
-    public IReadOnlyList<MutationFileLines>? AddedLines(string taskId, string? head)
+    public string? ResolveHead(string taskId, string? suppliedHead)
     {
-        var tip = string.IsNullOrWhiteSpace(head) ? FleetBoard.BranchName(taskId) : head;
+        var result = git.Run(
+            root,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            $"refs/heads/{FleetBoard.BranchName(taskId)}^{{commit}}");
+        if (!result.Ok)
+        {
+            return null;
+        }
+
+        var resolved = result.StdOut.Trim();
+        if (resolved.Length == 0)
+        {
+            return null;
+        }
+
+        return string.IsNullOrWhiteSpace(suppliedHead)
+            || string.Equals(suppliedHead.Trim(), resolved, StringComparison.Ordinal)
+                ? resolved
+                : null;
+    }
+
+    public IReadOnlyList<MutationFileLines>? AddedLines(string taskId, string head)
+    {
         var result = git.Run(
             root,
             "-c",
@@ -30,15 +62,133 @@ public sealed class GitMutationDiffSource(
             "--unified=0",
             "--no-color",
             "--no-ext-diff",
-            $"{resolveBase()}...{tip}");
+            $"{resolveBase()}...{head}");
         return !result.Ok || result.StdOut.Length > maxBytes ? null : GitMutationDiffLines.Parse(result.StdOut);
     }
 }
 
-/// <summary>Narrow port that materializes the submitted head into an isolated fixture copy.</summary>
+/// <summary>Narrow read port that maps one production file to test classes at a pinned commit.</summary>
+public interface IMutationTestMap
+{
+    /// <summary>
+    /// Fully qualified test class names (with a trailing dot) for the source
+    /// file at the commit, or null when the test tree or a test blob cannot be
+    /// read. An empty list means no matching test class exists.
+    /// </summary>
+    IReadOnlyList<string>? MappedTests(string sha, string file);
+}
+
+/// <summary>
+/// Pure mapping rule: the source file stem before its first dot maps to
+/// <c>StemTests</c>, <c>StemCoverageTests</c>, and <c>StemIntegrationTests</c>
+/// classes, qualified by the test file namespace and a trailing dot.
+/// </summary>
+public static class MutationTestMapRule
+{
+    private static readonly Regex NamespaceLine = new(
+        @"^\s*namespace\s+([A-Za-z_][A-Za-z0-9_.]*)\b",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    private static readonly Regex ClassLine = new(
+        @"^\s*(?:(?:public|internal|private|protected|sealed|static|abstract|partial|file)\s+)*class\s+([A-Za-z_][A-Za-z0-9_]*)\b",
+        RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
+
+    public static IReadOnlyList<string> Match(string sourceFile, string testSource)
+    {
+        var name = sourceFile[(sourceFile.LastIndexOf('/') + 1)..];
+        var stem = name.Split('.')[0];
+        var targets = new HashSet<string>(StringComparer.Ordinal)
+        {
+            stem + "Tests",
+            stem + "CoverageTests",
+            stem + "IntegrationTests",
+        };
+        var namespaceName = string.Empty;
+        var matches = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in testSource.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            var namespaceMatch = NamespaceLine.Match(line);
+            if (namespaceMatch.Success)
+            {
+                namespaceName = namespaceMatch.Groups[1].Value;
+                continue;
+            }
+
+            var classMatch = ClassLine.Match(line);
+            if (!classMatch.Success)
+            {
+                continue;
+            }
+
+            var className = classMatch.Groups[1].Value;
+            if (!targets.Contains(className))
+            {
+                continue;
+            }
+
+            var qualified = namespaceName.Length == 0
+                ? $"{className}."
+                : $"{namespaceName}.{className}.";
+            if (seen.Add(qualified))
+            {
+                matches.Add(qualified);
+            }
+        }
+
+        return matches;
+    }
+}
+
+/// <summary>Adapter that reads the test tree and test files at a pinned commit with <c>git ls-tree</c> and <c>git show</c>.</summary>
+public sealed class GitMutationTestMap(IGit git, string root) : IMutationTestMap
+{
+    private const string TestRoot = "tests/OcFleet.Tests";
+
+    public IReadOnlyList<string>? MappedTests(string sha, string file)
+    {
+        var tree = git.Run(root, "ls-tree", "-r", "--name-only", sha, "--", TestRoot);
+        if (!tree.Ok)
+        {
+            return null;
+        }
+
+        var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in tree.StdOut.Split('\n'))
+        {
+            var path = raw.TrimEnd('\r');
+            if (path.Length == 0 || !path.EndsWith(".cs", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var shown = git.Run(root, "show", $"{sha}:{path}");
+            if (!shown.Ok)
+            {
+                return null;
+            }
+
+            foreach (var name in MutationTestMapRule.Match(file, shown.StdOut))
+            {
+                if (seen.Add(name))
+                {
+                    names.Add(name);
+                }
+            }
+        }
+
+        return names;
+    }
+}
+
+/// <summary>Narrow port that materializes the pinned head into an isolated fixture copy.</summary>
 public interface IMutationFixturePort
 {
-    IMutationFixture Create(string taskId, string? head);
+    IMutationFixture Create(string taskId, string head);
 }
 
 /// <summary>One isolated fixture copy that can apply and restore a single mutated line.</summary>
@@ -60,16 +210,15 @@ public sealed class GitWorktreeMutationFixture(IGit git, IFleetFileSystem files,
 {
     public const string FailureCode = "mutation_fixture_failed";
 
-    public IMutationFixture Create(string taskId, string? head)
+    public IMutationFixture Create(string taskId, string head)
     {
-        var tip = string.IsNullOrWhiteSpace(head) ? FleetBoard.BranchName(taskId) : head;
         var root = files.NewTemporaryPath("oc-fleet-mutation-", string.Empty);
-        var result = git.Run(repoRoot, "worktree", "add", "--detach", root, tip);
+        var result = git.Run(repoRoot, "worktree", "add", "--detach", root, head);
         if (result.ExitCode != 0)
         {
             Cleanup(root);
             throw new FleetException(
-                $"cannot create mutation fixture at {tip}: {result.Detail}",
+                $"cannot create mutation fixture for {taskId} at {head}: {result.Detail}",
                 FailureCode);
         }
 
@@ -78,11 +227,12 @@ public sealed class GitWorktreeMutationFixture(IGit git, IFleetFileSystem files,
 
     private void Cleanup(string root)
     {
-        _ = git.Run(repoRoot, "worktree", "prune");
         if (files.DirectoryExists(root))
         {
             files.DeleteDirectory(root, recursive: true);
         }
+
+        _ = git.Run(repoRoot, "worktree", "prune");
     }
 
     private sealed class WorktreeFixture : IMutationFixture
@@ -193,7 +343,9 @@ public sealed class DotnetMutationTestProcess(IProcessRunner processes) : IMutat
             "Release",
             "--no-build",
             "--filter",
-            filter);
+            filter,
+            "--",
+            "RunConfiguration.TreatNoTestsAsError=true");
 
     private MutationProcessResult Run(string root, int timeoutMilliseconds, params string[] arguments)
     {
