@@ -342,29 +342,52 @@ describe(
             expect(await waitForGone(host, "host-dialog-text")).toBe(true)
         })
 
+        const boardPopupProbe = `(() => {
+  const panel = document.querySelector('[data-key="fleet-panel"]')
+  const columns = document.querySelector('[data-key="fleet-columns"]')
+  return {
+    scrollTop: panel.scrollTop,
+    scrollHeight: panel.scrollHeight,
+    clientHeight: panel.clientHeight,
+    columnsBottom: columns.getBoundingClientRect().bottom,
+    panelBottom: panel.getBoundingClientRect().bottom,
+  }
+})()`
+
         for (const mode of ["popup", "inbox"] as const) {
-            it(`scrolls the board popup by wheel and keyboard in the ${mode} layout`, async () => {
+            it(`scrolls the board popup by wheel in the ${mode} layout`, async () => {
                 // Arrange
                 await openPanel(tinyHost, `${longColumnServer.url}/?mode=${mode}&dialogFrame=fixed`)
-                const probe = `(() => { const p = document.querySelector('[data-key="fleet-panel"]'); const c = document.querySelector('[data-key="fleet-columns"]'); return { scrollTop: p.scrollTop, scrollHeight: p.scrollHeight, clientHeight: p.clientHeight, columnsBottom: c.getBoundingClientRect().bottom, panelBottom: p.getBoundingClientRect().bottom } })()`
-                const before = await tinyHost.evaluate<{ scrollHeight: number; clientHeight: number }>(probe)
+                const before = await tinyHost.evaluate<{ scrollHeight: number; clientHeight: number }>(boardPopupProbe)
                 expect(before.scrollHeight, JSON.stringify(before)).toBeGreaterThan(before.clientHeight)
+                await keepFrame(tinyHost, `board-popup-${mode}`, "opened")
 
                 // Act
                 await tinyHost.wheelKey("fleet-title", 400)
+                await keepFrame(tinyHost, `board-popup-${mode}`, "scrolled")
+
+                // Assert
+                await expect
+                    .poll(async () => (await tinyHost.evaluate<{ scrollTop: number }>(boardPopupProbe)).scrollTop)
+                    .toBeGreaterThan(0)
+                const after = await tinyHost.evaluate<{ columnsBottom: number; panelBottom: number }>(boardPopupProbe)
+                expect(after.columnsBottom).toBeLessThanOrEqual(after.panelBottom + 1)
+            })
+
+            it(`scrolls the board popup by keyboard in the ${mode} layout`, async () => {
+                // Arrange
+                await openPanel(tinyHost, `${longColumnServer.url}/?mode=${mode}&dialogFrame=fixed`)
                 await tinyHost.focusKey("fleet-panel")
+
+                // Act
                 await tinyHost.pressKeyboard("End")
 
                 // Assert
                 await expect
-                    .poll(async () => (await tinyHost.evaluate<{ scrollTop: number }>(probe)).scrollTop)
+                    .poll(async () => (await tinyHost.evaluate<{ scrollTop: number }>(boardPopupProbe)).scrollTop)
                     .toBeGreaterThan(0)
-                await expect
-                    .poll(async () => {
-                        const after = await tinyHost.evaluate<{ columnsBottom: number; panelBottom: number }>(probe)
-                        return after.columnsBottom <= after.panelBottom + 1
-                    })
-                    .toBe(true)
+                const after = await tinyHost.evaluate<{ columnsBottom: number; panelBottom: number }>(boardPopupProbe)
+                expect(after.columnsBottom).toBeLessThanOrEqual(after.panelBottom + 1)
             })
         }
     },

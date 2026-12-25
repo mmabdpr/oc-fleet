@@ -3113,7 +3113,7 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
 
         // Assert
         expect(log.slice(-2)).toEqual([
-            { type: "rawKeyDown", key: "PageDown", vk: 34 },
+            { type: "keyDown", key: "PageDown", vk: 34 },
             { type: "keyUp", key: "PageDown", vk: 34 },
         ])
     })
