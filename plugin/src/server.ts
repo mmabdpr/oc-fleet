@@ -126,6 +126,19 @@ export const DEPRECATED_TOOL_ALIASES = {
     fleet_delivery_refresh: "fleet_delivery",
     fleet_bind_session: "fleet_attach",
     fleet_recover_leases: "fleet_recover",
+    fleet_hygiene_pass: "fleet_board_review",
+    fleet_hygiene_pass_status: "fleet_board_review_status",
+    fleet_hygiene_pass_complete: "fleet_board_review_complete",
+} as const satisfies Record<string, string>
+
+/**
+ * Provider-neutral public tool names whose older provider-specific name is a
+ * permanent compatibility alias. Each key is the new name and each value the
+ * engine tool both names share a handler with. Unlike deprecated aliases, the
+ * older name is never scheduled for removal.
+ */
+export const PERMANENT_TOOL_ALIASES = {
+    fleet_merge_change_request: "fleet_merge_pr",
 } as const satisfies Record<string, string>
 
 type AliasedTool = Omit<Parameters<ToolEditor["add"]>[0], "name" | "execute">
@@ -144,6 +157,39 @@ function registerRenamedTool(
         execute,
     })
     editor.add({ name: renamed, ...definition, execute })
+}
+
+/** Registers a neutral tool name and its permanent alias with the same schema and executor. */
+function registerPermanentTool(
+    editor: ToolEditor,
+    neutral: keyof typeof PERMANENT_TOOL_ALIASES,
+    definition: AliasedTool,
+    execute: Parameters<ToolEditor["add"]>[0]["execute"],
+): void {
+    editor.add({
+        name: PERMANENT_TOOL_ALIASES[neutral],
+        ...definition,
+        description: `Compatibility alias of ${neutral}. ${definition.description}`,
+        execute,
+    })
+    editor.add({ name: neutral, ...definition, execute })
+}
+
+/** Thrown when a sync call names a remote board through both board and remote_board with different values. */
+export const REMOTE_BOARD_CONFLICT = "board and remote_board both given with different values; pass only remote_board"
+
+/**
+ * Maps the remote_board sync parameter onto the engine's board parameter. The
+ * older board name stays accepted. Both given with equal values is fine; both
+ * given with different values is rejected rather than silently picking one.
+ */
+export function normalizeRemoteBoard(input: JsonObject): JsonObject {
+    const { remote_board: remote, ...rest } = input
+    if (remote === undefined) return input
+    if (rest.board !== undefined && JSON.stringify(remote) !== JSON.stringify(rest.board)) {
+        throw new Error(REMOTE_BOARD_CONFLICT)
+    }
+    return { ...rest, board: remote }
 }
 
 /** Narrow session/storage/RPC/tool ports the server depends on at the OpenCode boundary. */
@@ -2066,6 +2112,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         async (input: unknown, context: { sessionID?: string }): Promise<{ content: string }> =>
             await toolResult(name, (input ?? {}) as JsonObject, context.sessionID)
 
+    const runSyncTool =
+        (name: string) =>
+        async (input: unknown, context: { sessionID?: string }): Promise<{ content: string }> => {
+            try {
+                return await toolResult(name, normalizeRemoteBoard((input ?? {}) as JsonObject), context.sessionID)
+            } catch (error) {
+                return { content: `fleet error: ${message(error)}` }
+            }
+        }
+
     await ctx.tool.transform((editor) => {
         editor.namespace({
             name: "fleet",
@@ -2343,12 +2399,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             execute: runTool("fleet_delivery_review"),
         })
 
-        editor.add({
-            name: "fleet_merge_pr",
-            description: "Merge a green, fleet-reviewed, mergeable PR/MR, then mark the task done.",
-            input: schema({ id: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_merge_pr"),
-        })
+        registerPermanentTool(
+            editor,
+            "fleet_merge_change_request",
+            {
+                description: "Merge a green, fleet-reviewed, mergeable change request, then mark the task done.",
+                input: schema({ id: { type: "string" } }, ["id"]),
+            },
+            runTool("fleet_merge_pr"),
+        )
 
         editor.add({
             name: "fleet_integrate",
@@ -2669,38 +2728,44 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             execute: runTool("fleet_rules_review_complete"),
         })
 
-        editor.add({
-            name: "fleet_board_review",
-            description: "Create or reuse the periodic board hygiene task. Use when a board review is due.",
-            input: schema({
-                interval_days: { type: "integer" },
-            }),
-            execute: runTool("fleet_board_review"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_hygiene_pass",
+            {
+                description: "Create or reuse the periodic hygiene pass task. Use when a hygiene pass is due.",
+                input: schema({ interval_days: { type: "integer" } }),
+            },
+            runTool("fleet_board_review"),
+        )
 
-        editor.add({
-            name: "fleet_board_review_status",
-            description: "Read whether the fleet board is due for periodic hygiene review and which task owns it.",
-            input: schema({}),
-            execute: runTool("fleet_board_review_status"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_hygiene_pass_status",
+            {
+                description:
+                    "Read whether the fleet board is due for its periodic hygiene pass and which task owns it.",
+                input: schema({}),
+            },
+            runTool("fleet_board_review_status"),
+        )
 
-        editor.add({
-            name: "fleet_board_review_complete",
-            description:
-                "Mark the periodic board review complete and schedule the next one. Call only after task columns and metadata are clean.",
-            input: schema({
-                interval_days: { type: "integer" },
-            }),
-            execute: runTool("fleet_board_review_complete"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_hygiene_pass_complete",
+            {
+                description:
+                    "Mark the periodic hygiene pass complete and schedule the next one. Call only after task columns and metadata are clean.",
+                input: schema({ interval_days: { type: "integer" } }),
+            },
+            runTool("fleet_board_review_complete"),
+        )
 
         editor.add({
             name: "fleet_sync_plan",
             description:
                 "Dry-run GitHub/GitLab board sync. Discovers the board, snapshots it, and reports import/export/conflict actions without writing anything.",
             input: syncSchema(),
-            execute: runTool("fleet_sync_plan"),
+            execute: runSyncTool("fleet_sync_plan"),
         })
 
         editor.add({
@@ -2708,7 +2773,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             description:
                 "Enable opt-in board sync after the user explicitly confirms the dry-run plan. Never call without user confirmation.",
             input: syncSchema(["confirmed"]),
-            execute: runTool("fleet_sync_enable"),
+            execute: runSyncTool("fleet_sync_enable"),
         })
 
         editor.add({
@@ -3048,20 +3113,26 @@ function schema(properties: Record<string, unknown>, required?: string[]): ToolS
     }
 }
 
+/** Shape of the remote project board a sync names, shared by remote_board and its older board alias. */
+function remoteBoardSchema(): Record<string, unknown> {
+    return {
+        type: "object",
+        properties: {
+            owner: { type: "string" },
+            repo: { type: "string" },
+            number: { type: "integer" },
+        },
+        additionalProperties: false,
+    }
+}
+
 function syncSchema(required?: string[]): ToolSchema {
     return schema(
         {
             provider: { type: "string", enum: ["github", "gitlab"] },
             mode: { type: "string", enum: ["plan", "pull", "push", "bidirectional"] },
-            board: {
-                type: "object",
-                properties: {
-                    owner: { type: "string" },
-                    repo: { type: "string" },
-                    number: { type: "integer" },
-                },
-                additionalProperties: false,
-            },
+            board: remoteBoardSchema(),
+            remote_board: remoteBoardSchema(),
             mapping: { type: "object", additionalProperties: { type: "string" } },
             import_new: { type: "boolean" },
             export_new: { type: "boolean" },

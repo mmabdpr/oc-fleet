@@ -323,6 +323,30 @@ Prefer the new names in agent prompts and scripts. To make the change active,
 run `./install.sh`, then reload OpenCode. Rolling back means reinstalling the
 previous release.
 
+#### Hygiene pass, change request, and remote board names
+
+Three more tools follow the glossary terms. The old names remain as deprecated
+aliases for at least one release.
+
+| Old name | New name | Purpose |
+| --- | --- | --- |
+| `fleet_board_review` | `fleet_hygiene_pass` | Create or reuse the periodic hygiene pass task |
+| `fleet_board_review_status` | `fleet_hygiene_pass_status` | Read whether a hygiene pass is due |
+| `fleet_board_review_complete` | `fleet_hygiene_pass_complete` | Mark the hygiene pass complete |
+
+`fleet_merge_change_request` is the provider-neutral name for
+`fleet_merge_pr`. Both are permanent: `fleet_merge_pr` is not deprecated and
+will not be removed.
+
+The sync tools (`fleet_sync_plan`, `fleet_sync_enable`) take the remote project
+board as `remote_board`. The older `board` parameter is still accepted. Passing
+both with different values returns an error; pass only `remote_board`.
+
+List, show, and write tool names keep their existing convention and are not
+renamed. Existing installs keep working unchanged; run `./install.sh` and reload
+the host to get the new names. Rolling back means reinstalling the previous
+release.
+
 ### Config key and error code migration
 
 Two configuration keys have deprecated aliases that load with the same meaning:

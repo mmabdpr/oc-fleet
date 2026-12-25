@@ -129,7 +129,9 @@ deprecated alias first; these decisions only fix the vocabulary.
 - **Reason:** both providers are supported, and a provider word in neutral text
   misleads users of the other.
 - **Compatibility:** tool names containing `pr`, such as `fleet_merge_pr`, are
-  kept permanently, because agents call them by name.
+  kept permanently, because agents call them by name. The neutral tool
+  `fleet_merge_change_request` does the same thing; both names send the same
+  request to the engine, and `fleet_merge_pr` is never deprecated.
 
 ### Rule kind "forbidden"
 
@@ -205,6 +207,36 @@ use in prose.
 - **Compatibility:** the old names remain registered as deprecated aliases for
   at least one release and call the same handler. See the tool rename note in
   [INSTALL.md](INSTALL.md).
+
+### Hygiene pass
+
+- **Decision:** the periodic maintenance task that keeps task columns and
+  metadata clean is called the **hygiene pass**, not a board review. The tools
+  are `fleet_hygiene_pass`, `fleet_hygiene_pass_status`, and
+  `fleet_hygiene_pass_complete`.
+- **Reason:** "board review" read as a review of a task, which is a different
+  step.
+- **Compatibility:** `fleet_board_review`, `fleet_board_review_status`, and
+  `fleet_board_review_complete` remain registered as deprecated aliases for at
+  least one release and call the same handlers. See the tool rename note in
+  [INSTALL.md](INSTALL.md).
+
+### List, show, and write tool names
+
+- **Decision:** the existing convention is kept as is. Tools that read many
+  items use a plural noun (`fleet_rules`, `fleet_glossary`, `fleet_postmortems`),
+  tools that read one item use `_show` (`fleet_rule_show`,
+  `fleet_glossary_show`, `fleet_postmortem_show`), and tools that change state
+  use an action verb in the name (`fleet_term_add`, `fleet_rule_update`,
+  `fleet_postmortem_close`). No existing tool is renamed.
+
+### Remote board sync parameter
+
+- **Decision:** sync tools take the remote project board as `remote_board`, so
+  it is not confused with the local board.
+- **Compatibility:** `board` is still accepted with the same shape. Giving
+  both with different values is rejected with an error; giving both with equal
+  values is accepted.
 
 ### Subagent
 

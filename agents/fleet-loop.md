@@ -58,7 +58,7 @@ The fleet is an OpenCode plugin. Its tools are the only board interface:
 `fleet_claim_next`, `fleet_claim`, `fleet_attach`, `fleet_heartbeat`,
 `fleet_checkpoint`, `fleet_handoff`, `fleet_submit`, `fleet_review`,
 `fleet_verify`, `fleet_finish`, `fleet_deliver`, `fleet_delivery`,
-`fleet_delivery_review`, `fleet_merge_pr`, `fleet_integrate`, `fleet_gc`, `fleet_block`,
+`fleet_delivery_review`, `fleet_merge_pr` (neutral name `fleet_merge_change_request`), `fleet_integrate`, `fleet_gc`, `fleet_block`,
 `fleet_cancel`, `fleet_archive`, `fleet_restore`, `fleet_unblock`, `fleet_retry`,
 `fleet_recover`, `fleet_assume`,
 `fleet_glossary`, `fleet_glossary_show`, `fleet_term_add`, `fleet_term_update`,
@@ -66,7 +66,7 @@ The fleet is an OpenCode plugin. Its tools are the only board interface:
 `fleet_rules`, `fleet_rule_show`, `fleet_rule_add`, `fleet_rule_update`,
 `fleet_rule_archive`, `fleet_rules_review`, `fleet_rules_review_status`,
 `fleet_rules_review_complete`, `fleet_board_review`,
-`fleet_board_review_status`, `fleet_board_review_complete`, `fleet_stats`,
+`fleet_board_review_status`, `fleet_board_review_complete` (new hygiene pass names: `fleet_hygiene_pass`, `fleet_hygiene_pass_status`, `fleet_hygiene_pass_complete`), `fleet_stats`,
 `fleet_quota`, `fleet_quota_wait`, `fleet_show`,
 `fleet_list`, `fleet_init`, `fleet_doctor`, `fleet_context`, `fleet_pause`,
 `fleet_resume`.
