@@ -62,7 +62,7 @@ export type LoopParentScope = {
 }
 
 /**
- * A loop parent must be a live root fleet session. Reject archived and child
+ * A loop parent must be a live root foreground fleet agent session. Reject archived and child
  * sessions, loop sessions (including legacy loops that were created as the
  * `fleet` agent under the loop title), known loop ids, and sessions from other
  * project roots so a tick can never nest the loop under itself, another loop,
@@ -91,9 +91,9 @@ export function isLoopParentEligible(session: LoopParentCandidate, scope: LoopPa
 }
 
 /**
- * Pick the root fleet session that should own the background loop session.
+ * Pick the root foreground fleet agent session that should own the Fleet loop.
  * Returns the most recently active eligible candidate, or `undefined` when no
- * root fleet session exists. The caller must fail in that case instead of
+ * root foreground fleet agent session exists. The caller must fail in that case instead of
  * attaching the loop to an unrelated session or creating a top-level loop.
  */
 export function selectLoopParent(
@@ -111,19 +111,19 @@ export function selectLoopParent(
 }
 
 /**
- * Resolve the session that must own the background loop. An explicit parent is
+ * Resolve the session that must own the Fleet loop. An explicit parent is
  * used only after the caller has validated it; otherwise the loop attaches to
- * the root coordinator found by the caller. `undefined` means no owner exists,
+ * the root orchestrator found by the caller. `undefined` means no owner exists,
  * so the caller must fail instead of creating a top-level loop session.
  */
 export function pickLoopParent(
     explicitParent: string | undefined,
-    coordinator: string | undefined,
+    orchestrator: string | undefined,
 ): string | undefined {
     if (explicitParent) {
         return explicitParent
     }
-    return coordinator || undefined
+    return orchestrator || undefined
 }
 
 export type LoopArchiveOps = {
@@ -569,7 +569,7 @@ export type LoopSessionDeps = {
     targetSession(sessionID: string): Promise<LoopSessionInfo | undefined>
     /** Engine-owned single-owner lease that must be held before any loop session is created. */
     readonly lease: LoopLeasePort
-    /** Resolve the root fleet session that must own the loop; undefined means none exists. */
+    /** Resolve the root foreground fleet agent session that must own the Fleet loop; undefined means none exists. */
     resolveParent(projectRoot: string, parentSessionID?: string): Promise<string | undefined>
     /** Loop session id tracked in memory for this project root, if any. */
     liveSession(projectRoot: string): string | undefined
@@ -599,12 +599,14 @@ export type LoopSessionDeps = {
 }
 
 function requireLoopParent(): never {
-    throw new Error("Fleet loop sessions must be a subagent of a fleet session. Open a Fleet session and run a tick.")
+    throw new Error(
+        "Fleet loop sessions must be a subagent of a foreground fleet agent session. Open a foreground fleet agent session and run a tick.",
+    )
 }
 
 /**
- * Ensure the project root has a live background loop session parented to the
- * resolved root fleet session. Reuse only sessions that are owned by the root
+ * Ensure the project root has a live Fleet loop parented to the
+ * resolved root foreground fleet agent session. Reuse only sessions that are owned by the root
  * and already have a parent; archive orphan sessions and replace them. Never
  * create a top-level loop: fail when no parent resolves or when the created
  * session comes back without a parent.
@@ -721,7 +723,7 @@ async function ensureLoopSessionLeased(
         )
     } catch (error) {
         throw new Error(
-            `Fleet loop sessions require agent ${LOOP_AGENT} and a parent fleet session: ${describeError(error)}. ` +
+            `Fleet loop sessions require agent ${LOOP_AGENT} and a parent foreground fleet agent session: ${describeError(error)}. ` +
                 "Install agents/fleet-loop.md and reload OpenCode.",
             { cause: error },
         )
@@ -1229,9 +1231,9 @@ async function recoverLoopModelLeased(
             action: "failed",
             matches: false,
             session: found.id,
-            error: "no parent fleet session is available for the loop replacement",
+            error: "no parent foreground fleet agent session is available for the loop replacement",
             next_step: withReload(
-                "Open a Fleet session in this project, then run fleet_model_recover again; " +
+                "Open a foreground fleet agent session in this project, then run fleet_model_recover again; " +
                     "the live loop session was left unchanged.",
             ),
         }
@@ -1599,8 +1601,8 @@ async function restartLoopSessionLeased(
     const parent = found.info.parentID ?? (await deps.resolveParent(projectRoot, parentSessionID))
     if (!parent) {
         return unchanged(
-            "no parent fleet session is available for the loop replacement",
-            "open a Fleet session in this project and run fleet_loop_restart again.",
+            "no parent foreground fleet agent session is available for the loop replacement",
+            "open a foreground fleet agent session in this project and run fleet_loop_restart again.",
         )
     }
     // A candidate retained by an earlier failed rollback is settled before a new
@@ -1734,7 +1736,7 @@ export type LoopIdentityResult = {
 
 /**
  * Existing loop sessions were created as the main `fleet` agent. Move only the
- * loop session to `fleet-loop`; never touch the coordinator named by
+ * loop session to `fleet-loop`; never touch the orchestrator named by
  * `parentSessionID`.
  */
 export async function migrateLoopSession(

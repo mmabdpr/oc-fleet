@@ -9,8 +9,8 @@ import {
     boardPresenceOf,
     clearStaleBoardTabs,
     compact,
-    coordinatorId,
-    coordinatorLabel,
+    orchestratorId,
+    orchestratorLabel,
     countsLine,
     createActionApi,
     createBoardActionsController,
@@ -191,14 +191,14 @@ test("visibleTasks filters by status and then id, title, or owner text", () => {
     assert.deepEqual(visibleTasks(tasks, "ready", "nothing"), [])
 })
 
-test("coordinator helpers pick a parent outside the current session", () => {
-    assert.equal(coordinatorId(null, "S-1"), undefined)
-    assert.equal(coordinatorId(loopInfo({ parent: "S-1" }), "S-1"), undefined)
-    assert.equal(coordinatorId(loopInfo({ parent: "S-2" }), "S-1"), "S-2")
-    assert.equal(coordinatorLabel(null, "S-1", "Open coordinator", "Return to coordinator"), "Open coordinator")
+test("orchestrator helpers pick a parent outside the current session", () => {
+    assert.equal(orchestratorId(null, "S-1"), undefined)
+    assert.equal(orchestratorId(loopInfo({ parent: "S-1" }), "S-1"), undefined)
+    assert.equal(orchestratorId(loopInfo({ parent: "S-2" }), "S-1"), "S-2")
+    assert.equal(orchestratorLabel(null, "S-1", "Open orchestrator", "Return to orchestrator"), "Open orchestrator")
     assert.equal(
-        coordinatorLabel(loopInfo({ session: "S-1" }), "S-1", "Open coordinator", "Return to coordinator"),
-        "Return to coordinator",
+        orchestratorLabel(loopInfo({ session: "S-1" }), "S-1", "Open orchestrator", "Return to orchestrator"),
+        "Return to orchestrator",
     )
 })
 

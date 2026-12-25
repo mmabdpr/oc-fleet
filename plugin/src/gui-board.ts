@@ -1,4 +1,4 @@
-import { coordinatorId, coordinatorLabel, type LoopInfo } from "./gui-controller.ts"
+import { orchestratorId, orchestratorLabel, type LoopInfo } from "./gui-controller.ts"
 import type { ColumnSort, SortState } from "./ui-model.ts"
 
 /** The persisted sort state shape a storage adapter stores and returns. */
@@ -77,17 +77,17 @@ export type BoardNavigationPorts = {
 export type BoardNavigationController = {
     /** Open the loop session tab when a loop exists. */
     openLoop(): void
-    /** The loop parent to surface as a coordinator, if it differs from this session. */
-    coordinator(): string | undefined
-    /** Open the coordinator session tab when one exists. */
-    openCoordinator(): void
-    /** The label for the coordinator button in its current state. */
-    coordinatorButtonLabel(): string
+    /** The loop parent to surface as an orchestrator, if it differs from this session. */
+    orchestrator(): string | undefined
+    /** Open the orchestrator session tab when one exists. */
+    openOrchestrator(): void
+    /** The label for the orchestrator button in its current state. */
+    orchestratorButtonLabel(): string
 }
 
-/** Move the board's loop/coordinator tab actions out of the JSX shell. */
+/** Move the board's loop/orchestrator tab actions out of the JSX shell. */
 export function createBoardNavigation(ports: BoardNavigationPorts): BoardNavigationController {
-    const coordinator = () => coordinatorId(ports.loop(), ports.sessionId())
+    const orchestrator = () => orchestratorId(ports.loop(), ports.sessionId())
 
     return {
         openLoop() {
@@ -95,18 +95,18 @@ export function createBoardNavigation(ports: BoardNavigationPorts): BoardNavigat
             if (!sessionId) return
             ports.openTab(ports.serverId(), sessionId)
         },
-        coordinator,
-        openCoordinator() {
-            const parent = coordinator()
+        orchestrator,
+        openOrchestrator() {
+            const parent = orchestrator()
             if (!parent) return
             ports.openTab(ports.serverId(), parent)
         },
-        coordinatorButtonLabel() {
-            return coordinatorLabel(
+        orchestratorButtonLabel() {
+            return orchestratorLabel(
                 ports.loop(),
                 ports.sessionId(),
-                ports.t("board.openCoordinator"),
-                ports.t("board.returnCoordinator"),
+                ports.t("board.openOrchestrator"),
+                ports.t("board.returnOrchestrator"),
             )
         },
     }

@@ -338,8 +338,8 @@ export type BoardModel = {
     error: string
     notice: string
     hasLoop: boolean
-    coordinator: string
-    coordinatorLabel: string
+    orchestrator: string
+    orchestratorLabel: string
     columns: BoardColumnModel[]
     detail: {
         id: string
@@ -429,8 +429,8 @@ export type BoardModelModule = {
     cardModel(task: BoardTask): BoardColumnModel["items"][number]
     columnSort(sorts: Record<string, BoardSort> | undefined, column: string): BoardSort | undefined
     compareTasks(left: BoardTask, right: BoardTask, sort: BoardSort): number
-    coordinatorId(loop: BoardLoop | null, sessionId: string): string
-    coordinatorLabel(loop: BoardLoop | null, sessionId: string, openLabel: string, backLabel: string): string
+    orchestratorId(loop: BoardLoop | null, sessionId: string): string
+    orchestratorLabel(loop: BoardLoop | null, sessionId: string, openLabel: string, backLabel: string): string
     countsLine(status: BoardStatus): string
     defaultDirection(key: string): string
     defaultSortState(): BoardSortState
@@ -584,7 +584,7 @@ export type BoardController = {
     context(): Promise<BoardState>
     fleetActions(): Promise<BoardState>
     openLoop(): BoardState
-    openCoordinator(): BoardState
+    openOrchestrator(): BoardState
     openView(session: BoardSession): Promise<BoardState>
     switchView(session: BoardSession | null): Promise<BoardState>
 }
@@ -631,7 +631,7 @@ export type BoardViewHandlers = {
     backDetail: () => void
     jumpDetail: (id: string, index: number) => void
     openLoop: () => void
-    openCoordinator: () => void
+    openOrchestrator: () => void
 }
 
 export type HostModule = {

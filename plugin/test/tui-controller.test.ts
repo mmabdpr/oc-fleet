@@ -34,7 +34,7 @@ import {
     HELP_TEXT,
     PAGE_SIZE,
     boardTaskFor,
-    coordinatorFor,
+    orchestratorFor,
     createActionApi,
     createBoardController,
     createDialogTracker,
@@ -801,7 +801,7 @@ test("fleet help uses the link sorts wording for the board shortcut", async () =
     assert.equal(help.calls[0].options.message, HELP_TEXT)
     assert.ok(
         HELP_TEXT.includes(
-            "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c coordinator.",
+            "Board controls: t tick · p pause/resume · s sort · d direction · y link sorts · l loop · c orchestrator.",
         ),
     )
     assert.doesNotMatch(HELP_TEXT, /sort sync/i)
@@ -1547,10 +1547,10 @@ test("pure board helpers select, merge, and navigate without host state", () => 
     assert.equal(filteredSelection(tasks, "ready", "", "D"), "R")
     assert.equal(filteredSelection([], "ready", "", "D"), null)
 
-    assert.equal(coordinatorFor(null, "s"), undefined)
-    assert.equal(coordinatorFor({ paused: false }, "s"), undefined)
-    assert.equal(coordinatorFor({ paused: false, parent: "p" }, "p"), undefined)
-    assert.equal(coordinatorFor({ paused: false, parent: "p" }, "s"), "p")
+    assert.equal(orchestratorFor(null, "s"), undefined)
+    assert.equal(orchestratorFor({ paused: false }, "s"), undefined)
+    assert.equal(orchestratorFor({ paused: false, parent: "p" }, "p"), undefined)
+    assert.equal(orchestratorFor({ paused: false, parent: "p" }, "s"), "p")
 
     assert.deepEqual(openedTaskState({ lane: "all", selectedId: null, detail: null, trail: [] }, doing), {
         lane: "doing",
@@ -2345,8 +2345,8 @@ test("board controller exposes board and current task selection", async () => {
     assert.equal(controller.boardTask(), undefined)
 })
 
-test("board controller opens loop and coordinator sessions", async () => {
-    const loop: LoopInfo = { paused: false, session: "loop", parent: "coordinator" }
+test("board controller opens loop and orchestrator sessions", async () => {
+    const loop: LoopInfo = { paused: false, session: "loop", parent: "orchestrator" }
     const { ports, rec } = boardPorts({
         call: async (method) => (method === "list" ? [] : method === "status" ? status() : {}),
         loop: async () => loop,
@@ -2357,9 +2357,9 @@ test("board controller opens loop and coordinator sessions", async () => {
 
     controller.openLoop()
     assert.deepEqual(rec.focus, ["loop"])
-    assert.equal(controller.coordinator(), "coordinator")
-    controller.openCoordinator()
-    assert.deepEqual(rec.focus, ["loop", "coordinator"])
+    assert.equal(controller.orchestrator(), "orchestrator")
+    controller.openOrchestrator()
+    assert.deepEqual(rec.focus, ["loop", "orchestrator"])
 
     const navigated = boardPorts({
         call: async (method) => (method === "list" ? [] : method === "status" ? status() : {}),
@@ -2370,23 +2370,23 @@ test("board controller opens loop and coordinator sessions", async () => {
     const navigatedController = createBoardController(navigated.ports)
     await navigatedController.refresh()
     navigatedController.openLoop()
-    navigatedController.openCoordinator()
-    assert.deepEqual(navigated.rec.navigate, ["loop", "coordinator"])
+    navigatedController.openOrchestrator()
+    assert.deepEqual(navigated.rec.navigate, ["loop", "orchestrator"])
 
     const returned = boardPorts({
         call: async (method) => (method === "list" ? [] : method === "status" ? status() : {}),
         loop: async () => loop,
-        currentSession: () => "coordinator",
+        currentSession: () => "orchestrator",
     })
     const returnedController = createBoardController(returned.ports)
     await returnedController.refresh()
-    assert.equal(returnedController.coordinator(), undefined)
-    returnedController.openCoordinator()
+    assert.equal(returnedController.orchestrator(), undefined)
+    returnedController.openOrchestrator()
     assert.deepEqual(returned.rec.focus, [])
 
     const noLoop = createBoardController(boardPorts().ports)
     noLoop.openLoop()
-    noLoop.openCoordinator()
+    noLoop.openOrchestrator()
 })
 
 test("board controller lane list is the board lanes without all", () => {

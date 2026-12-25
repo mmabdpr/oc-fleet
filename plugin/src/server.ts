@@ -644,7 +644,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return isLoopParentEligible(info, { projectRoot, loopIDs }) ? parentSessionID : undefined
     }
 
-    const coordinatorSession = async (
+    const orchestratorSession = async (
         projectRoot: string,
         loopIDs: ReadonlyArray<string>,
     ): Promise<string | undefined> => {
@@ -667,8 +667,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const resolveLoopParent = async (projectRoot: string, parentSessionID?: string): Promise<string | undefined> => {
         const loopIDs = await loopIDsFor(projectRoot)
         const explicit = await validParent(projectRoot, parentSessionID, loopIDs)
-        const coordinator = explicit ? undefined : await coordinatorSession(projectRoot, loopIDs)
-        return pickLoopParent(explicit, coordinator)
+        const orchestrator = explicit ? undefined : await orchestratorSession(projectRoot, loopIDs)
+        return pickLoopParent(explicit, orchestrator)
     }
 
     const prepareLoopSession = async (
@@ -2277,7 +2277,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         editor.add({
             name: "fleet_loop_restart",
             description:
-                "Stop the background loop session and start a fresh one with empty context, even when its model already matches. Board state, checkpoints, leases, workers, and the pause marker are untouched; pass expected_session to replace only that session.",
+                "Stop the Fleet loop and start a fresh one with empty context, even when its model already matches. Board state, checkpoints, leases, workers, and the pause marker are untouched; pass expected_session to replace only that session.",
             input: schema({ expected_session: { type: "string" } }),
             execute: runTool("fleet_loop_restart"),
         })

@@ -76,7 +76,7 @@ export function globalCommands(actions: FleetActions, helpEnabled: () => boolean
         {
             id: "oc-fleet.restartLoop",
             title: "Fleet: Restart loop session",
-            description: "Replace the background loop session and show the new session id",
+            description: "Replace the Fleet loop and show the new session id",
             group: "Fleet",
             palette: true,
             run: actions.restartLoop,
@@ -255,7 +255,7 @@ export type BoardCommandPorts = {
     direction(): void
     sync(): void
     loop(): void
-    coordinator(): void
+    orchestrator(): void
     boardTags(): void
     laneTags(): void
     filter(): void
@@ -360,10 +360,16 @@ export function boardCommands(ports: BoardCommandPorts): TuiKeyCommand[] {
         },
         {
             id: "oc-fleet.board.coordinator",
-            title: "Fleet: Open coordinator",
+            title: "Fleet: Open orchestrator",
+            group: "Fleet",
+            run: ports.orchestrator,
+        },
+        {
+            id: "oc-fleet.board.orchestrator",
+            title: "Fleet: Open orchestrator",
             group: "Fleet",
             bind: "c",
-            run: ports.coordinator,
+            run: ports.orchestrator,
         },
         {
             id: "oc-fleet.board.filter",

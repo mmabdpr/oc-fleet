@@ -291,12 +291,12 @@ export function visibleTasks(tasks: readonly BoardTask[], status: string, filter
     })
 }
 
-export function coordinatorId(loop: LoopInfo | null, sessionId: string): string | undefined {
+export function orchestratorId(loop: LoopInfo | null, sessionId: string): string | undefined {
     const parent = loop?.parent
     return parent && parent !== sessionId ? parent : undefined
 }
 
-export function coordinatorLabel(loop: LoopInfo | null, sessionId: string, open: string, back: string): string {
+export function orchestratorLabel(loop: LoopInfo | null, sessionId: string, open: string, back: string): string {
     return loop?.session === sessionId ? back : open
 }
 

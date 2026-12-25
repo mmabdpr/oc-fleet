@@ -158,7 +158,7 @@ const TICK_HINT = "t tick · p pause/resume · s sort · d direction · y link s
 
 export function footerHintLines(viewMode: ViewMode): string[] {
     const mouse = viewMode === "popup" ? "" : " · click/wheel work"
-    return [...FOOTER_HINTS_HEAD, TAG_HINT, TICK_HINT, `l loop · c coordinator${mouse}`]
+    return [...FOOTER_HINTS_HEAD, TAG_HINT, TICK_HINT, `l loop · c orchestrator${mouse}`]
 }
 
 /** The board's per-attachment size limit, mirrored so the client can precheck. */
@@ -441,7 +441,7 @@ function BoardPanel(props: {
             selectTask: "select_task",
             applyFilter: "filter",
             openLoop: "open_loop",
-            openCoordinator: "open_coordinator",
+            openOrchestrator: "open_coordinator",
         },
         logRecord,
     )
@@ -554,8 +554,8 @@ function BoardPanel(props: {
     const openLoop = () => controller.openLoop()
     const currentSession = () => controller.currentSession()
     // Track the board signal so the affordance appears once the async loop load lands.
-    const coordinator = () => (board().loop ? controller.coordinator() : undefined)
-    const openCoordinator = () => controller.openCoordinator()
+    const orchestrator = () => (board().loop ? controller.orchestrator() : undefined)
+    const openOrchestrator = () => controller.openOrchestrator()
     const sortLane = () => sortLaneFor(controller.state().lane, controller.boardTask())
 
     ctx.keymap.layer(() => ({
@@ -592,7 +592,7 @@ function BoardPanel(props: {
             direction: () => toggleSortDirection(sortLane()),
             sync: toggleSync,
             loop: () => void openLoop(),
-            coordinator: () => void openCoordinator(),
+            orchestrator: () => void openOrchestrator(),
             filter: () => void panel.filter(),
             boardTags: () => void panel.boardTags(),
             laneTags: () => void panel.laneTags(),
@@ -709,10 +709,10 @@ function BoardPanel(props: {
                             {line(`Fleet loop${board().loop?.running ? " (running)" : ""}  [ open ]`)}
                         </text>
                     </Show>
-                    <Show when={coordinator()}>
-                        <text fg={muted} onMouseDown={openCoordinator}>
+                    <Show when={orchestrator()}>
+                        <text fg={muted} onMouseDown={openOrchestrator}>
                             {line(
-                                `${board().loop?.session === currentSession() ? "Return to coordinator" : "Open coordinator"}  [ open ]`,
+                                `${board().loop?.session === currentSession() ? "Return to orchestrator" : "Open orchestrator"}  [ open ]`,
                             )}
                         </text>
                     </Show>

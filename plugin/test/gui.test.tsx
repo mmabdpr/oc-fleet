@@ -2233,7 +2233,7 @@ describe("gui board interactions (collaboration tests)", () => {
         }
     })
 
-    it("opens the coordinator session tab from the coordinator control", async () => {
+    it("opens the orchestrator session tab from the orchestrator control", async () => {
         // Arrange
         const harness = boardHarness({ loop: () => loopInfo({ session: "ses_loop", parent: "ses_parent" }) })
         const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
@@ -2241,7 +2241,7 @@ describe("gui board interactions (collaboration tests)", () => {
             await flush()
 
             // Act
-            button(mounted.container, "board.openCoordinator").click()
+            button(mounted.container, "board.openOrchestrator").click()
 
             // Assert
             expect(harness.tabs).toContainEqual({ server: "srv_1", id: "ses_parent" })
@@ -2250,7 +2250,7 @@ describe("gui board interactions (collaboration tests)", () => {
         }
     })
 
-    it("refreshes the loop controls to a return-to-coordinator action", async () => {
+    it("refreshes the loop controls to a return-to-orchestrator action", async () => {
         // Arrange
         let loopValue: LoopInfo | null = loopInfo({ session: "ses_loop", parent: "ses_parent" })
         const harness = boardHarness({ loop: () => loopValue })
@@ -2264,13 +2264,13 @@ describe("gui board interactions (collaboration tests)", () => {
             await flush()
 
             // Assert
-            expect(hasButton(mounted.container, "board.returnCoordinator")).toBe(true)
+            expect(hasButton(mounted.container, "board.returnOrchestrator")).toBe(true)
         } finally {
             mounted.dispose()
         }
     })
 
-    it("opens the coordinator tab from the return-coordinator control", async () => {
+    it("opens the orchestrator tab from the return-orchestrator control", async () => {
         // Arrange
         const harness = boardHarness({ loop: () => loopInfo({ session: "ses_current", parent: "ses_parent" }) })
         const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
@@ -2278,7 +2278,7 @@ describe("gui board interactions (collaboration tests)", () => {
             await flush()
 
             // Act
-            button(mounted.container, "board.returnCoordinator").click()
+            button(mounted.container, "board.returnOrchestrator").click()
 
             // Assert
             expect(harness.tabs).toContainEqual({ server: "srv_1", id: "ses_parent" })

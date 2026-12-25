@@ -118,7 +118,7 @@ const HANDLER_NAMES: ReadonlyArray<keyof BoardViewHandlers> = [
     "backDetail",
     "jumpDetail",
     "openLoop",
-    "openCoordinator",
+    "openOrchestrator",
 ]
 
 type RecordedCall = { name: string; args: unknown[] }
@@ -572,7 +572,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-version"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-tick-line"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-open-loop"), undefined)
-            assert.equal(findUiNode(rendered.node, "fleet-open-coordinator"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-open-orchestrator"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-task-actions"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-rules"), undefined)
             assert.equal(findUiNode(rendered.node, "fleet-fleet-actions")?.props.text, "Fleet actions")

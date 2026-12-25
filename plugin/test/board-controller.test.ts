@@ -2605,14 +2605,21 @@ test("fleetActions opens the rules panel", async () => {
     assert.equal(state.rules.rules[0]?.id, "R-0001")
 })
 
-test("fleetActions opens the coordinator session", async () => {
+test("fleetActions opens the orchestrator session", async () => {
     // Arrange
-    const harness = await readyHarness({ selects: ["coordinator"] })
+    const harness = await readyHarness({ selects: ["orchestrator"] })
 
     // Act
     await harness.controller.fleetActions()
 
     // Assert
+    assert.deepEqual(
+        harness.calls.selects[0]?.options.find((option) => option.value === "orchestrator"),
+        {
+            value: "orchestrator",
+            label: "Orchestrator",
+        },
+    )
     assert.deepEqual(harness.calls.tabs, ["ses_parent"])
 })
 
@@ -2639,18 +2646,18 @@ test("openLoop opens the loop session tab", async () => {
     assert.deepEqual(harness.calls.tabs, ["ses_child"])
 })
 
-test("openCoordinator reports when no coordinator session exists", async () => {
+test("openOrchestrator reports when no orchestrator session exists", async () => {
     // Arrange
     const harness = await readyHarness({ loop: { session: "ses_child" } })
 
     // Act
-    harness.controller.openCoordinator()
+    harness.controller.openOrchestrator()
 
     // Assert
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "No coordinator session.", variant: "default" })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "No orchestrator session.", variant: "default" })
 })
 
-test("openCoordinator treats the coordinator's own session as no parent link", async () => {
+test("openOrchestrator treats the orchestrator's own session as no parent link", async () => {
     // Arrange
     const harness = await readyHarness({
         loop: { session: "ses_child", parent: "ses_child" },
@@ -2658,29 +2665,29 @@ test("openCoordinator treats the coordinator's own session as no parent link", a
     })
 
     // Act
-    harness.controller.openCoordinator()
+    harness.controller.openOrchestrator()
 
     // Assert
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "No coordinator session.", variant: "default" })
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "No orchestrator session.", variant: "default" })
 })
 
-test("openCoordinator falls back to the shell loop after a failed board load", async () => {
+test("openOrchestrator falls back to the shell loop after a failed board load", async () => {
     // Arrange
     const harness = await readyHarness({ queryErrors: { board_tasks: new Error("connection refused") } })
 
     // Act
-    harness.controller.openCoordinator()
+    harness.controller.openOrchestrator()
 
     // Assert
     assert.deepEqual(harness.calls.tabs, ["ses_parent"])
 })
 
-test("openCoordinator opens the parent session tab", async () => {
+test("openOrchestrator opens the parent session tab", async () => {
     // Arrange
     const harness = await readyHarness()
 
     // Act
-    harness.controller.openCoordinator()
+    harness.controller.openOrchestrator()
 
     // Assert
     assert.deepEqual(harness.calls.tabs, ["ses_parent"])
