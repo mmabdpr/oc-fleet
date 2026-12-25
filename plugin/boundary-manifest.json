@@ -4,6 +4,7 @@
     "src/config-acceptance.ts",
     "src/fleet-guard.ts",
     "src/fleet-state.ts",
+    "src/glossary-view.ts",
     "src/gui-board.ts",
     "src/gui-controller.ts",
     "src/loop-policy.ts",
@@ -33,6 +34,7 @@
   "adapters": [
     "src/engine.ts",
     "src/gui-attachments.ts",
+    "src/gui-dialog-body.tsx",
     "src/gui-ipc.ts",
     "src/gui-shell.ts",
     "src/gui.tsx",

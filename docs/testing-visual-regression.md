@@ -63,11 +63,14 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   excluded from baseline geometry. It exposes `dismissDialog()` for host
   dismissal tests and never calls the task dialog callback from `Dialog.Close()`.
   `fixtures/tui-host.tsx` reads `TUI_HOST_STATE`
-  (`populated|empty|loading|error|blocked`).
+  (`populated|empty|loading|error|blocked`) and the optional `TUI_HOST_ACTION`
+  (`glossary` waits for the `oc-fleet.open` keymap command and runs
+  `/fleet glossary` through the real keymap dispatch).
 - `harness/board-data.ts` owns the fixture data: populated, empty, blocked (with a
-  reason), and a token-variant board covering `XS`/`S`/`M`/`L` sizes and
-  trivial/standard/risky/unclassified risks. Fixtures never touch the user's
-  board, layout, or `drafts.sqlite`.
+  reason), a token-variant board covering `XS`/`S`/`M`/`L` sizes and
+  trivial/standard/risky/unclassified risks, and glossary rows with active terms,
+  aliases, a long definition and alias list, and one archived term that the view
+  filters out. Fixtures never touch the user's board, layout, or `drafts.sqlite`.
 
 ## Covered scenarios
 
@@ -83,6 +86,14 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   `host-dialog-task` present), both with full-size screenshots and baselines.
 - `gui-tokens`: side panel against the token-variant board, comparing the layout
   baseline and the exact design-token baseline.
+- Glossary: `gui-glossary-side`, `gui-glossary-popup`, and `gui-glossary-inbox`
+  open **Fleet actions → Open glossary** in the sidebar, popup, and 360px Inbox
+  layouts. They assert the glossary panel replaces the board region, active terms
+  and avoid aliases render while the archived term is omitted, the layout analyzer
+  reports no violations, and the browser RPC journal contains only the glossary
+  query for the open action. `tui-glossary` runs the TUI glossary action, analyzes
+  the dialog as an overlay, and asserts the rendered terms, definitions, and avoid
+  aliases.
 - TUI: 150x45 populated panel, empty, loading, error, blocked, and open sort
   dialog; narrow 80x50 panel and 150x45 popup populated only.
 - Seeded regressions run through the real plugin and are asserted directly
@@ -114,12 +125,18 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   layout; board dialog and columns absent in the Inbox scenario). Host dismissal
   tests verify `onDismiss` clears the detail state, removes the overlay, and
   restores the board popup in the narrow layout.
-- **Risk and size badges use reviewed semantic tokens.** Standard risk resolves to
-  the link color (`rgb(77, 163, 255)`), risky to danger (`rgb(224, 108, 117)`),
-  trivial to `rgb(152, 195, 121)`, unclassified to `rgb(136, 136, 136)`; risk
-  badges render a visible border; metadata is 10px, with bordered, rounded, padded
-  badge rows, size text in the weak text token, and priority text in the base text
-  token. State-based view tests assert the CSS token fallbacks and color mapping.
+- **Risk and size badges use reviewed semantic tokens.** The semantic host
+  risk-tone mapping resolves standard risk to `status-info`
+  (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),
+  trivial to `status-success` (`rgb(152, 195, 121)`), and unclassified to
+  `text-weak` (`rgb(154, 160, 166)`); the `gui-tokens` baseline records these
+  resolved host colors. Browser-rendered badges keep CSS variable fallbacks
+  (`var(--text-link, #4da3ff)`, `var(--text-danger, #e06c75)`,
+  `var(--text-success, #98c379)`, `var(--text-weak, #888)`) for hosts without
+  those variables. Risk badges render a visible border; metadata is 10px, with
+  bordered, rounded, padded badge rows, size text in the weak text token, and
+  priority text in the base text token. State-based view tests assert the
+  semantic host risk roles and the CSS token fallbacks.
 
 The earlier gates missed wrapped columns, inline detail, and restyled badges
 because baselines recorded no row positions, no overlay ancestry, and no computed

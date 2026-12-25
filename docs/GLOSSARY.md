@@ -40,6 +40,16 @@ Writes go only through these commands:
   restores an archived term.
 - `fleet_term_archive` retires a term. Terms are never deleted.
 
+## Viewing the glossary
+
+The board GUI (popup, side panel, and Inbox layouts) opens a read-only glossary
+from **Fleet actions → Open glossary**. It lists the active terms, ordered by
+name, each with its definition and the aliases to avoid. In the terminal UI,
+run `/fleet glossary` for the same list. Both views load the terms through the
+`fleet_glossary` query, refresh with the board, and show explicit loading, empty,
+or error states instead of a blank list. Neither view can add, change, or archive
+a term; use the write commands below for that.
+
 ## How agents use it
 
 The orchestrator loads the applicable terms for a task and includes them under a
@@ -78,6 +88,8 @@ alias rule and are kept for compatibility; see the decisions that follow.
 | lease | Time-limited ownership of a claimed task | |
 | claim | Taking a ready task and starting its lease | |
 | checkpoint | Progress note with the next exact step | |
+| quota stop | Request to retire a loop session whose model quota is exhausted | |
+| quota stop intent | Journaled, correlated request to retire one named loop session after a quota stop; pending until acknowledged | |
 | handoff | Returning a task to ready so another worker resumes | |
 | assumption | Reversible choice recorded with its reason | |
 | postmortem | Record of a major bug and its prevention | |
@@ -93,6 +105,8 @@ alias rule and are kept for compatibility; see the decisions that follow.
 | integrate | Merge reviewed branches into the local base branch | |
 | deliver | Push a branch and open its change request | |
 | delivery | State of a task's change request | |
+| mutation gate | Opt-in submit gate that seeds deterministic mutants on added C# production lines and rejects a submit on a surviving mutant or an untrustworthy verdict | |
+| mutant | One deterministic fixed-operator change to a single added production line, applied in an isolated fixture copy and classified as killed, discarded, or survived | |
 
 ## Convention decisions
 
@@ -129,7 +143,9 @@ deprecated alias first; these decisions only fix the vocabulary.
 - **Reason:** both providers are supported, and a provider word in neutral text
   misleads users of the other.
 - **Compatibility:** tool names containing `pr`, such as `fleet_merge_pr`, are
-  kept permanently, because agents call them by name.
+  kept permanently, because agents call them by name. The neutral tool
+  `fleet_merge_change_request` does the same thing; both names send the same
+  request to the engine, and `fleet_merge_pr` is never deprecated.
 
 ### Rule kind "forbidden"
 
@@ -205,6 +221,36 @@ use in prose.
 - **Compatibility:** the old names remain registered as deprecated aliases for
   at least one release and call the same handler. See the tool rename note in
   [INSTALL.md](INSTALL.md).
+
+### Hygiene pass
+
+- **Decision:** the periodic maintenance task that keeps task columns and
+  metadata clean is called the **hygiene pass**, not a board review. The tools
+  are `fleet_hygiene_pass`, `fleet_hygiene_pass_status`, and
+  `fleet_hygiene_pass_complete`.
+- **Reason:** "board review" read as a review of a task, which is a different
+  step.
+- **Compatibility:** `fleet_board_review`, `fleet_board_review_status`, and
+  `fleet_board_review_complete` remain registered as deprecated aliases for at
+  least one release and call the same handlers. See the tool rename note in
+  [INSTALL.md](INSTALL.md).
+
+### List, show, and write tool names
+
+- **Decision:** the existing convention is kept as is. Tools that read many
+  items use a plural noun (`fleet_rules`, `fleet_glossary`, `fleet_postmortems`),
+  tools that read one item use `_show` (`fleet_rule_show`,
+  `fleet_glossary_show`, `fleet_postmortem_show`), and tools that change state
+  use an action verb in the name (`fleet_term_add`, `fleet_rule_update`,
+  `fleet_postmortem_close`). No existing tool is renamed.
+
+### Remote board sync parameter
+
+- **Decision:** sync tools take the remote project board as `remote_board`, so
+  it is not confused with the local board.
+- **Compatibility:** `board` is still accepted with the same shape. Giving
+  both with different values is rejected with an error; giving both with equal
+  values is accepted.
 
 ### Subagent
 

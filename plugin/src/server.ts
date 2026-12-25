@@ -45,6 +45,7 @@ import {
     loopRoutingMarkerKey,
     loopSessionArchiveFailure,
     redactSessionIds,
+    scrubSessionIds,
     type LoopCandidateClearReply,
     type LoopCandidateOutcome,
     type LoopCandidatePort,
@@ -58,6 +59,7 @@ import {
     recoverLoopModel,
     restartLoopSession,
     settleLoopCandidateLeased,
+    createQuotaStopPort,
     rejectedConfigError,
     resolveAgentModels,
     routingFromBinding,
@@ -75,6 +77,7 @@ import {
     type OwnerLivenessMap,
     type OwnerReport,
     type RecoveredOwner,
+    isSessionNotFound,
 } from "./session-liveness.ts"
 import { decodeConfigBytes, evaluateConfig } from "./config-acceptance.ts"
 import { detectOverrides, readOpenCodeOverrides } from "./opencode-overrides.ts"
@@ -131,6 +134,19 @@ export const DEPRECATED_TOOL_ALIASES = {
     fleet_delivery_refresh: "fleet_delivery",
     fleet_bind_session: "fleet_attach",
     fleet_recover_leases: "fleet_recover",
+    fleet_hygiene_pass: "fleet_board_review",
+    fleet_hygiene_pass_status: "fleet_board_review_status",
+    fleet_hygiene_pass_complete: "fleet_board_review_complete",
+} as const satisfies Record<string, string>
+
+/**
+ * Provider-neutral public tool names whose older provider-specific name is a
+ * permanent compatibility alias. Each key is the new name and each value the
+ * engine tool both names share a handler with. Unlike deprecated aliases, the
+ * older name is never scheduled for removal.
+ */
+export const PERMANENT_TOOL_ALIASES = {
+    fleet_merge_change_request: "fleet_merge_pr",
 } as const satisfies Record<string, string>
 
 type AliasedTool = Omit<Parameters<ToolEditor["add"]>[0], "name" | "execute">
@@ -149,6 +165,39 @@ function registerRenamedTool(
         execute,
     })
     editor.add({ name: renamed, ...definition, execute })
+}
+
+/** Registers a neutral tool name and its permanent alias with the same schema and executor. */
+function registerPermanentTool(
+    editor: ToolEditor,
+    neutral: keyof typeof PERMANENT_TOOL_ALIASES,
+    definition: AliasedTool,
+    execute: Parameters<ToolEditor["add"]>[0]["execute"],
+): void {
+    editor.add({
+        name: PERMANENT_TOOL_ALIASES[neutral],
+        ...definition,
+        description: `Compatibility alias of ${neutral}. ${definition.description}`,
+        execute,
+    })
+    editor.add({ name: neutral, ...definition, execute })
+}
+
+/** Thrown when a sync call names a remote board through both board and remote_board with different values. */
+export const REMOTE_BOARD_CONFLICT = "board and remote_board both given with different values; pass only remote_board"
+
+/**
+ * Maps the remote_board sync parameter onto the engine's board parameter. The
+ * older board name stays accepted. Both given with equal values is fine; both
+ * given with different values is rejected rather than silently picking one.
+ */
+export function normalizeRemoteBoard(input: JsonObject): JsonObject {
+    const { remote_board: remote, ...rest } = input
+    if (remote === undefined) return input
+    if (rest.board !== undefined && JSON.stringify(remote) !== JSON.stringify(rest.board)) {
+        throw new Error(REMOTE_BOARD_CONFLICT)
+    }
+    return { ...rest, board: remote }
 }
 
 /** Narrow session/storage/RPC/tool ports the server depends on at the OpenCode boundary. */
@@ -301,6 +350,11 @@ function methodNotCallable(method: string): Error & { code: string } {
 }
 
 export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDeps): Promise<() => void> {
+    const consoleOutput: FleetServerDeps["console"] = {
+        info: (line) => deps.console.info(scrubSessionIds(line)),
+        warn: (line) => deps.console.warn(scrubSessionIds(line)),
+        error: (line) => deps.console.error(scrubSessionIds(line)),
+    }
     const root = ctx.location.project?.canonical || ctx.location.directory
     const session = createSessionClient(ctx.session)
     const pluginLog: FleetPluginLog =
@@ -365,7 +419,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     try {
         await engine.ensureCompatible(root)
     } catch (error) {
-        deps.console.error(`[oc-fleet] engine is not compatible: ${message(error)}`)
+        consoleOutput.error(`[oc-fleet] engine is not compatible: ${message(error)}`)
     }
     const loopSessions = new Map<string, string>()
     // The all-role routing fingerprint this instance applied for each root. A
@@ -376,6 +430,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     // worktree-backed session) while one agent transform serves both.
     const appliedRoutingByRoot = new Map<string, string>()
     const tickRunningByRoot = new Map<string, boolean>()
+    // The loop session whose tick turn is in flight for each root, and every
+    // session this instance retired. A retired session never posts a tick report
+    // and never clears the slot a replacement tick owns.
+    const tickSessionByRoot = new Map<string, string>()
+    const retiredSessions = new Set<string>()
     const maintainingByRoot = new Set<string>()
     const maintenanceFailures = new Map<string, { failures: number; retryAt: number; lastError: string }>()
     const tickRoots = new Set<string>([root])
@@ -404,7 +463,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             if (rejectedObservation.get(projectRoot) !== observation) {
                 rejectedObservation.set(projectRoot, observation)
-                deps.console.warn(
+                consoleOutput.warn(
                     `[oc-fleet] config_reload_rejected: keeping the last good agent models (reason=${reason})`,
                 )
             }
@@ -442,7 +501,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             applyAgentModels(editor, routing)
         })
         for (const conflict of detectOverrides(routing, deps.overrides(root)).conflicts) {
-            deps.console.warn(
+            consoleOutput.warn(
                 `[oc-fleet] ${conflict.source_path} conflicts with ${FLEET_CONFIG_PATH} agent_models` +
                     `${conflict.role ? ` for ${conflict.role}` : ""}: ` +
                     `${conflict.error ?? conflict.model}; the fleet configuration wins, remove the override.`,
@@ -466,11 +525,11 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             try {
                 await ctx.storage.set(loopRoutingMarkerKey(root), fingerprint)
             } catch (error) {
-                deps.console.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
+                consoleOutput.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
             }
         }
     } catch (error) {
-        deps.console.warn(`[oc-fleet] agent models are not configured: ${message(error)}`)
+        consoleOutput.warn(`[oc-fleet] agent models are not configured: ${message(error)}`)
     }
 
     // The engine child is shared by every project root in this server. Each
@@ -490,7 +549,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return claimed
         } catch (error) {
             emit(projectRoot, "plugin.tick", { action: "skip" })
-            deps.console.warn(`[oc-fleet] cannot claim ticker lease: ${message(error)}`)
+            consoleOutput.warn(`[oc-fleet] cannot claim ticker lease: ${message(error)}`)
             return false
         }
     }
@@ -507,13 +566,26 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 projectRoot,
             )
             .catch((error: unknown) => {
-                deps.console.warn(`[oc-fleet] cannot release ticker lease: ${message(error)}`)
+                consoleOutput.warn(`[oc-fleet] cannot release ticker lease: ${message(error)}`)
             })
     }
 
     const rememberSession = async (projectRoot: string, sessionID: string) => {
         loopSessions.set(projectRoot, sessionID)
         await ctx.storage.set(sessionKeyFor(projectRoot), sessionID)
+        // Best effort: the engine refuses a fenced session, and a failed record is
+        // repaired by the next restart, so it never blocks the replacement.
+        const placed = await enginePort(projectRoot)
+            .call<{ action?: string } | undefined>("loop_place", { session: sessionID }, projectRoot)
+            .catch((error: unknown) => {
+                consoleOutput.warn(`[oc-fleet] cannot record the loop placement: ${message(error)}`)
+                return undefined
+            })
+        // A session the engine accepts as the loop is live again; one it refuses
+        // stays retired locally too.
+        if (placed?.action !== "refused") {
+            retiredSessions.delete(sessionID)
+        }
     }
 
     const rememberParent = async (projectRoot: string, sessionID: string) => {
@@ -525,6 +597,18 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return await session.get(sessionID)
         } catch {
             return undefined
+        }
+    }
+
+    // Unlike getSessionInfo, only a missing or archived session reads as absent:
+    // a quota stop must stay pending while the host cannot answer.
+    const targetSession = async (sessionID: string) => {
+        try {
+            const info = await session.get(sessionID)
+            return info.time.archived ? undefined : info
+        } catch (error) {
+            if (isSessionNotFound(error, sessionID)) return undefined
+            throw error
         }
     }
 
@@ -575,7 +659,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             return selectLoopParent(response, loopIDs)
         } catch (error) {
-            deps.console.warn(`[oc-fleet] cannot find a parent session for the loop: ${message(error)}`)
+            consoleOutput.warn(`[oc-fleet] cannot find a parent session for the loop: ${message(error)}`)
             return undefined
         }
     }
@@ -614,6 +698,28 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const retireSession = async (projectRoot: string, sessionID: string) => {
+        // Fence in the engine first: from this point the old session cannot claim
+        // tasks, run tools, or report ticks, and the tasks it owns are released,
+        // even if the host turn keeps running. A failed fence aborts the caller
+        // before anything is archived or replaced.
+        try {
+            await enginePort(projectRoot).call("loop_fence", { session: sessionID }, projectRoot)
+        } catch (error) {
+            throw new Error(
+                `Fleet loop session ${sessionID} cannot be fenced; refusing to replace it: ${message(error)}.`,
+                { cause: error },
+            )
+        }
+        retiredSessions.add(sessionID)
+        // Abort only the slot this session owns; a replacement tick keeps its own.
+        if (tickSessionByRoot.get(projectRoot) === sessionID) {
+            tickSessionByRoot.delete(projectRoot)
+            tickRunningByRoot.set(projectRoot, false)
+        }
+        // Stop the in-flight host turn so no architect or worker is dispatched.
+        await session.interrupt(sessionID).catch((error: unknown) => {
+            consoleOutput.error(`[oc-fleet] retire interrupt failed: ${logMessage(error, sessionID)}`)
+        })
         // Archive before clearing tracking so a failed archive aborts the caller
         // instead of leaving a live loop behind while a replacement is created.
         try {
@@ -660,7 +766,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         try {
             await ctx.storage.set(loopRoutingMarkerKey(projectRoot), appliedRouting)
         } catch (error) {
-            deps.console.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
+            consoleOutput.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
         }
     }
 
@@ -702,7 +808,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             const tokens = last.tokens
             return (tokens.input ?? 0) + (tokens.cache?.read ?? 0) + (tokens.output ?? 0) + (tokens.reasoning ?? 0)
         } catch (error) {
-            deps.console.warn(`[oc-fleet] could not read loop context usage: ${logMessage(error, sessionID)}`)
+            consoleOutput.warn(`[oc-fleet] could not read loop context usage: ${logMessage(error, sessionID)}`)
             return null
         }
     }
@@ -714,7 +820,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             try {
                 forms = await session.forms(sessionID)
             } catch (error) {
-                deps.console.warn(`[oc-fleet] could not read loop forms: ${logMessage(error, sessionID)}`)
+                consoleOutput.warn(`[oc-fleet] could not read loop forms: ${logMessage(error, sessionID)}`)
             }
             let lastType: string | null = null
             let lastText: string | null = null
@@ -729,7 +835,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         }
                     }
                 } catch (error) {
-                    deps.console.warn(`[oc-fleet] could not read loop messages: ${logMessage(error, sessionID)}`)
+                    consoleOutput.warn(`[oc-fleet] could not read loop messages: ${logMessage(error, sessionID)}`)
                 }
             }
             return {
@@ -742,7 +848,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 last_message_text: lastText,
             }
         } catch (error) {
-            deps.console.warn(`[oc-fleet] could not inspect loop session: ${logMessage(error, sessionID)}`)
+            consoleOutput.warn(`[oc-fleet] could not inspect loop session: ${logMessage(error, sessionID)}`)
             return { exists: false }
         }
     }
@@ -759,7 +865,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             const readings = await readOwners(session, status.in_flight ?? [])
             return Object.keys(readings).length > 0 ? readings : undefined
         } catch (error) {
-            deps.console.warn(`[oc-fleet] could not read owner sessions: ${message(error)}`)
+            consoleOutput.warn(`[oc-fleet] could not read owner sessions: ${message(error)}`)
             return undefined
         }
     }
@@ -831,7 +937,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         const results = settled.flatMap((outcome) => (outcome.status === "fulfilled" ? [outcome.value] : []))
         settled.forEach((outcome) => {
             if (outcome.status === "rejected") {
-                deps.console.warn(`[oc-fleet] owner release failed: ${message(outcome.reason)}`)
+                consoleOutput.warn(`[oc-fleet] owner release failed: ${message(outcome.reason)}`)
             }
         })
         return {
@@ -843,7 +949,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     /** Reconcile owners, warning instead of failing the caller when it cannot. */
     const reconcileOwnersSafely = async (projectRoot: string): Promise<JsonObject> =>
         await reconcileOwners(projectRoot).catch((error: unknown) => {
-            deps.console.warn(`[oc-fleet] owner reconciliation failed: ${message(error)}`)
+            consoleOutput.warn(`[oc-fleet] owner reconciliation failed: ${message(error)}`)
             return {}
         })
 
@@ -876,18 +982,18 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         onFailure?: (error: unknown) => void,
     ): Promise<boolean> => {
         try {
-            deps.console.info(
+            consoleOutput.info(
                 `[oc-fleet] full-compacting loop session at ${usage} context tokens; keeping the same session`,
             )
             await session.compact(sessionID)
             await session.wait(sessionID)
-            deps.console.info("[oc-fleet] loop compaction requested; continuing in the same session")
+            consoleOutput.info("[oc-fleet] loop compaction requested; continuing in the same session")
             return true
         } catch (error) {
             if (onFailure) {
                 onFailure(error)
             } else {
-                deps.console.error(`[oc-fleet] loop compaction failed: ${logMessage(error, sessionID)}`)
+                consoleOutput.error(`[oc-fleet] loop compaction failed: ${logMessage(error, sessionID)}`)
             }
             return false
         }
@@ -950,7 +1056,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             try {
                 status = await enginePort(projectRoot).call<LoopStatus>("loop_status", {}, projectRoot)
             } catch (error) {
-                deps.console.warn(`[oc-fleet] could not read loop status for context maintenance: ${message(error)}`)
+                consoleOutput.warn(`[oc-fleet] could not read loop status for context maintenance: ${message(error)}`)
                 return
             }
             if (status?.paused !== true || typeof status.context_limit !== "number" || status.context_limit <= 0) {
@@ -978,7 +1084,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     projectRoot,
                 )
             } catch (error) {
-                deps.console.warn(`[oc-fleet] could not evaluate paused loop context: ${logMessage(error, sessionID)}`)
+                consoleOutput.warn(`[oc-fleet] could not evaluate paused loop context: ${logMessage(error, sessionID)}`)
                 return
             }
             if (!requestsLoopCompaction(decision)) {
@@ -1011,7 +1117,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 lastError: text,
             })
             if (previousFailure?.lastError !== text) {
-                deps.console.error(`[oc-fleet] loop compaction failed: ${text}`)
+                consoleOutput.error(`[oc-fleet] loop compaction failed: ${text}`)
             }
         } finally {
             // The outer finally still runs when releaseLease throws, so a
@@ -1040,10 +1146,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 try {
                     const renewed = await port.call<{ action: string }>("loop_lease_acquire", { owner }, projectRoot)
                     if (renewed.action !== "granted") {
-                        deps.console.warn(`[oc-fleet] loop lease renewal was not granted: ${renewed.action}`)
+                        consoleOutput.warn(`[oc-fleet] loop lease renewal was not granted: ${renewed.action}`)
                     }
                 } catch (error) {
-                    deps.console.warn(`[oc-fleet] loop lease renewal failed: ${message(error)}`)
+                    consoleOutput.warn(`[oc-fleet] loop lease renewal failed: ${message(error)}`)
                 }
             }
             const timer = deps.setInterval(() => {
@@ -1064,7 +1170,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     } catch (error) {
                         // A failed release lapses with the lease lifetime and must not
                         // replace the operation's own result or error.
-                        deps.console.warn(`[oc-fleet] cannot release the loop lease: ${message(error)}`)
+                        consoleOutput.warn(`[oc-fleet] cannot release the loop lease: ${message(error)}`)
                     }
                 },
             }
@@ -1114,8 +1220,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         clearCandidate: (projectRoot, generation) =>
             enginePort(projectRoot).call<LoopCandidateClearReply>("loop_candidate_clear", { generation }, projectRoot),
     }
+    // Engine-owned quota stop journal: the plugin only relays these calls.
+    const quotaStopPort = createQuotaStopPort(
+        (method, params, projectRoot) => enginePort(projectRoot).call(method, params, projectRoot),
+        () => deps.ids.uuid(),
+    )
 
     const loopSessionDeps: LoopSessionDeps = {
+        quotaStop: quotaStopPort,
+        targetSession: targetSession,
         lease: loopLease,
         resolveParent: resolveLoopParent,
         liveSession: (projectRoot) => loopSessions.get(projectRoot),
@@ -1140,7 +1253,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         rememberAppliedModel: (projectRoot, model) =>
             rememberAppliedModel(projectRoot, model, appliedRoutingByRoot.get(routingRootKey(projectRoot))),
         logError: (message) => {
-            deps.console.error(message)
+            consoleOutput.error(message)
         },
     }
 
@@ -1175,7 +1288,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         rememberRoutingFingerprint: rememberRoutingFingerprint,
         createSession: fencedCreateSession,
         logError: (message) => {
-            deps.console.error(message)
+            consoleOutput.error(message)
         },
     }
 
@@ -1233,7 +1346,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 try {
                     deps.maintenanceLease.release(projectRoot, owner)
                 } catch (error) {
-                    deps.console.warn(`[oc-fleet] cannot release the recovery lease: ${message(error)}`)
+                    consoleOutput.warn(`[oc-fleet] cannot release the recovery lease: ${message(error)}`)
                 }
             }
             try {
@@ -1264,6 +1377,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             restartLoopSession(projectRoot, parentSessionID, expectedSession, {
                 ...loopModelRecoveryDeps,
                 candidates: loopCandidates,
+                quotaStop: quotaStopPort,
                 planRestart: (input) =>
                     enginePort(projectRoot).call<LoopRestartPlan>("loop_restart_plan", input, projectRoot),
             }),
@@ -1281,7 +1395,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         recordOutcome: async (projectRoot, sessionID, outcome) => {
             await enginePort(projectRoot).call("loop_stall_outcome", { session: sessionID, outcome }, projectRoot)
         },
-        warn: (line) => deps.console.warn(line),
+        warn: (line) => consoleOutput.warn(line),
     }
 
     const loopModelStatusFor = (projectRoot: string) => describeLoopModel(projectRoot, loopModelStatusDeps)
@@ -1383,7 +1497,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             } catch (error) {
                 // A maintenance failure must never escape the tick: the
                 // in-flight flag is cleared by fail() so later ticks still run.
-                deps.console.warn(`[oc-fleet] paused context maintenance failed: ${message(error)}`)
+                consoleOutput.warn(`[oc-fleet] paused context maintenance failed: ${message(error)}`)
             }
             return fail(pausedMessage(preflight.paused_reason))
         }
@@ -1449,7 +1563,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     try {
                         releaseLease()
                     } catch (error) {
-                        deps.console.warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
+                        consoleOutput.warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
                     }
                 }
                 state = recordCompactionResult(step.state, compacted)
@@ -1457,7 +1571,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
 
             if (step.kind === "rotate") {
-                deps.console.info(`[oc-fleet] engine requested loop rotation: ${step.reason}`)
+                consoleOutput.info(`[oc-fleet] engine requested loop rotation: ${step.reason}`)
                 const exhausted = sessionID
                 try {
                     // Retire and recreate under one lease hold so no other caller
@@ -1470,6 +1584,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         loopSessionDeps,
                     )
                 } catch (error) {
+                    consoleOutput.warn(`[oc-fleet] loop rotation failed: ${message(error)}`)
                     return fail(message(error))
                 }
                 state = step.state
@@ -1496,6 +1611,10 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             return fail(pausedMessage(latest.paused_reason))
         }
 
+        if (retiredSessions.has(sessionID)) {
+            return fail("the loop session was retired during admission")
+        }
+        tickSessionByRoot.set(projectRoot, sessionID)
         const started = await session
             .prompt({
                 sessionID: sessionID,
@@ -1504,8 +1623,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             })
             .then(() => true)
             .catch(async (error: unknown) => {
+                tickSessionByRoot.delete(projectRoot)
                 tickRunningByRoot.set(projectRoot, false)
-                deps.console.error(`[oc-fleet] tick admission failed: ${logMessage(error, sessionID)}`)
+                consoleOutput.error(`[oc-fleet] tick admission failed: ${logMessage(error, sessionID)}`)
                 await tickEngine
                     .call(
                         "loop_tick",
@@ -1516,7 +1636,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         projectRoot,
                     )
                     .catch((failure: unknown) => {
-                        deps.console.error(`[oc-fleet] cannot record tick failure: ${logMessage(failure, sessionID)}`)
+                        consoleOutput.error(`[oc-fleet] cannot record tick failure: ${logMessage(failure, sessionID)}`)
                     })
                 return false
             })
@@ -1528,6 +1648,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         void session
             .wait(sessionID)
             .then(async () => {
+                if (retiredSessions.has(sessionID)) return
                 const observation = await observeSession(sessionID)
                 await tickEngine
                     .call(
@@ -1539,11 +1660,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         projectRoot,
                     )
                     .catch((error: unknown) => {
-                        deps.console.error(`[oc-fleet] cannot record tick result: ${logMessage(error, sessionID)}`)
+                        consoleOutput.error(`[oc-fleet] cannot record tick result: ${logMessage(error, sessionID)}`)
                     })
             })
             .catch(async (error: unknown) => {
-                deps.console.error(`[oc-fleet] tick failed: ${logMessage(error, sessionID)}`)
+                if (retiredSessions.has(sessionID)) return
+                consoleOutput.error(`[oc-fleet] tick failed: ${logMessage(error, sessionID)}`)
                 await tickEngine
                     .call(
                         "loop_tick",
@@ -1554,11 +1676,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                         projectRoot,
                     )
                     .catch((failure: unknown) => {
-                        deps.console.error(`[oc-fleet] cannot record tick failure: ${logMessage(failure, sessionID)}`)
+                        consoleOutput.error(`[oc-fleet] cannot record tick failure: ${logMessage(failure, sessionID)}`)
                     })
             })
             .finally(() => {
-                tickRunningByRoot.set(projectRoot, false)
+                if (tickSessionByRoot.get(projectRoot) === sessionID) {
+                    tickSessionByRoot.delete(projectRoot)
+                    tickRunningByRoot.set(projectRoot, false)
+                }
             })
 
         return { started: true, session: sessionID }
@@ -1683,7 +1808,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const interruptLoop = async (sessionID: string) => {
         await session.interrupt(sessionID).catch((error: unknown) => {
-            deps.console.error(`[oc-fleet] pause interrupt failed: ${logMessage(error, sessionID)}`)
+            consoleOutput.error(`[oc-fleet] pause interrupt failed: ${logMessage(error, sessionID)}`)
         })
     }
 
@@ -1703,7 +1828,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         // The owned session is resolved independently so a status failure
         // still interrupts the loop turn.
         const info: Record<string, unknown> = await loopInfo(projectRoot).catch(async (error: unknown) => {
-            deps.console.warn(`[oc-fleet] cannot inspect loop state after pause: ${message(error)}`)
+            consoleOutput.warn(`[oc-fleet] cannot inspect loop state after pause: ${message(error)}`)
             const owned = await existingLoopSession(projectRoot)
             return owned ? { session: owned } : {}
         })
@@ -1912,7 +2037,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                       })
                   })
                   .catch((error: unknown) => {
-                      deps.console.error(`[oc-fleet] cannot install the opencode CLI guard: ${message(error)}`)
+                      consoleOutput.error(`[oc-fleet] cannot install the opencode CLI guard: ${message(error)}`)
                       return undefined
                   })
             : undefined
@@ -2089,6 +2214,16 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         (name: string) =>
         async (input: unknown, context: { sessionID?: string }): Promise<{ content: string }> =>
             await toolResult(name, (input ?? {}) as JsonObject, context.sessionID)
+
+    const runSyncTool =
+        (name: string) =>
+        async (input: unknown, context: { sessionID?: string }): Promise<{ content: string }> => {
+            try {
+                return await toolResult(name, normalizeRemoteBoard((input ?? {}) as JsonObject), context.sessionID)
+            } catch (error) {
+                return { content: `fleet error: ${message(error)}` }
+            }
+        }
 
     await ctx.tool.transform((editor) => {
         editor.namespace({
@@ -2367,12 +2502,15 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             execute: runTool("fleet_delivery_review"),
         })
 
-        editor.add({
-            name: "fleet_merge_pr",
-            description: "Merge a green, fleet-reviewed, mergeable PR/MR, then mark the task done.",
-            input: schema({ id: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_merge_pr"),
-        })
+        registerPermanentTool(
+            editor,
+            "fleet_merge_change_request",
+            {
+                description: "Merge a green, fleet-reviewed, mergeable change request, then mark the task done.",
+                input: schema({ id: { type: "string" } }, ["id"]),
+            },
+            runTool("fleet_merge_pr"),
+        )
 
         editor.add({
             name: "fleet_integrate",
@@ -2693,38 +2831,44 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             execute: runTool("fleet_rules_review_complete"),
         })
 
-        editor.add({
-            name: "fleet_board_review",
-            description: "Create or reuse the periodic board hygiene task. Use when a board review is due.",
-            input: schema({
-                interval_days: { type: "integer" },
-            }),
-            execute: runTool("fleet_board_review"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_hygiene_pass",
+            {
+                description: "Create or reuse the periodic hygiene pass task. Use when a hygiene pass is due.",
+                input: schema({ interval_days: { type: "integer" } }),
+            },
+            runTool("fleet_board_review"),
+        )
 
-        editor.add({
-            name: "fleet_board_review_status",
-            description: "Read whether the fleet board is due for periodic hygiene review and which task owns it.",
-            input: schema({}),
-            execute: runTool("fleet_board_review_status"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_hygiene_pass_status",
+            {
+                description:
+                    "Read whether the fleet board is due for its periodic hygiene pass and which task owns it.",
+                input: schema({}),
+            },
+            runTool("fleet_board_review_status"),
+        )
 
-        editor.add({
-            name: "fleet_board_review_complete",
-            description:
-                "Mark the periodic board review complete and schedule the next one. Call only after task columns and metadata are clean.",
-            input: schema({
-                interval_days: { type: "integer" },
-            }),
-            execute: runTool("fleet_board_review_complete"),
-        })
+        registerRenamedTool(
+            editor,
+            "fleet_hygiene_pass_complete",
+            {
+                description:
+                    "Mark the periodic hygiene pass complete and schedule the next one. Call only after task columns and metadata are clean.",
+                input: schema({ interval_days: { type: "integer" } }),
+            },
+            runTool("fleet_board_review_complete"),
+        )
 
         editor.add({
             name: "fleet_sync_plan",
             description:
                 "Dry-run GitHub/GitLab board sync. Discovers the board, snapshots it, and reports import/export/conflict actions without writing anything.",
             input: syncSchema(),
-            execute: runTool("fleet_sync_plan"),
+            execute: runSyncTool("fleet_sync_plan"),
         })
 
         editor.add({
@@ -2732,7 +2876,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             description:
                 "Enable opt-in board sync after the user explicitly confirms the dry-run plan. Never call without user confirmation.",
             input: syncSchema(["confirmed"]),
-            execute: runTool("fleet_sync_enable"),
+            execute: runSyncTool("fleet_sync_enable"),
         })
 
         editor.add({
@@ -2889,6 +3033,37 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         })
 
         editor.add({
+            name: "fleet_tdd_map",
+            description:
+                "Record the acceptance-to-test mapping for one acceptance criterion: put the criterion text (or its 1-based number) in reason and the proving test names in tests. Record one per criterion; the engine stores the claim and does not run the tests.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "tests", "reason"],
+            ),
+            execute: runTool("fleet_tdd_map"),
+        })
+
+        editor.add({
+            name: "fleet_tdd_revert",
+            description:
+                "Record the revert-fails check: the test command you ran with the production change reverted, and the mapped tests that failed. The engine stores the claim and the worktree head of the reverted state; it does not run the command. Never commit the revert.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    command: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "command", "tests"],
+            ),
+            execute: runTool("fleet_tdd_revert"),
+        })
+
+        editor.add({
             name: "fleet_heartbeat",
             description: "Extend a task lease while a worker is still active.",
             input: schema({ id: { type: "string" }, minutes: { type: "integer" } }, ["id"]),
@@ -2986,7 +3161,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             () => settleLoopCandidateLeased(projectRoot, { ...loopSessionDeps, candidates: loopCandidates }),
             "candidate-cleanup",
         ).catch((error: unknown) => {
-            deps.console.warn(`[oc-fleet] replacement candidate cleanup failed: ${message(error)}`)
+            consoleOutput.warn(`[oc-fleet] replacement candidate cleanup failed: ${message(error)}`)
         })
     }
 
@@ -2997,12 +3172,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                     // The stall poll runs before and independent of the tick, so a
                     // wedged turn that blocks every new tick is still recovered.
                     void watchLoopStall(projectRoot, loopStallDeps).catch((error: unknown) => {
-                        deps.console.error(`[oc-fleet] loop stall watch: ${message(error)}`)
+                        consoleOutput.error(`[oc-fleet] loop stall watch: ${message(error)}`)
                     })
                     void settleCandidateOnce(projectRoot)
                         .then(() => runTick(projectRoot))
                         .catch((error: unknown) => {
-                            deps.console.error(`[oc-fleet] tick loop: ${message(error)}`)
+                            consoleOutput.error(`[oc-fleet] tick loop: ${message(error)}`)
                         })
                     return
                 }
@@ -3010,13 +3185,13 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 // ticker owns the loop. Only the paused path needs maintenance;
                 // the live owner bounds context through tick admission.
                 void maintainPausedLoopContext(projectRoot).catch((error: unknown) => {
-                    deps.console.error(`[oc-fleet] paused context maintenance: ${message(error)}`)
+                    consoleOutput.error(`[oc-fleet] paused context maintenance: ${message(error)}`)
                 })
             })
         }
     }, POLL_MS)
 
-    deps.console.info(
+    consoleOutput.info(
         `[oc-fleet] ready for ${root}; board loop every ${POLL_MS / 1000}s; ` +
             `rpc=${registration ? "ok" : "missing"}`,
     )
@@ -3092,20 +3267,26 @@ function schema(properties: Record<string, unknown>, required?: string[]): ToolS
     }
 }
 
+/** Shape of the remote project board a sync names, shared by remote_board and its older board alias. */
+function remoteBoardSchema(): Record<string, unknown> {
+    return {
+        type: "object",
+        properties: {
+            owner: { type: "string" },
+            repo: { type: "string" },
+            number: { type: "integer" },
+        },
+        additionalProperties: false,
+    }
+}
+
 function syncSchema(required?: string[]): ToolSchema {
     return schema(
         {
             provider: { type: "string", enum: ["github", "gitlab"] },
             mode: { type: "string", enum: ["plan", "pull", "push", "bidirectional"] },
-            board: {
-                type: "object",
-                properties: {
-                    owner: { type: "string" },
-                    repo: { type: "string" },
-                    number: { type: "integer" },
-                },
-                additionalProperties: false,
-            },
+            board: remoteBoardSchema(),
+            remote_board: remoteBoardSchema(),
             mapping: { type: "object", additionalProperties: { type: "string" } },
             import_new: { type: "boolean" },
             export_new: { type: "boolean" },
@@ -3165,13 +3346,14 @@ export function createFileMaintenanceLease(
 ): MaintenanceLease {
     const warned = new Map<string, string>()
     const pathFor = (projectRoot: string) => filesystem.join(projectRoot, ".fleet", "loop", "maintenance.lock")
+    const warnLine = (line: string) => warn(scrubSessionIds(line))
     const warnOnce = (projectRoot: string, error: unknown) => {
         const text = message(error)
         if (warned.get(projectRoot) === text) {
             return
         }
         warned.set(projectRoot, text)
-        warn(`[oc-fleet] cannot use the loop maintenance lease; paused compaction may overlap: ${text}`)
+        warnLine(`[oc-fleet] cannot use the loop maintenance lease; paused compaction may overlap: ${text}`)
     }
     // Put a captured record back under the lease path unless a concurrent
     // holder already recreated it, then drop our captured name.
@@ -3222,7 +3404,7 @@ export function createFileMaintenanceLease(
             } catch (error) {
                 // A missing lease was already released or reclaimed.
                 if (!isNotFound(error)) {
-                    warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
+                    warnLine(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
                 }
                 return
             }
@@ -3231,7 +3413,7 @@ export function createFileMaintenanceLease(
                 const record = JSON.parse(filesystem.read(captured)) as { owner?: unknown }
                 owned = record.owner === owner
             } catch (error) {
-                warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
+                warnLine(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
             }
             try {
                 if (owned) {
@@ -3240,7 +3422,7 @@ export function createFileMaintenanceLease(
                     restore(captured, path)
                 }
             } catch (error) {
-                warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
+                warnLine(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
             }
         },
     }

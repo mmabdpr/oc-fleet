@@ -760,7 +760,7 @@ internal sealed class FleetEngineFactory : IEngineFactory
         var engine = new FleetEngine(
             root,
             new EnginePorts(
-                new FleetBoardSource(_paths, boards, _clock, _fileSystem, _boardGit),
+                new FleetBoardSource(_paths, boards, _clock, _fileSystem, _boardGit, _processRunner),
                 _paths,
                 _environment,
                 _git,
@@ -953,6 +953,7 @@ internal sealed class FleetEngine(
         var route = Routes.TryGetValue(method, out var found)
             ? found
             : throw new FleetException($"unknown method {method}", "unknown_method");
+        RejectFencedCaller(method, parameters);
         PrepareRequest(route.Lifecycle, method, parameters);
         return route.Handle(parameters);
     }
@@ -995,6 +996,10 @@ internal sealed class FleetEngine(
         ["loop_create_release"] = new(BoardLifecycle.Exempt, p => LoopCreateRelease(p)),
         ["loop_candidate_read"] = new(BoardLifecycle.Exempt, _ => LoopCandidateRead()),
         ["loop_candidate_clear"] = new(BoardLifecycle.Exempt, p => LoopCandidateClear(p)),
+        ["loop_fence"] = new(BoardLifecycle.Exempt, p => LoopFence(p)),
+        ["loop_place"] = new(BoardLifecycle.Exempt, p => LoopPlace(p)),
+        ["loop_quota_stop_record"] = new(BoardLifecycle.Exempt, p => LoopQuotaStopRecord(p)),
+        ["loop_quota_stop_ack"] = new(BoardLifecycle.Exempt, p => LoopQuotaStopAck(p)),
         ["loop_stall_observe"] = new(BoardLifecycle.Bound, p => LoopStallObserve(p)),
         ["loop_stall_outcome"] = new(BoardLifecycle.Bound, p => LoopStallOutcome(p)),
         ["loop_refresh_observe"] = new(BoardLifecycle.Bound, p => LoopRefreshObserve(p)),
@@ -1028,6 +1033,8 @@ internal sealed class FleetEngine(
         ["red"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Red)),
         ["green"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Green)),
         ["tdd_skip"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Skip)),
+        ["tdd_map"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Map)),
+        ["tdd_revert"] = new(BoardLifecycle.Bound, p => RecordTdd(p, TddKind.Revert)),
         ["quota_wait"] = new(BoardLifecycle.Bound, p => QuotaWait(p)),
         ["checkpoint"] = new(BoardLifecycle.Bound, p => Checkpoint(p)),
         ["handoff"] = new(BoardLifecycle.Bound, p => Handoff(p)),
@@ -1576,7 +1583,40 @@ internal sealed class FleetEngine(
 
     /// <summary>Query: projects the stored candidate, placement and generation without writing.</summary>
     private object LoopCandidateRead() =>
-        new { candidate = _lifecycle.Candidate, placement = _lifecycle.Placement, generation = _lifecycle.Generation };
+        new
+        {
+            candidate = _lifecycle.Candidate,
+            placement = _lifecycle.Placement,
+            generation = _lifecycle.Generation,
+            quota_stop = _lifecycle.PendingQuotaStop,
+        };
+
+    /// <summary>
+    /// Command: journals the intent to retire a stale session before the plugin
+    /// touches the host. Replies recorded, stale (generation differs) or pending
+    /// (an intent is already journaled); only recorded writes.
+    /// </summary>
+    private object LoopQuotaStopRecord(JsonElement parameters)
+    {
+        var expected = RequiredGeneration(parameters);
+        var stored = _lifecycle.RecordQuotaStop(expected, Required(parameters, "id"), Required(parameters, "session"));
+        var action = stored is not null ? "recorded" : _lifecycle.Generation != expected ? "stale" : "pending";
+        return new { action, generation = _lifecycle.Generation, quota_stop = _lifecycle.PendingQuotaStop };
+    }
+
+    /// <summary>
+    /// Command: acknowledges the intent <c>id</c>. Idempotent: replies acked,
+    /// stale (generation differs) or none (no such intent is pending, so a lost
+    /// acknowledgement that is replayed is harmless); only acked writes.
+    /// </summary>
+    private object LoopQuotaStopAck(JsonElement parameters)
+    {
+        var expected = RequiredGeneration(parameters);
+        var action = _lifecycle.AckQuotaStop(expected, Required(parameters, "id"))
+            ? "acked"
+            : _lifecycle.Generation != expected ? "stale" : "none";
+        return new { action, generation = _lifecycle.Generation, quota_stop = _lifecycle.PendingQuotaStop };
+    }
 
     /// <summary>
     /// Command: clears the candidate only at the expected generation. Replies
@@ -1590,6 +1630,73 @@ internal sealed class FleetEngine(
             ? "cleared"
             : _lifecycle.Generation != expected ? "stale" : "none";
         return new { action, generation = _lifecycle.Generation, candidate = _lifecycle.Candidate };
+    }
+
+    /// <summary>Methods a retired loop session may never call.</summary>
+    private static readonly HashSet<string> FencedGuarded = new(StringComparer.Ordinal)
+    {
+        "claim", "claim_next", "tool",
+    };
+
+    /// <summary>
+    /// Refuses a claim, tool call, or tick report from a retired loop session
+    /// before any counter, board, or loop state is touched.
+    /// </summary>
+    private void RejectFencedCaller(string method, JsonElement parameters)
+    {
+        if (FencedGuarded.Contains(method) && _lifecycle.IsFenced(Param(parameters, "session")))
+        {
+            throw new FleetException(
+                "this Fleet loop session was retired by a restart; it may not claim tasks or report ticks",
+                "loop_fenced");
+        }
+    }
+
+    /// <summary>
+    /// Command: retires a loop session. It is recorded durably, dropped as the
+    /// placement or candidate, and every task it still owns is requeued even
+    /// when the host reports it alive. Idempotent.
+    /// </summary>
+    private object LoopFence(JsonElement parameters)
+    {
+        var fenced = _lifecycle.Fence(Required(parameters, "session"));
+        var requeued = RequeueFencedOwners();
+        return new
+        {
+            action = fenced ? "fenced" : "already_fenced",
+            generation = _lifecycle.Generation,
+            requeued = requeued.Select(static released => released.Id).ToArray(),
+        };
+    }
+
+    /// <summary>Command: records the replacement as the loop placement; a fenced session is refused.</summary>
+    private object LoopPlace(JsonElement parameters)
+    {
+        var placed = _lifecycle.Place(Required(parameters, "session"));
+        return new { action = placed ? "placed" : "refused", generation = _lifecycle.Generation, placement = _lifecycle.Placement };
+    }
+
+    /// <summary>Releases every in-progress task owned by a fenced session, whatever the host reports.</summary>
+    private IReadOnlyList<RecoveredTask> RequeueFencedOwners()
+    {
+        var fenced = _lifecycle.Fenced;
+        if (fenced.Count == 0 || !ports.Paths.HasBoard(_root))
+        {
+            return [];
+        }
+
+        // Releasing owned tasks is the one board write a fence performs, so it
+        // binds the board itself; a fence before any session was retired never does.
+        OpenBoard();
+        var owned = Board().ListTasks(TaskStatus.Doing, false, null, false, null)
+            .Where(task => task.OwnerSession is { } owner && fenced.Contains(owner))
+            .ToDictionary(
+                task => task.Id,
+                task => SessionLiveness.Missing with { Claim = new ObservedClaim(task.OwnerSession, task.LeaseUntil, task.Attempts) },
+                StringComparer.Ordinal);
+        return owned.Count == 0
+            ? []
+            : Board().RecoverDeadOwners(new SessionLivenessMap(owned), "fleet-loop-fence");
     }
 
     private static long RequiredGeneration(JsonElement parameters) =>
@@ -2283,6 +2390,7 @@ internal sealed class FleetEngine(
     {
         var actor = Param(parameters, "actor") ?? "opencode";
         var recovered = Board().Recover(actor);
+        recovered = [.. recovered, .. RequeueFencedOwners()];
         if (Has(parameters, "owner_liveness"))
         {
             var liveness = SessionLivenessMap.Parse(parameters.GetProperty("owner_liveness"));
@@ -3219,19 +3327,22 @@ internal sealed class FleetBoardSource : IEngineBoardSource
     private readonly IClock _clock;
     private readonly IFleetFileSystem _files;
     private readonly IGit _git;
+    private readonly IProcessRunner _processRunner;
 
     public FleetBoardSource(
         IEnginePaths paths,
         IBoardSource boards,
         IClock clock,
         IFleetFileSystem files,
-        IGit git)
+        IGit git,
+        IProcessRunner? processRunner = null)
     {
         _paths = paths;
         _boards = boards;
         _clock = clock;
         _files = files;
         _git = git;
+        _processRunner = processRunner ?? new SystemProcessRunner();
     }
 
     public IEngineBoard? Open(string root)
@@ -3248,10 +3359,20 @@ internal sealed class FleetBoardSource : IEngineBoardSource
             new FleetBoardGlossaryAliasSource(board, new FleetGlossary(root, _clock, _files)),
             new GitGlossaryDiffSource(_git, root, board.ResolveBaseRef),
             new GlossaryAliasWarningLines(Console.Error.WriteLine));
+        var mutationGate = new MutationGate(
+            new FleetBoardMutationGateSource(board),
+            new GitMutationDiffSource(_git, root, board.ResolveBaseRef),
+            new GitMutationTestMap(_git, root),
+            new GitWorktreeMutationFixture(_git, _files, root),
+            new DotnetMutationTestProcess(_processRunner),
+            new MutationGateReportLines(Console.Error.WriteLine),
+            _clock);
         var commands = new BoardCommandHandler(
             new GlossaryAliasBoardWritePort(
                 new VisualEvidenceBoardWritePort(
-                    new FleetBoardWriteAdapter(board),
+                    new MutationBoardWritePort(
+                        new FleetBoardWriteAdapter(board),
+                        mutationGate),
                     new VisualEvidenceGate(new FleetBoardVisualEvidenceSource(board))),
                 aliasGate));
         var taskCommands = new BoardTaskCommandHandler(new FleetBoardTaskCommandAdapter(board));

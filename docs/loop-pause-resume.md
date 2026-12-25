@@ -396,14 +396,38 @@ Guarantees:
   maintenance lease, so exactly one replacement is created. A call that finds
   another loop operation holding the lease returns `busy`.
 - Board state, checkpoints, leases, and in-flight worker sessions are never
-  modified; workers orphaned by the replacement are reconciled afterwards
-  through the normal owner-liveness path.
+  modified, except for tasks claimed by the retired loop session itself (see
+  "Fencing the retired loop session" below); workers orphaned by the
+  replacement are reconciled afterwards through the normal owner-liveness path.
 - The pause marker is read only and reported as `paused`; restarting never
   pauses or resumes the loop.
 
 If the process stops after the old session is archived but before a new one is
 tracked, the next tick creates a session; `fleet_model_recover` also repairs
 this state.
+
+### Fencing the retired loop session
+
+Every path that retires a loop session (restart, model recovery, rotation)
+first fences it in the engine (`loop_fence`), then stops its in-flight turn,
+and only then archives it:
+
+- The fence is stored durably in the loop lifecycle record. From that moment
+  the engine refuses claims and tool calls from
+  the retired session with the error code `loop_fenced`, before any state is
+  touched. A tick report or decision from the old turn is dropped by the
+  plugin, which tracks retired sessions. A fence that cannot be stored aborts the restart and leaves the old
+  session untouched.
+- Tasks the retired session had already claimed are released back to ready
+  immediately, even when the host still reports the session alive. Recovery
+  releases any such task that appears later.
+- The plugin interrupts the old host turn (a failed interrupt is logged and
+  does not stop the restart, because the fence already blocks every effect),
+  and an old tick that finishes afterwards posts no report and does not clear
+  the tick slot of the replacement.
+- The replacement is recorded as the loop placement (`loop_place`); the engine
+  refuses to place a fenced session.
+- The engine remembers the 64 most recently fenced sessions.
 
 ### Restarting from the board
 

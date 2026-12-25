@@ -12,6 +12,7 @@ import {
     TASK_ACTION_LABELS as SHARED_TASK_ACTION_LABELS,
 } from "../src/ui-actions.ts"
 import { riskRole as sharedRiskRole } from "../src/tui-format.ts"
+import { projectGlossary } from "../src/glossary-view.ts"
 import {
     applyColumnSort as sharedApply,
     COLUMN_SORT_CHOICES as SHARED_COLUMN_SORT_CHOICES,
@@ -38,6 +39,7 @@ import {
     loadPsychoscript,
     psychoscriptPath,
     type BoardModelModule,
+    type BoardGlossaryTerm,
     type BoardSort,
     type BoardSortState,
     type BoardState,
@@ -137,6 +139,7 @@ function baseState(overrides: Partial<BoardState> = {}): BoardState {
         sort: defaultSortFixture(),
         detail: { id: "", task: null, history: [], loading: false, error: "" },
         rules: { open: false, rules: [], loading: false, error: "" },
+        glossary: { open: false, terms: [], loading: false, error: "" },
         viewMode: "side",
         sessionId: "",
         placement: "side",
@@ -1324,6 +1327,130 @@ unitCases("rulesModel", (rules: BoardState["rules"]) => model.rulesModel(rules),
     },
 ])
 
+unitCases("glossaryModel", (glossary: BoardState["glossary"]) => model.glossaryModel(glossary), [
+    {
+        name: "loading state",
+        input: { terms: [], loading: true, error: "" },
+        expected: { loading: true, error: "", empty: false, terms: [] },
+    },
+    {
+        name: "error state suppresses terms",
+        input: {
+            terms: [{ term: "agent", definition: "Prompt file." }],
+            loading: false,
+            error: "offline",
+        },
+        expected: { loading: false, error: "offline", empty: false, terms: [] },
+    },
+    {
+        name: "empty state",
+        input: { terms: [], loading: false, error: "" },
+        expected: { loading: false, error: "", empty: true, terms: [] },
+    },
+    {
+        name: "filters archived terms",
+        input: {
+            terms: [{ term: "retired", definition: "Old meaning.", aliases: ["legacy"], status: "archived" }],
+            loading: false,
+            error: "",
+        },
+        expected: { loading: false, error: "", empty: true, terms: [] },
+    },
+    {
+        name: "sorts terms, defaults aliases, filters archived, and maps avoid labels",
+        input: {
+            terms: [
+                {
+                    term: "workspace",
+                    definition: "Shared root.",
+                    aliases: ["working directory", "project root"],
+                },
+                { term: "Board", definition: "Task store." },
+                { term: "agent", definition: "Prompt file.", aliases: ["bot", "assistant"] },
+                { term: "retired", definition: "Old meaning.", aliases: ["old"], status: "archived" },
+            ],
+            loading: false,
+            error: "",
+        },
+        expected: {
+            loading: false,
+            error: "",
+            empty: false,
+            terms: [
+                {
+                    term: "agent",
+                    definition: "Prompt file.",
+                    aliases: ["bot", "assistant"],
+                    avoid: "avoid: bot, assistant",
+                },
+                { term: "Board", definition: "Task store.", aliases: [], avoid: "" },
+                {
+                    term: "workspace",
+                    definition: "Shared root.",
+                    aliases: ["working directory", "project root"],
+                    avoid: "avoid: working directory, project root",
+                },
+            ],
+        },
+    },
+])
+
+// Contract parity: the board GUI projection must expose the same terms, alias
+// lists, ordering, empty state, and error semantics as the shared projector.
+test("glossaryModel parity: ready rows match projectGlossary", () => {
+    // Arrange
+    const rows: BoardGlossaryTerm[] = [
+        { term: "workspace", definition: "Shared root.", aliases: ["working directory"] },
+        { term: "Board", definition: "Task store." },
+        { term: "retired", definition: "Old meaning.", aliases: ["old"], status: "archived" },
+    ]
+    const shared = projectGlossary(rows)
+
+    // Act
+    const projected = model.glossaryModel({ open: true, terms: rows, loading: false, error: "" })
+
+    // Assert
+    assert.equal(projected.empty, shared.state === "empty")
+    assert.equal(projected.error, shared.error ?? "")
+    assert.deepEqual(
+        projected.terms,
+        shared.entries.map((entry) => ({
+            term: entry.term,
+            definition: entry.definition,
+            aliases: [...entry.aliases],
+            avoid: entry.aliases.length > 0 ? `avoid: ${entry.aliases.join(", ")}` : "",
+        })),
+    )
+})
+
+test("glossaryModel parity: archived-only rows are empty like projectGlossary", () => {
+    // Arrange
+    const rows: BoardGlossaryTerm[] = [
+        { term: "retired", definition: "Old meaning.", aliases: ["old"], status: "archived" },
+    ]
+    const shared = projectGlossary(rows)
+
+    // Act
+    const projected = model.glossaryModel({ open: true, terms: rows, loading: false, error: "" })
+
+    // Assert
+    assert.equal(shared.state, "empty")
+    assert.deepEqual(projected, { loading: false, error: "", empty: true, terms: [] })
+})
+
+test("glossaryModel parity: query errors drop terms like projectGlossary", () => {
+    // Arrange
+    const rows: BoardGlossaryTerm[] = [{ term: "board", definition: "Task store." }]
+    const shared = projectGlossary(rows, "Glossary query failed.")
+
+    // Act
+    const projected = model.glossaryModel({ open: true, terms: rows, loading: false, error: "Glossary query failed." })
+
+    // Assert
+    assert.equal(shared.state, "error")
+    assert.deepEqual(projected, { loading: false, error: "Glossary query failed.", empty: false, terms: [] })
+})
+
 unitCases(
     "detailTrail",
     (input: { history: string[]; current: string; tasks: BoardTask[] }) =>
@@ -1779,6 +1906,7 @@ test("initialBoardState returns the idle in-process board projection", () => {
         sort: defaultSortFixture(),
         detail: { id: "", task: null, history: [], loading: false, error: "" },
         rules: { open: false, rules: [], loading: false, error: "" },
+        glossary: { open: false, terms: [], loading: false, error: "" },
         viewMode: "side",
         sessionId: "",
         placement: "side",
@@ -1816,6 +1944,7 @@ test("boardModel projects an idle unloaded board", () => {
     assert.equal(projected.region, "board")
     assert.equal(projected.detail, null)
     assert.equal(projected.rules, null)
+    assert.equal(projected.glossary, null)
     assert.equal(projected.missing, false)
 })
 
@@ -1878,6 +2007,49 @@ test("boardModel projects a loaded mobile board with filters, detail, rules, and
     assert.equal(projected.columns[1]?.items[0]?.id, "T-0002")
     assert.equal(projected.detail?.title, "Task T-0001")
     assert.equal(projected.rules?.rules[0]?.id, "R-0001")
+})
+
+test("boardModel projects an open glossary region and prioritizes it over rules", () => {
+    // Arrange
+    const state = readyState({
+        rules: { open: true, rules: [{ id: "R-0001", title: "Rule" }], loading: false, error: "" },
+        glossary: {
+            open: true,
+            terms: [
+                { term: "workspace", definition: "Shared root.", aliases: ["working directory"] },
+                { term: "agent", definition: "Prompt file.", aliases: ["bot"] },
+                { term: "retired", definition: "Old meaning.", status: "archived" },
+            ],
+            loading: false,
+            error: "",
+        },
+    })
+
+    // Act
+    const projected = project(state, 6)
+
+    // Assert
+    assert.equal(projected.region, "glossary")
+    assert.deepEqual(
+        projected.glossary?.terms.map((entry) => ({ term: entry.term, avoid: entry.avoid })),
+        [
+            { term: "agent", avoid: "avoid: bot" },
+            { term: "workspace", avoid: "avoid: working directory" },
+        ],
+    )
+    assert.equal(projected.rules?.rules[0]?.id, "R-0001")
+})
+
+test("boardModel treats an absent glossary state as closed", () => {
+    // Arrange
+    const state = { ...readyState(), glossary: undefined } as unknown as BoardState
+
+    // Act
+    const projected = project(state, 7)
+
+    // Assert
+    assert.equal(projected.glossary, null)
+    assert.equal(projected.region, "board")
 })
 
 test("boardModel marks an uninitialized board as missing", () => {

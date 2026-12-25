@@ -48,6 +48,7 @@ function createBoardController(ports) {
 
     const {
         EMPTY_DETAIL,
+        EMPTY_GLOSSARY,
         EMPTY_RULES,
         TASK_ACTION_LABELS,
         applyColumnSort,
@@ -122,6 +123,7 @@ function createBoardController(ports) {
             fleetMissing: false,
             detail: { ...EMPTY_DETAIL, history: [] },
             rules: { ...EMPTY_RULES, rules: [] },
+            glossary: { ...EMPTY_GLOSSARY, terms: [] },
             error: "",
             notice: "",
             ...patch,
@@ -187,6 +189,7 @@ function createBoardController(ports) {
                 fleetMissing: false,
                 error: "",
             }
+            if (board.glossary.open) await refreshGlossary()
         } catch (error) {
             if (stale()) return snapshot()
             if (MISSING_BOARD.test(message(error))) {
@@ -427,6 +430,7 @@ function createBoardController(ports) {
             ...board,
             detail: { ...EMPTY_DETAIL, history: [] },
             rules: { ...board.rules, open: true },
+            glossary: { ...board.glossary, open: false },
         }
         publish()
         if (hadDetail) ports.taskDialog.close()
@@ -436,6 +440,53 @@ function createBoardController(ports) {
 
     function closeRules() {
         board = { ...board, rules: { ...board.rules, open: false } }
+        publish()
+        return snapshot()
+    }
+
+    function openGlossary() {
+        detailSeq += 1
+        const hadDetail = Boolean(board.detail.id)
+        const restorePopup = hadDetail && shouldRestorePopup()
+        const data = { sessionId: board.sessionId, directory: shell.state().directory }
+        board = {
+            ...board,
+            detail: { ...EMPTY_DETAIL, history: [] },
+            rules: { ...board.rules, open: false },
+            glossary: { ...board.glossary, open: true },
+        }
+        publish()
+        if (hadDetail) ports.taskDialog.close()
+        if (restorePopup) ports.view.openPopup(data)
+        return refreshGlossary()
+    }
+
+    async function refreshGlossary() {
+        const root = shell.state().directory
+        if (!root) {
+            board = {
+                ...board,
+                glossary: { ...board.glossary, loading: false, error: "no workspace folder is available" },
+            }
+            publish()
+            return snapshot()
+        }
+        board = { ...board, glossary: { ...board.glossary, loading: true, error: "" } }
+        publish()
+        try {
+            const response = await ports.bridge.query.call(root, "glossary", {})
+            const result = response.result
+            const terms = result && Array.isArray(result.terms) ? result.terms : []
+            board = { ...board, glossary: { ...board.glossary, terms, loading: false } }
+        } catch (error) {
+            board = { ...board, glossary: { ...board.glossary, loading: false, error: message(error) } }
+        }
+        publish()
+        return snapshot()
+    }
+
+    function closeGlossary() {
+        board = { ...board, glossary: { ...board.glossary, open: false } }
         publish()
         return snapshot()
     }
@@ -575,6 +626,7 @@ function createBoardController(ports) {
             board = {
                 ...board,
                 rules: { ...board.rules, open: false },
+                glossary: { ...board.glossary, open: false },
                 detail: { ...EMPTY_DETAIL, history, id, error: "no workspace folder is available" },
             }
             publish()
@@ -585,6 +637,7 @@ function createBoardController(ports) {
         board = {
             ...board,
             rules: { ...board.rules, open: false },
+            glossary: { ...board.glossary, open: false },
             detail: { id, history, task: null, loading: true, error: "" },
         }
         publish()
@@ -1502,6 +1555,7 @@ function createBoardController(ports) {
                 { value: "rules", label: "Project rules" },
                 { value: "maintenance", label: "Maintenance" },
                 { value: "sync", label: "Board sync" },
+                { value: "open_glossary", label: "Open glossary" },
             ],
         })
         if (typeof choice !== "string") return snapshot()
@@ -1509,6 +1563,7 @@ function createBoardController(ports) {
         if (choice === "loop") return openLoop()
         if (choice === "coordinator") return openCoordinator()
         if (choice === "open_rules") return openRules()
+        if (choice === "open_glossary") return openGlossary()
         if (choice === "task") {
             const task = board.detail.task
             return taskActions(task ? task.id : undefined)
@@ -1593,6 +1648,9 @@ function createBoardController(ports) {
         openRules,
         closeRules,
         refreshRules,
+        openGlossary,
+        closeGlossary,
+        refreshGlossary,
         addRule,
         updateRule,
         archiveRule,

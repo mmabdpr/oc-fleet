@@ -2,7 +2,7 @@
  Fleet board  [ view: panel ]  [ close ]  /repo
 
 
- [ tick ]  [ pause ]
+ [ tick ]  [ pause ]  [ restart loop ]
 
  distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
    Ready     ██████░░░░░░ 3
@@ -13,7 +13,7 @@
  capacity unknown                                Sort Backlog                                     esc
  needs tick: no
                                                  Search
- [ refresh ] [ actions ] [ filter ] [ fleet a
+ [ refresh ] [ actions ] [ filter ] [ tags ]
                                                  Default order
  ┌────────────────────────────────┐ ┌────────    Priority                                                 ┌────────────────────────────────┐ ┌───────
  │ Backlog  Desc ↓ Last changed 3 │ │ Ready      Created                                                  │ Review   Desc ↓ Last changed 0 │ │ Blocke

@@ -2,7 +2,7 @@
  Fleet board  [ view: panel ]  [ close ]  /repo
 
 
- [ tick ]  [ pause ]
+ [ tick ]  [ pause ]  [ restart loop ]
 
  distribution ██▁▁▃▁▁   ready 3 · review 0 · blocked 1
    Ready     █████░░░░░░░ 3
@@ -14,7 +14,7 @@
  loop idle · ticks 0 · next — · failures 0 · backoff 30s
    ████████ 1  Waiting on review approval
 
- [ refresh ] [ actions ] [ filter ] [ fleet actions ] [ Link sorts: on ]
+ [ refresh ] [ actions ] [ filter ] [ tags ] [ fleet actions ] [ Link sorts: on ]
  ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────
  │ Backlog  Desc ↓ Last changed 3 │ │ Ready    Desc ↓ Last changed 3 │ │ Doing    Desc ↓ Last changed 0 │ │ Review   Desc ↓ Last changed 0 │ │ Blocke
  │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │ —                              │ │ —                              │ │┌──────

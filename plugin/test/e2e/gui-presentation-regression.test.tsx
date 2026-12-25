@@ -283,7 +283,7 @@ describe(
 
             // Assert
             expect(colors.standard).toBe("rgb(77, 163, 255)")
-            expect(colors.risky).toBe("rgb(224, 108, 117)")
+            expect(colors.risky).toBe("rgb(248, 113, 113)")
             expect(colors.badge).toBe("1px")
         })
     },

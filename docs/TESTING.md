@@ -224,9 +224,8 @@ causes, with the practice that counters each one:
 
 | Cause | Why it produces mirroring tests | Counter-practice |
 | --- | --- | --- |
-| A coverage gate and an Arrange-Act-Assert gate are the only mechanical checks | Both are satisfied by a test that executes a line and asserts anything about it | Treat them as necessary, not sufficient; add the red run and criterion mapping above |
-| Acceptance criteria stated as implementation facts ("the body sets `min-height: 0`") | The obvious test checks the fact, not the user-visible result | Write criteria as observable outcomes ("long content scrolls with the wheel") |
-| Design notes that list structural checks (keys, schema regexes, field scans) | Authors implement the checklist literally | List outcomes and failure modes first; add a structural check only for a published contract |
+| At the time the sampled changes merged, coverage was the only mechanical test check (a later gate records the criterion-to-test mapping and revert evidence but does not execute tests); Arrange-Act-Assert is enforced in review | A 100% metric gate is satisfied by any test that executes a line, and review can stop at test kind and one Act without asking whether the test can fail | Treat coverage and Arrange-Act-Assert as necessary, not sufficient; add the red run and criterion mapping above, and check that each recorded test fails for the defect it names |
+| Task text and design notes that prescribe implementation facts or test shapes (specific style values, render-key order, schema regexes, field scans) | Authors implement the checklist literally; the listed facts or structural checks become the tests instead of the outcome | Write acceptance criteria and test plans as observable outcomes and failure modes first, and add a structural check only for a published contract |
 | Author reads the implementation before writing the test | The test is derived from the code path, so it passes by construction | Sketch the test from the criterion first, then read the code |
 | Review guidance that checks test form (kind, layout, one Act) but not whether the test can fail | A well-formed test that cannot fail is approved | Ask of each test: which defect makes it fail? Require the red run |
 | No fault-injection step | Nothing detects a test that survives a broken implementation | Before submitting, break the behavior (revert the fix, flip a branch, return a wrong value) and confirm a test fails |
@@ -421,6 +420,24 @@ from the selected VM, in every affected layout (sidebar, popup, Inbox):
    force bypass. Reviewers block a visual-bug change that lacks either image.
 4. If the VM is unavailable, do not finish the task: block it with a
    VM-unavailable reason so the gap stays visible on the board.
+
+### Glossary view coverage
+
+The read-only glossary view is covered at four levels. State-based unit tests
+cover the pure board projection (archived filtering, case-insensitive term
+ordering, alias-to-avoid mapping, empty, loading, and error states), with a
+parity contract against the shared glossary projector. Collaboration tests use
+recording query and command ports to prove that opening, refreshing, and closing
+the view call only the glossary query and never a term command. Contract tests
+render the glossary panel in the owned view and the host adapter, asserting the
+view keys, alias omission, region replacement, read-only controls, and wrapped
+content at narrow widths. The guarded VM visual suite runs the real GUI in the
+sidebar, popup, and Inbox layouts and the real TUI host, asserting the layout
+analyzer, rendered text, and that the browser RPC journal contains only the
+glossary query for the open action. The glossary baselines are committed; the
+before and after VM screenshots for each layout are attached as review evidence.
+The plugin's structural contracts and the visual fixture details are described
+in [the visual regression guide](testing-visual-regression.md).
 
 ## Commands
 

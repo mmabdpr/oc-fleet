@@ -55,6 +55,39 @@ function btn(ui, view, key, label, variant, disabled, loading, onPress) {
     })
 }
 
+// Shared dialog body: the single vertical scroller for every plugin-owned
+// dialog page. Host dialogs of size large/x-large are a fixed-height frame with
+// no scroll option, so the body must fill the frame (h full, minH 0) and clip
+// and scroll its own overflow. Pages are built through this wrapper so new
+// dialogs scroll by construction.
+function dialogBody(ui, props, children, pinned) {
+    const frame = { w: "full", h: "full", minW: 0, minH: 0, shrink: true, clip: true }
+    // The scroller takes keyboard focus so the arrows, Page Up/Down, Home and End
+    // scroll it without a pointer.
+    if (!pinned) return ui.col({ ...frame, scrollY: true, focusable: true, ...props }, children)
+    // Pinned children (title, actions) stay outside the scroller so they remain
+    // visible while the page content scrolls underneath.
+    const { gap, key, ...outer } = props
+    return ui.col({ ...frame, ...outer, key, gap }, [
+        ...pinned,
+        ui.col(
+            {
+                key: `${key}-body`,
+                w: "full",
+                grow: 1,
+                minH: 0,
+                minW: 0,
+                shrink: true,
+                clip: true,
+                scrollY: true,
+                focusable: true,
+                gap,
+            },
+            children,
+        ),
+    ])
+}
+
 function headerRow(ui, model) {
     const children = [
         txt(ui, "fleet-title", "Fleet board", 18, "text-base", { weight: 600 }),
@@ -449,8 +482,82 @@ function rulesNode(ui, view, rules, handlers) {
     )
 }
 
-function detailNode(ui, view, detail, handlers) {
+function glossaryNode(ui, view, glossary, handlers) {
     const children = [
+        ui.row(
+            {
+                key: "fleet-glossary-header",
+                w: "full",
+                minW: 0,
+                shrink: true,
+                gap: 6,
+                align: "center",
+                wrap: true,
+            },
+            [
+                txt(ui, "fleet-glossary-title", "Project glossary", 14, "text-base", { weight: 600 }),
+                btn(
+                    ui,
+                    view,
+                    "fleet-glossary-refresh",
+                    "Refresh",
+                    "ghost",
+                    false,
+                    glossary.loading,
+                    handlers.refreshGlossary,
+                ),
+                btn(ui, view, "fleet-glossary-close", "Close", "ghost", false, false, handlers.closeGlossary),
+            ],
+        ),
+    ]
+    if (glossary.loading) {
+        children.push(blockTxt(ui, "fleet-glossary-loading", "Loading glossary…", 12, "text-weak"))
+    }
+    if (glossary.error) children.push(blockTxt(ui, "fleet-glossary-error", glossary.error, 12, "status-danger"))
+    if (glossary.empty) {
+        children.push(blockTxt(ui, "fleet-glossary-empty", "No glossary terms recorded.", 12, "text-weak"))
+    }
+    glossary.terms.forEach((entry, index) => {
+        const termChildren = [
+            blockTxt(ui, `fleet-glossary-term-${index}-term`, entry.term, 13, "text-base", { weight: 600 }),
+            blockTxt(ui, `fleet-glossary-term-${index}-definition`, entry.definition, 12, "text-base"),
+        ]
+        if (entry.avoid) {
+            termChildren.push(blockTxt(ui, `fleet-glossary-term-${index}-avoid`, entry.avoid, 12, "text-weak"))
+        }
+        children.push(
+            ui.col(
+                {
+                    key: `fleet-glossary-term-${index}`,
+                    w: "full",
+                    minW: 0,
+                    shrink: true,
+                    gap: 4,
+                    pad: 8,
+                    border: "border-weak",
+                    radius: 6,
+                },
+                termChildren,
+            ),
+        )
+    })
+    return ui.col(
+        {
+            key: "fleet-glossary-panel",
+            w: "full",
+            minW: 0,
+            shrink: true,
+            gap: 8,
+            pad: 10,
+            border: "border-weak",
+            radius: 6,
+        },
+        children,
+    )
+}
+
+function detailNode(ui, view, detail, handlers) {
+    const pinned = [
         ui.row(
             {
                 key: "fleet-detail-header",
@@ -478,6 +585,7 @@ function detailNode(ui, view, detail, handlers) {
             ],
         ),
     ]
+    const children = []
     if (detail.loading) children.push(blockTxt(ui, "fleet-detail-loading", "Loading task…", 12, "text-weak"))
     if (detail.error) children.push(blockTxt(ui, "fleet-detail-error", detail.error, 12, "status-danger"))
     if (detail.statusLine) {
@@ -613,18 +721,17 @@ function detailNode(ui, view, detail, handlers) {
             ),
         )
     }
-    return ui.col(
+    return dialogBody(
+        ui,
         {
             key: "fleet-detail",
-            w: "full",
-            minW: 0,
-            shrink: true,
             gap: 6,
             pad: 10,
             border: "border-weak",
             radius: 6,
         },
         children,
+        pinned,
     )
 }
 
@@ -636,26 +743,14 @@ function renderBoard(ui, view, model, handlers) {
             ...statusLines(ui, view, model, handlers),
         ]
         if (model.missing) children.push(missingNode(ui, view, model, handlers))
+        else if (model.glossary) children.push(glossaryNode(ui, view, model.glossary, handlers))
         else if (model.rules) children.push(rulesNode(ui, view, model.rules, handlers))
         else {
             children.push(sortControlsRow(ui, view, model, handlers))
             children.push(columnsNode(ui, view, model, handlers))
         }
         const pad = model.compact ? 8 : 12
-        return ui.col(
-            {
-                key: "fleet-panel",
-                w: "full",
-                h: "full",
-                minW: 0,
-                shrink: true,
-                clip: true,
-                pad,
-                gap: 8,
-                scrollY: true,
-            },
-            children,
-        )
+        return dialogBody(ui, { key: "fleet-panel", pad, gap: 8 }, children)
     })
 }
 
@@ -664,4 +759,22 @@ function renderTaskDetail(ui, view, model, handlers) {
     return view.Memo("fleet-task-detail", model.version, () => detailNode(ui, view, model.detail, handlers))
 }
 
-module.exports = { renderBoard, renderTaskDetail }
+// Long plain text (repository context, rules, sync plan, postmortems) shown in
+// a plugin-owned page because host alerts cannot scroll their body. The title
+// and Close action stay pinned above the one scrolling body.
+function renderTextDialog(ui, view, data, handlers) {
+    const title = typeof data.title === "string" ? data.title : ""
+    const lines = (typeof data.body === "string" ? data.body : "").split("\n")
+    const pinned = [
+        ui.row({ key: "fleet-text-header", w: "full", minW: 0, gap: 6, align: "center" }, [
+            txt(ui, "fleet-text-title", title, 14, "text-base", { weight: 600, grow: 1 }),
+            btn(ui, view, "fleet-text-close", "Close", "neutral", false, false, handlers.close),
+        ]),
+    ]
+    const children = lines.map((line, index) =>
+        blockTxt(ui, `fleet-text-line-${index}`, line === "" ? " " : line, 12, "text-base"),
+    )
+    return dialogBody(ui, { key: "fleet-text", gap: 6, pad: 10 }, children, pinned)
+}
+
+module.exports = { renderBoard, renderTaskDetail, renderTextDialog }

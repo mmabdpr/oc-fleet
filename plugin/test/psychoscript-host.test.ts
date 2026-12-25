@@ -82,6 +82,7 @@ function startPlugin(
     panel: PsychoscriptPanelSpec
     dialog: PsychoscriptDialogSpec
     detailDialog: PsychoscriptDialogSpec
+    textDialog: PsychoscriptDialogSpec
     commands: PsychoscriptCommandSpec[]
     command(id: string): PsychoscriptCommandSpec
 } {
@@ -89,13 +90,17 @@ function startPlugin(
     const panel = fixture.panels[0]
     const dialog = fixture.dialogs.find((entry) => entry.id === "board")
     const detailDialog = fixture.dialogs.find((entry) => entry.id === "task")
-    if (!panel || !dialog || !detailDialog) throw new Error("plugin did not register its panel and dialogs")
+    const textDialog = fixture.dialogs.find((entry) => entry.id === "text")
+    if (!panel || !dialog || !detailDialog || !textDialog) {
+        throw new Error("plugin did not register its panel and dialogs")
+    }
     return {
         fixture,
         task: taskFixture,
         panel,
         dialog,
         detailDialog,
+        textDialog,
         commands: fixture.commands,
         command(id) {
             const found = fixture.commands.find((entry) => entry.id === id)
@@ -127,8 +132,12 @@ async function startedPlugin(
     return plugin
 }
 
-function renderedNode(panel: PsychoscriptPanelSpec, view: FakeView = createFakeView().view): FakeUiNode {
-    const node = panel.render(view, props)
+function renderedNode(
+    panel: PsychoscriptPanelSpec,
+    view: FakeView = createFakeView().view,
+    renderProps: PsychoscriptPanelProps = props,
+): FakeUiNode {
+    const node = panel.render(view, renderProps)
     if (!node) throw new Error("panel render returned no node")
     return node
 }
@@ -140,6 +149,14 @@ async function activateButton(
     view: FakeView = createFakeView().view,
 ): Promise<void> {
     const node = renderedNode(panel, view)
+    const button = findUiNode(node, key)
+    const onPress = button?.props.onPress
+    if (typeof onPress !== "function") throw new Error(`missing button handler: ${key}`)
+    onPress()
+    await task.runAll()
+}
+
+async function pressNodeButton(node: FakeUiNode, key: string, task: FakeTask): Promise<void> {
     const button = findUiNode(node, key)
     const onPress = button?.props.onPress
     if (typeof onPress !== "function") throw new Error(`missing button handler: ${key}`)
@@ -165,6 +182,26 @@ async function activateDetailButton(
 async function runCommand(command: PsychoscriptCommandSpec, task: FakeTask): Promise<void> {
     command.run()
     await task.runAll()
+}
+
+async function waitForDialogOpen(fixture: PsychoscriptHostFixture, id: string): Promise<void> {
+    const deadline = Date.now() + 1000
+    while (Date.now() < deadline) {
+        if (fixture.dialogCalls.some((call) => call.kind === "open" && call.id === id)) return
+        await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    throw new Error(`dialog did not open: ${id}`)
+}
+
+function textCloseHandler(fixture: PsychoscriptHostFixture): () => void {
+    const textDialog = fixture.dialogs.find((entry) => entry.id === "text")
+    if (!textDialog) throw new Error("plugin did not register the text dialog")
+    const node = textDialog.render(createFakeView().view, { data: { title: "Context", body: "long text" } })
+    const close = node ? findUiNode(node, "fleet-text-close")?.props.onPress : undefined
+    if (typeof close !== "function") throw new Error("missing text close handler")
+    return () => {
+        close()
+    }
 }
 
 async function emitRoutedSession(
@@ -243,13 +280,13 @@ test("the plugin registers one panel, one dialog, and palette commands for every
     const task = createFakeTask()
 
     // Act
-    const { panel, dialog, detailDialog, commands, command } = startPlugin(fixture, task)
+    const { panel, dialog, detailDialog, textDialog, commands, command } = startPlugin(fixture, task)
 
     // Assert
     assert.equal(fixture.panels.length, 1)
-    assert.equal(fixture.dialogs.length, 2)
+    assert.equal(fixture.dialogs.length, 3)
     assert.equal(commands.length, 7)
-    assert.equal(fixture.contributions.length, 10)
+    assert.equal(fixture.contributions.length, 11)
     assert.equal(fixture.routedListeners.length, 1)
     assert.equal(task.queue.length, 0)
     assert.equal(panel.id, "fleet")
@@ -268,8 +305,15 @@ test("the plugin registers one panel, one dialog, and palette commands for every
         { id: detailDialog.id, title: detailDialog.title, size: detailDialog.size },
         { id: "task", title: "Task details", size: "x-large" },
     )
+    assert.deepEqual(
+        { id: textDialog.id, title: textDialog.title, size: textDialog.size },
+        { id: "text", title: "Fleet details", size: "x-large" },
+    )
+    assert.equal(typeof dialog.onDismiss, "function")
     assert.equal(typeof detailDialog.onDismiss, "function")
+    assert.equal(typeof textDialog.onDismiss, "function")
     assert.equal(hostModule.TASK_DIALOG_ID, "task")
+    assert.equal(hostModule.TEXT_DIALOG_ID, "text")
     assert.deepEqual(
         commands.map((entry) => entry.id),
         ["open", "view", "run", "add", "pause", "resume", "context"],
@@ -552,6 +596,94 @@ test("dismissing the task detail dialog clears the open detail state", async () 
     assert.equal(
         detailDialog.render(createFakeView().view, { data: { sessionId: "ses_main", directory: "/repo" } }),
         null,
+    )
+})
+
+test("a dismissed task detail is not reopened when the next long text page closes", async () => {
+    // Arrange
+    const longText = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n")
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: rpcWith({
+            board_tasks: { result: [sampleTask] },
+            context: { result: { text: longText } },
+        }),
+    })
+    const { task, panel, detailDialog, command } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-card-T-0001")
+    if (typeof detailDialog.onDismiss !== "function") throw new Error("task detail has no dismissal handler")
+    detailDialog.onDismiss()
+    await task.runAll()
+    fixture.dialogCalls.length = 0
+    const contextRun = runCommand(command("context"), task)
+    await waitForDialogOpen(fixture, "text")
+    const close = textCloseHandler(fixture)
+
+    // Act
+    close()
+    await contextRun
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) => (call.kind === "open" ? `open:${call.id}` : call.kind)),
+        ["open:text", "close"],
+    )
+})
+
+test("a dismissed board popup is not reopened when the next long text page closes", async () => {
+    // Arrange
+    const longText = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n")
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        narrow: true,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: rpcWith({ context: { result: { text: longText } } }),
+    })
+    const { task, dialog, command } = await startedPlugin(fixture)
+    await runCommand(command("open"), task)
+    if (typeof dialog.onDismiss !== "function") throw new Error("board popup has no dismissal handler")
+    dialog.onDismiss()
+    fixture.dialogCalls.length = 0
+    const contextRun = runCommand(command("context"), task)
+    await waitForDialogOpen(fixture, "text")
+    const close = textCloseHandler(fixture)
+
+    // Act
+    close()
+    await contextRun
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) => (call.kind === "open" ? `open:${call.id}` : call.kind)),
+        ["open:text", "close"],
+    )
+})
+
+test("the registered text dialog restores the dialog it replaced when the host dismisses it", async () => {
+    // Arrange
+    const longText = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n")
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        narrow: true,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: rpcWith({ context: { result: { text: longText } } }),
+    })
+    const { task, command, textDialog } = await startedPlugin(fixture)
+    await runCommand(command("open"), task)
+    if (typeof textDialog.onDismiss !== "function") throw new Error("text dialog has no dismissal handler")
+    fixture.dialogCalls.length = 0
+    const contextRun = runCommand(command("context"), task)
+    await waitForDialogOpen(fixture, "text")
+
+    // Act
+    textDialog.onDismiss()
+    await contextRun
+
+    // Assert
+    assert.deepEqual(
+        fixture.dialogCalls.map((call) => (call.kind === "open" ? `open:${call.id}` : call.kind)),
+        ["open:text", "open:board"],
     )
 })
 
@@ -903,6 +1035,204 @@ test("the rules close button updates the in-process projection without host requ
     // Assert
     assert.equal(fixture.signalFires() > signalFires, true)
     assert.equal(fixture.rpcCalls.length, 0)
+})
+
+const glossaryTerms = [
+    { term: "workspace", definition: "Shared root.", aliases: ["working directory"] },
+    { term: "agent", definition: "Prompt file." },
+    { term: "retired", definition: "Old meaning.", aliases: ["old"], status: "archived" },
+]
+
+function glossaryRpc(): HostFixtureOptions["rpc"] {
+    return rpcWith({ glossary: { result: { terms: glossaryTerms } } })
+}
+
+test("Fleet actions appends Open glossary after the existing actions", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({ dialog: { select: () => null } })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-fleet-actions")
+
+    // Assert
+    const select = fixture.dialogCalls.find((call) => call.kind === "select")
+    assert.equal(select?.options?.title, "Fleet actions")
+    assert.deepEqual((select?.options as { options?: unknown } | undefined)?.options, [
+        { value: "context", label: "Repository context" },
+        { value: "loop", label: "Open loop" },
+        { value: "coordinator", label: "Coordinator" },
+        { value: "task", label: "Task actions" },
+        { value: "open_rules", label: "Open rules panel" },
+        { value: "rules", label: "Project rules" },
+        { value: "maintenance", label: "Maintenance" },
+        { value: "sync", label: "Board sync" },
+        { value: "open_glossary", label: "Open glossary" },
+    ])
+})
+
+test("the Open glossary action renders terms in the side panel layout through query ports only", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: glossaryRpc(),
+        dialog: { select: dialogSelecting("open_glossary") },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-fleet-actions")
+
+    // Assert
+    const node = renderedNode(panel)
+    assert.equal(findUiNode(node, "fleet-glossary-panel")?.type, "col")
+    assert.equal(findUiNode(node, "fleet-glossary-title")?.text, "Project glossary")
+    assert.equal(findUiNode(node, "fleet-glossary-term-0-term")?.text, "agent")
+    assert.equal(findUiNode(node, "fleet-glossary-term-1-term")?.text, "workspace")
+    assert.equal(findUiNode(node, "fleet-glossary-term-1-avoid")?.text, "avoid: working directory")
+    assert.equal(findUiNode(node, "fleet-glossary-term-2"), undefined)
+    assert.equal(findUiNode(node, "fleet-columns"), undefined)
+    assert.deepEqual(
+        fixture.rpcCalls.map((call) => ({
+            method: call.method,
+            input: call.input,
+            directory: call.options?.directory,
+        })),
+        [
+            {
+                method: "call",
+                input: { root: "/repo", method: "glossary", params: {} },
+                directory: "/repo",
+            },
+        ],
+    )
+})
+
+test("the Open glossary action renders terms in the popup dialog layout through query ports only", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [],
+        rpc: glossaryRpc(),
+        dialog: { select: dialogSelecting("open_glossary") },
+    })
+    const { task, dialog, command } = startPlugin(fixture)
+    await runCommand(command("open"), task)
+    fixture.rpcCalls.length = 0
+    const data = { sessionId: "ses_main", directory: "/repo" }
+    const before = dialog.render(createFakeView().view, { data })
+    if (!before) throw new Error("board dialog render returned no node")
+
+    // Act
+    await pressNodeButton(before, "fleet-fleet-actions", task)
+
+    // Assert
+    const after = dialog.render(createFakeView().view, { data })
+    if (!after) throw new Error("board dialog render returned no node")
+    assert.equal(findUiNode(after, "fleet-glossary-panel")?.type, "col")
+    assert.equal(findUiNode(after, "fleet-glossary-title")?.text, "Project glossary")
+    assert.equal(findUiNode(after, "fleet-glossary-term-0-term")?.text, "agent")
+    assert.equal(findUiNode(after, "fleet-glossary-term-1-avoid")?.text, "avoid: working directory")
+    assert.deepEqual(
+        fixture.rpcCalls.map((call) => ({
+            method: call.method,
+            input: call.input,
+            directory: call.options?.directory,
+        })),
+        [
+            {
+                method: "call",
+                input: { root: "/repo", method: "glossary", params: {} },
+                directory: "/repo",
+            },
+        ],
+    )
+})
+
+test("the Open glossary action renders terms in the Inbox mobile layout through query ports only", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: glossaryRpc(),
+        dialog: { select: dialogSelecting("open_glossary") },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+    const mobileProps: PsychoscriptPanelProps = { ...props, placement: "mobile", width: 360 }
+
+    // Act
+    await activateButton(panel, task, "fleet-fleet-actions")
+
+    // Assert
+    const node = renderedNode(panel, createFakeView().view, mobileProps)
+    assert.equal(findUiNode(node, "fleet-glossary-panel")?.type, "col")
+    assert.equal(findUiNode(node, "fleet-glossary-title")?.text, "Project glossary")
+    assert.equal(findUiNode(node, "fleet-glossary-term-0-term")?.text, "agent")
+    assert.equal(findUiNode(node, "fleet-columns"), undefined)
+    assert.deepEqual(
+        fixture.rpcCalls.map((call) => ({
+            method: call.method,
+            input: call.input,
+            directory: call.options?.directory,
+        })),
+        [
+            {
+                method: "call",
+                input: { root: "/repo", method: "glossary", params: {} },
+                directory: "/repo",
+            },
+        ],
+    )
+})
+
+test("the glossary refresh button reloads glossary through the query boundary only", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: glossaryRpc(),
+        dialog: { select: dialogSelecting("open_glossary") },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-fleet-actions")
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-glossary-refresh")
+
+    // Assert
+    assert.equal(findUiNode(renderedNode(panel), "fleet-glossary-panel")?.type, "col")
+    assert.deepEqual(
+        fixture.rpcCalls.map((call) => ({
+            method: call.method,
+            input: call.input,
+        })),
+        [{ method: "call", input: { root: "/repo", method: "glossary", params: {} } }],
+    )
+})
+
+test("the glossary close button updates the in-process projection without host requests", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: glossaryRpc(),
+        dialog: { select: dialogSelecting("open_glossary") },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    await activateButton(panel, task, "fleet-fleet-actions")
+    fixture.rpcCalls.length = 0
+    const signalFires = fixture.signalFires()
+
+    // Act
+    await activateButton(panel, task, "fleet-glossary-close")
+
+    // Assert
+    assert.equal(fixture.signalFires() > signalFires, true)
+    assert.equal(fixture.rpcCalls.length, 0)
+    assert.equal(findUiNode(renderedNode(panel), "fleet-glossary-panel"), undefined)
 })
 
 test("the add rule button prompts and dispatches rule_add through the command boundary", async () => {
@@ -1553,6 +1883,8 @@ function detailHandlers(): BoardViewHandlers {
         openRules: noop,
         closeRules: noop,
         refreshRules: noop,
+        closeGlossary: noop,
+        refreshGlossary: noop,
         addRule: noop,
         updateRule: noop,
         archiveRule: noop,
@@ -1801,6 +2133,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         columns: [],
         detail: null,
         rules: null,
+        glossary: null,
     }
     const noop = () => {}
     const handlers: BoardViewHandlers = {
@@ -1821,6 +2154,8 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         openRules: noop,
         closeRules: noop,
         refreshRules: noop,
+        closeGlossary: noop,
+        refreshGlossary: noop,
         addRule: noop,
         updateRule: noop,
         archiveRule: noop,
@@ -2095,4 +2430,33 @@ test("the host adapter maps an RPC response with json and error fields", () => {
         text: "unavailable",
         error: "server offline",
     })
+})
+
+test("the text dialog renders each line of its page", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    startPlugin(fixture)
+    const textDialog = fixture.dialogs.find((entry) => entry.id === "text")
+    if (!textDialog) throw new Error("plugin did not register the text dialog")
+
+    // Act
+    const node = textDialog.render(createFakeView().view, { data: { title: "Context", body: "one\ntwo" } })
+
+    // Assert
+    assert.ok(node && findUiNode(node, "fleet-text-line-0"))
+    assert.ok(node && findUiNode(node, "fleet-text-line-1"))
+})
+
+test("the text dialog renders an empty page when it opens without data", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    startPlugin(fixture)
+    const textDialog = fixture.dialogs.find((entry) => entry.id === "text")
+    if (!textDialog) throw new Error("plugin did not register the text dialog")
+
+    // Act
+    const node = textDialog.render(createFakeView().view, {})
+
+    // Assert
+    assert.ok(node && findUiNode(node, "fleet-text-header"))
 })
