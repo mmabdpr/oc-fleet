@@ -8,6 +8,18 @@ const hostShimPath = resolve(harnessDir, "../fixtures/solid-board-host.tsx")
 const entryId = "virtual:solid-board-entry"
 const resolvedEntryId = `\0${entryId}`
 
+/** Layout modes accepted by the `/solid/` page (`?mode=`); the page defaults to the first. */
+export const solidBoardModes = ["sidebar", "popup", "inbox"] as const
+
+/**
+ * Selectors the tag feature asserts on once the board renders tag chips and the
+ * tag filter. The board has no tag UI yet, so this suite does not assert them.
+ */
+export const solidBoardTagSelectors = {
+    chip: "[data-tag-chip]",
+    filter: "[data-tag-filter]",
+} as const
+
 /** Narrow port that produces the browser script of the Solid board. */
 export type SolidBoardBundler = () => Promise<string>
 

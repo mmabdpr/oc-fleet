@@ -1656,6 +1656,36 @@ describe("Desktop GUI Solid board host routing (state-based unit tests)", () => 
         expect(body).toContain('src="/solid/board.js"')
     })
 
+    it.each(["sidebar", "popup", "inbox"])("serves the Solid mount page in the %s layout mode", async (mode) => {
+        // Arrange
+        const custom = await startPluginHostServer({ solidBoard: true, solidBundler: async () => "" })
+        let status: number | undefined
+        try {
+            // Act
+            status = (await fetch(`${custom.url}/solid/?mode=${mode}`)).status
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect(status).toBe(200)
+    })
+
+    it.each(["side", "solid", "", "SIDEBAR"])("rejects the unknown Solid layout mode %j", async (mode) => {
+        // Arrange
+        const custom = await startPluginHostServer({ solidBoard: true, solidBundler: async () => "" })
+        let status: number | undefined
+        try {
+            // Act
+            status = (await fetch(`${custom.url}/solid/?mode=${mode}`)).status
+        } finally {
+            await custom.close()
+        }
+
+        // Assert
+        expect(status).toBe(400)
+    })
+
     it("bundles once and reuses the bundle for later requests", async () => {
         // Arrange
         let bundles = 0

@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { boardRpcOutput, createBoardDataPort, type BoardDataPort, type BoardRpcInput } from "./board-data.ts"
-import { createSolidBoardBundler, type SolidBoardBundler } from "./solid-board-bundle.ts"
+import { createSolidBoardBundler, solidBoardModes, type SolidBoardBundler } from "./solid-board-bundle.ts"
 
 const harnessDir = dirname(fileURLToPath(import.meta.url))
 const pluginRoot = resolve(harnessDir, "../../..")
@@ -74,6 +74,11 @@ export async function startPluginHostServer(options: PluginHostServerOptions = {
             return
         }
         if (options.solidBoard && req.method === "GET" && pathname === "/solid/") {
+            const mode = url.searchParams.get("mode")
+            if (mode !== null && !(solidBoardModes as readonly string[]).includes(mode)) {
+                send(res, 400, `unknown solid board mode: ${mode}`, "text/plain")
+                return
+            }
             await serveFile(res, join(fixtureDir, "solid-board-host.html"), "text/html; charset=utf-8")
             return
         }

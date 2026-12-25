@@ -48,7 +48,7 @@ function Dialog(props: Anything): HTMLElement {
 /** Runs the Solid board plugin against the browser host stand-in and mounts it. */
 export function mountBoard(plugin: Anything): void {
     const params = new URLSearchParams(location.search)
-    const mode = params.get("mode") || "side"
+    const mode = params.get("mode") || "sidebar"
     const directory = params.get("directory") || "/workspace"
     const width = Number(params.get("width")) > 0 ? Number(params.get("width")) : 623
     const host = document.getElementById("host") as HTMLElement
@@ -82,7 +82,7 @@ export function mountBoard(plugin: Anything): void {
             },
         },
         layout: {
-            narrow: () => mode !== "side",
+            narrow: () => mode !== "sidebar",
             stored: () => [] as string[],
             close: () => undefined,
             side: { opened: () => true, toggle: () => undefined },
@@ -94,7 +94,7 @@ export function mountBoard(plugin: Anything): void {
                 mountNode(frame)
             },
         },
-        tabs: { list: () => (mode === "side" ? [{ session }] : []), open: () => undefined },
+        tabs: { list: () => (mode === "sidebar" ? [{ session }] : []), open: () => undefined },
         dialogs: {
             open: (build: (dialog: { close(): void }) => Node) => {
                 const holder = element("div", "host-dialog")

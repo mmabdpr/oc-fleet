@@ -15,7 +15,7 @@ const timeouts = desktopGuiTimeouts(30000)
 
 type Layout = { name: string; query: string }
 const layouts: Layout[] = [
-    { name: "side panel", query: "mode=side&width=623" },
+    { name: "sidebar", query: "mode=sidebar&width=623" },
     { name: "popup", query: "mode=popup" },
     { name: "Inbox", query: "mode=inbox" },
 ]
