@@ -28,7 +28,7 @@ public sealed class LoggingWriteProbeTests
         await probe.RunAsync();
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("logging.write_probe", spec.EventCode);
         Assert.Equal("engine", spec.Fields.Values["process"].Text);
         Assert.Equal(write.Contexts[0].CorrelationId, Assert.Single(query.Filters).CorrelationId);
@@ -56,7 +56,7 @@ public sealed class LoggingWriteProbeTests
             "engine");
 
         // Act
-        var result = await probe.RunAsync();
+        LogWriteProbeResult result = await probe.RunAsync();
 
         // Assert
         Assert.Equal(expected, result.Status);
@@ -77,7 +77,7 @@ public sealed class LoggingWriteProbeTests
             "engine");
 
         // Act
-        var act = () => probe.RunAsync();
+        Func<Task<LogWriteProbeResult>> act = () => probe.RunAsync();
 
         // Assert
         await Assert.ThrowsAsync<UnauthorizedAccessException>(act);
@@ -90,7 +90,7 @@ public sealed class LoggingWriteProbeTests
     {
         // Arrange
         var root = Directory.CreateTempSubdirectory("oc-fleet-probe-").FullName;
-        var backend = EngineLoggingComposition.Open(new LogStoreLayout(root));
+        EngineLoggingBackend backend = EngineLoggingComposition.Open(new LogStoreLayout(root));
         var probe = new LogWriteProbe(
             backend.Pipeline,
             backend.Pipeline.FlushAsync,
@@ -100,7 +100,7 @@ public sealed class LoggingWriteProbeTests
         try
         {
             // Act
-            var result = await probe.RunAsync();
+            LogWriteProbeResult result = await probe.RunAsync();
 
             // Assert
             Assert.Equal(LogWriteProbeStatus.Ok, result.Status);
@@ -208,7 +208,7 @@ public sealed class LoggingWriteProbeTests
         try
         {
             // Act
-            var result = runtime.Probe();
+            LogWriteProbeResult result = runtime.Probe();
 
             // Assert
             Assert.Equal(LogWriteProbeStatus.Dropped, result.Status);
@@ -237,23 +237,33 @@ public sealed class LoggingWriteProbeTests
     private static EngineLoggingBackend Backend(
         ILogQuery? query,
         ILogMaintenance? maintenance,
-        string? store)
-    {
-        var pipeline = LoggingComposition.CreatePipeline(
-            new LogPipelineOptions
-            {
-                Instance = LogPipelineOptions.NewInstanceId(),
-                Build = "0.8.1",
-                Process = LogProcess.Engine,
-            },
-            new NullLogSink(),
-            new SystemClock());
-        return new EngineLoggingBackend(pipeline, store is null ? null : new FakeDisposable(), null)
+        string? store) =>
+        BuildBackend(() => new EngineLoggingBackend(
+            new LogPipeline(
+                new NullLogSink(),
+                new BoundedLogQueue(LogQueueLimits.Producer, new MonitorLogQueueGate()),
+                LogCatalog.CreateCore(),
+                new FleetRedactor(),
+                new SystemClock(),
+                new SystemLogTimeSource(),
+                new LogPipelineOptions
+                {
+                    Instance = LogPipelineOptions.NewInstanceId(),
+                    Build = "0.8.1",
+                    Process = LogProcess.Engine,
+                }),
+            CreateStore(store),
+            null)
         {
             Query = query,
             Maintenance = maintenance,
-        };
-    }
+        });
+
+    private static EngineLoggingBackend BuildBackend(
+        Func<EngineLoggingBackend> create) => create();
+
+    private static FakeDisposable? CreateStore(string? store) =>
+        store is null ? null : new FakeDisposable();
 
     private sealed class FakeDisposable : IDisposable
     {

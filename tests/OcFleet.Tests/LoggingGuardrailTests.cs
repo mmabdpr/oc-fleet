@@ -19,10 +19,10 @@ public sealed class LoggingGuardrailTests
     public void QueryPortExposesOnlyReadPage()
     {
         // Arrange
-        var methods = typeof(ILogQuery).GetMethods();
+        MethodInfo[] methods = typeof(ILogQuery).GetMethods();
 
         // Act
-        var method = methods.Single();
+        MethodInfo method = methods.Single();
 
         // Assert
         Assert.Single(methods);
@@ -48,7 +48,7 @@ public sealed class LoggingGuardrailTests
     public void QueryModelsDependOnNoWriteOrBoardType()
     {
         // Arrange
-        var queryTypes = new[]
+        Type[] queryTypes = new[]
         {
             typeof(ILogQuery),
             typeof(LogFilter),
@@ -56,7 +56,7 @@ public sealed class LoggingGuardrailTests
             typeof(LogPage),
             typeof(LogPageStatus),
         };
-        var forbidden = new[]
+        Type[] forbidden = new[]
         {
             typeof(ILogWrite),
             typeof(ILogSink),
@@ -68,7 +68,7 @@ public sealed class LoggingGuardrailTests
         };
 
         // Act
-        var dependencies = queryTypes
+        Type[] dependencies = queryTypes
             .SelectMany(type => type.GetMembers(BindingFlags.Public | BindingFlags.Instance))
             .SelectMany(MemberTypes)
             .Distinct()
@@ -83,16 +83,16 @@ public sealed class LoggingGuardrailTests
     public void ProducerPipelineImplementsOnlyTheWritePort()
     {
         // Arrange
-        var expected = new[] { typeof(ILogWrite), typeof(IAsyncDisposable) }
+        Type[] expected = new[] { typeof(ILogWrite), typeof(IAsyncDisposable) }
             .OrderBy(type => type.FullName, StringComparer.Ordinal)
             .ToArray();
 
         // Act
-        var interfaces = typeof(LogPipeline)
+        Type[] interfaces = typeof(LogPipeline)
             .GetInterfaces()
             .OrderBy(type => type.FullName, StringComparer.Ordinal)
             .ToArray();
-        var constructorDependencies = typeof(LogPipeline)
+        Type[] constructorDependencies = typeof(LogPipeline)
             .GetConstructors()
             .SelectMany(constructor => constructor.GetParameters())
             .Select(parameter => parameter.ParameterType)
@@ -112,7 +112,7 @@ public sealed class LoggingGuardrailTests
     public void PipelineDependsOnlyOnOwnedLoggingPorts()
     {
         // Act
-        var forbidden = ForbiddenPipelineDependencies(typeof(LogPipeline));
+        Type[] forbidden = ForbiddenPipelineDependencies(typeof(LogPipeline));
 
         // Assert
         Assert.Empty(forbidden);
@@ -125,7 +125,7 @@ public sealed class LoggingGuardrailTests
     public void PipelineDependencyGuardrailRejectsAForbiddenBoardDependency()
     {
         // Act
-        var forbidden = ForbiddenPipelineDependencies(typeof(ForbiddenPipelineProbe));
+        Type[] forbidden = ForbiddenPipelineDependencies(typeof(ForbiddenPipelineProbe));
 
         // Assert
         Assert.Contains(typeof(IBoardWritePort), forbidden);
@@ -162,8 +162,8 @@ public sealed class LoggingGuardrailTests
         var queryTokens = forbidden.Where(
             token => querySource.Contains(token, StringComparison.Ordinal)).ToArray();
         var pipelineTokens = forbidden
-            .Where(token => token is not "ILogWrite" and not "ILogSink" and not "ILogQueue")
-            .Where(token => pipelineSource.Contains(token, StringComparison.Ordinal))
+            .Where(token => token is not ("ILogWrite" or "ILogSink" or "ILogQueue")
+                && pipelineSource.Contains(token, StringComparison.Ordinal))
             .ToArray();
 
         // Assert
@@ -180,12 +180,12 @@ public sealed class LoggingGuardrailTests
     public void QueryImplementationsIfAnyHaveNoWriteDependency()
     {
         // Arrange
-        var implementations = ProductionCode.Types()
+        Type[] implementations = ProductionCode.Types()
             .Where(type => typeof(ILogQuery).IsAssignableFrom(type) && type != typeof(ILogQuery))
             .ToArray();
 
         // Act
-        var violations = WriteDependencyViolations(implementations);
+        Type[] violations = WriteDependencyViolations(implementations);
 
         // Assert
         Assert.Empty(violations);
@@ -197,7 +197,7 @@ public sealed class LoggingGuardrailTests
     public void QueryImplementationGuardrailRejectsAWritePortProbe()
     {
         // Act
-        var violations = WriteDependencyViolations([typeof(ForbiddenQueryProbe)]);
+        Type[] violations = WriteDependencyViolations([typeof(ForbiddenQueryProbe)]);
 
         // Assert
         Assert.Contains(typeof(IBoardWritePort), violations);
@@ -209,7 +209,7 @@ public sealed class LoggingGuardrailTests
     public void QueryImplementationGuardrailRejectsAReferenceHasherProbe()
     {
         // Act
-        var violations = WriteDependencyViolations([typeof(ForbiddenQueryHasherProbe)]);
+        Type[] violations = WriteDependencyViolations([typeof(ForbiddenQueryHasherProbe)]);
 
         // Assert
         Assert.Contains(typeof(ILogRefHasher), violations);
@@ -221,7 +221,7 @@ public sealed class LoggingGuardrailTests
     public void QueryImplementationGuardrailRejectsAnEngineIngressProbe()
     {
         // Act
-        var violations = WriteDependencyViolations([typeof(ForbiddenQueryIngressProbe)]);
+        Type[] violations = WriteDependencyViolations([typeof(ForbiddenQueryIngressProbe)]);
 
         // Assert
         Assert.Contains(typeof(OcFleet.Engine.IEngineLogIngress), violations);
@@ -281,8 +281,8 @@ public sealed class LoggingGuardrailTests
     public void QueryAdapterDependsOnlyOnReadDependencies()
     {
         // Arrange
-        var adapter = typeof(JsonlLogQuery);
-        var allowed = new[]
+        Type adapter = typeof(JsonlLogQuery);
+        Type[] allowed = new[]
         {
             typeof(LogStoreDescriptor),
             typeof(ILogSegmentReader),
@@ -291,7 +291,7 @@ public sealed class LoggingGuardrailTests
         };
 
         // Act
-        var violations = ConstructorDependencies(adapter)
+        Type[] violations = ConstructorDependencies(adapter)
             .Where(dependency => !allowed.Contains(dependency))
             .ToArray();
 
@@ -308,7 +308,7 @@ public sealed class LoggingGuardrailTests
     public void QueryAdapterDependencyGuardrailRejectsAWritePortProbe()
     {
         // Act
-        var violations = QueryAdapterDependencyViolations(
+        Type[] violations = QueryAdapterDependencyViolations(
             typeof(ForbiddenQueryAdapterProbe));
 
         // Assert
@@ -338,7 +338,7 @@ public sealed class LoggingGuardrailTests
 
     private static Type[] QueryAdapterDependencyViolations(Type adapter)
     {
-        var allowed = new[]
+        Type[] allowed = new[]
         {
             typeof(LogStoreDescriptor),
             typeof(ILogSegmentReader),
@@ -396,7 +396,7 @@ public sealed class LoggingGuardrailTests
 
     private static Type[] WriteDependencyViolations(IEnumerable<Type> implementations)
     {
-        var writeTypes = new[]
+        Type[] writeTypes = new[]
         {
             typeof(ILogWrite),
             typeof(ILogSink),
@@ -419,7 +419,7 @@ public sealed class LoggingGuardrailTests
             .ToArray();
     }
 
-    private sealed class ForbiddenPipelineProbe(ILogSink sink, IBoardWritePort write)
+    internal sealed class ForbiddenPipelineProbe(ILogSink sink, IBoardWritePort write)
     {
         public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
             sink.AppendBatchAsync(records, token);
@@ -427,7 +427,7 @@ public sealed class LoggingGuardrailTests
         public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
     }
 
-    private sealed class ForbiddenQueryProbe(IBoardWritePort write) : ILogQuery
+    internal sealed class ForbiddenQueryProbe(IBoardWritePort write) : ILogQuery
     {
         public LogPage ReadPage(LogFilter filter, LogCursor? cursor, int limit) =>
             new(Array.Empty<LogRecord>(), null, LogPageStatus.Unavailable);
@@ -435,7 +435,7 @@ public sealed class LoggingGuardrailTests
         public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
     }
 
-    private sealed class ForbiddenQueryHasherProbe(ILogRefHasher refHasher) : ILogQuery
+    internal sealed class ForbiddenQueryHasherProbe(ILogRefHasher refHasher) : ILogQuery
     {
         public LogPage ReadPage(LogFilter filter, LogCursor? cursor, int limit) =>
             new(Array.Empty<LogRecord>(), null, LogPageStatus.Unavailable);
@@ -443,7 +443,7 @@ public sealed class LoggingGuardrailTests
         public string? HashTask() => refHasher.Hash(LogRefKind.Task, "raw-task");
     }
 
-    private sealed class ForbiddenQueryIngressProbe(
+    internal sealed class ForbiddenQueryIngressProbe(
         OcFleet.Engine.IEngineLogIngress ingress) : ILogQuery
     {
         public LogPage ReadPage(LogFilter filter, LogCursor? cursor, int limit) =>
@@ -452,7 +452,7 @@ public sealed class LoggingGuardrailTests
         public OcFleet.Engine.IEngineLogIngress Port => ingress;
     }
 
-    private sealed class ForbiddenQueryAdapterProbe(
+    internal sealed class ForbiddenQueryAdapterProbe(
         ILogSegmentReader reader,
         ILogSink sink) : ILogQuery
     {
@@ -474,7 +474,7 @@ public sealed class LoggingGuardrailTests
 
         if (member is ConstructorInfo constructor)
         {
-            foreach (var parameter in constructor.GetParameters())
+            foreach (ParameterInfo parameter in constructor.GetParameters())
             {
                 yield return parameter.ParameterType;
             }
@@ -483,7 +483,7 @@ public sealed class LoggingGuardrailTests
         if (member is MethodInfo method)
         {
             yield return method.ReturnType;
-            foreach (var parameter in method.GetParameters())
+            foreach (ParameterInfo parameter in method.GetParameters())
             {
                 yield return parameter.ParameterType;
             }

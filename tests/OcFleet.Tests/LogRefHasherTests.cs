@@ -187,7 +187,7 @@ public sealed class LogRefHasherTests
             var hasher = LogRefHasher.OpenExisting(new LogStoreLayout(root));
 
             // Act
-            var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            ArgumentOutOfRangeException exception = Assert.Throws<ArgumentOutOfRangeException>(
                 () => hasher.Hash((LogRefKind)99, Raw));
 
             // Assert
@@ -211,7 +211,7 @@ public sealed class LogRefHasherTests
             var layout = new LogStoreLayout(root);
 
             // Act
-            var exception = Assert.Throws<InvalidDataException>(
+            InvalidDataException exception = Assert.Throws<InvalidDataException>(
                 () => LogRefHasher.OpenExisting(layout));
 
             // Assert
@@ -282,7 +282,7 @@ public sealed class LogRefHasherTests
     public void SaltPathRejectsANullLayout()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => LogRefHasher.SaltPath(null!));
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => LogRefHasher.SaltPath(null!));
 
         // Assert
         Assert.Equal("layout", exception.ParamName);
@@ -292,7 +292,7 @@ public sealed class LogRefHasherTests
     public void OpenWriterRejectsANullLayout()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => LogRefHasher.OpenWriter(null!));
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => LogRefHasher.OpenWriter(null!));
 
         // Assert
         Assert.Equal("layout", exception.ParamName);
@@ -302,7 +302,7 @@ public sealed class LogRefHasherTests
     public void OpenExistingRejectsANullLayout()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => LogRefHasher.OpenExisting(null!));
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => LogRefHasher.OpenExisting(null!));
 
         // Assert
         Assert.Equal("layout", exception.ParamName);

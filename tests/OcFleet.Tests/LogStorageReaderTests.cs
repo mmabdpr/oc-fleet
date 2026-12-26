@@ -35,9 +35,9 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var metaFailure = Record.Exception(
+            Exception metaFailure = Record.Exception(
                 () => reader.ReadMeta(new LogSegmentInfo("missing.ndjson", Sealed: true)));
-            var state = reader.ReadState(new LogStoreDescriptor(root));
+            LogPositionState? state = reader.ReadState(new LogStoreDescriptor(root));
 
             // Assert
             Assert.IsType<FileNotFoundException>(metaFailure);
@@ -62,7 +62,7 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var corrupt = reader.ReadMeta(new LogSegmentInfo("broken.ndjson", Sealed: true));
+            LogSegmentMeta? corrupt = reader.ReadMeta(new LogSegmentInfo("broken.ndjson", Sealed: true));
 
             // Assert
             Assert.Null(corrupt);
@@ -130,7 +130,7 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var state = reader.ReadState(new LogStoreDescriptor(root));
+            LogPositionState? state = reader.ReadState(new LogStoreDescriptor(root));
 
             // Assert
             if (shape == "valid")
@@ -166,8 +166,8 @@ public sealed class LogStorageReaderTests
     {
         if (OperatingSystem.IsWindows())
         {
-            // POSIX sharing and mode-bit semantics do not exist on Windows;
-            // the platform-neutral path and lock tests cover that host.
+            // POSIX sharing and mode-bit semantics do not exist on Windows, so the
+            // platform-neutral path and lock tests cover that host.
             return;
         }
 
@@ -181,7 +181,7 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var failure = Record.Exception(
+            Exception failure = Record.Exception(
                 () => reader.ReadState(new LogStoreDescriptor(root)));
 
             // Assert
@@ -203,8 +203,8 @@ public sealed class LogStorageReaderTests
     {
         if (OperatingSystem.IsWindows())
         {
-            // POSIX sharing and mode-bit semantics do not exist on Windows;
-            // the platform-neutral path and lock tests cover that host.
+            // POSIX sharing and mode-bit semantics do not exist on Windows, so the
+            // platform-neutral path and lock tests cover that host.
             return;
         }
 
@@ -217,7 +217,7 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var failure = Record.Exception(
+            Exception failure = Record.Exception(
                 () => reader.ReadState(new LogStoreDescriptor(root)));
 
             // Assert
@@ -244,7 +244,7 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var state = reader.ReadState(new LogStoreDescriptor(missingRoot));
+            LogPositionState? state = reader.ReadState(new LogStoreDescriptor(missingRoot));
 
             // Assert
             Assert.Null(state);
@@ -262,8 +262,8 @@ public sealed class LogStorageReaderTests
     {
         if (OperatingSystem.IsWindows())
         {
-            // POSIX sharing and mode-bit semantics do not exist on Windows;
-            // the platform-neutral path and lock tests cover that host.
+            // POSIX sharing and mode-bit semantics do not exist on Windows, so the
+            // platform-neutral path and lock tests cover that host.
             return;
         }
 
@@ -278,7 +278,7 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var failure = Record.Exception(
+            Exception failure = Record.Exception(
                 () => reader.ReadState(new LogStoreDescriptor(root)));
 
             // Assert
@@ -308,7 +308,7 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var list = reader.List(new LogStoreDescriptor(root));
+            IReadOnlyList<LogSegmentInfo> list = reader.List(new LogStoreDescriptor(root));
 
             // Assert
             Assert.Equal(
@@ -339,7 +339,7 @@ public sealed class LogStorageReaderTests
         var info = new LogSegmentInfo("a.ndjson", Sealed: true);
         try
         {
-            using var stream = reader.OpenRead(info);
+            using Stream stream = reader.OpenRead(info);
             var buffer = new byte[16];
             stream.Seek(0, SeekOrigin.Begin);
             var first = stream.Read(buffer, 0, 1);
@@ -353,8 +353,8 @@ public sealed class LogStorageReaderTests
             var canSeek = stream.CanSeek;
             var canWrite = stream.CanWrite;
             var length = stream.Length;
-            var setLength = Record.Exception(() => stream.SetLength(1));
-            var write = Record.Exception(() => stream.Write(buffer, 0, 1));
+            Exception setLength = Record.Exception(() => stream.SetLength(1));
+            Exception write = Record.Exception(() => stream.Write(buffer, 0, 1));
 
             // Assert
             Assert.True(leases.IsPinned("a.ndjson"));
@@ -387,7 +387,7 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var failure = Record.Exception(
+            Exception failure = Record.Exception(
                 () => reader.OpenRead(new LogSegmentInfo("missing.ndjson", Sealed: true)));
 
             // Assert
@@ -410,14 +410,14 @@ public sealed class LogStorageReaderTests
         {
             State = new LogPositionState(6, 0, "epoch", Retired: false),
         };
-        var segment = FakeMultiRunSegment();
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) segment = FakeMultiRunSegment();
         reader.Segments.Add(segment.Info);
         reader.Metas[segment.Info.FileName] = segment.Meta;
         reader.Files[segment.Info.FileName] = segment.Bytes;
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(), new LogCursor(1), 10);
+        LogPage page = query.ReadPage(new LogFilter(), new LogCursor(1), 10);
 
         // Assert
         Assert.Equal([2L, 3, 5, 6], page.Records.Select(record => record.Sequence));
@@ -433,7 +433,7 @@ public sealed class LogStorageReaderTests
         {
             State = new LogPositionState(3, 0, "epoch", Retired: false),
         };
-        var segment = FakeSegment(
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) segment = FakeSegment(
             "warn.ndjson",
             [
                 (1, LogStorageFixtures.Record(1, level: LogLevel.Info)),
@@ -443,10 +443,10 @@ public sealed class LogStorageReaderTests
         reader.Segments.Add(segment.Info);
         reader.Metas[segment.Info.FileName] = segment.Meta;
         reader.Files[segment.Info.FileName] = segment.Bytes;
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(MinimumLevel: LogLevel.Warn), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(MinimumLevel: LogLevel.Warn), null, 10);
 
         // Assert
         Assert.Equal([2L], page.Records.Select(record => record.Sequence));
@@ -462,7 +462,7 @@ public sealed class LogStorageReaderTests
         {
             State = new LogPositionState(2, 0, "epoch", Retired: false),
         };
-        var segment = FakeSegment(
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) segment = FakeSegment(
             "broken.ndjson",
             [
                 (1, LogStorageFixtures.Record(1)),
@@ -471,10 +471,10 @@ public sealed class LogStorageReaderTests
         reader.Segments.Add(segment.Info);
         reader.Metas[segment.Info.FileName] = segment.Meta with { PruningIntact = false };
         reader.Files[segment.Info.FileName] = Encoding.UTF8.GetBytes("{\"broken\"\n");
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Empty(page.Records);
@@ -491,7 +491,7 @@ public sealed class LogStorageReaderTests
         {
             State = new LogPositionState(1, 0, "epoch", Retired: false),
         };
-        var segment = FakeSegment(
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) segment = FakeSegment(
             "pending.ndjson",
             [
                 (1, LogStorageFixtures.Record(1, level: LogLevel.Info)),
@@ -500,10 +500,10 @@ public sealed class LogStorageReaderTests
         reader.Segments.Add(segment.Info);
         reader.Metas[segment.Info.FileName] = segment.Meta with { PruningIntact = false };
         reader.Files[segment.Info.FileName] = segment.Bytes;
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(MinimumLevel: LogLevel.Warn), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(MinimumLevel: LogLevel.Warn), null, 10);
 
         // Assert
         Assert.Empty(page.Records);
@@ -520,7 +520,7 @@ public sealed class LogStorageReaderTests
         {
             State = new LogPositionState(3, 0, "epoch", Retired: false),
         };
-        var segment = FakeSegment(
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) segment = FakeSegment(
             "short.ndjson",
             [
                 (1, LogStorageFixtures.Record(1)),
@@ -531,10 +531,10 @@ public sealed class LogStorageReaderTests
         reader.Metas[segment.Info.FileName] = segment.Meta;
         reader.Files[segment.Info.FileName] = Encoding.UTF8.GetBytes(
             LogRecordJson.SerializeToString(LogStorageFixtures.Record(1)) + "\n");
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(), new LogCursor(2), 10);
+        LogPage page = query.ReadPage(new LogFilter(), new LogCursor(2), 10);
 
         // Assert
         Assert.Empty(page.Records);
@@ -551,7 +551,7 @@ public sealed class LogStorageReaderTests
         {
             State = new LogPositionState(2, 0, "epoch", Retired: false),
         };
-        var segment = FakeSegment(
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) segment = FakeSegment(
             "filtered.ndjson",
             [
                 (1, LogStorageFixtures.Record(1, level: LogLevel.Info)),
@@ -562,10 +562,10 @@ public sealed class LogStorageReaderTests
         reader.Files[segment.Info.FileName] = Encoding.UTF8.GetBytes(
             LogRecordJson.SerializeToString(
                 LogStorageFixtures.Record(1, level: LogLevel.Info)) + "\n");
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(MinimumLevel: LogLevel.Warn), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(MinimumLevel: LogLevel.Warn), null, 10);
 
         // Assert
         Assert.Empty(page.Records);
@@ -580,7 +580,7 @@ public sealed class LogStorageReaderTests
         {
             State = new LogPositionState(2, 0, "epoch", Retired: false),
         };
-        var segment = FakeSegment(
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) segment = FakeSegment(
             "later.ndjson",
             [
                 (1, LogStorageFixtures.Record(1, level: LogLevel.Info)),
@@ -591,10 +591,10 @@ public sealed class LogStorageReaderTests
         reader.Files[segment.Info.FileName] = Encoding.UTF8.GetBytes(
             LogRecordJson.SerializeToString(LogStorageFixtures.Record(1, level: LogLevel.Info))
             + "\n{broken\n");
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(MinimumLevel: LogLevel.Warn), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(MinimumLevel: LogLevel.Warn), null, 10);
 
         // Assert
         Assert.Empty(page.Records);
@@ -607,8 +607,8 @@ public sealed class LogStorageReaderTests
     {
         if (OperatingSystem.IsWindows())
         {
-            // POSIX sharing and mode-bit semantics do not exist on Windows;
-            // the platform-neutral path and lock tests cover that host.
+            // POSIX sharing and mode-bit semantics do not exist on Windows, so the
+            // platform-neutral path and lock tests cover that host.
             return;
         }
 
@@ -623,7 +623,7 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var failure = Record.Exception(
+            Exception failure = Record.Exception(
                 () => reader.ReadMeta(new LogSegmentInfo("a.ndjson", Sealed: true)));
 
             // Assert
@@ -645,8 +645,8 @@ public sealed class LogStorageReaderTests
     {
         if (OperatingSystem.IsWindows())
         {
-            // POSIX sharing and mode-bit semantics do not exist on Windows;
-            // the platform-neutral path and lock tests cover that host.
+            // POSIX sharing and mode-bit semantics do not exist on Windows, so the
+            // platform-neutral path and lock tests cover that host.
             return;
         }
 
@@ -661,7 +661,7 @@ public sealed class LogStorageReaderTests
         try
         {
             // Act
-            var failure = Record.Exception(
+            Exception failure = Record.Exception(
                 () => reader.ReadMeta(new LogSegmentInfo("a.ndjson", Sealed: true)));
 
             // Assert
@@ -686,7 +686,7 @@ public sealed class LogStorageReaderTests
         {
             State = new LogPositionState(2, 0, "epoch", Retired: false),
         };
-        var segment = FakeSegment(
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) segment = FakeSegment(
             "short-tail.ndjson",
             [
                 (1, LogStorageFixtures.Record(1)),
@@ -696,10 +696,10 @@ public sealed class LogStorageReaderTests
         reader.Metas[segment.Info.FileName] = segment.Meta;
         reader.Files[segment.Info.FileName] = Encoding.UTF8.GetBytes(
             LogRecordJson.SerializeToString(LogStorageFixtures.Record(1)) + "\n");
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Single(page.Records);
@@ -714,7 +714,7 @@ public sealed class LogStorageReaderTests
 
     private static (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) FakeMultiRunSegment()
     {
-        var records = new[]
+        LogRecord[] records = new[]
         {
             LogStorageFixtures.Record(1),
             LogStorageFixtures.Record(2),
@@ -724,12 +724,12 @@ public sealed class LogStorageReaderTests
         };
         var positions = new long[] { 1, 2, 3, 5, 6 };
         var builder = new StringBuilder();
-        foreach (var record in records)
+        foreach (LogRecord? record in records)
         {
             builder.Append(LogRecordJson.SerializeToString(record)).Append('\n');
         }
 
-        var meta = Meta(
+        LogSegmentMeta meta = Meta(
             "runs.ndjson",
             positions,
             records,
@@ -745,12 +745,12 @@ public sealed class LogStorageReaderTests
         IReadOnlyList<(long Position, LogRecord Record)> entries)
     {
         var builder = new StringBuilder();
-        foreach (var entry in entries)
+        foreach ((long Position, LogRecord Record) entry in entries)
         {
             builder.Append(LogRecordJson.SerializeToString(entry.Record)).Append('\n');
         }
 
-        var meta = Meta(
+        LogSegmentMeta meta = Meta(
             fileName,
             entries.Select(entry => entry.Position).ToArray(),
             entries.Select(entry => entry.Record).ToArray(),
@@ -812,7 +812,7 @@ public sealed class LogStorageSealWindowQueryTests
             TestClocks.Fixed(LogStorageFixtures.Start));
 
         // Act
-        var page = query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Busy, page.Status);
@@ -856,7 +856,7 @@ public sealed class LogStorageReaderWindowTests
         try
         {
             // Act
-            var meta = reader.ReadMeta(new LogSegmentInfo("a.ndjson", Sealed: true));
+            LogSegmentMeta? meta = reader.ReadMeta(new LogSegmentInfo("a.ndjson", Sealed: true));
 
             // Assert
             Assert.Null(meta);
@@ -878,7 +878,7 @@ public sealed class LogStorageReaderWindowTests
         try
         {
             // Act
-            var failure = Record.Exception(
+            Exception failure = Record.Exception(
                 () => reader.ReadMeta(new LogSegmentInfo("gone.ndjson", Sealed: true)));
 
             // Assert
@@ -904,7 +904,7 @@ public sealed class LogStorageReaderWindowTests
         try
         {
             // Act
-            var failure = Record.Exception(
+            Exception failure = Record.Exception(
                 () => reader.ReadMeta(new LogSegmentInfo("gone.ndjson", Sealed: true)));
 
             // Assert

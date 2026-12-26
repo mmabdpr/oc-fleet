@@ -5,18 +5,18 @@ using OcFleet.Diagnostics;
 namespace OcFleet.Tests;
 
 /// <summary>Collaboration and concurrency tests for the ambient operation context.</summary>
-public sealed class LoggingContextTests
+public sealed partial class LoggingContextTests
 {
     [Fact]
     public void BeginInstallsTheContextScope()
     {
         // Arrange
         var accessor = new LogContextAccessor();
-        var outer = LoggingFixtures.Context();
-        using var scope = accessor.Begin(outer);
+        OperationContext outer = LoggingFixtures.Context();
+        using IDisposable scope = accessor.Begin(outer);
 
         // Act
-        var observed = accessor.Current;
+        OperationContext? observed = accessor.Current;
 
         // Assert
         Assert.Same(outer, observed);
@@ -27,10 +27,10 @@ public sealed class LoggingContextTests
     {
         // Arrange
         var accessor = new LogContextAccessor();
-        var outer = LoggingFixtures.Context();
-        var inner = LogCorrelation.Child(outer);
-        using var outerScope = accessor.Begin(outer);
-        var innerScope = accessor.Begin(inner);
+        OperationContext outer = LoggingFixtures.Context();
+        OperationContext inner = LogCorrelation.Child(outer);
+        using IDisposable outerScope = accessor.Begin(outer);
+        IDisposable innerScope = accessor.Begin(inner);
 
         // Act
         innerScope.Dispose();
@@ -44,7 +44,7 @@ public sealed class LoggingContextTests
     {
         // Arrange
         var accessor = new LogContextAccessor();
-        var scope = accessor.Begin(LoggingFixtures.Context());
+        IDisposable scope = accessor.Begin(LoggingFixtures.Context());
 
         // Act
         scope.Dispose();
@@ -68,13 +68,13 @@ public sealed class LoggingContextTests
     {
         // Arrange
         var accessor = new LogContextAccessor();
-        var scope = accessor.Begin(LoggingFixtures.Context());
+        IDisposable scope = accessor.Begin(LoggingFixtures.Context());
 
         // Act
-        var exception = Record.Exception(() =>
+        Exception exception = Record.Exception(() =>
         {
             scope.Dispose();
-            scope.Dispose();
+            DisposeAgain(scope);
         });
 
         // Assert
@@ -87,8 +87,8 @@ public sealed class LoggingContextTests
     {
         // Arrange
         var accessor = new LogContextAccessor();
-        var first = LoggingFixtures.Context(taskRef: "11111111111111111111111111111111");
-        var second = LoggingFixtures.Context(taskRef: "22222222222222222222222222222222");
+        OperationContext first = LoggingFixtures.Context(taskRef: "11111111111111111111111111111111");
+        OperationContext second = LoggingFixtures.Context(taskRef: "22222222222222222222222222222222");
 
         // Act
         var observed = await Task.WhenAll(
@@ -108,7 +108,7 @@ public sealed class LoggingContextTests
         var trace = LogCorrelation.NewTraceId();
 
         // Assert
-        Assert.Matches(new Regex(@"\A[0-9a-f]{32}\z"), trace);
+        Assert.Matches(TraceIdRegex(), trace);
     }
 
     [Fact]
@@ -118,20 +118,20 @@ public sealed class LoggingContextTests
         var span = LogCorrelation.NewSpanId();
 
         // Assert
-        Assert.Matches(new Regex(@"\A[0-9a-f]{16}\z"), span);
+        Assert.Matches(SpanIdRegex(), span);
     }
 
     [Fact]
     public void ChildSpansInheritCorrelationAndReferences()
     {
         // Arrange
-        var parent = LogCorrelation.NewRoot(
+        OperationContext parent = LogCorrelation.NewRoot(
             "0123456789abcdef0123456789abcdef",
             "fedcba9876543210fedcba9876543210",
             "00112233445566778899aabbccddeeff");
 
         // Act
-        var child = LogCorrelation.Child(parent);
+        OperationContext child = LogCorrelation.Child(parent);
 
         // Assert
         Assert.Equal(parent.CorrelationId, child.CorrelationId);
@@ -163,7 +163,7 @@ public sealed class LoggingContextTests
         const string session = "33333333333333333333333333333333";
 
         // Act
-        var context = LogCorrelation.FromIngress(
+        OperationContext context = LogCorrelation.FromIngress(
             correlation,
             span,
             parent,
@@ -190,7 +190,7 @@ public sealed class LoggingContextTests
         const string span = "0123456789abcdef";
 
         // Act
-        var context = LogCorrelation.FromIngress(correlation, span);
+        OperationContext context = LogCorrelation.FromIngress(correlation, span);
 
         // Assert
         Assert.Equal(correlation, context.CorrelationId);
@@ -217,7 +217,7 @@ public sealed class LoggingContextTests
         const string session = "33333333333333333333333333333333";
 
         // Act
-        var context = LogCorrelation.FromIngress(
+        OperationContext context = LogCorrelation.FromIngress(
             correlation,
             span,
             workspaceRef: workspace,
@@ -225,8 +225,8 @@ public sealed class LoggingContextTests
             sessionRef: session);
 
         // Assert
-        Assert.Matches(new Regex(@"\A[0-9a-f]{32}\z"), context.CorrelationId);
-        Assert.Matches(new Regex(@"\A[0-9a-f]{16}\z"), context.SpanId);
+        Assert.Matches(TraceIdRegex(), context.CorrelationId);
+        Assert.Matches(SpanIdRegex(), context.SpanId);
         Assert.NotEqual(correlation, context.CorrelationId);
         Assert.NotEqual(span, context.SpanId);
         Assert.Null(context.ParentSpanId);
@@ -257,7 +257,7 @@ public sealed class LoggingContextTests
         const string session = "33333333333333333333333333333333";
 
         // Act
-        var context = LogCorrelation.FromIngress(
+        OperationContext context = LogCorrelation.FromIngress(
             correlation,
             span,
             parent,
@@ -266,8 +266,8 @@ public sealed class LoggingContextTests
             session);
 
         // Assert
-        Assert.Matches(new Regex(@"\A[0-9a-f]{32}\z"), context.CorrelationId);
-        Assert.Matches(new Regex(@"\A[0-9a-f]{16}\z"), context.SpanId);
+        Assert.Matches(TraceIdRegex(), context.CorrelationId);
+        Assert.Matches(SpanIdRegex(), context.SpanId);
         Assert.NotEqual(correlation, context.CorrelationId);
         Assert.NotEqual(span, context.SpanId);
         Assert.Null(context.ParentSpanId);
@@ -286,7 +286,7 @@ public sealed class LoggingContextTests
         const string span = "0123456789abcdef";
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(
+        ArgumentException exception = Assert.Throws<ArgumentException>(
             () => LogCorrelation.FromIngress(
                 correlation,
                 span,
@@ -298,8 +298,16 @@ public sealed class LoggingContextTests
 
     private static async Task<string?> ObserveAsync(LogContextAccessor accessor, OperationContext context)
     {
-        using var scope = accessor.Begin(context);
+        using IDisposable scope = accessor.Begin(context);
         await Task.Delay(10);
         return accessor.Current?.TaskRef;
     }
+
+    private static void DisposeAgain(IDisposable disposable) => disposable.Dispose();
+
+    [GeneratedRegex(@"\A[0-9a-f]{32}\z")]
+    private static partial Regex TraceIdRegex();
+
+    [GeneratedRegex(@"\A[0-9a-f]{16}\z")]
+    private static partial Regex SpanIdRegex();
 }

@@ -30,7 +30,7 @@ public sealed class LoggingRedactionTests
     {
         // Arrange
         var redactor = new FleetRedactor();
-        var fields = LoggingFixtures.Fields(
+        LogFields fields = LoggingFixtures.Fields(
             ("url", LogValue.FromArray(
                 LogValue.FromText("https://example.com/x"),
                 LogValue.FromArray(LogValue.FromText("secret=value")))),
@@ -39,10 +39,10 @@ public sealed class LoggingRedactionTests
             ("empty", LogValue.FromArray()));
 
         // Act
-        var sanitized = redactor.Sanitize(fields);
+        LogFields sanitized = redactor.Sanitize(fields);
 
         // Assert
-        var url = sanitized.Values["url"];
+        LogValue url = sanitized.Values["url"];
         Assert.Equal(LogValueKind.Array, url.Kind);
         Assert.Equal("[redacted]", url.Items![0].Text);
         Assert.Equal("secret=[redacted]", url.Items[1].Items![0].Text);
@@ -57,7 +57,7 @@ public sealed class LoggingRedactionTests
     {
         // Arrange
         var redactor = new FleetRedactor();
-        var text = "secret=short";
+        const string text = "secret=short";
 
         // Act
         var sanitized = redactor.SanitizeText(text);
@@ -116,13 +116,13 @@ public sealed class LoggingRedactionTests
         var redactor = new FleetRedactor();
         var safeText = LogValue.FromText("plain");
         var safeArray = LogValue.FromArray(LogValue.FromInteger(1), LogValue.FromText("plain"));
-        var fields = LoggingFixtures.Fields(
+        LogFields fields = LoggingFixtures.Fields(
             ("text", safeText),
             ("items", safeArray),
             ("count", LogValue.FromInteger(3)));
 
         // Act
-        var sanitized = redactor.Sanitize(fields);
+        LogFields sanitized = redactor.Sanitize(fields);
 
         // Assert
         Assert.Same(fields, sanitized);
@@ -140,7 +140,7 @@ public sealed class LoggingRedactionTests
         var value = LogValue.FromArray(safe, unsafeValue);
 
         // Act
-        var sanitized = redactor.Sanitize(value);
+        LogValue sanitized = redactor.Sanitize(value);
 
         // Assert
         Assert.Equal("plain", sanitized.Items![0].Text);
@@ -217,7 +217,7 @@ public sealed class LoggingRedactionTests
     {
         // Arrange
         var catalog = LogCatalog.CreateCore();
-        var record = LoggingFixtures.CatalogRecord();
+        LogRecord record = LoggingFixtures.CatalogRecord();
         record = kind switch
         {
             "workspace" => record with { WorkspaceRef = raw },
@@ -239,13 +239,13 @@ public sealed class LoggingRedactionTests
         var counters = new LogDropCounters();
 
         // Act
-        foreach (var level in Enum.GetValues<LogLevel>())
+        foreach (LogLevel level in Enum.GetValues<LogLevel>())
         {
             counters.Filtered(level, LogDropReason.BelowMinimumLevel);
             counters.Dropped(level, LogDropReason.QueueFull);
         }
 
-        var telemetry = counters.Snapshot();
+        LogDropTelemetry telemetry = counters.Snapshot();
 
         // Assert
         Assert.Equal(Enum.GetValues<LogLevel>().Length, telemetry.TotalFiltered);

@@ -19,8 +19,8 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
-        var sink = Sink(clock, root);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        JsonlSegmentSink sink = Sink(clock, root);
         try
         {
             await sink.AppendBatchAsync(
@@ -46,8 +46,8 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
-        var sink = Sink(clock, root);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        JsonlSegmentSink sink = Sink(clock, root);
         try
         {
             await sink.AppendBatchAsync(
@@ -75,16 +75,18 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var sink = Sink(TestClocks.Fixed(LogStorageFixtures.Start), root);
+        JsonlSegmentSink sink = Sink(TestClocks.Fixed(LogStorageFixtures.Start), root);
 
         // Act
         sink.Dispose();
-        sink.Dispose();
+        DisposeAgain(sink);
 
         // Assert
         Assert.Equal(0, sink.ActiveIdentityCount);
         LogStorageFixtures.DeleteQuietly(root);
     }
+
+    private static void DisposeAgain(JsonlSegmentSink disposable) => disposable.Dispose();
 
     // Test kind: state-based unit test.
     [Fact]
@@ -92,7 +94,7 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var sink = Sink(TestClocks.Fixed(LogStorageFixtures.Start), root);
+        JsonlSegmentSink sink = Sink(TestClocks.Fixed(LogStorageFixtures.Start), root);
         try
         {
             // Act
@@ -114,11 +116,11 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var sink = Sink(TestClocks.Fixed(LogStorageFixtures.Start), root);
+        JsonlSegmentSink sink = Sink(TestClocks.Fixed(LogStorageFixtures.Start), root);
         sink.Dispose();
 
         // Act
-        var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+        Exception failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1) },
             CancellationToken.None).AsTask());
 
@@ -138,40 +140,17 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var sink = Sink(TestClocks.Fixed(LogStorageFixtures.Start), root);
+        JsonlSegmentSink sink = Sink(TestClocks.Fixed(LogStorageFixtures.Start), root);
         using var canceled = new CancellationTokenSource();
-        canceled.Cancel();
+        await canceled.CancelAsync();
         try
         {
             // Act
-            var failure = await Record.ExceptionAsync(async () =>
-            {
-                switch (operation)
-                {
-                    case "append":
-                        await sink.AppendBatchAsync(
-                            new[] { LogStorageFixtures.Record(1) },
-                            canceled.Token);
-                        break;
-                    case "flush":
-                        await sink.FlushAsync(canceled.Token);
-                        break;
-                    case "run-once":
-                        await sink.RunOnceAsync(canceled.Token);
-                        break;
-                    case "seal-stale":
-                        await sink.SealStaleAsync(canceled.Token);
-                        break;
-                    case "retention":
-                        await sink.ApplyRetentionAsync(canceled.Token);
-                        break;
-                    default:
-                        throw new ArgumentOutOfRangeException(nameof(operation));
-                }
-            });
+            Exception failure = await Record.ExceptionAsync(
+                () => InvokeCancelledOperationAsync(sink, operation, canceled.Token));
 
             // Assert
-            Assert.IsAssignableFrom<OperationCanceledException>(failure);
+            Assert.IsType<OperationCanceledException>(failure, exactMatch: false);
         }
         finally
         {
@@ -186,19 +165,19 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var first = Sink(clock, root);
+        JsonlSegmentSink first = Sink(clock, root);
         await first.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1) },
             CancellationToken.None);
         first.Dispose();
         File.Delete(layout.PositionsStatePath);
-        var retired = Sink(clock, root);
+        JsonlSegmentSink retired = Sink(clock, root);
         try
         {
             // Act
-            var failure = await Record.ExceptionAsync(() => retired.AppendBatchAsync(
+            Exception failure = await Record.ExceptionAsync(() => retired.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(2) },
                 CancellationToken.None).AsTask());
 
@@ -224,37 +203,19 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var first = Sink(clock, root);
+        JsonlSegmentSink first = Sink(clock, root);
         await first.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1) },
             CancellationToken.None);
         first.Dispose();
         File.Delete(layout.PositionsStatePath);
-        using var retired = Sink(clock, root);
+        using JsonlSegmentSink retired = Sink(clock, root);
 
         // Act
-        var failure = await Record.ExceptionAsync(async () =>
-        {
-            switch (operation)
-            {
-                case "flush":
-                    await retired.FlushAsync(CancellationToken.None);
-                    break;
-                case "run-once":
-                    await retired.RunOnceAsync(CancellationToken.None);
-                    break;
-                case "seal-stale":
-                    await retired.SealStaleAsync(CancellationToken.None);
-                    break;
-                case "retention":
-                    await retired.ApplyRetentionAsync(CancellationToken.None);
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(operation));
-            }
-        });
+        Exception failure = await Record.ExceptionAsync(
+            () => InvokeRetiredMaintenanceAsync(retired, operation));
 
         // Assert
         Assert.Null(failure);
@@ -383,7 +344,7 @@ public sealed class LogStorageSinkTests
         try
         {
             // Act
-            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+            Exception failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(1) },
                 CancellationToken.None).AsTask());
 
@@ -405,7 +366,7 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var policy = LogStorageFixtures.Policy() with
+        LogRetentionPolicy policy = LogStorageFixtures.Policy() with
         {
             HardStoreCapBytes = 1_000,
             TransientHeadroomBytes = 5_000,
@@ -420,7 +381,7 @@ public sealed class LogStorageSinkTests
         try
         {
             // Act
-            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+            Exception failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(1) },
                 CancellationToken.None).AsTask());
 
@@ -441,7 +402,7 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var sink = new JsonlSegmentSink(
             clock,
             new LogStoreLayout(root),
@@ -487,9 +448,9 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var sink = Sink(clock, root);
+        JsonlSegmentSink sink = Sink(clock, root);
         try
         {
             await sink.AppendBatchAsync(
@@ -497,7 +458,7 @@ public sealed class LogStorageSinkTests
                 CancellationToken.None);
             var obstacle = layout.PositionsStatePath + ".tmp";
             Directory.CreateDirectory(obstacle);
-            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+            Exception failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(2) },
                 CancellationToken.None).AsTask());
             Directory.Delete(obstacle);
@@ -525,25 +486,25 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var first = Sink(clock, root);
+        JsonlSegmentSink first = Sink(clock, root);
         await first.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1) },
             CancellationToken.None);
         first.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
-        File.WriteAllText(openFile + ".meta.json", "not-json");
+        await File.WriteAllTextAsync(openFile + ".meta.json", "not-json");
 
         // Act
-        using var reopened = Sink(clock, root);
+        using JsonlSegmentSink reopened = Sink(clock, root);
 
         // Assert
         Assert.False(File.Exists(openFile));
         var sealedFile = openFile[..^".open".Length];
         Assert.True(File.Exists(sealedFile));
-        var meta = JsonlSegmentMeta.TryParse(
-            File.ReadAllText(sealedFile + ".meta.json"),
+        LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(
+            await File.ReadAllTextAsync(sealedFile + ".meta.json"),
             Path.GetFileName(sealedFile));
         Assert.NotNull(meta);
         Assert.False(meta.Complete);
@@ -555,21 +516,21 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var first = Sink(clock, root);
+        JsonlSegmentSink first = Sink(clock, root);
         await first.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1), LogStorageFixtures.Record(2) },
             CancellationToken.None);
         first.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
-        using (var stream = new FileStream(openFile, FileMode.Open, FileAccess.Write, FileShare.Read))
+        await using (var stream = new FileStream(openFile, FileMode.Open, FileAccess.Write, FileShare.Read))
         {
             stream.SetLength(3);
         }
 
         // Act
-        using var reopened = Sink(clock, root);
+        using JsonlSegmentSink reopened = Sink(clock, root);
 
         // Assert
         Assert.False(File.Exists(openFile));
@@ -583,9 +544,9 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var first = Sink(clock, root);
+        JsonlSegmentSink first = Sink(clock, root);
         await first.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1) },
             CancellationToken.None);
@@ -596,9 +557,9 @@ public sealed class LogStorageSinkTests
         File.Delete(openFile + ".meta.json");
 
         // Act
-        using var reopened = Sink(clock, root);
-        var meta = JsonlSegmentMeta.TryParse(
-            File.ReadAllText(sealedFile + ".meta.json"),
+        using JsonlSegmentSink reopened = Sink(clock, root);
+        LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(
+            await File.ReadAllTextAsync(sealedFile + ".meta.json"),
             Path.GetFileName(sealedFile));
 
         // Assert
@@ -615,9 +576,9 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var sink = Sink(clock, root);
+        JsonlSegmentSink sink = Sink(clock, root);
         await sink.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1) },
             CancellationToken.None);
@@ -625,17 +586,17 @@ public sealed class LogStorageSinkTests
         await sink.SealStaleAsync(CancellationToken.None);
         sink.Dispose();
         var sealedFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson").Single();
-        var meta = JsonlSegmentMeta.TryParse(
-            File.ReadAllText(sealedFile + ".meta.json"),
+        LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(
+            await File.ReadAllTextAsync(sealedFile + ".meta.json"),
             Path.GetFileName(sealedFile));
         Assert.NotNull(meta);
-        using (var stream = new FileStream(sealedFile, FileMode.Append, FileAccess.Write, FileShare.Read))
+        await using (var stream = new FileStream(sealedFile, FileMode.Append, FileAccess.Write, FileShare.Read))
         {
             stream.Write("tail"u8);
         }
 
         // Act
-        using var reopened = Sink(clock, root);
+        using JsonlSegmentSink reopened = Sink(clock, root);
 
         // Assert
         Assert.Equal(meta.Bytes, new FileInfo(sealedFile).Length);
@@ -649,9 +610,9 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var sink = Sink(clock, root);
+        JsonlSegmentSink sink = Sink(clock, root);
         await sink.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1) },
             CancellationToken.None);
@@ -660,10 +621,10 @@ public sealed class LogStorageSinkTests
         var openMeta = openFile + ".meta.json";
         var sealedFile = openFile[..^".open".Length];
         var sealedMeta = sealedFile + ".meta.json";
-        var parsed = JsonlSegmentMeta.TryParse(File.ReadAllText(openMeta), Path.GetFileName(openFile));
+        LogSegmentMeta? parsed = JsonlSegmentMeta.TryParse(await File.ReadAllTextAsync(openMeta), Path.GetFileName(openFile));
         Assert.NotNull(parsed);
         File.Move(openFile, sealedFile);
-        File.WriteAllBytes(
+        await File.WriteAllBytesAsync(
             sealedMeta,
             JsonlSegmentMeta.Serialize(parsed with
             {
@@ -673,7 +634,7 @@ public sealed class LogStorageSinkTests
             }));
 
         // Act
-        using var reopened = Sink(clock, root);
+        using JsonlSegmentSink reopened = Sink(clock, root);
 
         // Assert
         Assert.False(File.Exists(openMeta));
@@ -687,7 +648,7 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var counters = new LogStorageCounters();
         var sink = new JsonlSegmentSink(
@@ -704,7 +665,7 @@ public sealed class LogStorageSinkTests
         await sink.SealStaleAsync(CancellationToken.None);
         sink.Dispose();
         var sealedFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson").Single();
-        File.WriteAllText(sealedFile + ".meta.json", "broken");
+        await File.WriteAllTextAsync(sealedFile + ".meta.json", "broken");
         using var reopened = new JsonlSegmentSink(
             clock,
             layout,
@@ -727,7 +688,7 @@ public sealed class LogStorageSinkTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var leases = new LogStoreLeases();
         var sink = new JsonlSegmentSink(
@@ -743,11 +704,11 @@ public sealed class LogStorageSinkTests
         clock.Advance(TimeSpan.FromMinutes(6));
         await sink.SealStaleAsync(CancellationToken.None);
         var sealedFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson").Single();
-        using var pin = leases.AcquireShared(Path.GetFileName(sealedFile));
+        using IDisposable pin = leases.AcquireShared(Path.GetFileName(sealedFile));
         try
         {
             // Act
-            var failure = await Record.ExceptionAsync(
+            Exception failure = await Record.ExceptionAsync(
                 () => sink.ApplyRetentionAsync(CancellationToken.None).AsTask());
 
             // Assert
@@ -757,6 +718,58 @@ public sealed class LogStorageSinkTests
         {
             sink.Dispose();
             LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    private static async Task InvokeCancelledOperationAsync(
+        JsonlSegmentSink sink,
+        string operation,
+        CancellationToken token)
+    {
+        switch (operation)
+        {
+            case "append":
+                await sink.AppendBatchAsync(
+                    new[] { LogStorageFixtures.Record(1) },
+                    token);
+                break;
+            case "flush":
+                await sink.FlushAsync(token);
+                break;
+            case "run-once":
+                await sink.RunOnceAsync(token);
+                break;
+            case "seal-stale":
+                await sink.SealStaleAsync(token);
+                break;
+            case "retention":
+                await sink.ApplyRetentionAsync(token);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(operation));
+        }
+    }
+
+    private static async Task InvokeRetiredMaintenanceAsync(
+        JsonlSegmentSink sink,
+        string operation)
+    {
+        switch (operation)
+        {
+            case "flush":
+                await sink.FlushAsync(CancellationToken.None);
+                break;
+            case "run-once":
+                await sink.RunOnceAsync(CancellationToken.None);
+                break;
+            case "seal-stale":
+                await sink.SealStaleAsync(CancellationToken.None);
+                break;
+            case "retention":
+                await sink.ApplyRetentionAsync(CancellationToken.None);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(operation));
         }
     }
 
@@ -819,7 +832,7 @@ public sealed class LogStorageSealFailureTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -837,7 +850,7 @@ public sealed class LogStorageSealFailureTests
             var temp = sealedFile + ".meta.json.tmp";
             Directory.CreateDirectory(temp);
             clock.Advance(TimeSpan.FromMinutes(6));
-            var failure = await Record.ExceptionAsync(
+            Exception failure = await Record.ExceptionAsync(
                 () => sink.SealStaleAsync(CancellationToken.None).AsTask());
             Directory.Delete(temp);
 
@@ -864,7 +877,7 @@ public sealed class LogStorageSealFailureTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new MutableLayout(root, failAtSegmentsAccess: 3);
         var counters = new LogStorageCounters();
         var sink = new JsonlSegmentSink(
@@ -883,16 +896,16 @@ public sealed class LogStorageSealFailureTests
             clock.Advance(TimeSpan.FromMinutes(6));
 
             // Act
-            var failure = await Record.ExceptionAsync(
+            Exception failure = await Record.ExceptionAsync(
                 () => sink.SealStaleAsync(CancellationToken.None).AsTask());
 
             // Assert
             var files = Directory.GetFiles(layout.SegmentsDirectory);
-            Assert.True(files.Any(path => path.EndsWith(".ndjson", StringComparison.Ordinal)),
+            Assert.True(Array.Exists(files, path => path.EndsWith(".ndjson", StringComparison.Ordinal)),
                 $"failure={failure}; files={string.Join(",", files.Select(Path.GetFileName))}; accesses={layout.SegmentsAccesses}");
             var sealedFile = files.Single(path => path.EndsWith(".ndjson", StringComparison.Ordinal));
-            var meta = JsonlSegmentMeta.TryParse(
-                File.ReadAllText(sealedFile + ".meta.json"),
+            LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(
+                await File.ReadAllTextAsync(sealedFile + ".meta.json"),
                 Path.GetFileName(sealedFile));
             Assert.NotNull(failure);
             Assert.NotNull(meta);
@@ -912,7 +925,7 @@ public sealed class LogStorageSealFailureTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new MutableLayout(root);
         var counters = new LogStorageCounters();
         var sink = new JsonlSegmentSink(
@@ -949,7 +962,7 @@ public sealed class LogStorageSealFailureTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -964,16 +977,16 @@ public sealed class LogStorageSealFailureTests
                 CancellationToken.None);
             var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
             var metaPath = openFile + ".meta.json";
-            var meta = JsonlSegmentMeta.TryParse(File.ReadAllText(metaPath), Path.GetFileName(openFile));
+            LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(await File.ReadAllTextAsync(metaPath), Path.GetFileName(openFile));
             Assert.NotNull(meta);
-            File.WriteAllBytes(
+            await File.WriteAllBytesAsync(
                 metaPath,
                 JsonlSegmentMeta.Serialize(meta with { Bytes = 999_999 }));
             var obstacle = metaPath + ".tmp";
             Directory.CreateDirectory(obstacle);
 
             // Act
-            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+            Exception failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(2) },
                 CancellationToken.None).AsTask());
             Directory.Delete(obstacle);
@@ -982,8 +995,8 @@ public sealed class LogStorageSealFailureTests
             Assert.NotNull(failure);
             Assert.False(File.Exists(openFile));
             var sealedFile = openFile[..^".open".Length];
-            var sealedMeta = JsonlSegmentMeta.TryParse(
-                File.ReadAllText(sealedFile + ".meta.json"),
+            LogSegmentMeta? sealedMeta = JsonlSegmentMeta.TryParse(
+                await File.ReadAllTextAsync(sealedFile + ".meta.json"),
                 Path.GetFileName(sealedFile));
             Assert.NotNull(sealedMeta);
             Assert.False(sealedMeta.Complete);
@@ -1001,7 +1014,7 @@ public sealed class LogStorageSealFailureTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -1014,8 +1027,8 @@ public sealed class LogStorageSealFailureTests
             CancellationToken.None);
         sink.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
-        var lines = File.ReadAllLines(openFile);
-        File.WriteAllLines(openFile, [lines[0], "{broken"]);
+        var lines = await File.ReadAllLinesAsync(openFile);
+        await File.WriteAllLinesAsync(openFile, [lines[0], "{broken"]);
 
         // Act
         using var reopened = new JsonlSegmentSink(
@@ -1035,7 +1048,7 @@ public sealed class LogStorageSealFailureTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -1048,12 +1061,12 @@ public sealed class LogStorageSealFailureTests
             CancellationToken.None);
         sink.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
-        var meta = JsonlSegmentMeta.TryParse(
-            File.ReadAllText(openFile + ".meta.json"),
+        LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(
+            await File.ReadAllTextAsync(openFile + ".meta.json"),
             Path.GetFileName(openFile));
         Assert.NotNull(meta);
-        var lines = File.ReadAllLines(openFile);
-        File.WriteAllLines(openFile, [lines[0]]);
+        var lines = await File.ReadAllLinesAsync(openFile);
+        await File.WriteAllLinesAsync(openFile, [lines[0]]);
 
         // Act
         using var reopened = new JsonlSegmentSink(
@@ -1073,7 +1086,7 @@ public sealed class LogStorageSealFailureTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new MutableLayout(root);
         var counters = new LogStorageCounters();
         var sink = new JsonlSegmentSink(
@@ -1093,7 +1106,7 @@ public sealed class LogStorageSealFailureTests
             clock.Advance(TimeSpan.FromMinutes(6));
 
             // Act
-            var failure = await Record.ExceptionAsync(
+            Exception failure = await Record.ExceptionAsync(
                 () => sink.SealStaleAsync(CancellationToken.None).AsTask());
 
             // Assert
@@ -1111,30 +1124,22 @@ public sealed class LogStorageSealFailureTests
     {
         private readonly string root;
         private readonly string segments;
-        private readonly string state;
-        private readonly string lockPath;
-        private readonly string retired;
-        private string currentRoot;
         private int segmentsAccesses;
 
         public MutableLayout(string root, int failAtSegmentsAccess = 0)
         {
             this.root = root;
-            currentRoot = root;
+            Root = root;
             segments = Path.Combine(root, "segments");
-            state = Path.Combine(root, "positions.state");
-            lockPath = Path.Combine(root, "collector.lock");
-            retired = Path.Combine(root, "retired");
+            PositionsStatePath = Path.Combine(root, "positions.state");
+            LockPath = Path.Combine(root, "collector.lock");
+            RetiredPath = Path.Combine(root, "retired");
             FailAtSegmentsAccess = failAtSegmentsAccess;
         }
 
         public int SecondFailureAccess { get; set; }
 
-        public string Root
-        {
-            get => currentRoot;
-            set => currentRoot = value;
-        }
+        public string Root { get; set; }
 
         public int FailAtSegmentsAccess { get; set; }
 
@@ -1161,11 +1166,11 @@ public sealed class LogStorageSealFailureTests
             }
         }
 
-        public string PositionsStatePath => state;
+        public string PositionsStatePath { get; }
 
-        public string LockPath => lockPath;
+        public string LockPath { get; }
 
-        public string RetiredPath => retired;
+        public string RetiredPath { get; }
 
         string ILogStoreLayout.Root => Root;
     }
@@ -1184,7 +1189,7 @@ public sealed class LogStorageRecoveryTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -1196,7 +1201,7 @@ public sealed class LogStorageRecoveryTests
             new[] { LogStorageFixtures.Record(1) },
             CancellationToken.None);
         sink.Dispose();
-        File.WriteAllText(layout.PositionsStatePath, stateJson);
+        await File.WriteAllTextAsync(layout.PositionsStatePath, stateJson);
 
         // Act
         using var reopened = new JsonlSegmentSink(
@@ -1217,7 +1222,7 @@ public sealed class LogStorageRecoveryTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -1257,7 +1262,7 @@ public sealed class LogStorageRecoveryTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -1294,7 +1299,7 @@ public sealed class LogStorageRecoveryTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -1311,8 +1316,8 @@ public sealed class LogStorageRecoveryTests
             },
             CancellationToken.None);
         sink.Dispose();
-        var state = File.ReadAllText(layout.PositionsStatePath);
-        File.WriteAllText(
+        var state = await File.ReadAllTextAsync(layout.PositionsStatePath);
+        await File.WriteAllTextAsync(
             layout.PositionsStatePath,
             state.Replace("\"published_through\":3", "\"published_through\":1", StringComparison.Ordinal));
 
@@ -1334,7 +1339,7 @@ public sealed class LogStorageRecoveryTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -1347,7 +1352,7 @@ public sealed class LogStorageRecoveryTests
             CancellationToken.None);
         sink.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
-        File.WriteAllText(openFile, "\n");
+        await File.WriteAllTextAsync(openFile, "\n");
 
         // Act
         using var reopened = new JsonlSegmentSink(
@@ -1367,7 +1372,7 @@ public sealed class LogStorageRecoveryTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -1381,9 +1386,9 @@ public sealed class LogStorageRecoveryTests
         sink.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
         var metaPath = openFile + ".meta.json";
-        var meta = JsonlSegmentMeta.TryParse(File.ReadAllText(metaPath), Path.GetFileName(openFile));
+        LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(await File.ReadAllTextAsync(metaPath), Path.GetFileName(openFile));
         Assert.NotNull(meta);
-        File.WriteAllBytes(metaPath, JsonlSegmentMeta.Serialize(meta with { Bytes = 1 }));
+        await File.WriteAllBytesAsync(metaPath, JsonlSegmentMeta.Serialize(meta with { Bytes = 1 }));
 
         // Act
         using var reopened = new JsonlSegmentSink(
@@ -1404,14 +1409,14 @@ public sealed class LogStorageRecoveryTests
     {
         if (OperatingSystem.IsWindows())
         {
-            // POSIX sharing and mode-bit semantics do not exist on Windows;
-            // the platform-neutral path and lock tests cover that host.
+            // POSIX sharing and mode-bit semantics do not exist on Windows, so the
+            // platform-neutral path and lock tests cover that host.
             return;
         }
 
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -1459,7 +1464,7 @@ public sealed class LogStorageRecoveryTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -1505,7 +1510,7 @@ public sealed class LogStorageRecoveryTests
         try
         {
             Directory.CreateDirectory(layout.SegmentsDirectory);
-            File.WriteAllText(
+            await File.WriteAllTextAsync(
                 Path.Combine(
                     layout.SegmentsDirectory,
                     $"engine-{LogStorageFixtures.InstanceA}-2026030110-xyz.tmp"),
@@ -1533,14 +1538,14 @@ public sealed class LogStorageRecoveryTests
     {
         if (OperatingSystem.IsWindows())
         {
-            // POSIX sharing and mode-bit semantics do not exist on Windows;
-            // the platform-neutral path and lock tests cover that host.
+            // POSIX sharing and mode-bit semantics do not exist on Windows, so the
+            // platform-neutral path and lock tests cover that host.
             return;
         }
 
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var counters = new LogStorageCounters();
         var sink = new JsonlSegmentSink(
@@ -1584,7 +1589,7 @@ public sealed class LogStorageRecoveryTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var sink = new JsonlSegmentSink(
             clock,
             new LogStoreLayout(root),
@@ -1656,7 +1661,7 @@ public sealed class LogStorageRecoveryFaultTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -1675,7 +1680,7 @@ public sealed class LogStorageRecoveryFaultTests
             clock.Advance(TimeSpan.FromMinutes(6));
 
             // Act
-            var failure = await Record.ExceptionAsync(
+            Exception failure = await Record.ExceptionAsync(
                 () => sink.SealStaleAsync(CancellationToken.None).AsTask());
 
             // Assert
@@ -1699,7 +1704,7 @@ public sealed class LogStorageRecoveryFaultTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var expected = new IOException("synthetic restriction failure");
         var layout = new ThrowingRestrictLayout(root, expected);
         var sink = new JsonlSegmentSink(
@@ -1711,7 +1716,7 @@ public sealed class LogStorageRecoveryFaultTests
         try
         {
             // Act
-            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+            Exception failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(1) },
                 CancellationToken.None).AsTask());
             var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
@@ -1719,7 +1724,7 @@ public sealed class LogStorageRecoveryFaultTests
             // Assert
             Assert.Same(expected, failure);
             Assert.Equal(0, sink.ActiveIdentityCount);
-            using var exclusive = new FileStream(
+            await using var exclusive = new FileStream(
                 openFile,
                 FileMode.Open,
                 FileAccess.ReadWrite,
@@ -1741,7 +1746,7 @@ public sealed class LogStorageRecoveryFaultTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var counters = new LogStorageCounters();
         var sink = new JsonlSegmentSink(
@@ -1758,12 +1763,12 @@ public sealed class LogStorageRecoveryFaultTests
                 CancellationToken.None);
             var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
             var sealedFile = openFile[..^".open".Length];
-            File.WriteAllText(openFile, "{broken\n");
+            await File.WriteAllTextAsync(openFile, "{broken\n");
             Directory.CreateDirectory(sealedFile + ".meta.json.tmp");
 
             // Act
             Directory.CreateDirectory(layout.PositionsStatePath + ".tmp");
-            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+            Exception failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(2) },
                 CancellationToken.None).AsTask());
             if (Directory.Exists(layout.PositionsStatePath + ".tmp"))
@@ -1788,24 +1793,24 @@ public sealed class LogStorageRecoveryFaultTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var sink = NewSink(clock, layout);
+        JsonlSegmentSink sink = NewSink(clock, layout);
         await sink.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1), LogStorageFixtures.Record(2) },
             CancellationToken.None);
         sink.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
-        var original = File.ReadAllText(openFile);
+        var original = await File.ReadAllTextAsync(openFile);
         var firstLine = original.Split('\n')[0];
-        var meta = JsonlSegmentMeta.TryParse(
-            File.ReadAllText(openFile + ".meta.json"),
+        LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(
+            await File.ReadAllTextAsync(openFile + ".meta.json"),
             Path.GetFileName(openFile));
         Assert.NotNull(meta);
-        File.WriteAllText(openFile, firstLine + new string(' ', Math.Max(0, (int)meta.Bytes - firstLine.Length)));
+        await File.WriteAllTextAsync(openFile, firstLine + new string(' ', Math.Max(0, (int)meta.Bytes - firstLine.Length)));
 
         // Act
-        using var reopened = NewSink(clock, layout);
+        using JsonlSegmentSink reopened = NewSink(clock, layout);
 
         // Assert
         Assert.False(File.Exists(openFile));
@@ -1817,22 +1822,22 @@ public sealed class LogStorageRecoveryFaultTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var sink = NewSink(clock, layout);
+        JsonlSegmentSink sink = NewSink(clock, layout);
         await sink.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1) },
             CancellationToken.None);
         sink.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
-        var meta = JsonlSegmentMeta.TryParse(
-            File.ReadAllText(openFile + ".meta.json"),
+        LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(
+            await File.ReadAllTextAsync(openFile + ".meta.json"),
             Path.GetFileName(openFile));
         Assert.NotNull(meta);
-        File.WriteAllText(openFile, "\n" + new string(' ', Math.Max(0, (int)meta.Bytes - 1)));
+        await File.WriteAllTextAsync(openFile, "\n" + new string(' ', Math.Max(0, (int)meta.Bytes - 1)));
 
         // Act
-        using var reopened = NewSink(clock, layout);
+        using JsonlSegmentSink reopened = NewSink(clock, layout);
 
         // Assert
         Assert.False(File.Exists(openFile));
@@ -1844,18 +1849,18 @@ public sealed class LogStorageRecoveryFaultTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var sink = NewSink(clock, layout);
+        JsonlSegmentSink sink = NewSink(clock, layout);
         await sink.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1) },
             CancellationToken.None);
         sink.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
-        File.WriteAllText(openFile, "{broken}\n");
+        await File.WriteAllTextAsync(openFile, "{broken}\n");
 
         // Act
-        using var reopened = NewSink(clock, layout);
+        using JsonlSegmentSink reopened = NewSink(clock, layout);
 
         // Assert
         Assert.False(File.Exists(openFile));
@@ -1867,16 +1872,16 @@ public sealed class LogStorageRecoveryFaultTests
     {
         if (OperatingSystem.IsWindows())
         {
-            // POSIX sharing and mode-bit semantics do not exist on Windows;
-            // the platform-neutral path and lock tests cover that host.
+            // POSIX sharing and mode-bit semantics do not exist on Windows, so the
+            // platform-neutral path and lock tests cover that host.
             return;
         }
 
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var sink = NewSink(clock, layout);
+        JsonlSegmentSink sink = NewSink(clock, layout);
         await sink.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(1) },
             CancellationToken.None);
@@ -1886,7 +1891,7 @@ public sealed class LogStorageRecoveryFaultTests
         try
         {
             // Act
-            using var reopened = NewSink(clock, layout);
+            using JsonlSegmentSink reopened = NewSink(clock, layout);
 
             // Assert
             Assert.False(File.Exists(openFile));
@@ -1910,7 +1915,7 @@ public sealed class LogStorageRecoveryFaultTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var counters = new LogStorageCounters();
         var sink = new JsonlSegmentSink(
@@ -1948,14 +1953,14 @@ public sealed class LogStorageRecoveryFaultTests
     {
         if (OperatingSystem.IsWindows())
         {
-            // POSIX sharing and mode-bit semantics do not exist on Windows;
-            // the platform-neutral path and lock tests cover that host.
+            // POSIX sharing and mode-bit semantics do not exist on Windows, so the
+            // platform-neutral path and lock tests cover that host.
             return;
         }
 
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var counters = new LogStorageCounters();
         var sink = new JsonlSegmentSink(
@@ -1972,10 +1977,10 @@ public sealed class LogStorageRecoveryFaultTests
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
         var openMeta = openFile + ".meta.json";
         var sealedFile = openFile[..^".open".Length];
-        var parsed = JsonlSegmentMeta.TryParse(File.ReadAllText(openMeta), Path.GetFileName(openFile));
+        LogSegmentMeta? parsed = JsonlSegmentMeta.TryParse(await File.ReadAllTextAsync(openMeta), Path.GetFileName(openFile));
         Assert.NotNull(parsed);
         File.Move(openFile, sealedFile);
-        File.WriteAllBytes(
+        await File.WriteAllBytesAsync(
             sealedFile + ".meta.json",
             JsonlSegmentMeta.Serialize(parsed with
             {
@@ -2067,24 +2072,35 @@ public sealed class LogStorageConstructorTests
     public void SinkRejectsNullDependencies(int nullArgument)
     {
         // Arrange
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(LogStorageFixtures.NewRoot());
-        var catalog = LogStorageFixtures.Catalog();
+        LogCatalog catalog = LogStorageFixtures.Catalog();
         var redactor = new FleetRedactor();
 
         // Act
-        var failure = Record.Exception(() => nullArgument switch
+        Exception failure = Record.Exception(
+            () => CreateSinkWithNullDependency(nullArgument, clock, layout, catalog, redactor));
+
+        // Assert
+        Assert.IsType<ArgumentNullException>(failure);
+        LogStorageFixtures.DeleteQuietly(layout.Root);
+    }
+
+    private static JsonlSegmentSink CreateSinkWithNullDependency(
+        int nullArgument,
+        TestClock clock,
+        LogStoreLayout layout,
+        LogCatalog catalog,
+        FleetRedactor redactor)
+    {
+        return nullArgument switch
         {
             0 => new JsonlSegmentSink(null!, layout, catalog, redactor),
             1 => new JsonlSegmentSink(clock, null!, catalog, redactor),
             2 => new JsonlSegmentSink(clock, layout, null!, redactor),
             3 => new JsonlSegmentSink(clock, layout, catalog, null!),
             _ => throw new ArgumentOutOfRangeException(nameof(nullArgument)),
-        });
-
-        // Assert
-        Assert.IsType<ArgumentNullException>(failure);
-        LogStorageFixtures.DeleteQuietly(layout.Root);
+        };
     }
 
     // Test kind: state-based unit test.
@@ -2102,11 +2118,35 @@ public sealed class LogStorageConstructorTests
         var leases = new LogStoreLeases();
         var reader = new FileLogSegmentReader(layout, leases);
         var store = new LogStoreDescriptor(layout.Root);
-        var catalog = LogStorageFixtures.Catalog();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        LogCatalog catalog = LogStorageFixtures.Catalog();
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
 
         // Act
-        var failure = Record.Exception(() => nullArgument switch
+        Exception failure = Record.Exception(
+            () => CreateReaderOrQueryWithNullDependency(
+                nullArgument,
+                layout,
+                leases,
+                reader,
+                store,
+                catalog,
+                clock));
+
+        // Assert
+        Assert.IsType<ArgumentNullException>(failure);
+        LogStorageFixtures.DeleteQuietly(layout.Root);
+    }
+
+    private static object CreateReaderOrQueryWithNullDependency(
+        int nullArgument,
+        LogStoreLayout layout,
+        LogStoreLeases leases,
+        FileLogSegmentReader reader,
+        LogStoreDescriptor store,
+        LogCatalog catalog,
+        TestClock clock)
+    {
+        return nullArgument switch
         {
             0 => new FileLogSegmentReader(null!, leases),
             1 => new FileLogSegmentReader(layout, null!),
@@ -2115,11 +2155,7 @@ public sealed class LogStorageConstructorTests
             4 => new JsonlLogQuery(store, reader, null!, clock),
             5 => new JsonlLogQuery(store, reader, catalog, null!),
             _ => throw new ArgumentOutOfRangeException(nameof(nullArgument)),
-        });
-
-        // Assert
-        Assert.IsType<ArgumentNullException>(failure);
-        LogStorageFixtures.DeleteQuietly(layout.Root);
+        };
     }
 
     // Test kind: state-based unit test.
@@ -2133,12 +2169,15 @@ public sealed class LogStorageConstructorTests
 
         // Act
         lease.Dispose();
-        lease.Dispose();
+        DisposeAgain(lease);
 
         // Assert
         using var again = LogStoreLock.Acquire(layout);
+        Assert.NotNull(again);
         LogStorageFixtures.DeleteQuietly(layout.Root);
     }
+
+    private static void DisposeAgain(LogStoreLock disposable) => disposable.Dispose();
 
     // Test kind: state-based unit test.
     [Fact]
@@ -2146,17 +2185,16 @@ public sealed class LogStorageConstructorTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var segments = layout.SegmentsDirectory;
-        using (var bootstrap = new JsonlSegmentSink(
+        var bootstrap = new JsonlSegmentSink(
             clock,
             layout,
             LogStorageFixtures.Catalog(),
             new FleetRedactor(),
-            policy: LogStorageFixtures.Policy()))
-        {
-        }
+            policy: LogStorageFixtures.Policy());
+        bootstrap.Dispose();
 
         File.WriteAllText(Path.Combine(segments, "nodashes.ndjson"), "x");
         File.WriteAllText(Path.Combine(segments, "a-b.ndjson"), "x");
@@ -2170,10 +2208,10 @@ public sealed class LogStorageConstructorTests
             policy: LogStorageFixtures.Policy());
 
         // Assert
-        var nodashes = JsonlSegmentMeta.TryParse(
+        LogSegmentMeta? nodashes = JsonlSegmentMeta.TryParse(
             File.ReadAllText(Path.Combine(segments, "nodashes.ndjson.meta.json")),
             "nodashes.ndjson");
-        var oneDash = JsonlSegmentMeta.TryParse(
+        LogSegmentMeta? oneDash = JsonlSegmentMeta.TryParse(
             File.ReadAllText(Path.Combine(segments, "a-b.ndjson.meta.json")),
             "a-b.ndjson");
         Assert.NotNull(nodashes);
@@ -2188,14 +2226,14 @@ public sealed class LogStorageConstructorTests
     {
         if (OperatingSystem.IsWindows())
         {
-            // POSIX sharing and mode-bit semantics do not exist on Windows;
-            // the platform-neutral path and lock tests cover that host.
+            // POSIX sharing and mode-bit semantics do not exist on Windows, so the
+            // platform-neutral path and lock tests cover that host.
             return;
         }
 
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var counters = new LogStorageCounters();
         var sink = new JsonlSegmentSink(
@@ -2245,7 +2283,7 @@ public sealed class LogStorageConstructorTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var counters = new LogStorageCounters();
         var sink = new JsonlSegmentSink(
@@ -2300,7 +2338,7 @@ public sealed class LogStorageUnknownSchemaTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -2313,9 +2351,9 @@ public sealed class LogStorageUnknownSchemaTests
             CancellationToken.None);
         sink.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
-        var line = File.ReadAllText(openFile);
+        var line = await File.ReadAllTextAsync(openFile);
         line = line.Replace("\"v\":1", "\"v\":2", StringComparison.Ordinal);
-        File.WriteAllText(openFile, line);
+        await File.WriteAllTextAsync(openFile, line);
 
         // Act
         using var reopened = new JsonlSegmentSink(
@@ -2340,7 +2378,7 @@ public sealed class LogStorageRollbackEdgeTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -2355,12 +2393,12 @@ public sealed class LogStorageRollbackEdgeTests
                 CancellationToken.None);
             var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
             var length = new FileInfo(openFile).Length;
-            File.WriteAllText(openFile, new string(' ', (int)length));
+            await File.WriteAllTextAsync(openFile, new string(' ', (int)length));
             var obstacle = openFile + ".meta.json.tmp";
             Directory.CreateDirectory(obstacle);
 
             // Act
-            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+            Exception failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(2) },
                 CancellationToken.None).AsTask());
             Directory.Delete(obstacle);
@@ -2383,7 +2421,7 @@ public sealed class LogStorageRollbackEdgeTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -2397,12 +2435,12 @@ public sealed class LogStorageRollbackEdgeTests
         sink.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
         var metaPath = openFile + ".meta.json";
-        var meta = JsonlSegmentMeta.TryParse(File.ReadAllText(metaPath), Path.GetFileName(openFile));
+        LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(await File.ReadAllTextAsync(metaPath), Path.GetFileName(openFile));
         Assert.NotNull(meta);
-        var noReceipt = LogStorageFixtures.Record(1) with { ReceiptTimestamp = null };
+        LogRecord noReceipt = LogStorageFixtures.Record(1) with { ReceiptTimestamp = null };
         var line = LogRecordJson.SerializeToString(noReceipt) + "\n";
-        File.WriteAllText(openFile, line);
-        File.WriteAllBytes(
+        await File.WriteAllTextAsync(openFile, line);
+        await File.WriteAllBytesAsync(
             metaPath,
             JsonlSegmentMeta.Serialize(meta with
             {
@@ -2434,7 +2472,7 @@ public sealed class LogStorageRotationBatchTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var sink = new JsonlSegmentSink(
             clock,
             new LogStoreLayout(root),
@@ -2485,30 +2523,35 @@ public sealed class LogStorageLifecycleTests
         sink.Dispose();
 
         // Act
-        var failure = await Record.ExceptionAsync(async () =>
-        {
-            switch (operation)
-            {
-                case "flush":
-                    await sink.FlushAsync(CancellationToken.None);
-                    break;
-                case "run-once":
-                    await sink.RunOnceAsync(CancellationToken.None);
-                    break;
-                case "seal-stale":
-                    await sink.SealStaleAsync(CancellationToken.None);
-                    break;
-                case "retention":
-                    await sink.ApplyRetentionAsync(CancellationToken.None);
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(operation));
-            }
-        });
+        Exception failure = await Record.ExceptionAsync(
+            () => InvokeMaintenanceAfterDisposeAsync(sink, operation));
 
         // Assert
         Assert.IsType<ObjectDisposedException>(failure);
         LogStorageFixtures.DeleteQuietly(root);
+    }
+
+    private static async Task InvokeMaintenanceAfterDisposeAsync(
+        JsonlSegmentSink sink,
+        string operation)
+    {
+        switch (operation)
+        {
+            case "flush":
+                await sink.FlushAsync(CancellationToken.None);
+                break;
+            case "run-once":
+                await sink.RunOnceAsync(CancellationToken.None);
+                break;
+            case "seal-stale":
+                await sink.SealStaleAsync(CancellationToken.None);
+                break;
+            case "retention":
+                await sink.ApplyRetentionAsync(CancellationToken.None);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(operation));
+        }
     }
 
 
@@ -2591,7 +2634,7 @@ public sealed class LogStorageGhostSealedTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var real = new LogStoreLayout(root);
         var first = new JsonlSegmentSink(
             clock,
@@ -2615,7 +2658,7 @@ public sealed class LogStorageGhostSealedTests
             mutable.SegmentsDirectory = Path.Combine(root, "missing-segments");
 
             // Act
-            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+            Exception failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(2) },
                 CancellationToken.None).AsTask());
 
@@ -2638,7 +2681,7 @@ public sealed class LogStorageGhostSealedTests
         using var session = new CorruptStoreSession();
 
         // Act
-        var failure = await Record.ExceptionAsync(() => session.Sink.AppendBatchAsync(
+        Exception failure = await Record.ExceptionAsync(() => session.Sink.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(3) },
             CancellationToken.None).AsTask());
 
@@ -2657,26 +2700,31 @@ public sealed class LogStorageGhostSealedTests
         using var session = new CorruptStoreSession();
 
         // Act
-        var failure = await Record.ExceptionAsync(async () =>
-        {
-            switch (operation)
-            {
-                case "seal-stale":
-                    await session.Sink.SealStaleAsync(CancellationToken.None);
-                    break;
-                case "run-once":
-                    await session.Sink.RunOnceAsync(CancellationToken.None);
-                    break;
-                case "retention":
-                    await session.Sink.ApplyRetentionAsync(CancellationToken.None);
-                    break;
-                default:
-                    throw new ArgumentOutOfRangeException(nameof(operation));
-            }
-        });
+        Exception failure = await Record.ExceptionAsync(
+            () => InvokeCorruptMaintenanceAsync(session.Sink, operation));
 
         // Assert
         Assert.Null(failure);
+    }
+
+    private static async Task InvokeCorruptMaintenanceAsync(
+        JsonlSegmentSink sink,
+        string operation)
+    {
+        switch (operation)
+        {
+            case "seal-stale":
+                await sink.SealStaleAsync(CancellationToken.None);
+                break;
+            case "run-once":
+                await sink.RunOnceAsync(CancellationToken.None);
+                break;
+            case "retention":
+                await sink.ApplyRetentionAsync(CancellationToken.None);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(operation));
+        }
     }
 
     // Test kind: true external-boundary integration test.
@@ -2709,7 +2757,7 @@ public sealed class LogStorageGhostOnlyTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var recordBytes = LogRecordJson.Serialize(
             LogStorageFixtures.Record(1) with { ReceiptTimestamp = LogStorageFixtures.Start }).Length + 1;
@@ -2723,7 +2771,7 @@ public sealed class LogStorageGhostOnlyTests
         {
             var obstacle = layout.PositionsStatePath + ".tmp";
             Directory.CreateDirectory(obstacle);
-            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+            Exception failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
                 new[]
                 {
                     LogStorageFixtures.Record(1),
@@ -2748,7 +2796,7 @@ public sealed class LogStorageGhostOnlyTests
                 reader,
                 LogStorageFixtures.Catalog(),
                 clock);
-            var page = query.ReadPage(new LogFilter(), null, 10);
+            LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
             // Assert
             Assert.NotNull(failure);
@@ -2770,22 +2818,22 @@ public sealed class LogStorageGhostOnlyTests
         {
             State = new LogPositionState(3, 0, "0123456789abcdef0123456789abcdef", Retired: false),
         };
-        var first = FakeSegment(
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) first = FakeSegment(
             "first.ndjson",
             [
                 (1, LogStorageFixtures.Record(1)),
                 (2, LogStorageFixtures.Record(2)),
                 (3, LogStorageFixtures.Record(3)),
             ]);
-        var second = FakeSegment(
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) second = FakeSegment(
             "second.ndjson",
             [
                 (1, LogStorageFixtures.Record(1)),
                 (2, LogStorageFixtures.Record(2)),
                 (3, LogStorageFixtures.Record(3)),
             ]);
-        var firstStream = new DisposingMemoryStream(first.Bytes);
-        var secondStream = new ThrowingStream();
+        using var firstStream = new DisposingMemoryStream(first.Bytes);
+        using var secondStream = new ThrowingStream();
         reader.Segments.Add(first.Info);
         reader.Segments.Add(second.Info);
         reader.Metas[first.Info.FileName] = first.Meta;
@@ -2793,7 +2841,7 @@ public sealed class LogStorageGhostOnlyTests
         reader.OpenFactory = info => info.FileName == "first.ndjson" ? firstStream : secondStream;
 
         // Act
-        var page = Query(reader).ReadPage(new LogFilter(), new LogCursor(2), 10);
+        LogPage page = Query(reader).ReadPage(new LogFilter(), new LogCursor(2), 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Unavailable, page.Status);
@@ -2812,13 +2860,13 @@ public sealed class LogStorageGhostOnlyTests
         IReadOnlyList<(long Position, LogRecord Record)> entries)
     {
         var bytes = new MemoryStream();
-        foreach (var entry in entries)
+        foreach ((long Position, LogRecord Record) entry in entries)
         {
             var line = Encoding.UTF8.GetBytes(LogRecordJson.SerializeToString(entry.Record) + "\n");
             bytes.Write(line);
         }
 
-        var runs = entries.Select(entry => new LogPositionRun(entry.Position, 1)).ToArray();
+        LogPositionRun[] runs = entries.Select(entry => new LogPositionRun(entry.Position, 1)).ToArray();
         var meta = new LogSegmentMeta(
             LogLimits.SchemaVersion,
             "engine",
@@ -2939,7 +2987,7 @@ public sealed class LogStorageGhostPrefixTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -2954,9 +3002,9 @@ public sealed class LogStorageGhostPrefixTests
         await sink.SealStaleAsync(CancellationToken.None);
         sink.Dispose();
         var sealedFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson").Single();
-        File.WriteAllText(sealedFile, "{broken\n");
-        var state = File.ReadAllText(layout.PositionsStatePath);
-        File.WriteAllText(
+        await File.WriteAllTextAsync(sealedFile, "{broken\n");
+        var state = await File.ReadAllTextAsync(layout.PositionsStatePath);
+        await File.WriteAllTextAsync(
             layout.PositionsStatePath,
             state.Replace("\"published_through\":2", "\"published_through\":1", StringComparison.Ordinal));
 
@@ -2967,8 +3015,8 @@ public sealed class LogStorageGhostPrefixTests
             LogStorageFixtures.Catalog(),
             new FleetRedactor(),
             policy: LogStorageFixtures.Policy());
-        var meta = JsonlSegmentMeta.TryParse(
-            File.ReadAllText(sealedFile + ".meta.json"),
+        LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(
+            await File.ReadAllTextAsync(sealedFile + ".meta.json"),
             Path.GetFileName(sealedFile));
         var reader = new FileLogSegmentReader(layout, new LogStoreLeases());
         var query = new JsonlLogQuery(
@@ -2976,7 +3024,7 @@ public sealed class LogStorageGhostPrefixTests
             reader,
             LogStorageFixtures.Catalog(),
             clock);
-        var page = query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.NotNull(meta);
@@ -2999,7 +3047,7 @@ public sealed class LogStorageConstructionFailureTests
         File.WriteAllText(blocker, "not a directory");
 
         // Act
-        var failure = Record.Exception(() => new JsonlSegmentSink(
+        Exception failure = Record.Exception(() => new JsonlSegmentSink(
             TestClocks.Fixed(LogStorageFixtures.Start),
             layout,
             LogStorageFixtures.Catalog(),
@@ -3065,7 +3113,7 @@ public sealed class LogStorageConstructionFailureTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -3078,11 +3126,11 @@ public sealed class LogStorageConstructionFailureTests
             CancellationToken.None);
         sink.Dispose();
         var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
-        var openMeta = JsonlSegmentMeta.TryParse(
-            File.ReadAllText(openFile + ".meta.json"),
+        LogSegmentMeta? openMeta = JsonlSegmentMeta.TryParse(
+            await File.ReadAllTextAsync(openFile + ".meta.json"),
             Path.GetFileName(openFile));
         Assert.NotNull(openMeta);
-        var ghostMeta = openMeta with
+        LogSegmentMeta ghostMeta = openMeta with
         {
             File = "ghost.ndjson",
             State = LogSegmentStates.Sealed,
@@ -3092,15 +3140,15 @@ public sealed class LogStorageConstructionFailureTests
             LastSequence = 2,
             LastPosition = 2,
         };
-        File.WriteAllText(
+        await File.WriteAllTextAsync(
             Path.Combine(layout.SegmentsDirectory, "ghost.ndjson.meta.json"),
             Encoding.UTF8.GetString(JsonlSegmentMeta.Serialize(ghostMeta)));
-        File.WriteAllText(Path.Combine(layout.SegmentsDirectory, "ghost.ndjson"), "{broken\n");
+        await File.WriteAllTextAsync(Path.Combine(layout.SegmentsDirectory, "ghost.ndjson"), "{broken\n");
         var obstacle = Path.Combine(layout.SegmentsDirectory, "ghost.ndjson.meta.json.tmp");
         Directory.CreateDirectory(obstacle);
 
         // Act
-        var failure = Record.Exception(() => new JsonlSegmentSink(
+        Exception failure = Record.Exception(() => new JsonlSegmentSink(
             clock,
             layout,
             LogStorageFixtures.Catalog(),
@@ -3125,7 +3173,7 @@ public sealed class LogStorageConstructionFailureTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -3138,9 +3186,9 @@ public sealed class LogStorageConstructionFailureTests
             CancellationToken.None);
         sink.Dispose();
         var orphan = Path.Combine(layout.SegmentsDirectory, "orphan.ndjson.meta.json");
-        File.WriteAllText(orphan, "not-json");
+        await File.WriteAllTextAsync(orphan, "not-json");
         var orphanTemp = Path.Combine(layout.SegmentsDirectory, "orphan.ndjson.meta.json.tmp");
-        File.WriteAllText(orphanTemp, "not-json");
+        await File.WriteAllTextAsync(orphanTemp, "not-json");
 
         // Act
         using var reopened = new JsonlSegmentSink(
@@ -3182,7 +3230,7 @@ public sealed class LogStorageLockOrderTests
         using var lease = LogStoreLock.Acquire(layout);
 
         // Act
-        var busy = Record.Exception(() => new JsonlSegmentSink(
+        Exception busy = Record.Exception(() => new JsonlSegmentSink(
             TestClocks.Fixed(LogStorageFixtures.Start),
             layout,
             LogStorageFixtures.Catalog(),
@@ -3224,7 +3272,7 @@ public sealed class LogStorageSealedGhostRetryTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var recordBytes = LogRecordJson.Serialize(
             LogStorageFixtures.Record(1) with { ReceiptTimestamp = LogStorageFixtures.Start }).Length + 1;
@@ -3241,7 +3289,7 @@ public sealed class LogStorageSealedGhostRetryTests
                 CancellationToken.None);
             var obstacle = layout.PositionsStatePath + ".tmp";
             Directory.CreateDirectory(obstacle);
-            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+            Exception failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
                 new[]
                 {
                     LogStorageFixtures.Record(2),
@@ -3264,7 +3312,7 @@ public sealed class LogStorageSealedGhostRetryTests
                 reader,
                 LogStorageFixtures.Catalog(),
                 clock);
-            var page = query.ReadPage(new LogFilter(), null, 10);
+            LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
             // Assert
             Assert.NotNull(failure);
@@ -3290,7 +3338,7 @@ public sealed class LogStorageDedupeBoundTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var first = new JsonlSegmentSink(
             clock,
@@ -3301,12 +3349,19 @@ public sealed class LogStorageDedupeBoundTests
         JsonlSegmentSink? sink = null;
         try
         {
-            await first.AppendBatchAsync(
-                new[] { LogStorageFixtures.Record(1) },
-                CancellationToken.None);
-            clock.Advance(TimeSpan.FromMinutes(6));
-            await first.SealStaleAsync(CancellationToken.None);
-            first.Dispose();
+            try
+            {
+                await first.AppendBatchAsync(
+                    new[] { LogStorageFixtures.Record(1) },
+                    CancellationToken.None);
+                clock.Advance(TimeSpan.FromMinutes(6));
+                await first.SealStaleAsync(CancellationToken.None);
+            }
+            finally
+            {
+                first.Dispose();
+            }
+
             clock.Advance(TimeSpan.FromHours(2));
             var accounted = Directory.GetFiles(layout.SegmentsDirectory)
                 .Sum(path => new FileInfo(path).Length);
@@ -3315,7 +3370,7 @@ public sealed class LogStorageDedupeBoundTests
                 accounted += new FileInfo(layout.PositionsStatePath).Length;
             }
 
-            var incomingRecord = LogStorageFixtures.Record(
+            LogRecord incomingRecord = LogStorageFixtures.Record(
                 2,
                 instance: LogStorageFixtures.InstanceB);
             var incoming = LogRecordJson.Serialize(
@@ -3340,7 +3395,6 @@ public sealed class LogStorageDedupeBoundTests
         finally
         {
             sink?.Dispose();
-            first.Dispose();
             LogStorageFixtures.DeleteQuietly(root);
         }
     }
@@ -3351,7 +3405,7 @@ public sealed class LogStorageDedupeBoundTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var sink = new JsonlSegmentSink(
             clock,
             new LogStoreLayout(root),

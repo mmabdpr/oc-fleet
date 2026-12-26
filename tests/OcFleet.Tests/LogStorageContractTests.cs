@@ -18,7 +18,7 @@ public sealed class LogStorageContractTests
     public void AppendSealReadbackReturnsPublishedRecordsInPositionOrder(string kind)
     {
         // Arrange
-        using var store = StorageContracts.Create(kind);
+        using IStorageContract store = StorageContracts.Create(kind);
         store.Append(
         [
             LogStorageFixtures.Record(1),
@@ -28,7 +28,7 @@ public sealed class LogStorageContractTests
         store.SealAll();
 
         // Act
-        var page = store.Query(new LogFilter(), null, 10);
+        LogPage page = store.Query(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal([1L, 2, 3], page.Records.Select(record => record.Sequence));
@@ -44,10 +44,10 @@ public sealed class LogStorageContractTests
     public void MinimumLevelFilterSelectsTheExpectedRecords(string kind)
     {
         // Arrange
-        using var store = SeedFilterStore(kind);
+        using IStorageContract store = SeedFilterStore(kind);
 
         // Act
-        var page = store.Query(new LogFilter(MinimumLevel: LogLevel.Warn), null, 10);
+        LogPage page = store.Query(new LogFilter(MinimumLevel: LogLevel.Warn), null, 10);
 
         // Assert
         Assert.Equal([2L], page.Records.Select(record => record.Sequence));
@@ -60,10 +60,10 @@ public sealed class LogStorageContractTests
     public void SubsystemFilterSelectsTheExpectedRecords(string kind)
     {
         // Arrange
-        using var store = SeedFilterStore(kind);
+        using IStorageContract store = SeedFilterStore(kind);
 
         // Act
-        var page = store.Query(new LogFilter(Subsystem: LogSubsystem.Board), null, 10);
+        LogPage page = store.Query(new LogFilter(Subsystem: LogSubsystem.Board), null, 10);
 
         // Assert
         Assert.Equal([3L], page.Records.Select(record => record.Sequence));
@@ -76,10 +76,10 @@ public sealed class LogStorageContractTests
     public void CorrelationFilterSelectsTheExpectedRecords(string kind)
     {
         // Arrange
-        using var store = SeedFilterStore(kind);
+        using IStorageContract store = SeedFilterStore(kind);
 
         // Act
-        var page = store.Query(
+        LogPage page = store.Query(
             new LogFilter(CorrelationId: LogStorageFixtures.CorrelationB),
             null,
             10);
@@ -95,10 +95,10 @@ public sealed class LogStorageContractTests
     public void TaskRefFilterSelectsTheExpectedRecords(string kind)
     {
         // Arrange
-        using var store = SeedFilterStore(kind);
+        using IStorageContract store = SeedFilterStore(kind);
 
         // Act
-        var page = store.Query(new LogFilter(TaskRef: LogStorageFixtures.TaskRef), null, 10);
+        LogPage page = store.Query(new LogFilter(TaskRef: LogStorageFixtures.TaskRef), null, 10);
 
         // Assert
         Assert.Equal([2L], page.Records.Select(record => record.Sequence));
@@ -111,10 +111,10 @@ public sealed class LogStorageContractTests
     public void TimeFilterSelectsTheExpectedRecords(string kind)
     {
         // Arrange
-        using var store = SeedFilterStore(kind);
+        using IStorageContract store = SeedFilterStore(kind);
 
         // Act
-        var page = store.Query(
+        LogPage page = store.Query(
             new LogFilter(
                 Since: LogStorageFixtures.Start.AddMinutes(1),
                 Until: LogStorageFixtures.Start.AddMinutes(2)),
@@ -132,10 +132,10 @@ public sealed class LogStorageContractTests
     public void FirstPageReturnsTheFirstPageAndNextCursor(string kind)
     {
         // Arrange
-        using var store = SeedPaginationStore(kind);
+        using IStorageContract store = SeedPaginationStore(kind);
 
         // Act
-        var page = store.Query(new LogFilter(), null, 2);
+        LogPage page = store.Query(new LogFilter(), null, 2);
 
         // Assert
         Assert.Equal([1L, 2], page.Records.Select(record => record.Sequence));
@@ -149,11 +149,11 @@ public sealed class LogStorageContractTests
     public void SecondPageContinuesAfterTheCursor(string kind)
     {
         // Arrange
-        using var store = SeedPaginationStore(kind);
-        var first = store.Query(new LogFilter(), null, 2);
+        using IStorageContract store = SeedPaginationStore(kind);
+        LogPage first = store.Query(new LogFilter(), null, 2);
 
         // Act
-        var second = store.Query(new LogFilter(), first.Next, 2);
+        LogPage second = store.Query(new LogFilter(), first.Next, 2);
 
         // Assert
         Assert.Equal([3L, 4], second.Records.Select(record => record.Sequence));
@@ -166,12 +166,12 @@ public sealed class LogStorageContractTests
     public void ThirdPageReturnsTheTailAndNextCursor(string kind)
     {
         // Arrange
-        using var store = SeedPaginationStore(kind);
-        var first = store.Query(new LogFilter(), null, 2);
-        var second = store.Query(new LogFilter(), first.Next, 2);
+        using IStorageContract store = SeedPaginationStore(kind);
+        LogPage first = store.Query(new LogFilter(), null, 2);
+        LogPage second = store.Query(new LogFilter(), first.Next, 2);
 
         // Act
-        var third = store.Query(new LogFilter(), second.Next, 2);
+        LogPage third = store.Query(new LogFilter(), second.Next, 2);
 
         // Assert
         Assert.Equal([5L], third.Records.Select(record => record.Sequence));
@@ -185,13 +185,13 @@ public sealed class LogStorageContractTests
     public void CaughtUpCursorReturnsAnEmptyAvailablePage(string kind)
     {
         // Arrange
-        using var store = SeedPaginationStore(kind);
-        var first = store.Query(new LogFilter(), null, 2);
-        var second = store.Query(new LogFilter(), first.Next, 2);
-        var third = store.Query(new LogFilter(), second.Next, 2);
+        using IStorageContract store = SeedPaginationStore(kind);
+        LogPage first = store.Query(new LogFilter(), null, 2);
+        LogPage second = store.Query(new LogFilter(), first.Next, 2);
+        LogPage third = store.Query(new LogFilter(), second.Next, 2);
 
         // Act
-        var caughtUp = store.Query(new LogFilter(), third.Next, 2);
+        LogPage caughtUp = store.Query(new LogFilter(), third.Next, 2);
 
         // Assert
         Assert.Empty(caughtUp.Records);
@@ -208,7 +208,7 @@ public sealed class LogStorageContractTests
     public void LimitIsClampedToTheDocumentedRange(string kind, int limit, int expected)
     {
         // Arrange
-        using var store = StorageContracts.Create(kind);
+        using IStorageContract store = StorageContracts.Create(kind);
         store.Append(
         [
             LogStorageFixtures.Record(1),
@@ -218,7 +218,7 @@ public sealed class LogStorageContractTests
         store.SealAll();
 
         // Act
-        var page = store.Query(new LogFilter(), null, limit);
+        LogPage page = store.Query(new LogFilter(), null, limit);
 
         // Assert
         Assert.Equal(expected, page.Records.Count);
@@ -231,12 +231,12 @@ public sealed class LogStorageContractTests
     public void CursorAboveThePublishedWatermarkIsExpired(string kind)
     {
         // Arrange
-        using var store = StorageContracts.Create(kind);
+        using IStorageContract store = StorageContracts.Create(kind);
         store.Append([LogStorageFixtures.Record(1), LogStorageFixtures.Record(2)]);
         store.SealAll();
 
         // Act
-        var page = store.Query(new LogFilter(), new LogCursor(99), 10);
+        LogPage page = store.Query(new LogFilter(), new LogCursor(99), 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Expired, page.Status);
@@ -249,12 +249,12 @@ public sealed class LogStorageContractTests
     public void CursorBelowTheRetentionFloorIsExpired(string kind)
     {
         // Arrange
-        using var store = StorageContracts.Create(kind);
+        using IStorageContract store = StorageContracts.Create(kind);
         store.Append([LogStorageFixtures.Record(1), LogStorageFixtures.Record(2)]);
         store.SealAll();
 
         // Act
-        var page = store.Query(new LogFilter(), new LogCursor(-1), 10);
+        LogPage page = store.Query(new LogFilter(), new LogCursor(-1), 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Expired, page.Status);
@@ -268,7 +268,7 @@ public sealed class LogStorageContractTests
     public void RetentionFloorOverInterleavedPositionsIsTheDeletedPrefix(string kind)
     {
         // Arrange
-        using var store = SeedInterleavedStore(kind, applyRetention: false);
+        using IStorageContract store = SeedInterleavedStore(kind, applyRetention: false);
 
         // Act
         store.ApplyRetention();
@@ -284,10 +284,10 @@ public sealed class LogStorageContractTests
     public void CursorBelowTheFloorAfterRetentionIsExpired(string kind)
     {
         // Arrange
-        using var store = SeedInterleavedStore(kind, applyRetention: true);
+        using IStorageContract store = SeedInterleavedStore(kind, applyRetention: true);
 
         // Act
-        var page = store.Query(new LogFilter(), new LogCursor(0), 10);
+        LogPage page = store.Query(new LogFilter(), new LogCursor(0), 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Expired, page.Status);
@@ -300,10 +300,10 @@ public sealed class LogStorageContractTests
     public void NullCursorAfterRetentionRestartsAtTheOldestRetainedRecord(string kind)
     {
         // Arrange
-        using var store = SeedInterleavedStore(kind, applyRetention: true);
+        using IStorageContract store = SeedInterleavedStore(kind, applyRetention: true);
 
         // Act
-        var page = store.Query(new LogFilter(), null, 10);
+        LogPage page = store.Query(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal([2L, 4], page.Records.Select(record => record.Sequence));
@@ -317,13 +317,13 @@ public sealed class LogStorageContractTests
     public void QueryHasNoWriteSideEffects(string kind)
     {
         // Arrange
-        using var store = StorageContracts.Create(kind);
+        using IStorageContract store = StorageContracts.Create(kind);
         store.Append([LogStorageFixtures.Record(1)]);
         store.SealAll();
         var before = store.Snapshot();
 
         // Act
-        var page = store.Query(new LogFilter(), null, 10);
+        LogPage page = store.Query(new LogFilter(), null, 10);
 
         // Assert
         Assert.Single(page.Records);
@@ -337,7 +337,7 @@ public sealed class LogStorageContractTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var reader = new FileLogSegmentReader(layout, new LogStoreLeases());
         var sink = new JsonlSegmentSink(
@@ -372,7 +372,7 @@ public sealed class LogStorageContractTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
         var sink = new JsonlSegmentSink(
             clock,
@@ -397,7 +397,7 @@ public sealed class LogStorageContractTests
         try
         {
             // Act
-            var page = query.ReadPage(new LogFilter(), null, 10);
+            LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
             // Assert
             Assert.Equal([1L, 2, 3], page.Records.Select(record => record.Sequence));
@@ -459,7 +459,7 @@ public sealed class LogStorageContractTests
         Directory.CreateDirectory(obstacle);
 
         // Act
-        var failure = await Record.ExceptionAsync(() => session.Sink.AppendBatchAsync(
+        Exception failure = await Record.ExceptionAsync(() => session.Sink.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(2) },
             CancellationToken.None).AsTask());
         Directory.Delete(obstacle);
@@ -495,7 +495,7 @@ public sealed class LogStorageContractTests
     {
         // Arrange
         using var session = new JsonlFailureSession(commitSequenceTwo: true);
-        var counters = session.Counters;
+        LogStorageCounters counters = session.Counters;
 
         // Act
         await session.Sink.AppendBatchAsync(
@@ -535,7 +535,7 @@ public sealed class LogStorageContractTests
             CancellationToken.None);
 
         // Act
-        var page = session.Query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = session.Query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal([1L, 2], page.Records.Select(record => record.Sequence));
@@ -551,7 +551,7 @@ public sealed class LogStorageContractTests
         using var session = new RetiredSession();
 
         // Act
-        var failure = await Record.ExceptionAsync(() => session.Sink.AppendBatchAsync(
+        Exception failure = await Record.ExceptionAsync(() => session.Sink.AppendBatchAsync(
             new[] { LogStorageFixtures.Record(2) },
             CancellationToken.None).AsTask());
 
@@ -570,7 +570,7 @@ public sealed class LogStorageContractTests
         using var session = new RetiredSession();
 
         // Act
-        var page = session.Query.ReadPage(new LogFilter(), new LogCursor(1), 10);
+        LogPage page = session.Query.ReadPage(new LogFilter(), new LogCursor(1), 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Expired, page.Status);
@@ -585,7 +585,7 @@ public sealed class LogStorageContractTests
         using var session = new RetiredSession();
 
         // Act
-        var page = session.Query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = session.Query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Available, page.Status);
@@ -600,7 +600,7 @@ public sealed class LogStorageContractTests
         using var session = new MissingStoreSession();
 
         // Act
-        var page = session.Query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = session.Query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Available, page.Status);
@@ -615,7 +615,7 @@ public sealed class LogStorageContractTests
         using var session = new MissingStoreSession();
 
         // Act
-        var page = session.Query.ReadPage(new LogFilter(), new LogCursor(5), 10);
+        LogPage page = session.Query.ReadPage(new LogFilter(), new LogCursor(5), 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Expired, page.Status);
@@ -630,7 +630,7 @@ public sealed class LogStorageContractTests
         using var session = new JsonlStateAdvanceSession();
 
         // Act
-        var page = session.Query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = session.Query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal([1L, 2], page.Records.Select(record => record.Sequence));
@@ -638,14 +638,14 @@ public sealed class LogStorageContractTests
 
     private static IStorageContract SeedFilterStore(string kind)
     {
-        var store = StorageContracts.Create(kind);
-        var warn = LogStorageFixtures.Record(
+        IStorageContract store = StorageContracts.Create(kind);
+        LogRecord warn = LogStorageFixtures.Record(
             2,
             timestamp: LogStorageFixtures.Start.AddMinutes(2),
             level: LogLevel.Warn,
             correlation: LogStorageFixtures.CorrelationB,
             taskRef: LogStorageFixtures.TaskRef);
-        var board = LogStorageFixtures.Record(
+        LogRecord board = LogStorageFixtures.Record(
             3,
             timestamp: LogStorageFixtures.Start.AddMinutes(3),
             subsystem: LogSubsystem.Board,
@@ -657,7 +657,7 @@ public sealed class LogStorageContractTests
 
     private static IStorageContract SeedPaginationStore(string kind)
     {
-        var store = StorageContracts.Create(kind);
+        IStorageContract store = StorageContracts.Create(kind);
         store.Append(
         [
             LogStorageFixtures.Record(1),
@@ -672,8 +672,8 @@ public sealed class LogStorageContractTests
 
     private static IStorageContract SeedInterleavedStore(string kind, bool applyRetention)
     {
-        var store = StorageContracts.Create(kind);
-        var start = LogStorageFixtures.Start;
+        IStorageContract store = StorageContracts.Create(kind);
+        DateTimeOffset start = LogStorageFixtures.Start;
         store.Append([LogStorageFixtures.Record(1, start)]);
         store.Advance(TimeSpan.FromMinutes(10));
         store.Append([LogStorageFixtures.Record(2, start.AddMinutes(10), instance: LogStorageFixtures.InstanceB)]);
@@ -710,24 +710,30 @@ public sealed class LogStorageContractTests
                 new FleetRedactor(),
                 policy: LogStorageFixtures.Policy(),
                 counters: Counters);
-            Sink.AppendBatchAsync(
+            ValueTask firstAppend = Sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(1) },
-                CancellationToken.None).AsTask().GetAwaiter().GetResult();
+                CancellationToken.None);
+            firstAppend.AsTask().GetAwaiter().GetResult();
             if (failSequenceTwo)
             {
                 var obstacle = Layout.PositionsStatePath + ".tmp";
                 Directory.CreateDirectory(obstacle);
-                _ = Record.Exception(() => Sink.AppendBatchAsync(
-                    new[] { LogStorageFixtures.Record(2) },
-                    CancellationToken.None).AsTask().GetAwaiter().GetResult());
+                _ = Record.Exception(() =>
+                {
+                    ValueTask failedAppend = Sink.AppendBatchAsync(
+                        new[] { LogStorageFixtures.Record(2) },
+                        CancellationToken.None);
+                    failedAppend.AsTask().GetAwaiter().GetResult();
+                });
                 Directory.Delete(obstacle);
             }
 
             if (commitSequenceTwo)
             {
-                Sink.AppendBatchAsync(
+                ValueTask secondAppend = Sink.AppendBatchAsync(
                     new[] { LogStorageFixtures.Record(2) },
-                    CancellationToken.None).AsTask().GetAwaiter().GetResult();
+                    CancellationToken.None);
+                secondAppend.AsTask().GetAwaiter().GetResult();
             }
         }
 
@@ -763,13 +769,14 @@ public sealed class LogStorageContractTests
                 LogStorageFixtures.Catalog(),
                 new FleetRedactor(),
                 policy: LogStorageFixtures.Policy());
-            first.AppendBatchAsync(
+            ValueTask firstAppend = first.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(1, LogStorageFixtures.Start) },
-                CancellationToken.None).AsTask().GetAwaiter().GetResult();
+                CancellationToken.None);
+            firstAppend.AsTask().GetAwaiter().GetResult();
             first.Dispose();
             var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
             var metaPath = openFile + ".meta.json";
-            var meta = JsonlSegmentMeta.TryParse(File.ReadAllText(metaPath), Path.GetFileName(openFile));
+            LogSegmentMeta? meta = JsonlSegmentMeta.TryParse(File.ReadAllText(metaPath), Path.GetFileName(openFile));
             Assert.NotNull(meta);
             Pending = LogStorageFixtures.Record(2, LogStorageFixtures.Start.AddMinutes(1));
             using (var stream = new FileStream(openFile, FileMode.Append, FileAccess.Write, FileShare.Read))
@@ -823,7 +830,7 @@ public sealed class LogStorageContractTests
         public RetiredSession()
         {
             root = LogStorageFixtures.NewRoot();
-            var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+            TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
             Layout = new LogStoreLayout(root);
             var first = new JsonlSegmentSink(
                 clock,
@@ -831,9 +838,10 @@ public sealed class LogStorageContractTests
                 LogStorageFixtures.Catalog(),
                 new FleetRedactor(),
                 policy: LogStorageFixtures.Policy());
-            first.AppendBatchAsync(
+            ValueTask firstAppend = first.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(1) },
-                CancellationToken.None).AsTask().GetAwaiter().GetResult();
+                CancellationToken.None);
+            firstAppend.AsTask().GetAwaiter().GetResult();
             first.Dispose();
             File.Delete(Layout.PositionsStatePath);
             Sink = new JsonlSegmentSink(
@@ -890,7 +898,7 @@ public sealed class LogStorageContractTests
         public JsonlStateAdvanceSession()
         {
             root = LogStorageFixtures.NewRoot();
-            var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+            TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
             var layout = new LogStoreLayout(root);
             sink = new JsonlSegmentSink(
                 clock,
@@ -898,12 +906,14 @@ public sealed class LogStorageContractTests
                 LogStorageFixtures.Catalog(),
                 new FleetRedactor(),
                 policy: LogStorageFixtures.Policy());
-            sink.AppendBatchAsync(
+            ValueTask firstAppend = sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(1) },
-                CancellationToken.None).AsTask().GetAwaiter().GetResult();
-            sink.AppendBatchAsync(
+                CancellationToken.None);
+            firstAppend.AsTask().GetAwaiter().GetResult();
+            ValueTask secondAppend = sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(2) },
-                CancellationToken.None).AsTask().GetAwaiter().GetResult();
+                CancellationToken.None);
+            secondAppend.AsTask().GetAwaiter().GetResult();
             Query = new JsonlLogQuery(
                 new LogStoreDescriptor(root),
                 new FileLogSegmentReader(layout, new LogStoreLeases()),
@@ -930,7 +940,7 @@ public sealed class LogStorageEpochContractTests
     public async Task CursorFromARetiredRootIsExpiredInANewEpoch()
     {
         // Arrange
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var firstRoot = LogStorageFixtures.NewRoot();
         var secondRoot = LogStorageFixtures.NewRoot();
         var firstLayout = new LogStoreLayout(firstRoot);
@@ -953,17 +963,16 @@ public sealed class LogStorageEpochContractTests
             new FileLogSegmentReader(firstLayout, new LogStoreLeases()),
             LogStorageFixtures.Catalog(),
             clock);
-        var oldCursor = firstQuery.ReadPage(new LogFilter(), null, 2).Next;
+        LogCursor? oldCursor = firstQuery.ReadPage(new LogFilter(), null, 2).Next;
         firstSink.Dispose();
         File.Delete(firstLayout.PositionsStatePath);
-        using (var retired = new JsonlSegmentSink(
+        var retired = new JsonlSegmentSink(
             clock,
             firstLayout,
             LogStorageFixtures.Catalog(),
             new FleetRedactor(),
-            policy: LogStorageFixtures.Policy()))
-        {
-        }
+            policy: LogStorageFixtures.Policy());
+        retired.Dispose();
 
         var secondLayout = new LogStoreLayout(secondRoot);
         var secondSink = new JsonlSegmentSink(
@@ -989,7 +998,7 @@ public sealed class LogStorageEpochContractTests
                 clock);
 
             // Act
-            var stale = secondQuery.ReadPage(new LogFilter(), oldCursor, 10);
+            LogPage stale = secondQuery.ReadPage(new LogFilter(), oldCursor, 10);
 
             // Assert
             Assert.NotNull(oldCursor);
@@ -1013,7 +1022,7 @@ public sealed class LogStorageEpochContractTests
     public void CursorWithoutEpochUsesPositionSemantics(string kind)
     {
         // Arrange
-        using var store = StorageContracts.Create(kind);
+        using IStorageContract store = StorageContracts.Create(kind);
         store.Append(
         [
             LogStorageFixtures.Record(1),
@@ -1023,7 +1032,7 @@ public sealed class LogStorageEpochContractTests
         store.SealAll();
 
         // Act
-        var page = store.Query(new LogFilter(), new LogCursor(1), 10);
+        LogPage page = store.Query(new LogFilter(), new LogCursor(1), 10);
 
         // Assert
         Assert.Equal([2L, 3], page.Records.Select(record => record.Sequence));
@@ -1038,8 +1047,8 @@ public sealed class LogStorageEpochContractTests
     public void CursorAtTheRetentionFloorReturnsRetainedRecords(string kind)
     {
         // Arrange
-        using var store = StorageContracts.Create(kind);
-        var start = LogStorageFixtures.Start;
+        using IStorageContract store = StorageContracts.Create(kind);
+        DateTimeOffset start = LogStorageFixtures.Start;
         store.Append([LogStorageFixtures.Record(1, start)]);
         store.Advance(TimeSpan.FromMinutes(10));
         store.Append([LogStorageFixtures.Record(2, start.AddMinutes(10), instance: LogStorageFixtures.InstanceB)]);
@@ -1052,7 +1061,7 @@ public sealed class LogStorageEpochContractTests
         store.ApplyRetention();
 
         // Act
-        var page = store.Query(new LogFilter(), new LogCursor(store.RetentionFloor), 10);
+        LogPage page = store.Query(new LogFilter(), new LogCursor(store.RetentionFloor), 10);
 
         // Assert
         Assert.Equal(1, store.RetentionFloor);
