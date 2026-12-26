@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.LogicalTree;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
@@ -24,8 +25,8 @@ internal sealed class AvaloniaBoardHostSurface(Window window) : IBoardHostSurfac
 
     public void ShowView(BoardView view, BoardViewActions actions)
     {
-        var focus = CaptureFocus();
-        var offsets = CaptureScrollOffsets();
+        FocusState? focus = CaptureFocus();
+        List<(string Tag, Vector Offset)> offsets = CaptureScrollOffsets();
         window.Content = AvaloniaBoardViewAdapter.BuildContent(view, actions);
         window.UpdateLayout();
         RestoreScrollOffsets(offsets);
@@ -52,7 +53,7 @@ internal sealed class AvaloniaBoardHostSurface(Window window) : IBoardHostSurfac
 
     private FocusState? CaptureFocus()
     {
-        var focusManager = window.FocusManager;
+        IFocusManager focusManager = window.FocusManager;
         ArgumentNullException.ThrowIfNull(focusManager);
         var focused = focusManager.GetFocusedElement() as Control;
         if (focused?.Tag is not string tag)
@@ -73,7 +74,7 @@ internal sealed class AvaloniaBoardHostSurface(Window window) : IBoardHostSurfac
         }
 
         var offsets = new List<(string Tag, Vector Offset)>();
-        foreach (var scroll in Descendants(content).OfType<ScrollViewer>())
+        foreach (ScrollViewer scroll in Descendants(content).OfType<ScrollViewer>())
         {
             if (scroll.Tag is string tag)
             {
@@ -87,13 +88,13 @@ internal sealed class AvaloniaBoardHostSurface(Window window) : IBoardHostSurfac
     private void RestoreScrollOffsets(IReadOnlyList<(string Tag, Vector Offset)> offsets)
     {
         var content = (Control)window.Content!;
-        var scrollers = Descendants(content).OfType<ScrollViewer>().ToArray();
-        foreach (var (tag, offset) in offsets)
+        ScrollViewer[] scrollers = Descendants(content).OfType<ScrollViewer>().ToArray();
+        foreach ((string Tag, Vector Offset) entry in offsets)
         {
-            var target = scrollers.FirstOrDefault(scroll => Equals(scroll.Tag, tag));
+            ScrollViewer? target = Array.Find(scrollers, scroll => Equals(scroll.Tag, entry.Tag));
             if (target is not null)
             {
-                target.Offset = offset;
+                target.Offset = entry.Offset;
             }
         }
     }
@@ -106,7 +107,7 @@ internal sealed class AvaloniaBoardHostSurface(Window window) : IBoardHostSurfac
         }
 
         var content = (Control)window.Content!;
-        var target = Descendants(content)
+        Control? target = Descendants(content)
             .OfType<Control>()
             .FirstOrDefault(control => Equals(control.Tag, focus.Tag));
         if (target is null)
@@ -126,9 +127,9 @@ internal sealed class AvaloniaBoardHostSurface(Window window) : IBoardHostSurfac
     private static IEnumerable<Control> Descendants(Control root)
     {
         yield return root;
-        foreach (var child in root.GetLogicalChildren().OfType<Control>())
+        foreach (Control child in root.GetLogicalChildren().OfType<Control>())
         {
-            foreach (var descendant in Descendants(child))
+            foreach (Control descendant in Descendants(child))
             {
                 yield return descendant;
             }
