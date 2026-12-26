@@ -119,6 +119,73 @@ public sealed partial class EngineTests
         Assert.Equal(0, harness.Console.OpenCount);
     }
 
+    // Test kind: collaboration test.
+    [Fact]
+    public void Host_Dispose_WithInjectedGate_LeavesGateCallerOwned()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var gate = new TrackingGate();
+        var host = new EngineHost(
+            harness.Console,
+            harness.Environment,
+            harness.Paths,
+            harness.Factory,
+            harness.Logging,
+            gate);
+
+        // Act
+        host.Dispose();
+
+        // Assert
+        Assert.False(gate.Disposed);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void Host_Dispose_WithOwnedGate_DisposesGate()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var gate = new TrackingGate();
+        var host = new EngineHost(
+            harness.Console,
+            harness.Environment,
+            harness.Paths,
+            harness.Factory,
+            harness.Logging,
+            gate,
+            ownedGate: gate);
+
+        // Act
+        host.Dispose();
+
+        // Assert
+        Assert.True(gate.Disposed);
+    }
+
+    // Test kind: collaboration test. A startup failure before the output is
+    // opened still stops the injected logging facade exactly once.
+    [Fact]
+    public async Task Host_RequestLoopFailureBeforeOutputOpened_StopsLogging()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Paths.Resolver = _ => throw new InvalidOperationException("bad root");
+
+        // Act
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => harness.Run("--root", "/bad"));
+
+        // Assert
+        Assert.Equal("bad root", error.Message);
+        Assert.Equal(0, harness.Console.OpenCount);
+        var stop = Assert.Single(logging.Stops);
+        Assert.Equal(12, stop.Protocol);
+    }
+
     [Fact]
     public async Task Host_RoutesEachRequestToItsRootEngineAndCachesPerRoot()
     {
@@ -717,6 +784,32 @@ public sealed partial class EngineTests
         var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
         Assert.Equal("list", dispatch.Method);
         Assert.DoesNotContain(logging.Events.Events, call => call.Event is "command" or "user");
+    }
+
+    // Test kind: collaboration test. An escaped unpaired surrogate in the
+    // wrapped tool name fails during classification; the error path still
+    // labels the dispatch with the fallback wrapper method and returns a
+    // single engine error response.
+    [Fact]
+    public async Task Host_ToolNameWithEscapedUnpairedSurrogate_ReportsToolDispatchAndEngineError()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue(
+            "{\"id\":\"x\",\"method\":\"tool\",\"params\":{\"name\":\"\\ud800\"}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("engine_error", error.GetProperty("code").GetString());
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
+        Assert.Equal("tool", dispatch.Method);
+        Assert.Equal("internal_error", dispatch.Detail);
     }
 
     // Test kind: collaboration test. When the persistent store is unavailable,
@@ -7890,6 +7983,22 @@ public sealed partial class EngineTests
         public int ProcessId { get; set; } = 4242;
 
         public bool IsWindows { get; set; }
+    }
+
+    private sealed class TrackingGate : IRootGate, IDisposable
+    {
+        public bool Disposed { get; private set; }
+
+        public Task<T> RunQueryAsync<T>(string root, string method, Action prepare, Func<T> work) =>
+            throw new NotSupportedException();
+
+        public Task<T> RunCommandAsync<T>(string root, string method, Func<T> work) =>
+            throw new NotSupportedException();
+
+        public Task<T> RunExclusiveAsync<T>(string root, string method, Func<T> work) =>
+            throw new NotSupportedException();
+
+        public void Dispose() => Disposed = true;
     }
 
     private sealed class FakePaths : IEnginePaths

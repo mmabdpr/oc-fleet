@@ -56,7 +56,7 @@ internal sealed class RootGate : IRootGate, IDisposable
     }
 
     /// <summary>The methods currently running anywhere in the engine.</summary>
-    internal IReadOnlyCollection<string> ActiveMethods => active.Values.ToArray();
+    internal IReadOnlyCollection<string> ActiveMethods => (IReadOnlyCollection<string>)active.Values;
 
     public async Task<T> RunQueryAsync<T>(string root, string method, Action prepare, Func<T> work)
     {
@@ -64,7 +64,7 @@ internal sealed class RootGate : IRootGate, IDisposable
         var ticket = Track(method);
         try
         {
-            var state = StateFor(root);
+            RootState state = StateFor(root);
             if (!Volatile.Read(ref state.Prepared))
             {
                 await PrepareAsync(state, prepare).ConfigureAwait(false);
@@ -85,7 +85,7 @@ internal sealed class RootGate : IRootGate, IDisposable
         var ticket = Track(method);
         try
         {
-            var state = StateFor(root);
+            RootState state = StateFor(root);
             await AcquireRootAsync(state).ConfigureAwait(false);
             try
             {
@@ -137,7 +137,7 @@ internal sealed class RootGate : IRootGate, IDisposable
             {
                 // Restore or import may have replaced a board, so every root
                 // prepares again before its next read.
-                foreach (var state in roots.Values)
+                foreach (RootState state in roots.Values)
                 {
                     Volatile.Write(ref state.Prepared, false);
                 }
@@ -157,7 +157,7 @@ internal sealed class RootGate : IRootGate, IDisposable
 
     public void Dispose()
     {
-        foreach (var state in roots.Values)
+        foreach (RootState state in roots.Values)
         {
             state.Dispose();
         }

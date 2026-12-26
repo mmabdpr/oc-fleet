@@ -24,6 +24,9 @@ internal static class Composition
         var capacity = new FleetCapacityProbe(git, fileSystem, clock);
         var logging = new EngineLoggingRuntime(LogStoreLayout.CreateDefault());
         var configs = new FleetConfigLoader(fileSystem, new EngineConfigReloadLog(logging));
+        var gate = new RootGate(
+            EngineHost.RootComparer(environment),
+            RootGate.DefaultBusyWait);
         return new EngineHost(
             console,
             environment,
@@ -47,8 +50,7 @@ internal static class Composition
                 root => FleetEngineFactory.CreateImportPort(root, fileSystem),
                 logging),
             logging,
-            new RootGate(
-                EngineHost.RootComparer(environment),
-                RootGate.DefaultBusyWait));
+            gate,
+            ownedGate: gate);
     }
 }
