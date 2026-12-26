@@ -144,14 +144,25 @@ You never fix, edit, redesign, delegate, or ask the user.
   `Refs #24` is allowed and is not a failure.
 - FAIL if any applicable project `must` rule is violated; cite the rule ID and
   the exact evidence.
-- When the task declares a `CQRS:` write path, run the named guardrail command
-  and confirm the guardrail test is present and green. A missing or skipped
-  guardrail is FAIL. Do not re-review the design; the reviewer owns that.
-- When the task declares a `Boundary:`, run the declared test kinds and the
-  named guardrail command, confirm the contract suite and crash double are
-  present and green, and check that no changed test is excluded or skipped. A
-  missing, skipped, or excluded boundary test is FAIL. Do not re-review the
+- For a task with a declared `CQRS:` read path, write path, or persistence, or
+  with an applicable `Boundary:` declaration (not `not applicable` or `none`),
+  run each named guardrail command (CQRS and boundary) and confirm the
+  guardrail check is present and passes. A missing, skipped, or failing
+  guardrail is FAIL, including when a declaration omits its guardrail. For
+  either guardrail type, the only exception is the narrow one permitted by
+  `docs/CQRS.md` and the definition of done: a documented manual guardrail that
+  the reviewer accepted because no automated check is practical. Do not fail
+  solely because no command is named for such a manual guardrail, but explicitly
+  confirm that both the manual guardrail and the reviewer's acceptance are
+  recorded; if either is not recorded or the reviewer did not accept it, treat
+  the guardrail as missing and FAIL. Do not re-review the read/write split or
   design; the reviewer owns that.
+- For an applicable `Boundary:` declaration, the declared tests remain
+  mandatory and separate from the guardrail: run the declared test kinds,
+  confirm the contract suite and crash double are present and green, and check
+  that no changed test is excluded or skipped. A missing, skipped, failing, or
+  excluded boundary test is FAIL. Do not re-review the design; the reviewer
+  owns that.
 - Check the red evidence: unless the task states a red exemption
   (documentation-only, mechanical, or no testable behavior), confirm the
   submission cites a red test that failed before the change, with the failing
@@ -178,5 +189,7 @@ FAILURES: none | <exact failing output>
 NOTES: <environment issues, skipped checks, residual uncertainty>
 ```
 
-`PASS` requires every required check to have run and passed. A skipped required
-check is `FAIL` or `BLOCKED`, never `PASS`.
+`PASS` requires every required check to have run and passed, except that a
+reviewer-accepted documented manual guardrail is confirmed as recorded (both
+the manual guardrail and the reviewer's acceptance) rather than run as a
+command. A skipped required check is `FAIL` or `BLOCKED`, never `PASS`.
