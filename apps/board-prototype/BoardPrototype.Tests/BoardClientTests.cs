@@ -167,7 +167,7 @@ public sealed class BoardClientTests
         // Assert
         Assert.True(view.SyncEnabled);
         Assert.Equal("Sort: Completed Asc ↑", view.SortSummary);
-        Assert.Equal(["Sort Doing", "Sort Ready", "Sort Review"], view.Columns.Select(column => column.SortDialogTitle));
+        Assert.Equal(["Sort In progress", "Sort Ready", "Sort Review"], view.Columns.Select(column => column.SortDialogTitle));
         Assert.All(view.Columns, column =>
         {
             Assert.Equal("Completed", column.SortLabel);

@@ -138,7 +138,7 @@ const definition = Plugin.define({
             "command.resume": "Fleet: Resume auto ticks",
             "command.restartLoop": "Fleet: Restart loop session",
             "command.add": "Fleet: Add task",
-            "command.context": "Fleet: Repository context",
+            "command.context": "Fleet: Workspace context",
             "board.refresh": "Refresh",
             "board.viewSide": "Side panel",
             "board.viewPopup": "Popup",
@@ -862,7 +862,8 @@ export function Board(props: {
             display: "flex",
             "justify-content": "space-between",
             "align-items": "center",
-            padding: "7px 8px",
+            padding: "7px 2px",
+            "font-size": "10px",
             "font-weight": "600",
             "border-bottom": "1px solid var(--border-weak, #2a2a2a)",
             "flex-shrink": "0",
@@ -1079,7 +1080,7 @@ export function Board(props: {
                                 <div style={s.column}>
                                     <div style={s.columnHeader}>
                                         <span>{column.title}</span>
-                                        <div style={{ display: "flex", gap: "4px", "align-items": "center" }}>
+                                        <div style={{ display: "flex", gap: "2px", "align-items": "center" }}>
                                             <ctx.ui.Button
                                                 size="small"
                                                 variant="ghost"

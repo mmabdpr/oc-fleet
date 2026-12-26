@@ -186,7 +186,7 @@ export const HELP_TEXT = [
     "/fleet maintenance   reviews and postmortems",
     "/fleet sync          board sync plan/status/now (alias: boardsync)",
     "/fleet refresh       refresh the board and status",
-    "/fleet context       repository context",
+    "/fleet context       workspace context",
     "/fleet init          initialize Fleet",
     "/fleet close         close this panel",
     "",
@@ -439,7 +439,7 @@ export function createFleetActions(ports: FleetActionPorts): FleetActions {
         try {
             const snapshot = (await ports.call("context")) as { text?: string }
             await ports.dialog.alert({
-                title: "Fleet: repository context",
+                title: "Fleet: workspace context",
                 message: snapshot.text ?? "No context.",
             })
         } catch (error) {

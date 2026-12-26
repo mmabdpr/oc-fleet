@@ -241,9 +241,21 @@ unitCases("sortKeyLabel", (choice: string) => model.sortKeyLabel(choice), [
 unitCases("sortDialogTitle", (column: string) => model.sortDialogTitle(column), [
     { name: "backlog", input: "backlog", expected: "Sort Backlog" },
     { name: "ready", input: "ready", expected: "Sort Ready" },
+    { name: "doing", input: "doing", expected: "Sort In progress" },
     { name: "archived", input: "archived", expected: "Sort Archived" },
     { name: "unknown title-cases", input: "customlane", expected: "Sort Customlane" },
 ])
+
+test("BOARD_COLUMNS labels the doing lane In progress while keeping its wire id", () => {
+    // Arrange
+    const columns = model.BOARD_COLUMNS
+
+    // Act
+    const doing = columns.find((column) => column.id === "doing")
+
+    // Assert
+    assert.equal(doing?.title, "In progress")
+})
 
 unitCases("sortLinkLabel", (sync: boolean) => model.sortLinkLabel(sync), [
     { name: "linked sorts", input: true, expected: "Link sorts: on" },
@@ -738,17 +750,17 @@ unitCases("countsLine", (status: BoardStatus) => model.countsLine(status), [
             paused_reason: "maintenance",
             counts: { ready: 2, doing: 1, review: 3, blocked: 4, done: 5 },
         },
-        expected: "PAUSED · maintenance · 2 ready · 1 doing · 3 review · 4 blocked · 5 done",
+        expected: "PAUSED · maintenance · 2 ready · 1 in progress · 3 review · 4 blocked · 5 done",
     },
     {
         name: "defaults missing counts to zero",
         input: {},
-        expected: "0 ready · 0 doing · 0 review · 0 blocked · 0 done",
+        expected: "0 ready · 0 in progress · 0 review · 0 blocked · 0 done",
     },
     {
         name: "renders a paused status without a reason",
         input: { paused: true, counts: {} },
-        expected: "PAUSED · 0 ready · 0 doing · 0 review · 0 blocked · 0 done",
+        expected: "PAUSED · 0 ready · 0 in progress · 0 review · 0 blocked · 0 done",
     },
 ])
 
@@ -2195,6 +2207,21 @@ test("boardModel labels the orchestrator link for the orchestrator's own session
 
     // Assert
     assert.equal(projected.orchestratorLabel, "Return to orchestrator")
+})
+
+test("boardModel labels the orchestrator link for another session as open orchestrator", () => {
+    // Arrange
+    const state = readyState({
+        sessionId: "ses_worker",
+        loop: { session: "ses_loop", parent: "ses_parent" },
+    })
+
+    // Act
+    const projected = model.boardModel(state, 0)
+
+    // Assert
+    assert.equal(projected.orchestrator, "ses_parent")
+    assert.equal(projected.orchestratorLabel, "Open orchestrator")
 })
 
 test("boardModel supplies defaults for missing tasks, sort, placement, view mode, and detail tasks", () => {

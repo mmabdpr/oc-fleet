@@ -58,7 +58,7 @@ public static class BoardSortModel
         {
             ["backlog"] = "Backlog",
             ["ready"] = "Ready",
-            ["doing"] = "Doing",
+            ["doing"] = "In progress",
             ["review"] = "Review",
             ["blocked"] = "Blocked",
             ["done"] = "Done",

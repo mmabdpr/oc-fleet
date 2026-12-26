@@ -21,6 +21,7 @@
     const root = document.getElementById("host")
     const placementParam = params.get("placement") === "mobile" ? "mobile" : "side"
     const fixtureState = params.get("state") || "populated"
+    const loopMode = params.get("loop") || ""
     const layoutMode = params.get("layout") || ""
     const brokenLayout = layoutMode === "broken"
     const stackedLayout = layoutMode === "stacked"
@@ -57,6 +58,16 @@
             .filter((record) => record.active)
             .map((record) => record.seconds)
             .join(",")
+
+    function fixtureLoopReply() {
+        if (loopMode === "orchestrator-open") {
+            return { paused: false, running: true, ticks: 0, session: "ses_loop", parent: "ses_orchestrator" }
+        }
+        if (loopMode === "orchestrator-return") {
+            return { paused: false, running: true, ticks: 0, session: "ses_main", parent: "ses_orchestrator" }
+        }
+        return { paused: false, running: false, ticks: 0 }
+    }
 
     function applyLayoutProps(el, props) {
         if (!props) return
@@ -696,6 +707,7 @@
                     return { ok: false, status: 500, json: { error: "timeout" }, text: "", error: "" }
                 }
                 const output = (value) => ({ ok: true, status: 200, json: { output: value }, text: "", error: "" })
+                if (method === "loop") return output(fixtureLoopReply())
                 if (fixtureState === "missing") {
                     if (method === "ensure") {
                         return output({
@@ -707,7 +719,6 @@
                             restarted: false,
                         })
                     }
-                    if (method === "loop") return output({ paused: false, running: false, ticks: 0 })
                 }
                 const directory = options && typeof options.directory === "string" ? options.directory : ""
                 const query = directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : ""

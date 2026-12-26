@@ -409,6 +409,67 @@ describe("GUI layout analyzer", () => {
         expect(violations.some((violation) => violation.key === "fleet-detached")).toBe(false)
     })
 
+    it("accepts column headers whose title, sort, flip, and count share one row", () => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry(),
+            element("fleet-sort-flip-backlog", "button", box(195, 69, 16, 24), "fleet-column-header-backlog", {
+                text: "↓",
+            }),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
+    it("reports column header controls wrapped onto another row", () => {
+        // Arrange
+        const elements = cleanBoardGeometry().map((entry) => {
+            if (entry.key === "fleet-column-header-backlog") {
+                return { ...entry, rect: box(29, 69, 214, 48) }
+            }
+            if (entry.key === "fleet-column-count-backlog") {
+                return { ...entry, rect: box(211, 97, 12, 20) }
+            }
+            return entry
+        })
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "column-header-wrap",
+            key: "fleet-column-header-backlog",
+            message: "column header controls must share one header row",
+        })
+    })
+
+    it("reports a column header whose flip control wraps onto another row", () => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry().map((entry) =>
+                entry.key === "fleet-column-header-backlog" ? { ...entry, rect: box(29, 69, 214, 52) } : entry,
+            ),
+            element("fleet-sort-flip-backlog", "button", box(190, 97, 16, 24), "fleet-column-header-backlog", {
+                text: "↓",
+            }),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "column-header-wrap",
+            key: "fleet-column-header-backlog",
+            message: "column header controls must share one header row",
+        })
+    })
+
     it("reports clipped columns and clipped or missing column headers", () => {
         // Arrange
         const elements = [
@@ -1098,9 +1159,9 @@ describe("visual artifacts and baselines", () => {
         expect(normalized).toBe('a & b <c> "d"\nsecond line')
     })
 
-    it("renders terminal frames as escaped SVG screenshots", () => {
+    it("renders terminal frames as escaped SVG screenshots with fixed-cell monospace text", () => {
         // Arrange
-        const frame = 'a & b <c> "d"   \nsecond line\n\n\n'
+        const frame = 'a & b <c> "d"   \n\nsecond line\n\n\n'
 
         // Act
         const svg = renderTerminalFrameSvg(frame, { cols: 20, rows: 4 })
@@ -1109,10 +1170,11 @@ describe("visual artifacts and baselines", () => {
         expect(svg).toBe(
             [
                 '<svg xmlns="http://www.w3.org/2000/svg" width="192" height="96" viewBox="0 0 192 96">',
-                '<rect width="100%" height="100%" fill="#0b0f14"/>',
-                '<g fill="#d7dde5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">',
-                '<text x="12" y="26" xml:space="preserve">a &amp; b &lt;c&gt; &quot;d&quot;</text>',
-                '<text x="12" y="44" xml:space="preserve">second line</text>',
+                '<rect width="192" height="96" fill="#0b0f14"/>',
+                `<g fill="#d7dde5" font-family="Menlo, 'DejaVu Sans Mono', monospace" font-size="14">`,
+                '<text x="12.0 20.4 28.8 37.2 45.6 54.0 62.4 70.8 79.2 87.6 96.0 104.4 112.8" y="26" xml:space="preserve">a &amp; b &lt;c&gt; &quot;d&quot;</text>',
+                '<text x="12.0" y="44" xml:space="preserve"></text>',
+                '<text x="12.0 20.4 28.8 37.2 45.6 54.0 62.4 70.8 79.2 87.6 96.0" y="62" xml:space="preserve">second line</text>',
                 "</g>",
                 "</svg>",
                 "",

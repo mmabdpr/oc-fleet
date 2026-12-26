@@ -353,6 +353,18 @@ test("the palette command toggles the Fleet panel in the Inbox layout with no ro
     assert.equal(task.queue.length, 0)
 })
 
+test("the context palette command uses the workspace label", () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture()
+    const task = createFakeTask()
+
+    // Act
+    const { command } = startPlugin(fixture, task)
+
+    // Assert
+    assert.equal(command("context").title, "Fleet: Workspace context")
+})
+
 test("the palette command surfaces layout service failures from the command failure double", () => {
     // Arrange
     const { fixture, command } = startPlugin(createFailingLayoutHostFixture())
@@ -1060,7 +1072,7 @@ test("Fleet actions appends Open glossary after the existing actions", async () 
     const select = fixture.dialogCalls.find((call) => call.kind === "select")
     assert.equal(select?.options?.title, "Fleet actions")
     assert.deepEqual((select?.options as { options?: unknown } | undefined)?.options, [
-        { value: "context", label: "Repository context" },
+        { value: "context", label: "Workspace context" },
         { value: "loop", label: "Open loop" },
         { value: "orchestrator", label: "Orchestrator" },
         { value: "task", label: "Task actions" },
@@ -1607,6 +1619,21 @@ test("the orchestrator entry in Fleet actions opens the parent session through t
 
     // Assert
     assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_parent", focus: true }])
+})
+
+test("keeps the loop and orchestrator actions out of the toolbar when the Fleet loop has an orchestrator parent", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ loop: { session: "ses_loop", parent: "ses_parent", running: true } }),
+    })
+    const { panel } = await startedPlugin(fixture)
+
+    // Act
+    const node = renderedNode(panel)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-open-loop"), undefined)
+    assert.equal(findUiNode(node, "fleet-open-orchestrator"), undefined)
 })
 
 test("the popup dialog renderer keeps compact fixed-width columns in a horizontal row", async () => {

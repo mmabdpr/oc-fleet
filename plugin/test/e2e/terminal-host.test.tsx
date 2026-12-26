@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { launchTuiHost, resolveTerminalAdapters } from "./harness/terminal-host.ts"
 import { permitUiExecutionGuard } from "./harness/ui-execution-guard.ts"
 import {
@@ -112,6 +112,7 @@ async function launchWithFakes(
         cols?: number
         rows?: number
         state?: "populated" | "empty" | "loading" | "error" | "blocked" | "tag-overflow"
+        scenario?: "orchestrator-open" | "orchestrator-return"
         gracefulExitMs?: number
         forceKillMs?: number
         statePath?: string
@@ -199,6 +200,7 @@ describe("terminal host orchestration (collaboration tests)", () => {
             expect(spawnOptions!.env.TUI_HOST_COLS).toBe("80")
             expect(spawnOptions!.env.TUI_HOST_ROWS).toBe("24")
             expect(spawnOptions!.env.TUI_HOST_STATE).toBe("populated")
+            expect(spawnOptions!.env.TUI_HOST_SCENARIO).toBeUndefined()
             expect(spawnOptions!.cols).toBe(80)
             expect(spawnOptions!.rows).toBe(24)
             expect(screenSize).toEqual({ cols: 80, rows: 24 })
@@ -294,6 +296,52 @@ describe("terminal host orchestration (collaboration tests)", () => {
             expect(spawnOptions?.env.TUI_HOST_STATE).toBe("tag-overflow")
         } finally {
             await host.dispose()
+        }
+    })
+
+    it("passes the requested TUI orchestrator scenario to the child environment", async () => {
+        // Arrange
+        const fakeProcess = createFakeProcess()
+        const fakeScreen = createFakeScreen()
+        let spawnOptions: TerminalSpawnOptions | undefined
+
+        // Act
+        const host = await launchTuiHost(
+            { scenario: "orchestrator-open" },
+            {
+                spawnProcess: async (options) => {
+                    spawnOptions = options
+                    return fakeProcess.process
+                },
+                createScreen: (_size, writeResponse) => {
+                    fakeScreen.setResponseWriter(writeResponse)
+                    return fakeScreen.screen
+                },
+                uiExecutionGuard: permitUiExecutionGuard,
+            },
+        )
+
+        // Assert
+        try {
+            expect(spawnOptions?.env.TUI_HOST_SCENARIO).toBe("orchestrator-open")
+        } finally {
+            await host.dispose()
+        }
+    })
+
+    it("does not inherit an ambient TUI orchestrator scenario when none is requested", async () => {
+        // Arrange
+        vi.stubEnv("TUI_HOST_SCENARIO", "orchestrator-return")
+        let setup: Awaited<ReturnType<typeof launchWithFakes>> | undefined
+        try {
+            // Act
+            setup = await launchWithFakes()
+
+            // Assert
+            expect(setup.spawnOptions()?.env.TUI_HOST_SCENARIO).toBeUndefined()
+        } finally {
+            await setup?.host.dispose()
+            vi.unstubAllEnvs()
         }
     })
 

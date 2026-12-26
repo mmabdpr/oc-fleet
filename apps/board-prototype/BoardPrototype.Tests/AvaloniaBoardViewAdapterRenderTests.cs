@@ -70,7 +70,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             ComboBox combo = ByTag<ComboBox>(content, "sort-choice:doing");
             Assert.Equal(1, combo.SelectedIndex);
             Assert.Equal(2, combo.ItemCount);
-            Assert.Equal("Sort Doing", ToolTip.GetTip(combo));
+            Assert.Equal("Sort In progress", ToolTip.GetTip(combo));
             Button direction = ByTag<Button>(content, "sort-direction:doing");
             Assert.Equal("Priority Asc ↑", direction.Content);
             Assert.NotNull(ByTag<Button>(content, "card:sample-task-01"));
@@ -166,7 +166,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                         accentKey,
                         accentKey.ToUpperInvariant(),
                         0,
-                        "Sort Doing",
+                        "Sort In progress",
                         "Default order",
                         string.Empty,
                         [new BoardSortOptionView("default", "Default order", true)],
@@ -854,7 +854,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 "doing",
                 "DOING",
                 2,
-                "Sort Doing",
+                "Sort In progress",
                 "Priority",
                 "Asc ↑",
                 [
@@ -929,7 +929,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 "doing",
                 "DOING",
                 0,
-                "Sort Doing",
+                "Sort In progress",
                 "Default order",
                 string.Empty,
                 [
@@ -996,7 +996,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                     "doing",
                     "DOING",
                     30,
-                    "Sort Doing",
+                    "Sort In progress",
                     "Last changed",
                     "Desc ↓",
                     [

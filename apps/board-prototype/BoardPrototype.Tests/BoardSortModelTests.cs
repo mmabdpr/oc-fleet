@@ -115,7 +115,7 @@ public sealed class BoardSortModelTests
     [Theory]
     [InlineData("backlog", "Sort Backlog")]
     [InlineData("ready", "Sort Ready")]
-    [InlineData("doing", "Sort Doing")]
+    [InlineData("doing", "Sort In progress")]
     [InlineData("review", "Sort Review")]
     [InlineData("blocked", "Sort Blocked")]
     [InlineData("done", "Sort Done")]
