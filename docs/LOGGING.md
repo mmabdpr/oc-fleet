@@ -100,8 +100,9 @@ may tighten segment size, active identity or byte limits, sealed segment count
 or bytes, accounted bytes, transient headroom, the hard store cap, maximum
 receipt age, or idle seal age through that policy without changing the read
 path. Pipeline limits, retry attempts, retry delay, retry budget, shutdown drain,
-and minimum level are likewise supplied through `LogPipelineOptions` to
-`LoggingComposition.CreatePipeline`.
+and minimum level (default `debug`, so local installations persist debug events
+such as `engine.query.dispatch` and the request lifecycle) are likewise supplied
+through `LogPipelineOptions` to `LoggingComposition.CreatePipeline`.
 
 Retention runs during admission and idle sealing. Sealed segments are deleted
 strictly oldest-first; active segments are never deleted to satisfy a budget, a
@@ -414,9 +415,10 @@ shared UI command or emitted GUI/TUI action token maps to `ui.action.invoke`. A
 contract test derives the registered methods and actions from the live RPC,
 command, and GUI/TUI registries, rejects any missing or stale manifest entry,
 and validates every manifest target against the closed catalog. Adding an RPC
-method or UI action without a catalog event therefore fails the test suite. The
-manifest records interaction-boundary events; it is not literal per-function
-instrumentation.
+method or UI action without a catalog event therefore fails the test suite.
+Board operations are observed at the engine dispatch and UI/RPC boundaries
+rather than by a logger call inside every board function. The manifest records
+interaction-boundary events; it is not literal per-function instrumentation.
 
 `tracedPort` is the owned port decorator used at composition seams. It emits one
 trace-level `plugin.port.call` record carrying normalized `port` and `method`
@@ -424,17 +426,21 @@ tokens before delegating to the original method, without mutating the target or
 changing its receiver, arguments, return value, or thrown error. The engine
 composition seam wraps `ensure_compatible`, `call`, `ping`, and `ensure` through
 this decorator; raw engine ingest stays on the transport path to avoid recursive
-logging. Query paths emit logs only through the owned `PluginLog` write port and
-never mutate board, session, or host-storage state. Guardrail tests verify that
-read-only RPCs and query tools leave those states untouched, reject manual
-`plugin.port.call` emissions and direct engine port calls that bypass the
-decorator, and keep pure-core runtime imports inside the pure-core boundary so
-unowned coupling is rejected.
+logging. Trace records from this decorator cover only the documented
+composition seam, not every function in the plugin or engine, and are filtered
+at the default `debug` minimum level (counted as `below_minimum_level`) unless a
+host lowers its minimum level to `trace`. Query paths emit logs only through the
+owned `PluginLog` write port and never mutate board, session, or host-storage
+state. Guardrail tests verify that read-only RPCs and query tools leave those
+states untouched, reject manual `plugin.port.call` emissions and direct engine
+port calls that bypass the decorator, and keep pure-core runtime imports inside
+the pure-core boundary so unowned coupling is rejected.
 
-CLI, daemon, and standalone board-application logging are not part of catalog
-v1.1. They are deferred to a separate follow-up collector/spool owner; no
-`board.*` events are defined, and `FatalSpool` and other unused limits remain
-outside the v1.1 logging scope until that owner defines them.
+CLI, daemon, and standalone board-application logging are deferred from catalog
+v1.1. No collector or spool for those processes has shipped, no `board.*` events
+are defined, and `FatalSpool` and other unused limits remain outside the v1.1
+logging scope. Instrumenting those processes and any collector or spool requires
+its own catalog and ownership decision.
 
 ### Transient engine failures: `plugin.engine.rpc_failed`
 
@@ -499,8 +505,8 @@ event carries one closed `process` field. No `board.*` events are
 defined. Workspace, task, and session references remain top-level record
 fields, not catalog attributes, and no open free-text attribute is admitted.
 The shared golden wire fixture `tests/OcFleet.Tests/golden-ingress-batch.v1.json`
-covers every catalog v1.1 event and can be replayed unchanged by upstream
-producers and process tests.
+covers the approved plugin, UI, and ingress events in catalog v1.1 and can be
+replayed unchanged by upstream producers and process tests.
 
 ### Renamed events and catalog aliases
 
@@ -607,7 +613,10 @@ the embedding host. The store contains `collector.lock`, `segments/`,
 `positions.state`, `refs.salt` (the 32-byte owner-only reference-hash salt
 created only by the writer on successful store open), and a `retired` marker
 when an old epoch is refused. It never shares the board database, EF context,
-backups, or sync state.
+backups, or sync state. The segmented structured log store does not replace the
+separate quota probe diagnostics and effort decision files under
+`.fleet/logs/loading.jsonl` described above; those files keep their own schema,
+rotation, and write-failure behavior.
 
 ### Query port and read-only layout
 
@@ -797,24 +806,27 @@ directory, a store root replaced by a file, and a tiny retention policy that
 rotates segments and forces `LogStorePressureException`; each asserts the
 producer path observed no exception and the drop was counted.
 
-`EngineLoggingProcessTests` is the local-install verification resolution for
-persisted engine records. It starts the built `oc-fleet-engine.dll` over stdio
+`EngineLoggingProcessTests` verifies persisted engine records across the process
+and filesystem boundary. It starts the built `oc-fleet-engine.dll` over stdio
 with `HOME` and `XDG_STATE_HOME` pointed at temporary directories, so
 `LogStoreLayout` resolves the engine's default store inside the test's
-isolated user state instead of the operator's real log directory. It sends one
-`ping` query and one `loop_pause` command, closes standard input, and asserts
+isolated user state instead of the operator's real log directory. It sends a
+`ping` query, a `loop_pause` command, and a failing `show` query with correlation
+ids and raw task and session identifiers, closes standard input, and asserts
 exit code zero. It then reopens the resolved default root with
-`LogStoreComposition.Create(...).Query` and asserts that the `ping` request
-persisted its default-level debug `engine.query.dispatch` record alongside the
-command dispatch record. This verifies the default local engine logging path
-without adding a log-query CLI command; the process variant is skipped on
-Windows because that platform's default root is local application data rather
-than `HOME`/`XDG_STATE_HOME`.
+`LogStoreComposition.Create(...).Query` and asserts that the query dispatch
+records persisted at the default debug level alongside the command dispatch and
+user-action records with hashed workspace, task, and session refs, without raw
+identifiers in the serialized records. A second case replays the shared golden
+ingress batches through `log_ingest` and asserts engine-stamped records with no
+dispatch noise. This verifies the default local engine logging path without
+adding a log-query CLI command; the process tests are skipped on Windows because
+that platform's default root is local application data rather than
+`HOME`/`XDG_STATE_HOME`.
 
-The full coverage gate for the storage slice uses the core, VM runner, and
-board app test projects, because the coverage checker pins the complete
-assembly set. Build both solutions, collect all three reports into one
-directory, then run the checker:
+The full coverage gate uses the core, VM runner, and board app test projects,
+because the coverage checker pins the complete assembly set. Build both
+solutions, collect all three reports into one directory, then run the checker:
 
 ```sh
 dotnet restore OcFleet.slnx --locked-mode
