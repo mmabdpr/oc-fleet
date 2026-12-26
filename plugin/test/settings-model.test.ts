@@ -5,7 +5,6 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 import {
-    EFFORT_ROLES,
     conflictLines,
     createSettingsPort,
     deriveSettingsState,
@@ -108,8 +107,18 @@ function recordingPort(
 const RECOVERY_VIEW: SettingsView = { ...VIEW, needs_recovery: true, recovery_hint: "run recovery" }
 
 test("deriveSettingsState lists unique sorted model options and effort support", () => {
+    // Arrange
+    const view: SettingsView = {
+        ...VIEW,
+        roles: [
+            ...(VIEW.roles ?? []),
+            { role: "secondary", model: "p/a-model", effort: "low", source: "config" },
+            { role: "fallback", model: "p/b-model", source: "config" },
+        ],
+    }
+
     // Act
-    const state = deriveSettingsState(VIEW)
+    const state = deriveSettingsState(view)
 
     // Assert
     assert.deepEqual(state.modelOptions, ["p/a-model", "p/b-model"])
@@ -120,6 +129,8 @@ test("deriveSettingsState lists unique sorted model options and effort support",
             ["primary", true, true],
             ["scout", false, false],
             ["architect", true, false],
+            ["secondary", true, false],
+            ["fallback", true, false],
         ],
     )
     assert.deepEqual(state.effortLevels, ["low", "high"])
@@ -140,10 +151,6 @@ test("deriveSettingsState tolerates an empty read model", () => {
         needsRecovery: false,
         recoveryHint: null,
     })
-})
-
-test("EFFORT_ROLES names the reviewer tiers and the architect", () => {
-    assert.deepEqual([...EFFORT_ROLES], ["primary", "secondary", "fallback", "architect"])
 })
 
 test("roleLabel shows model, effort and the global override flag", () => {

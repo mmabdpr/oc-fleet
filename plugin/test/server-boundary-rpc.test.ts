@@ -5258,38 +5258,64 @@ test("fleet_set_model_selections fails closed with the engine reason and recover
     }
 })
 
-test("the call RPC serves the settings operations through the same plugin paths", async () => {
+test("call RPC reads model selections with live loop model", async () => {
     // Arrange
     const h = await loopModelHarness()
     try {
         liveLoop(h, STALE_LOOP_MODEL)
         h.setEngine("model_selections", () => SELECTIONS_VIEW)
-        h.setEngine("set_model_selections", () => SELECTIONS_VIEW)
 
         // Act
         const read = await h.handlers().call({ root: ROOT, method: "model_selections" })
-        const written = await h.handlers().call({
-            root: ROOT,
-            method: "set_model_selections",
-            params: { models: { worker: "p/m" } },
-        })
 
         // Assert
         assert.deepEqual(read, { result: SELECTIONS_VIEW })
-        assert.deepEqual(written, { result: SELECTIONS_VIEW })
-        assert.deepEqual(
-            selectionCalls(h).map((call) => call.params.loop_model),
-            ["provider-x/old-loop-model", "provider-x/old-loop-model"],
-        )
+        assert.deepEqual(selectionCalls(h), [
+            { method: "model_selections", params: { loop_model: "provider-x/old-loop-model" }, root: ROOT },
+        ])
     } finally {
         h.runCleanup()
     }
 })
 
-test("the call RPC recovers the loop models with the supplied parent", async () => {
+test("call RPC saves model selections with live loop model", async () => {
     // Arrange
     const h = await loopModelHarness()
     try {
+        liveLoop(h, STALE_LOOP_MODEL)
+        h.setEngine("set_model_selections", () => SELECTIONS_VIEW)
+
+        // Act
+        const written = await h.handlers().call({
+            root: ROOT,
+            method: "set_model_selections",
+            params: { models: { worker: "p/m" }, loop_model: "caller/bogus" },
+        })
+
+        // Assert
+        assert.deepEqual(written, { result: SELECTIONS_VIEW })
+        assert.deepEqual(selectionCalls(h), [
+            {
+                method: "set_model_selections",
+                params: { models: { worker: "p/m" }, loop_model: "provider-x/old-loop-model" },
+                root: ROOT,
+            },
+        ])
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("call RPC recreates a stale loop under supplied parent", async () => {
+    // Arrange
+    const h = await loopModelHarness()
+    try {
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.storage.values.set(loopModelMarkerKey(ROOT), serializeAppliedModel(STALE_LOOP_MODEL))
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { parentID: null, model: null }) : sessionInfo(sessionID)
+        h.behavior.list = async () => ({ data: [] })
+
         // Act
         const { result } = (await h.handlers().call({
             root: ROOT,
@@ -5298,13 +5324,17 @@ test("the call RPC recovers the loop models with the supplied parent", async () 
         })) as { result: Record<string, unknown> }
 
         // Assert
-        assert.equal(result.action, "no-live-session")
+        assert.equal(result.ok, true)
+        assert.equal(result.action, "recreated")
+        assert.deepEqual(h.sessionCalls.create, [
+            { title: LOOP_TITLE, agent: "fleet-loop", parentID: PARENT, model: CONFIGURED_LOOP_MODEL },
+        ])
     } finally {
         h.runCleanup()
     }
 })
 
-test("the call RPC recovers without a parent when none is supplied", async () => {
+test("call RPC reports no live session when recovery omits parent", async () => {
     // Arrange
     const h = await loopModelHarness()
     try {
@@ -5324,7 +5354,10 @@ test("the call RPC restarts the loop with the expected session and parent", asyn
     // Arrange
     const h = await loopModelHarness()
     try {
-        liveLoop(h)
+        h.storage.values.set(loopSessionKey(ROOT), "ses_live")
+        h.behavior.get = async (sessionID) =>
+            sessionID === "ses_live" ? loopInfo("ses_live", { parentID: null }) : sessionInfo(sessionID)
+        h.behavior.list = async () => ({ data: [] })
         planByCompareAndSwap(h)
 
         // Act
@@ -5337,6 +5370,11 @@ test("the call RPC restarts the loop with the expected session and parent", asyn
         // Assert
         assert.equal(result.action, "restarted")
         assert.equal(result.previous_session, "ses_live")
+        assert.deepEqual(h.sessionCalls.create, [
+            { title: LOOP_TITLE, agent: "fleet-loop", parentID: PARENT, model: CONFIGURED_LOOP_MODEL },
+        ])
+        const plan = h.engineCalls.find((call) => call.method === "loop_restart_plan")
+        assert.deepEqual(plan?.params, { current: "ses_live", expected: "ses_live" })
     } finally {
         h.runCleanup()
     }
