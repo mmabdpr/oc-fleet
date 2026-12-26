@@ -6,30 +6,26 @@ using System.Text.RegularExpressions;
 
 namespace OcFleet.VmRunner;
 
-internal sealed class SecretRedactor
+internal static partial class SecretRedactor
 {
-    private static readonly Regex AuthorizationValue = new(
-        @"(?i)\b(authorization|proxy-authorization)(\s*[=:]\s*)[^\r\n]*",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"(?i)\b(authorization|proxy-authorization)(\s*[=:]\s*)[^\r\n]*", RegexOptions.CultureInvariant)]
+    private static partial Regex AuthorizationValue();
 
-    private static readonly Regex SecretAssignment = new(
-        @"(?i)\b(password|passwd|token|secret|api[_-]?key|credential)(\s*[=:]\s*)('[^']*'|""[^""]*""|[^\s'""]+)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"(?i)\b(password|passwd|token|secret|api[_-]?key|credential)(\s*[=:]\s*)('[^']*'|""[^""]*""|[^\s'""]+)", RegexOptions.CultureInvariant)]
+    private static partial Regex SecretAssignment();
 
-    private static readonly Regex BearerToken = new(
-        @"(?i)\bbearer\s+[^\s'""]+",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"(?i)\bbearer\s+[^\s'""]+", RegexOptions.CultureInvariant)]
+    private static partial Regex BearerToken();
 
-    private static readonly Regex UrlUserInfo = new(
-        @"(://)[^/@\s]+@",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"(://)[^/@\s]+@", RegexOptions.CultureInvariant)]
+    private static partial Regex UrlUserInfo();
 
     public static string Redact(string value)
     {
-        var redacted = AuthorizationValue.Replace(value, "$1$2[REDACTED]");
-        redacted = SecretAssignment.Replace(redacted, "$1$2[REDACTED]");
-        redacted = BearerToken.Replace(redacted, "Bearer [REDACTED]");
-        return UrlUserInfo.Replace(redacted, "$1[REDACTED]@");
+        var redacted = AuthorizationValue().Replace(value, "$1$2[REDACTED]");
+        redacted = SecretAssignment().Replace(redacted, "$1$2[REDACTED]");
+        redacted = BearerToken().Replace(redacted, "Bearer [REDACTED]");
+        return UrlUserInfo().Replace(redacted, "$1[REDACTED]@");
     }
 }
 
@@ -105,7 +101,7 @@ internal sealed class AuditingProcessPort(
     {
         var action = ActionFor(request);
         var command = CommandFor(request);
-        var startedAt = AppendIntent(action, command);
+        DateTimeOffset startedAt = AppendIntent(action, command);
         ProcessResult result;
         try
         {
@@ -116,18 +112,26 @@ internal sealed class AuditingProcessPort(
             AppendResult(
                 action,
                 command,
-                startedAt,
                 new AuditResult(null, ElapsedSince(startedAt), null, failure.Message));
             throw;
         }
 
-        var failureText = result.TimedOut
-            ? "command timed out"
-            : result.Succeeded ? null : $"exit {result.ExitCode}";
+        string? failureText;
+        if (result.TimedOut)
+        {
+            failureText = "command timed out";
+        }
+        else if (result.Succeeded)
+        {
+            failureText = null;
+        }
+        else
+        {
+            failureText = $"exit {result.ExitCode}";
+        }
         AppendResult(
             action,
             command,
-            startedAt,
             new AuditResult(result.ExitCode, ElapsedSince(startedAt), FormatOutput(result), failureText),
             dispatchedOperation: true);
         return result;
@@ -137,7 +141,7 @@ internal sealed class AuditingProcessPort(
     {
         var action = ActionFor(request);
         var command = CommandFor(request);
-        var startedAt = AppendIntent(action, command);
+        DateTimeOffset startedAt = AppendIntent(action, command);
         IProcessHandle handle;
         try
         {
@@ -148,12 +152,11 @@ internal sealed class AuditingProcessPort(
             AppendResult(
                 action,
                 command,
-                startedAt,
                 new AuditResult(null, ElapsedSince(startedAt), null, failure.Message));
             throw;
         }
 
-        AppendResult(action, command, startedAt, new AuditResult(null, ElapsedSince(startedAt), null, null), dispatchedOperation: true);
+        AppendResult(action, command, new AuditResult(null, ElapsedSince(startedAt), null, null), dispatchedOperation: true);
         return handle;
     }
 
@@ -206,7 +209,7 @@ internal sealed class AuditingProcessPort(
 
     private DateTimeOffset AppendIntent(string action, string command)
     {
-        var now = clock.UtcNow;
+        DateTimeOffset now = clock.UtcNow;
         audit.Append(new AuditRecord(
             FormatTime(now),
             runId,
@@ -224,7 +227,6 @@ internal sealed class AuditingProcessPort(
     private void AppendResult(
         string action,
         string command,
-        DateTimeOffset startedAt,
         AuditResult result,
         bool dispatchedOperation = false)
     {

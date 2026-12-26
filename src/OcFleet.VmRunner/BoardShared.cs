@@ -17,7 +17,7 @@ internal sealed class BoardCommandRunner(IProcessPort process)
         IReadOnlyDictionary<string, string>? environment = null,
         string? label = null)
     {
-        var result = process.Run(new ProcessRequest(
+        ProcessResult result = process.Run(new ProcessRequest(
             arguments[0],
             arguments.Skip(1).ToArray(),
             workingDirectory,
@@ -97,7 +97,7 @@ internal static class ReadyPayload
 
         using (document)
         {
-            var root = document.RootElement;
+            JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
                 throw new BoardException($"ready signal {path} is not a JSON object");
@@ -111,7 +111,7 @@ internal static class ReadyPayload
             RequireBool(root, "sync", expectation.Sync, path);
             CheckError(root, expectation, path);
             var pid = RequirePositiveInt(root, "pid", path);
-            var readyAt = RequireTimestamp(root, "readyAt", path);
+            DateTimeOffset readyAt = RequireTimestamp(root, "readyAt", path);
             var screenshot = NullableString(root, "screenshot");
             return new ReadyState(
                 expectation.Board,
@@ -146,7 +146,7 @@ internal static class ReadyPayload
             return;
         }
 
-        if (error is null || !error.Contains(expectation.ErrorContains, StringComparison.Ordinal))
+        if (error?.Contains(expectation.ErrorContains, StringComparison.Ordinal) != true)
         {
             throw new BoardException(
                 $"ready signal {path} error does not contain '{expectation.ErrorContains}'");
@@ -155,7 +155,7 @@ internal static class ReadyPayload
 
     private static string? NullableString(JsonElement root, string name)
     {
-        if (!root.TryGetProperty(name, out var value))
+        if (!root.TryGetProperty(name, out JsonElement value))
         {
             return null;
         }
@@ -170,7 +170,7 @@ internal static class ReadyPayload
 
     private static void RequireString(JsonElement root, string name, string expected, string path)
     {
-        if (!root.TryGetProperty(name, out var value)
+        if (!root.TryGetProperty(name, out JsonElement value)
             || value.ValueKind != JsonValueKind.String
             || !string.Equals(value.GetString(), expected, StringComparison.Ordinal))
         {
@@ -180,7 +180,7 @@ internal static class ReadyPayload
 
     private static void RequireNullableString(JsonElement root, string name, string? expected, string path)
     {
-        if (!root.TryGetProperty(name, out var value))
+        if (!root.TryGetProperty(name, out JsonElement value))
         {
             throw new BoardException($"ready signal {path} is missing {name}");
         }
@@ -195,20 +195,18 @@ internal static class ReadyPayload
         }
     }
 
-    private static int RequireInt(JsonElement root, string name, int expected, string path)
+    private static void RequireInt(JsonElement root, string name, int expected, string path)
     {
-        if (!root.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.Number
+        if (!root.TryGetProperty(name, out JsonElement value) || value.ValueKind != JsonValueKind.Number
             || !value.TryGetInt32(out var actual) || actual != expected)
         {
             throw new BoardException($"ready signal {path} has unexpected {name}");
         }
-
-        return actual;
     }
 
     private static int RequirePositiveInt(JsonElement root, string name, string path)
     {
-        if (!root.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.Number
+        if (!root.TryGetProperty(name, out JsonElement value) || value.ValueKind != JsonValueKind.Number
             || !value.TryGetInt32(out var actual) || actual <= 0)
         {
             throw new BoardException($"ready signal {path} does not include a positive {name}");
@@ -219,7 +217,7 @@ internal static class ReadyPayload
 
     private static void RequireBool(JsonElement root, string name, bool expected, string path)
     {
-        if (!root.TryGetProperty(name, out var value)
+        if (!root.TryGetProperty(name, out JsonElement value)
             || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
             || value.GetBoolean() != expected)
         {
@@ -229,12 +227,12 @@ internal static class ReadyPayload
 
     private static DateTimeOffset RequireTimestamp(JsonElement root, string name, string path)
     {
-        if (!root.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String
+        if (!root.TryGetProperty(name, out JsonElement value) || value.ValueKind != JsonValueKind.String
             || !DateTimeOffset.TryParse(
                 value.GetString(),
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.RoundtripKind,
-                out var parsed))
+                out DateTimeOffset parsed))
         {
             throw new BoardException($"ready signal {path} does not include a valid {name}");
         }
@@ -273,7 +271,7 @@ internal static class PngValidator
 
     public static void Validate(byte[] data, bool detail, string label)
     {
-        var image = Decode(data, label);
+        Image image = Decode(data, label);
         var total = image.Pixels.Length;
         var counts = new Dictionary<int, int>();
         foreach (var pixel in image.Pixels)
@@ -282,13 +280,13 @@ internal static class PngValidator
         }
 
         RequireColor(counts, 17, 19, 26, total / 4, "background", label);
-        foreach (var color in RequiredColors)
+        foreach ((int R, int G, int B, int Minimum, string Name) color in RequiredColors)
         {
             RequireColor(counts, color.R, color.G, color.B, color.Minimum, color.Name, label);
         }
 
-        var accents = detail ? DetailAccents : DefaultAccents;
-        foreach (var color in accents)
+        (int R, int G, int B, int Minimum, string Name)[] accents = detail ? DetailAccents : DefaultAccents;
+        foreach ((int R, int G, int B, int Minimum, string Name) color in accents)
         {
             RequireColor(counts, color.R, color.G, color.B, color.Minimum, color.Name, label);
         }
@@ -421,7 +419,7 @@ internal static class PngValidator
 
     private static Image Decode(byte[] data, string label)
     {
-        var header = ParseHeader(data, label);
+        Header header = ParseHeader(data, label);
         using var input = new MemoryStream(header.Compressed, writable: false);
         using var zlib = new ZLibStream(input, CompressionMode.Decompress);
         using var inflated = new MemoryStream();
@@ -449,7 +447,7 @@ internal static class PngValidator
             for (var x = 0; x < header.Width; x++)
             {
                 var index = x * channels;
-                pixels[y * header.Width + x] = (current[index] << 16) | (current[index + 1] << 8) | current[index + 2];
+                pixels[(y * header.Width) + x] = (current[index] << 16) | (current[index + 1] << 8) | current[index + 2];
             }
 
             (previous, current) = (current, previous);
@@ -532,34 +530,63 @@ internal sealed class BoardAppLauncher(
                     $"native host exited before signaling ready (exit {handle.ExitCode}): {stderr}");
             }
 
-            if (File.Exists(readyFile))
+            if (TryReadReady(readyFile, expectation, after, out ReadyState? ready, out BoardException? failure))
             {
-                try
-                {
-                    var bytes = _readFile(readyFile);
-                    if (bytes.Length > 0)
-                    {
-                        var state = ReadyPayload.Validate(bytes, expectation, readyFile);
-                        if (after is null || state.ReadyAt > after.Value)
-                        {
-                            return state;
-                        }
-                    }
-                }
-                catch (IOException error)
-                {
-                    last = new BoardException($"cannot read ready signal: {error.Message}");
-                }
-                catch (BoardException error)
-                {
-                    last = error;
-                }
+                return ready!;
+            }
+
+            if (failure is not null)
+            {
+                last = failure;
             }
 
             waiter.Sleep(TimeSpan.FromMilliseconds(50));
         }
 
         throw last ?? new BoardException($"native host did not signal ready within the timeout: {readyFile}");
+    }
+
+    private bool TryReadReady(
+        string readyFile,
+        ReadyExpectation expectation,
+        DateTimeOffset? after,
+        out ReadyState? ready,
+        out BoardException? failure)
+    {
+        ready = null;
+        failure = null;
+        if (!File.Exists(readyFile))
+        {
+            return false;
+        }
+
+        try
+        {
+            var bytes = _readFile(readyFile);
+            if (bytes.Length == 0)
+            {
+                return false;
+            }
+
+            ReadyState state = ReadyPayload.Validate(bytes, expectation, readyFile);
+            if (after is not null && state.ReadyAt <= after.Value)
+            {
+                return false;
+            }
+
+            ready = state;
+            return true;
+        }
+        catch (IOException error)
+        {
+            failure = new BoardException($"cannot read ready signal: {error.Message}");
+            return false;
+        }
+        catch (BoardException error)
+        {
+            failure = error;
+            return false;
+        }
     }
 
     public static void WaitForExit(IProcessHandle handle, int timeoutMilliseconds, string label)

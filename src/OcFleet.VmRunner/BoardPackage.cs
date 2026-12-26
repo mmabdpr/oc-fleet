@@ -25,7 +25,7 @@ internal sealed record PackageOptions(
     bool Verify,
     bool Smoke);
 
-internal sealed class BoardPackage(
+internal sealed partial class BoardPackage(
     string repoRoot,
     BoardCommandRunner commands,
     BoardAppLauncher launcher,
@@ -36,12 +36,11 @@ internal sealed class BoardPackage(
     internal const string AppName = "oc-fleet-board";
     private readonly string _hostRid = hostRid ?? BoardMeasure.HostRid();
     private const string DefaultRids = "osx-arm64,osx-x64,linux-arm64,linux-x64,win-x64";
-    private static readonly Regex VersionPattern = new(
-        @"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z][0-9A-Za-z.-]*)?$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex DigestPattern = new(
-        @"^[0-9a-f]{64}$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z][0-9A-Za-z.-]*)?$", RegexOptions.CultureInvariant)]
+    private static partial Regex VersionPattern();
+
+    [GeneratedRegex("^[0-9a-f]{64}$", RegexOptions.CultureInvariant)]
+    private static partial Regex DigestPattern();
     private static readonly JsonSerializerOptions ManifestOptions = new()
     {
         WriteIndented = true,
@@ -49,35 +48,48 @@ internal sealed class BoardPackage(
 
     public int Run(PackageOptions options)
     {
-        if (options.Smoke)
-        {
-            var guardResult = guard.Verify("package-smoke");
-            if (guardResult.ExitCode != 0)
-            {
-                throw new BoardException((guardResult.StandardError ?? "packaged smoke launch is not isolated").Trim());
-            }
-        }
-
+        VerifySmokeIsolation(options);
         var version = options.Version is null ? ReadDefaultVersion() : ValidateVersion(options.Version);
         var outputDirectory = Path.GetFullPath(
             options.OutputDirectory ?? Path.Combine(repoRoot, "artifacts", "board-app"));
-        if (options.Verify)
-        {
-            var verified = Verify(outputDirectory, version);
-            output.WriteLine($"Package manifest verified: {verified.Count} artifact(s) in {outputDirectory}");
-            if (options.Smoke)
-            {
-                Smoke(outputDirectory, version, verified);
-            }
+        return options.Verify
+            ? RunVerify(options, outputDirectory, version)
+            : RunBuild(options, outputDirectory, version);
+    }
 
-            return 0;
+    private void VerifySmokeIsolation(PackageOptions options)
+    {
+        if (!options.Smoke)
+        {
+            return;
         }
 
+        GuardResult guardResult = guard.Verify("package-smoke");
+        if (guardResult.ExitCode != 0)
+        {
+            throw new BoardException((guardResult.StandardError ?? "packaged smoke launch is not isolated").Trim());
+        }
+    }
+
+    private int RunVerify(PackageOptions options, string outputDirectory, string version)
+    {
+        List<PackageArtifact> verified = Verify(outputDirectory, version);
+        output.WriteLine($"Package manifest verified: {verified.Count} artifact(s) in {outputDirectory}");
+        if (options.Smoke)
+        {
+            Smoke(outputDirectory, version, verified);
+        }
+
+        return 0;
+    }
+
+    private int RunBuild(PackageOptions options, string outputDirectory, string version)
+    {
         var epoch = ResolveSourceEpoch(options.SourceDateEpoch);
-        var rids = ParseRids(options.Rids ?? DefaultRids);
-        var built = Build(outputDirectory, version, rids, epoch);
-        var manifest = Verify(outputDirectory, version);
-        foreach (var artifact in built.OrderBy(item => item.Rid, StringComparer.Ordinal))
+        List<string> rids = ParseRids(options.Rids ?? DefaultRids);
+        List<PackageArtifact> built = Build(outputDirectory, version, rids, epoch);
+        List<PackageArtifact> manifest = Verify(outputDirectory, version);
+        foreach (PackageArtifact artifact in built.OrderBy(item => item.Rid, StringComparer.Ordinal))
         {
             output.WriteLine($"  {artifact.File}  {artifact.Sha256}  ({artifact.SizeBytes} bytes)");
         }
@@ -97,7 +109,7 @@ internal sealed class BoardPackage(
         try
         {
             using var document = JsonDocument.Parse(File.ReadAllText(packageJson));
-            if (!document.RootElement.TryGetProperty("version", out var version)
+            if (!document.RootElement.TryGetProperty("version", out JsonElement version)
                 || version.ValueKind != JsonValueKind.String)
             {
                 throw new BoardException($"{packageJson} has no version");
@@ -113,7 +125,7 @@ internal sealed class BoardPackage(
 
     internal static string ValidateVersion(string version)
     {
-        if (!VersionPattern.IsMatch(version))
+        if (!VersionPattern().IsMatch(version))
         {
             throw new BoardException($"invalid package version '{version}'");
         }
@@ -208,7 +220,7 @@ internal sealed class BoardPackage(
             return null;
         }
 
-        var status = commands.Run(["git", "status", "--porcelain", "--untracked-files=no"], repoRoot, label: "read working tree");
+        ProcessResult status = commands.Run(["git", "status", "--porcelain", "--untracked-files=no"], repoRoot, label: "read working tree");
         return status.StdOut.Trim().Length == 0 ? commit : commit + "-dirty";
     }
 
@@ -242,7 +254,7 @@ internal sealed class BoardPackage(
         string rid,
         long epoch)
     {
-        var metadata = Metadata(rid);
+        (string Platform, string Architecture, string Format, string Extension) metadata = Metadata(rid);
         var staging = Path.Combine(Path.GetTempPath(), $"oc-fleet-package-{Guid.NewGuid():N}");
         Directory.CreateDirectory(staging);
         try
@@ -276,7 +288,7 @@ internal sealed class BoardPackage(
             var file = $"{AppName}-{version}-{rid}{metadata.Extension}";
             var stem = $"{AppName}-{version}-{rid}";
             var archivePath = Path.Combine(outputDirectory, file);
-            var files = Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories)
+            (string Path, string Relative)[] files = Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories)
                 .Select(path => (Path: path, Relative: Path.GetRelativePath(staging, path).Replace(Path.DirectorySeparatorChar, '/')))
                 .OrderBy(entry => entry.Relative, StringComparer.Ordinal)
                 .ToArray();
@@ -324,24 +336,25 @@ internal sealed class BoardPackage(
     private static void CreateTarGz(
         string archivePath,
         string stem,
-        IReadOnlyList<(string Path, string Relative)> files,
+        (string Path, string Relative)[] files,
         long epoch)
     {
-        using var file = File.Create(archivePath);
+        using FileStream file = File.Create(archivePath);
         using var gzip = new GZipStream(file, CompressionLevel.Optimal);
         using var writer = new TarWriter(gzip, leaveOpen: false);
-        foreach (var (path, relative) in files)
+        for (var index = 0; index < files.Length; index++)
         {
-            var entry = new UstarTarEntry(TarEntryType.RegularFile, $"{stem}/{relative}")
-            {
-                DataStream = new MemoryStream(File.ReadAllBytes(path)),
-                Mode = NormalizedMode(relative),
-                ModificationTime = DateTimeOffset.FromUnixTimeSeconds(epoch),
-                Uid = 0,
-                Gid = 0,
-                UserName = string.Empty,
-                GroupName = string.Empty,
-            };
+            var path = files[index].Path;
+            var relative = files[index].Relative;
+            var entry = new UstarTarEntry(TarEntryType.RegularFile, $"{stem}/{relative}");
+            using var data = new MemoryStream(File.ReadAllBytes(path));
+            entry.DataStream = data;
+            entry.Mode = NormalizedMode(relative);
+            entry.ModificationTime = DateTimeOffset.FromUnixTimeSeconds(epoch);
+            entry.Uid = 0;
+            entry.Gid = 0;
+            entry.UserName = string.Empty;
+            entry.GroupName = string.Empty;
             writer.WriteEntry(entry);
         }
     }
@@ -349,16 +362,18 @@ internal sealed class BoardPackage(
     private static void CreateZip(
         string archivePath,
         string stem,
-        IReadOnlyList<(string Path, string Relative)> files)
+        (string Path, string Relative)[] files)
     {
-        using var file = File.Create(archivePath);
+        using FileStream file = File.Create(archivePath);
         using var archive = new ZipArchive(file, ZipArchiveMode.Create);
-        foreach (var (path, relative) in files)
+        for (var index = 0; index < files.Length; index++)
         {
-            var entry = archive.CreateEntry($"{stem}/{relative}", CompressionLevel.Optimal);
+            var path = files[index].Path;
+            var relative = files[index].Relative;
+            ZipArchiveEntry entry = archive.CreateEntry($"{stem}/{relative}", CompressionLevel.Optimal);
             entry.LastWriteTime = new DateTimeOffset(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
-            entry.ExternalAttributes = (int)((0x8000 | (int)NormalizedMode(relative)) << 16);
-            using var target = entry.Open();
+            entry.ExternalAttributes = (0x8000 | (int)NormalizedMode(relative)) << 16;
+            using Stream target = entry.Open();
             target.Write(File.ReadAllBytes(path));
         }
     }
@@ -369,7 +384,7 @@ internal sealed class BoardPackage(
         IReadOnlyList<PackageArtifact> artifacts,
         string? commit)
     {
-        var ordered = artifacts.OrderBy(item => item.Rid, StringComparer.Ordinal).ToArray();
+        PackageArtifact[] ordered = artifacts.OrderBy(item => item.Rid, StringComparer.Ordinal).ToArray();
         var manifest = new SortedDictionary<string, object?>(StringComparer.Ordinal);
         if (commit is not null)
         {
@@ -405,108 +420,156 @@ internal sealed class BoardPackage(
     private static List<PackageArtifact> Verify(string outputDirectory, string version)
     {
         var manifestPath = Path.Combine(outputDirectory, $"{AppName}-{version}-manifest.json");
-        JsonDocument manifestDocument;
+        JsonDocument manifestDocument = ReadManifest(manifestPath);
+        List<PackageArtifact> artifacts;
+        using (manifestDocument)
+        {
+            artifacts = ParseManifestArtifacts(manifestDocument.RootElement, manifestPath, version);
+        }
+
+        var checksumPath = Path.Combine(outputDirectory, $"{AppName}-{version}-SHA256SUMS");
+        Dictionary<string, string> checksums = ParseChecksums(checksumPath);
+        VerifyChecksumNames(checksums, artifacts, checksumPath);
+        VerifyArtifactFiles(outputDirectory, artifacts, checksums);
+        return artifacts;
+    }
+
+    private static JsonDocument ReadManifest(string manifestPath)
+    {
         try
         {
-            manifestDocument = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            return JsonDocument.Parse(File.ReadAllText(manifestPath));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
             throw new BoardException($"cannot read package manifest {manifestPath}: {error.Message}");
         }
+    }
 
-        var artifacts = new List<PackageArtifact>();
-        using (manifestDocument)
+    private static List<PackageArtifact> ParseManifestArtifacts(
+        JsonElement root,
+        string manifestPath,
+        string version)
+    {
+        ValidateManifestHeader(root, manifestPath, version);
+        if (!root.TryGetProperty("artifacts", out JsonElement entries) || entries.ValueKind != JsonValueKind.Array
+            || entries.GetArrayLength() == 0)
         {
-            var root = manifestDocument.RootElement;
-            if (root.ValueKind != JsonValueKind.Object)
-            {
-                throw new BoardException($"package manifest {manifestPath} must contain a JSON object");
-            }
-
-            if (!StringEquals(root, "name", AppName))
-            {
-                throw new BoardException($"package manifest {manifestPath} has unexpected name");
-            }
-
-            if (!StringEquals(root, "version", version))
-            {
-                throw new BoardException($"package manifest {manifestPath} version does not match {version}");
-            }
-
-            if (!root.TryGetProperty("artifacts", out var entries) || entries.ValueKind != JsonValueKind.Array
-                || entries.GetArrayLength() == 0)
-            {
-                throw new BoardException($"package manifest {manifestPath} does not list any artifacts");
-            }
-
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var entry in entries.EnumerateArray())
-            {
-                if (entry.ValueKind != JsonValueKind.Object)
-                {
-                    throw new BoardException($"package manifest {manifestPath} contains a non-object artifact entry");
-                }
-
-                var rid = StringProperty(entry, "rid");
-                if (rid is null)
-                {
-                    throw new BoardException($"package manifest {manifestPath} has an artifact without a rid");
-                }
-
-                var metadata = Metadata(rid);
-                if (!seen.Add(rid))
-                {
-                    throw new BoardException($"package manifest {manifestPath} repeats runtime identifier {rid}");
-                }
-
-                var expectedFile = $"{AppName}-{version}-{rid}{metadata.Extension}";
-                if (!StringEquals(entry, "file", expectedFile))
-                {
-                    throw new BoardException($"package manifest {manifestPath} entry for {rid} names an unexpected file");
-                }
-
-                if (!StringEquals(entry, "platform", metadata.Platform)
-                    || !StringEquals(entry, "architecture", metadata.Architecture)
-                    || !StringEquals(entry, "format", metadata.Format))
-                {
-                    throw new BoardException($"package manifest {manifestPath} entry for {rid} has inconsistent metadata");
-                }
-
-                if (!entry.TryGetProperty("sizeBytes", out var sizeElement)
-                    || sizeElement.ValueKind != JsonValueKind.Number
-                    || !sizeElement.TryGetInt64(out var size)
-                    || size <= 0)
-                {
-                    throw new BoardException($"package manifest {manifestPath} entry for {rid} has invalid sizeBytes");
-                }
-
-                var digest = StringProperty(entry, "sha256");
-                if (digest is null || !DigestPattern.IsMatch(digest))
-                {
-                    throw new BoardException($"package manifest {manifestPath} entry for {rid} has invalid sha256");
-                }
-
-                artifacts.Add(new PackageArtifact(
-                    rid,
-                    metadata.Platform,
-                    metadata.Architecture,
-                    metadata.Format,
-                    expectedFile,
-                    size,
-                    digest));
-            }
+            throw new BoardException($"package manifest {manifestPath} does not list any artifacts");
         }
 
-        var checksumPath = Path.Combine(outputDirectory, $"{AppName}-{version}-SHA256SUMS");
-        var checksums = ParseChecksums(checksumPath);
+        var artifacts = new List<PackageArtifact>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (JsonElement entry in entries.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object)
+            {
+                throw new BoardException($"package manifest {manifestPath} contains a non-object artifact entry");
+            }
+
+            var rid = StringProperty(entry, "rid");
+            if (rid is null)
+            {
+                throw new BoardException($"package manifest {manifestPath} has an artifact without a rid");
+            }
+
+            (string Platform, string Architecture, string Format, string Extension) metadata = Metadata(rid);
+            if (!seen.Add(rid))
+            {
+                throw new BoardException($"package manifest {manifestPath} repeats runtime identifier {rid}");
+            }
+
+            artifacts.Add(ParseArtifact(entry, rid, metadata, manifestPath, version));
+        }
+
+        return artifacts;
+    }
+
+    private static void ValidateManifestHeader(JsonElement root, string manifestPath, string version)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            throw new BoardException($"package manifest {manifestPath} must contain a JSON object");
+        }
+
+        if (!StringEquals(root, "name", AppName))
+        {
+            throw new BoardException($"package manifest {manifestPath} has unexpected name");
+        }
+
+        if (!StringEquals(root, "version", version))
+        {
+            throw new BoardException($"package manifest {manifestPath} version does not match {version}");
+        }
+    }
+
+    private static PackageArtifact ParseArtifact(
+        JsonElement entry,
+        string rid,
+        (string Platform, string Architecture, string Format, string Extension) metadata,
+        string manifestPath,
+        string version)
+    {
+        var expectedFile = $"{AppName}-{version}-{rid}{metadata.Extension}";
+        if (!StringEquals(entry, "file", expectedFile))
+        {
+            throw new BoardException($"package manifest {manifestPath} entry for {rid} names an unexpected file");
+        }
+
+        if (!StringEquals(entry, "platform", metadata.Platform)
+            || !StringEquals(entry, "architecture", metadata.Architecture)
+            || !StringEquals(entry, "format", metadata.Format))
+        {
+            throw new BoardException($"package manifest {manifestPath} entry for {rid} has inconsistent metadata");
+        }
+
+        if (!entry.TryGetProperty("sizeBytes", out JsonElement sizeElement)
+            || sizeElement.ValueKind != JsonValueKind.Number
+            || !sizeElement.TryGetInt64(out var size)
+            || size <= 0)
+        {
+            throw new BoardException($"package manifest {manifestPath} entry for {rid} has invalid sizeBytes");
+        }
+
+        return new PackageArtifact(
+            rid,
+            metadata.Platform,
+            metadata.Architecture,
+            metadata.Format,
+            expectedFile,
+            size,
+            ParseDigest(entry, manifestPath, rid));
+    }
+
+    private static string ParseDigest(JsonElement entry, string manifestPath, string rid)
+    {
+        var digest = StringProperty(entry, "sha256");
+        if (digest is null || !DigestPattern().IsMatch(digest))
+        {
+            throw new BoardException($"package manifest {manifestPath} entry for {rid} has invalid sha256");
+        }
+
+        return digest;
+    }
+
+    private static void VerifyChecksumNames(
+        Dictionary<string, string> checksums,
+        List<PackageArtifact> artifacts,
+        string checksumPath)
+    {
         var expectedNames = artifacts.Select(artifact => artifact.File).ToHashSet(StringComparer.Ordinal);
         if (!checksums.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(expectedNames))
         {
             throw new BoardException($"checksum file {checksumPath} does not match the manifest");
         }
+    }
 
-        foreach (var artifact in artifacts)
+    private static void VerifyArtifactFiles(
+        string outputDirectory,
+        List<PackageArtifact> artifacts,
+        Dictionary<string, string> checksums)
+    {
+        foreach (PackageArtifact artifact in artifacts)
         {
             var artifactPath = Path.Combine(outputDirectory, artifact.File);
             if (!File.Exists(artifactPath))
@@ -527,8 +590,6 @@ internal sealed class BoardPackage(
                 throw new BoardException($"packaged artifact {artifact.File} SHA-256 does not match the manifest");
             }
         }
-
-        return artifacts;
     }
 
     private static Dictionary<string, string> ParseChecksums(string path)
@@ -548,7 +609,7 @@ internal sealed class BoardPackage(
         {
             var parts = line.Split("  ");
             if (parts.Length != 2
-                || !DigestPattern.IsMatch(parts[0])
+                || !DigestPattern().IsMatch(parts[0])
                 || parts[1].Length == 0
                 || parts[1].Contains('/', StringComparison.Ordinal)
                 || parts[1].Contains('\\', StringComparison.Ordinal)
@@ -565,7 +626,7 @@ internal sealed class BoardPackage(
 
     internal void Smoke(string outputDirectory, string version, IReadOnlyList<PackageArtifact> artifacts)
     {
-        var artifact = artifacts.FirstOrDefault(item => item.Rid == _hostRid);
+        PackageArtifact? artifact = artifacts.FirstOrDefault(item => item.Rid == _hostRid);
         if (artifact is null)
         {
             throw new BoardException($"package does not contain the host runtime identifier {_hostRid}");
@@ -619,7 +680,7 @@ internal sealed class BoardPackage(
             commands.Run(["dotnet", fixtureDll, "--root", root], repoRoot, label: "seed smoke root");
             var readyFile = Path.Combine(tempRoot, "ready.json");
             var screenshot = Path.Combine(tempRoot, "board.png");
-            using var handle = launcher.Start(
+            using IProcessHandle handle = launcher.Start(
                 app,
                 ["--root", root, "--ready-file", readyFile, "--screenshot", screenshot, "--exit-after-ms", "900"],
                 Path.GetDirectoryName(app)!);
@@ -635,12 +696,12 @@ internal sealed class BoardPackage(
     }
 
     private static bool StringEquals(JsonElement root, string name, string expected) =>
-        root.TryGetProperty(name, out var value)
+        root.TryGetProperty(name, out JsonElement value)
         && value.ValueKind == JsonValueKind.String
         && string.Equals(value.GetString(), expected, StringComparison.Ordinal);
 
     private static string? StringProperty(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+        root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
 

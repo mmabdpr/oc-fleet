@@ -59,7 +59,7 @@ internal sealed class BoardMeasure(
 
     public int Run(string outputPath, int startupRuns)
     {
-        var guardResult = guard.Verify("measure");
+        GuardResult guardResult = guard.Verify("measure");
         if (guardResult.ExitCode != 0)
         {
             throw new BoardException((guardResult.StandardError ?? "board measurement is not isolated").Trim());
@@ -101,11 +101,11 @@ internal sealed class BoardMeasure(
                 throw new BoardException($"framework-dependent native host was not produced at {app}");
             }
 
-            var startup = MeasureStartup(app, root, tempRoot, startupRuns);
-            var idle = MeasureScenario(app, root, tempRoot, 3000, "idle");
-            var active = MeasureScenario(app, root, tempRoot, 1000, "active");
-            var frameworkFootprint = SummarizeDirectory(frameworkDirectory);
-            var selfContainedFootprint = SummarizeDirectory(selfContainedDirectory);
+            StartupMeasurement startup = MeasureStartup(app, root, tempRoot, startupRuns);
+            ScenarioMeasurement idle = MeasureScenario(app, root, tempRoot, 3000, "idle");
+            ScenarioMeasurement active = MeasureScenario(app, root, tempRoot, 1000, "active");
+            DirectoryFootprint frameworkFootprint = SummarizeDirectory(frameworkDirectory);
+            DirectoryFootprint selfContainedFootprint = SummarizeDirectory(selfContainedDirectory);
             var report = new MeasureReport(
                 new EnvironmentInfo(
                     RuntimeInformation.OSDescription,
@@ -191,8 +191,8 @@ internal sealed class BoardMeasure(
         for (var index = 0; index < runs; index++)
         {
             var readyFile = Path.Combine(tempRoot, $"startup-ready-{index}.json");
-            var startedAt = launcher.Now;
-            using var handle = launcher.Start(
+            DateTimeOffset startedAt = launcher.Now;
+            using IProcessHandle handle = launcher.Start(
                 app,
                 ["--root", root, "--ready-file", readyFile, "--exit-after-ms", "1000"],
                 repoRoot);
@@ -202,7 +202,7 @@ internal sealed class BoardMeasure(
             samples.Add(Math.Round(elapsed, 1));
         }
 
-        var sorted = samples.OrderBy(value => value).ToArray();
+        var sorted = samples.Order().ToArray();
         return new StartupMeasurement(
             runs,
             samples,
@@ -214,8 +214,8 @@ internal sealed class BoardMeasure(
     private ScenarioMeasurement MeasureScenario(string app, string root, string tempRoot, int refreshMs, string name)
     {
         var readyFile = Path.Combine(tempRoot, $"{name}-ready.json");
-        var startedAt = launcher.Now;
-        using var handle = launcher.Start(
+        DateTimeOffset startedAt = launcher.Now;
+        using IProcessHandle handle = launcher.Start(
             app,
             [
                 "--root",
@@ -232,11 +232,11 @@ internal sealed class BoardMeasure(
         var readyAtMs = Math.Round((launcher.Now - startedAt).TotalMilliseconds, 1);
         launcher.Sleep(700);
         var samples = new List<ProcessSample>();
-        var sampleStart = launcher.Now;
+        DateTimeOffset sampleStart = launcher.Now;
         for (var index = 0; index < SampleCount; index++)
         {
             launcher.Sleep(200);
-            var result = commands.Run(
+            ProcessResult result = commands.Run(
                 ["ps", "-o", "rss=,%cpu=,time=", "-p", handle.Id.ToString(CultureInfo.InvariantCulture)],
                 repoRoot,
                 label: "sample native host");
@@ -245,8 +245,8 @@ internal sealed class BoardMeasure(
 
         var elapsedSeconds = Math.Max(0.001, (launcher.Now - sampleStart).TotalSeconds);
         BoardAppLauncher.WaitForExit(handle, 20_000, "measurement scenario");
-        var rss = samples.Select(sample => sample.RssKb).OrderBy(value => value).ToArray();
-        var cpuPercent = samples.Select(sample => sample.CpuPercent).OrderBy(value => value).ToArray();
+        var rss = samples.Select(sample => sample.RssKb).Order().ToArray();
+        var cpuPercent = samples.Select(sample => sample.CpuPercent).Order().ToArray();
         var deltaCpu = samples[^1].CpuSeconds - samples[0].CpuSeconds;
         return new ScenarioMeasurement(
             readyAtMs,
@@ -299,10 +299,10 @@ internal sealed class BoardMeasure(
                 throw new BoardException($"cannot parse CPU time '{value}'");
             }
 
-            seconds = seconds * 60.0 + parsed;
+            seconds = (seconds * 60.0) + parsed;
         }
 
-        return days * 86_400.0 + seconds;
+        return (days * 86_400.0) + seconds;
     }
 
     private static double Median(double[] sorted)
@@ -315,13 +315,13 @@ internal sealed class BoardMeasure(
 
     private static DirectoryFootprint SummarizeDirectory(string directory)
     {
-        var files = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+        (string Path, long Length)[] files = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
             .Select(path => (Path: path, Length: new FileInfo(path).Length))
             .OrderByDescending(entry => entry.Length)
             .ThenBy(entry => entry.Path, StringComparer.Ordinal)
             .ToArray();
         var totalBytes = files.Sum(entry => entry.Length);
-        var largest = files.Take(8)
+        FootprintFile[] largest = files.Take(8)
             .Select(entry => new FootprintFile(
                 Path.GetFileName(entry.Path),
                 Math.Round(entry.Length / (1024.0 * 1024.0), 2)))

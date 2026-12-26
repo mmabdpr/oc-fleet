@@ -76,9 +76,9 @@ internal sealed class CliApplication(
 
     private int RunCheck(string[] args, string currentDirectory)
     {
-        foreach (var flag in args)
+        if (args.Length > 0)
         {
-            throw new UsageException($"unknown check option '{flag}'");
+            throw new UsageException($"unknown check option '{args[0]}'");
         }
 
         return VmService().Check(ResolveRoot(currentDirectory));
@@ -86,9 +86,9 @@ internal sealed class CliApplication(
 
     private int RunRecover(string[] args, string currentDirectory)
     {
-        foreach (var flag in args)
+        if (args.Length > 0)
         {
-            throw new UsageException($"unknown recover option '{flag}'");
+            throw new UsageException($"unknown recover option '{args[0]}'");
         }
 
         return VmService().Recover(ResolveRoot(currentDirectory));
@@ -96,89 +96,149 @@ internal sealed class CliApplication(
 
     private int RunVm(string[] args, string currentDirectory)
     {
-        var workspace = currentDirectory;
-        var suite = "e2e";
-        string? artifacts = null;
-        var guestRoot = string.Empty;
-        var keep = false;
-        var updateBaselines = false;
-        var skipSetup = false;
-        var dryRun = false;
-        var reviewNote = string.Empty;
-        for (var index = 0; index < args.Length; index++)
+        RunVmOptions options = ParseRunVmOptions(args, currentDirectory);
+        ValidateBaselineUpdate(options);
+        if (options.DryRun)
         {
-            var flag = args[index];
-            switch (flag)
-            {
-                case "--workspace":
-                    workspace = TakeValue(args, ref index, flag);
-                    break;
-                case "--suite":
-                    suite = TakeValue(args, ref index, flag);
-                    if (suite is not ("e2e" or "visual" or "coverage" or "all" or "board"))
-                    {
-                        throw new UsageException($"unsupported suite '{suite}'");
-                    }
-
-                    break;
-                case "--artifacts":
-                    artifacts = TakeValue(args, ref index, flag);
-                    break;
-                case "--guest-root":
-                    guestRoot = TakeValue(args, ref index, flag);
-                    break;
-                case "--review-note":
-                    reviewNote = TakeValue(args, ref index, flag);
-                    break;
-                case "--keep":
-                    keep = true;
-                    break;
-                case "--update-baselines":
-                    updateBaselines = true;
-                    break;
-                case "--skip-setup":
-                    skipSetup = true;
-                    break;
-                case "--dry-run":
-                    dryRun = true;
-                    break;
-                default:
-                    throw new UsageException($"unknown run option '{flag}'");
-            }
-        }
-
-        if (updateBaselines)
-        {
-            if (suite == "board")
-            {
-                throw new UsageException("--update-baselines cannot be combined with --suite board");
-            }
-
-            if (reviewNote.Trim().Length < 12)
-            {
-                throw new UsageException("--update-baselines requires --review-note with at least 12 characters");
-            }
-        }
-
-        if (dryRun)
-        {
-            var policy = new PolicyGuard(policyStore).Require(ResolveRoot(currentDirectory));
+            VmPolicy policy = new PolicyGuard(policyStore).Require(ResolveRoot(currentDirectory));
             output.WriteLine($"policy ok: selected VM '{policy.Selected}' bound by UUID; dry run, nothing booted");
             return 0;
         }
 
-        var fullWorkspace = Path.GetFullPath(workspace);
+        var fullWorkspace = Path.GetFullPath(options.Workspace);
         var request = new VmRunRequest(
             ResolveRoot(currentDirectory),
             fullWorkspace,
-            suite,
-            Path.GetFullPath(artifacts ?? Path.Combine(fullWorkspace, "artifacts", "ui-vm")),
-            guestRoot,
-            keep,
-            updateBaselines,
-            reviewNote,
-            skipSetup);
+            options.Suite,
+            Path.GetFullPath(options.Artifacts ?? Path.Combine(fullWorkspace, "artifacts", "ui-vm")),
+            options.GuestRoot,
+            options.Keep,
+            options.UpdateBaselines,
+            options.ReviewNote,
+            options.SkipSetup);
         return VmService().Run(request);
+    }
+
+    private static RunVmOptions ParseRunVmOptions(string[] args, string currentDirectory)
+    {
+        var options = new RunVmOptions { Workspace = currentDirectory };
+        for (var index = 0; index < args.Length; index++)
+        {
+            var flag = args[index];
+            if (flag == "--workspace")
+            {
+                options.Workspace = TakeValue(args, ref index, flag);
+                continue;
+            }
+
+            if (TryApplyRunVmValueOption(args, ref index, flag, options)
+                || TryApplyRunVmBooleanOption(flag, options))
+            {
+                continue;
+            }
+
+            throw new UsageException($"unknown run option '{flag}'");
+        }
+
+        return options;
+    }
+
+    private static bool TryApplyRunVmValueOption(
+        string[] args,
+        ref int index,
+        string flag,
+        RunVmOptions options)
+    {
+        if (flag == "--suite")
+        {
+            options.Suite = TakeValue(args, ref index, flag);
+            if (options.Suite is not ("e2e" or "visual" or "coverage" or "all" or "board"))
+            {
+                throw new UsageException($"unsupported suite '{options.Suite}'");
+            }
+
+            return true;
+        }
+
+        if (flag == "--artifacts")
+        {
+            options.Artifacts = TakeValue(args, ref index, flag);
+            return true;
+        }
+
+        if (flag == "--guest-root")
+        {
+            options.GuestRoot = TakeValue(args, ref index, flag);
+            return true;
+        }
+
+        if (flag == "--review-note")
+        {
+            options.ReviewNote = TakeValue(args, ref index, flag);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryApplyRunVmBooleanOption(string flag, RunVmOptions options)
+    {
+        if (flag == "--keep")
+        {
+            options.Keep = true;
+            return true;
+        }
+
+        if (flag == "--update-baselines")
+        {
+            options.UpdateBaselines = true;
+            return true;
+        }
+
+        if (flag == "--skip-setup")
+        {
+            options.SkipSetup = true;
+            return true;
+        }
+
+        if (flag == "--dry-run")
+        {
+            options.DryRun = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void ValidateBaselineUpdate(RunVmOptions options)
+    {
+        if (!options.UpdateBaselines)
+        {
+            return;
+        }
+
+        if (options.Suite == "board")
+        {
+            throw new UsageException("--update-baselines cannot be combined with --suite board");
+        }
+
+        if (options.ReviewNote.Trim().Length < 12)
+        {
+            throw new UsageException("--update-baselines requires --review-note with at least 12 characters");
+        }
+    }
+
+    private sealed class RunVmOptions
+    {
+        public string Workspace { get; set; } = string.Empty;
+        public string Suite { get; set; } = "e2e";
+        public string? Artifacts { get; set; }
+        public string GuestRoot { get; set; } = string.Empty;
+        public bool Keep { get; set; }
+        public bool UpdateBaselines { get; set; }
+        public bool SkipSetup { get; set; }
+        public bool DryRun { get; set; }
+        public string ReviewNote { get; set; } = string.Empty;
     }
 
     private int RunExec(string[] args, string currentDirectory)
@@ -275,7 +335,7 @@ internal sealed class CliApplication(
             throw new UsageException("guard requires --surface <name>");
         }
 
-        var result = guestGuard.Verify(surface, environment, currentDirectory);
+        GuardResult result = guestGuard.Verify(surface, environment, currentDirectory);
         if (result.StandardOutput is not null)
         {
             output.Write(result.StandardOutput);

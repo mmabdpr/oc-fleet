@@ -14,7 +14,6 @@ public sealed class VmPolicyAuditTests
     public void PolicyParserAcceptsExactThreeNameSelection()
     {
         // Arrange
-        var parser = new VmPolicyParser();
 
         // Act
         var result = VmPolicyParser.Parse(ValidPolicy);

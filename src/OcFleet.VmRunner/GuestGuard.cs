@@ -9,7 +9,7 @@ namespace OcFleet.VmRunner;
 
 internal sealed record GuardResult(int ExitCode, string? StandardOutput, string? StandardError);
 
-internal sealed class GuestGuard(
+internal sealed partial class GuestGuard(
     IChannelFacts channelFacts,
     IChannelClient channelClient,
     IGuestHostProbe hostProbe,
@@ -32,9 +32,8 @@ internal sealed class GuestGuard(
         "virtual machine",
     ];
 
-    private static readonly Regex HypervisorFlag = new(
-        @"(^|\s)hypervisor(\s|$)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.Multiline);
+    [GeneratedRegex(@"(^|\s)hypervisor(\s|$)", RegexOptions.CultureInvariant | RegexOptions.Multiline)]
+    private static partial Regex HypervisorFlag();
 
     private const string Guidance =
         "run this surface only inside the selected disposable VM through the oc-fleet-vm runner (see docs/TESTING.md)";
@@ -64,6 +63,15 @@ internal sealed class GuestGuard(
         IReadOnlyDictionary<string, string?> environment,
         string workingDirectory)
     {
+        var problem = EvaluateEnvironment(environment, out var channelPath);
+        return problem ?? ChannelProblem(environment, workingDirectory, channelPath);
+    }
+
+    private string? EvaluateEnvironment(
+        IReadOnlyDictionary<string, string?> environment,
+        out string channelPath)
+    {
+        channelPath = string.Empty;
         var marker = Value(environment, MarkerEnvironment);
         if (marker != "vm")
         {
@@ -76,7 +84,7 @@ internal sealed class GuestGuard(
             return "the operating system does not report a virtualized guest";
         }
 
-        var channelPath = Value(environment, ChannelEnvironment);
+        channelPath = Value(environment, ChannelEnvironment);
         if (channelPath.Length == 0)
         {
             return "the isolation channel socket path is missing";
@@ -87,6 +95,14 @@ internal sealed class GuestGuard(
             return "the isolation channel socket path is not absolute";
         }
 
+        return null;
+    }
+
+    private string? ChannelProblem(
+        IReadOnlyDictionary<string, string?> environment,
+        string workingDirectory,
+        string channelPath)
+    {
         var socketProblem = SocketProblem(channelPath);
         if (socketProblem is not null)
         {
@@ -112,38 +128,46 @@ internal sealed class GuestGuard(
 
         using (assertion)
         {
-            if (assertion.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                return "the isolation channel attestation is not a JSON object";
-            }
+            return AttestationProblem(assertion.RootElement, environment, workingDirectory, nonce);
+        }
+    }
 
-            var root = assertion.RootElement;
-            if (StringProperty(root, "nonce") != nonce)
-            {
-                return "the isolation channel answered a different challenge";
-            }
+    private string? AttestationProblem(
+        JsonElement root,
+        IReadOnlyDictionary<string, string?> environment,
+        string workingDirectory,
+        string nonce)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return "the isolation channel attestation is not a JSON object";
+        }
 
-            var run = Value(environment, RunEnvironment);
-            if (run.Length == 0)
-            {
-                return "the isolation run id is missing";
-            }
+        if (StringProperty(root, "nonce") != nonce)
+        {
+            return "the isolation channel answered a different challenge";
+        }
 
-            if (StringProperty(root, "run") != run)
-            {
-                return "the isolation channel names a different run";
-            }
+        var run = Value(environment, RunEnvironment);
+        if (run.Length == 0)
+        {
+            return "the isolation run id is missing";
+        }
 
-            var repo = StringProperty(root, "repo");
-            if (repo is null || !Path.IsPathFullyQualified(repo))
-            {
-                return "the isolation channel does not name an absolute repository";
-            }
+        if (StringProperty(root, "run") != run)
+        {
+            return "the isolation channel names a different run";
+        }
 
-            if (!Inside(workingDirectory, repo))
-            {
-                return "the test process is not running inside the attested repository";
-            }
+        var repo = StringProperty(root, "repo");
+        if (repo is null || !Path.IsPathFullyQualified(repo))
+        {
+            return "the isolation channel does not name an absolute repository";
+        }
+
+        if (!Inside(workingDirectory, repo))
+        {
+            return "the test process is not running inside the attested repository";
         }
 
         return null;
@@ -151,7 +175,7 @@ internal sealed class GuestGuard(
 
     private string? SocketProblem(string channelPath)
     {
-        var info = channelFacts.Lstat(channelPath);
+        SocketInfo info = channelFacts.Lstat(channelPath);
         if (!info.Exists)
         {
             return "the isolation channel socket is missing";
@@ -203,12 +227,12 @@ internal sealed class GuestGuard(
         if (product is not null)
         {
             var lower = product.ToLowerInvariant();
-            foreach (var vendor in VirtualizationVendors)
+            var vendor = Array.Find(
+                VirtualizationVendors,
+                item => lower.Contains(item, StringComparison.Ordinal));
+            if (vendor is not null)
             {
-                if (lower.Contains(vendor, StringComparison.Ordinal))
-                {
-                    return $"dmi:{vendor}";
-                }
+                return $"dmi:{vendor}";
             }
         }
 
@@ -219,7 +243,7 @@ internal sealed class GuestGuard(
         }
 
         var cpuInfo = hostProbe.ReadTextFile("/proc/cpuinfo");
-        return cpuInfo is not null && HypervisorFlag.IsMatch(cpuInfo) ? "hypervisor" : string.Empty;
+        return cpuInfo is not null && HypervisorFlag().IsMatch(cpuInfo) ? "hypervisor" : string.Empty;
     }
 
     private bool Inside(string child, string parent) =>
@@ -244,7 +268,7 @@ internal sealed class GuestGuard(
         environment.TryGetValue(key, out var value) && value is not null ? value : string.Empty;
 
     private static string? StringProperty(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+        root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
 }
@@ -253,7 +277,7 @@ internal sealed class SystemChannelFacts(IProcessPort process) : IChannelFacts
 {
     public SocketInfo Lstat(string path)
     {
-        var result = process.Run(new ProcessRequest(
+        ProcessResult result = process.Run(new ProcessRequest(
             "/bin/sh",
             [
                 "-c",
@@ -280,7 +304,7 @@ internal sealed class SystemChannelFacts(IProcessPort process) : IChannelFacts
 
     public int? CurrentUid()
     {
-        var result = process.Run(new ProcessRequest(
+        ProcessResult result = process.Run(new ProcessRequest(
             "/bin/sh",
             ["-c", "id -u"],
             Directory.GetCurrentDirectory(),
@@ -297,7 +321,7 @@ internal sealed class SystemChannelFacts(IProcessPort process) : IChannelFacts
 
     public bool CanWrite(string path)
     {
-        var result = process.Run(new ProcessRequest(
+        ProcessResult result = process.Run(new ProcessRequest(
             "/bin/sh",
             ["-c", "test -w \"$1\"", "oc-fleet-write", path],
             Directory.GetCurrentDirectory(),
@@ -396,7 +420,7 @@ internal sealed class SystemGuestHostProbe : IGuestHostProbe
             return null;
         }
 
-        var result = _process.Run(new ProcessRequest(
+        ProcessResult result = _process.Run(new ProcessRequest(
             "sysctl",
             ["-n", "kern.hv_vmm_present"],
             Directory.GetCurrentDirectory(),
@@ -440,7 +464,7 @@ internal sealed class ProcessPathResolver(IProcessPort process) : IPathResolver
 
     private string ResolveExisting(string path)
     {
-        var result = process.Run(new ProcessRequest(
+        ProcessResult result = process.Run(new ProcessRequest(
             "/bin/sh",
             ["-c", "cd \"$1\" 2>/dev/null && pwd -P || printf '%s' \"$1\"", "oc-fleet-realpath", path],
             Directory.GetCurrentDirectory(),
