@@ -135,9 +135,13 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   Inbox layouts for the GUI (`gui-settings-side`, `gui-settings-popup`,
   `gui-settings-inbox`) and the panel and popup views for the terminal board
   (`tui-settings-panel`, `tui-settings-popup`). The captured menus show the
-  per-role effective models and effort levels, conflict and recovery flags;
-  workflow tests also exercise the dropdowns, an invalid-save error, and the
-  recovery confirmation.
+  per-role effective models and effort levels, conflict and recovery flags.
+  Workflow tests run one-Act scenarios in each layout and view for effective
+  values, model and effort dropdowns without a Default entry, invalid-selection
+  rejection with unchanged fixture state, saving a model and an effort, recovery
+  success and forced failure, and restart success and forced failure. The
+  fixture offers forced failure options so recovery and restart error messages
+  and `next_step` guidance are exercised without a live engine.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 

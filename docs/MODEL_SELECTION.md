@@ -82,12 +82,27 @@ Global-override conflicts are shown with their source file, and the view reports
 when the live Fleet loop needs recovery and offers a confirmation to run model
 recovery or a Fleet loop restart.
 
+The effort menu lists only the accepted effort levels; it has no "Default"
+entry. A role with no effort pin has nothing preselected, and its label reads
+`effort default` with the effective value resolved by the engine. Pins cannot
+be cleared from the Settings view yet: choose a different model or effort, or
+edit `.fleet/config.json` to remove a pin.
+
 Saving goes through the `fleet_set_model_selections` tool, a thin pass-through
 to `set_model_selections`; the view never writes the config file. The read side
 is the `fleet_model_selections` tool, which derives the live loop model on the
 server so `needs_recovery` is accurate. A rejected selection shows the engine
-reason in the reloaded menu, leaves the config unchanged, and keeps the current
-effective values visible.
+reason in the reloaded menu (for example `invalid model selection: ...`), leaves
+the config and fixture state unchanged, and keeps the current effective values
+visible.
+
+Recovery and restart run only after the confirmation prompt is accepted;
+cancelling makes no engine call. Success is reported only when the engine reply
+has `ok: true`. Otherwise the view shows an error toast or message built from
+the reply's `error` (or `action` when no error is present) and `next_step`. A
+recovery reply with action `no-live-session` shows its `next_step` instead of
+claiming "Loop recovered". A successful restart uses the shared loop restart
+wording, for example "Loop restarted. New session ...".
 
 The Desktop GUI Settings menu lives in the shipped host-loaded GUI runtime, and
 the terminal board reaches the same flow through its `/fleet settings` command.
