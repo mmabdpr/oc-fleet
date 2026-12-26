@@ -355,7 +355,10 @@ async function main() {
     const port: BoardDataPort =
         workflowPort ??
         createBoardDataPort({
-            state: fixtureState === "empty" ? "empty" : fixtureState === "blocked" ? "blocked" : "populated",
+            state:
+                fixtureState === "empty" || fixtureState === "blocked" || fixtureState === "tag-overflow"
+                    ? fixtureState
+                    : "populated",
         })
     const fetchImpl =
         fixtureState === "loading"

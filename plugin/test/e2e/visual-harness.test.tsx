@@ -1441,6 +1441,33 @@ describe("board fixture states", () => {
         expect(shown).toMatchObject({ id: "T-0301", blocked_reason: "Waiting on review approval" })
     })
 
+    it("adds tags to the tag overflow fixture without changing the populated tasks", () => {
+        // Arrange
+        const populated = createBoardDataPort({ state: "populated" })
+        const tagged = createBoardDataPort({ state: "tag-overflow" })
+
+        // Act
+        const plain = populated.call("list") as Array<{ id: string; tags?: string[] }>
+        const withTags = tagged.call("list") as Array<{ id: string; tags?: string[] }>
+
+        // Assert
+        expect(withTags.map(({ tags: _tags, ...rest }) => rest)).toEqual(plain.map(({ tags: _tags, ...rest }) => rest))
+        expect(plain.every((task) => task.tags === undefined)).toBe(true)
+        expect(withTags.find((task) => task.id === "T-0101")?.tags).toEqual(["ui", "core"])
+    })
+
+    it("gives the tag overflow fixture one overflowing card and one untagged card", () => {
+        // Arrange
+        const port = createBoardDataPort({ state: "tag-overflow" })
+
+        // Act
+        const tasks = port.call("list") as Array<{ id: string; tags?: string[] }>
+
+        // Assert
+        expect(tasks.find((task) => task.id === "T-0103")?.tags?.length).toBeGreaterThanOrEqual(6)
+        expect(tasks.find((task) => task.id === "T-0202")?.tags).toBeUndefined()
+    })
+
     it("serves all card design-token fixture variants", () => {
         // Arrange
         const port = createBoardDataPort({ state: "tokens" })

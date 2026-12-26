@@ -11,7 +11,7 @@ import type {
     SyncStatus,
 } from "../../../src/tui-types.ts"
 
-export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "tagged"
+export type BoardFixtureState = "populated" | "empty" | "blocked" | "tokens" | "tagged" | "tag-overflow"
 
 export type BoardDataPortOptions = {
     state?: BoardFixtureState
@@ -326,6 +326,21 @@ const taggedData: BoardFixtureData = {
     tasks: tasks.map((task) => (task.id in taggedNames ? { ...task, tags: taggedNames[task.id] } : task)),
 }
 
+// Terminal chip overflow needs more short tags than one card can show: several
+// short tags share a card, one card overflows into a +N summary, and T-0202
+// stays untagged.
+const overflowTags: Record<string, string[]> = {
+    "T-0101": ["ui", "core"],
+    "T-0102": ["ui"],
+    "T-0103": ["ui", "core", "docs", "release", "accessibility", "performance", "terminal"],
+    "T-0201": ["core"],
+    "T-0203": ["docs", "ui"],
+}
+const tagOverflowData: BoardFixtureData = {
+    ...populatedData,
+    tasks: tasks.map((task) => (task.id in overflowTags ? { ...task, tags: overflowTags[task.id] } : task)),
+}
+
 function fixtureData(state: BoardFixtureState): BoardFixtureData {
     switch (state) {
         case "empty":
@@ -336,6 +351,8 @@ function fixtureData(state: BoardFixtureState): BoardFixtureData {
             return tokenData
         case "tagged":
             return taggedData
+        case "tag-overflow":
+            return tagOverflowData
         case "populated":
             return populatedData
     }
