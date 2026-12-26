@@ -18,7 +18,7 @@ public sealed class LogContextAccessor
     public IDisposable Begin(OperationContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var previous = current.Value;
+        OperationContext? previous = current.Value;
         current.Value = context;
         return new Scope(this, previous);
     }

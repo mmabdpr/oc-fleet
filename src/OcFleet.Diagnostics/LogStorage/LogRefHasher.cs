@@ -95,7 +95,7 @@ public sealed class LogRefHasher : ILogRefHasher
             return null;
         }
 
-        var prefix = KindPrefix(kind);
+        ReadOnlySpan<byte> prefix = KindPrefix(kind);
         var identifierBytes = Encoding.UTF8.GetBytes(identifier);
         var input = new byte[prefix.Length + identifierBytes.Length];
         prefix.CopyTo(input);

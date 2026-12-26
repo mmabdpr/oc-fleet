@@ -48,7 +48,7 @@ public sealed class FileLogSegmentReader : ILogSegmentReader
             FileMode.Open,
             FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
-        return new LeasedStream(stream, leases.AcquireShared(segment.FileName));
+        return new LeasedStream(stream, leases, segment.FileName);
     }
 
     public LogSegmentMeta? ReadMeta(LogSegmentInfo segment)
@@ -77,51 +77,70 @@ public sealed class FileLogSegmentReader : ILogSegmentReader
     {
         ArgumentNullException.ThrowIfNull(store);
         var retired = File.Exists(layout.RetiredPath);
-        string? json = null;
-        if (File.Exists(layout.PositionsStatePath))
-        {
-            json = File.ReadAllText(layout.PositionsStatePath);
-        }
-
+        var json = ReadPositionsJson();
         if (json is null)
         {
-            return retired ? new LogPositionState(0, 0, string.Empty, Retired: true) : null;
+            return RetiredState(retired);
         }
 
         try
         {
-            using var document = System.Text.Json.JsonDocument.Parse(json);
-            var root = document.RootElement;
-            if (root.GetProperty("v").GetInt32() != LogLimits.SchemaVersion)
-            {
-                return retired ? new LogPositionState(0, 0, string.Empty, Retired: true) : null;
-            }
-
-            var published = root.GetProperty("published_through").GetInt64();
-            var floor = root.GetProperty("retention_floor").GetInt64();
-            var epoch = root.GetProperty("epoch").GetString();
-            if (published < 0 || floor < 0 || !LogPositionState.IsValidEpoch(epoch))
-            {
-                return retired ? new LogPositionState(0, 0, string.Empty, Retired: true) : null;
-            }
-
-            return new LogPositionState(published, floor, epoch!, retired);
+            return ParsePositionState(json, retired);
         }
         catch (Exception exception) when (
             exception is System.Text.Json.JsonException
             or KeyNotFoundException
             or InvalidOperationException)
         {
-            return retired ? new LogPositionState(0, 0, string.Empty, Retired: true) : null;
+            return RetiredState(retired);
         }
+    }
+
+    private string? ReadPositionsJson()
+    {
+        return File.Exists(layout.PositionsStatePath)
+            ? File.ReadAllText(layout.PositionsStatePath)
+            : null;
+    }
+
+    private static LogPositionState? RetiredState(bool retired) =>
+        retired ? new LogPositionState(0, 0, string.Empty, Retired: true) : null;
+
+    private static LogPositionState? ParsePositionState(string json, bool retired)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+        System.Text.Json.JsonElement root = document.RootElement;
+        if (root.GetProperty("v").GetInt32() != LogLimits.SchemaVersion)
+        {
+            return RetiredState(retired);
+        }
+
+        var published = root.GetProperty("published_through").GetInt64();
+        var floor = root.GetProperty("retention_floor").GetInt64();
+        var epoch = root.GetProperty("epoch").GetString();
+        if (published < 0 || floor < 0 || !LogPositionState.IsValidEpoch(epoch))
+        {
+            return RetiredState(retired);
+        }
+
+        return new LogPositionState(published, floor, epoch!, retired);
     }
 
     /// <summary>
     /// Shared-read lease wrapper. Disposing the stream releases the in-process
     /// pin that lets retention skip a segment an open page is reading.
     /// </summary>
-    private sealed class LeasedStream(FileStream inner, IDisposable lease) : Stream
+    private sealed class LeasedStream : Stream
     {
+        private readonly FileStream inner;
+        private readonly IDisposable lease;
+
+        public LeasedStream(FileStream inner, LogStoreLeases leases, string fileName)
+        {
+            this.inner = inner;
+            lease = leases.AcquireShared(fileName);
+        }
+
         public override bool CanRead => true;
 
         public override bool CanSeek => true;

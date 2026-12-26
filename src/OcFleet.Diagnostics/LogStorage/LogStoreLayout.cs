@@ -105,7 +105,7 @@ public sealed class LogStoreLayout : ILogStoreLayout
             return;
         }
 
-        var mode = directory
+        UnixFileMode mode = directory
             ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
             : UnixFileMode.UserRead | UnixFileMode.UserWrite;
         File.SetUnixFileMode(path, mode);

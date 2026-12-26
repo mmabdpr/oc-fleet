@@ -86,112 +86,25 @@ public static class JsonlSegmentMeta
             return null;
         }
 
-        if (dto is null
-            || dto.Version != LogLimits.SchemaVersion
-            || string.IsNullOrEmpty(dto.Process)
-            || string.IsNullOrEmpty(dto.Instance)
-            || (dto.State != LogSegmentStates.Open && dto.State != LogSegmentStates.Sealed)
-            || string.IsNullOrEmpty(dto.File)
-            || !string.Equals(dto.File, expectedFile, StringComparison.Ordinal)
-            || dto.Bytes < 0
-            || dto.Records < 0
-            || dto.PositionRuns is null)
+        dto = ValidateHeader(dto, expectedFile);
+        if (dto is null)
         {
             return null;
         }
 
-        var pruningIntact = true;
-        var runs = new List<LogPositionRun>(dto.PositionRuns.Count);
-        foreach (var run in dto.PositionRuns)
+        List<LogPositionRun>? runs = ParseRuns(dto.PositionRuns!);
+        if (runs is null)
         {
-            if (run is null || run.Length != 2 || run[1] <= 0 || run[0] < 1)
-            {
-                return null;
-            }
-
-            runs.Add(new LogPositionRun(run[0], run[1]));
+            return null;
         }
 
         var levels = new Dictionary<LogLevel, long>();
-        if (dto.Levels is null)
-        {
-            pruningIntact = false;
-        }
-        else
-        {
-            foreach (var pair in dto.Levels)
-            {
-                var level = JsonlSegmentPlanner.ParseLevel(pair.Key);
-                if (level is null || pair.Value < 0)
-                {
-                    pruningIntact = false;
-                    continue;
-                }
-
-                levels[level.Value] = pair.Value;
-            }
-
-            if (levels.Count != Enum.GetValues<LogLevel>().Length)
-            {
-                pruningIntact = false;
-            }
-        }
-
+        var levelsIntact = ParseLevels(dto.Levels, levels);
         var subsystems = new List<LogSubsystem>();
-        if (dto.Subsystems is null)
-        {
-            pruningIntact = false;
-        }
-        else
-        {
-            foreach (var name in dto.Subsystems)
-            {
-                if (!Enum.TryParse<LogSubsystem>(name, ignoreCase: true, out var subsystem)
-                    || !Enum.IsDefined(subsystem))
-                {
-                    pruningIntact = false;
-                    continue;
-                }
-
-                if (!subsystems.Contains(subsystem))
-                {
-                    subsystems.Add(subsystem);
-                }
-            }
-        }
-
+        var subsystemsIntact = ParseSubsystems(dto.Subsystems, subsystems);
         CorrelationBloom? bloom = null;
-        if (dto.CorrelationBloom is { } bloomDto)
-        {
-            if (bloomDto.Bits <= 0
-                || bloomDto.Hashes <= 0
-                || !string.Equals(bloomDto.Encoding, "base64", StringComparison.Ordinal)
-                || string.IsNullOrEmpty(bloomDto.Value))
-            {
-                pruningIntact = false;
-            }
-            else
-            {
-                try
-                {
-                    _ = Convert.FromBase64String(bloomDto.Value);
-                    bloom = new CorrelationBloom(
-                        bloomDto.Bits,
-                        bloomDto.Hashes,
-                        bloomDto.Encoding!,
-                        bloomDto.Value!);
-                }
-                catch (FormatException)
-                {
-                    pruningIntact = false;
-                }
-            }
-        }
-        else
-        {
-            pruningIntact = false;
-        }
-
+        var bloomIntact = ParseBloom(dto.CorrelationBloom, out bloom);
+        var pruningIntact = levelsIntact && subsystemsIntact && bloomIntact;
         var meta = new LogSegmentMeta(
             dto.Version,
             dto.Process!,
@@ -216,6 +129,140 @@ public static class JsonlSegmentMeta
             dto.Sha256,
             pruningIntact);
         return meta.HasIntactPositionMap ? meta : null;
+    }
+
+    private static MetaDto? ValidateHeader(MetaDto? dto, string expectedFile)
+    {
+        if (dto is null
+            || dto.Version != LogLimits.SchemaVersion
+            || dto.Bytes < 0
+            || dto.Records < 0
+            || dto.PositionRuns is null)
+        {
+            return null;
+        }
+
+        return ValidateIdentity(dto, expectedFile);
+    }
+
+    private static MetaDto? ValidateIdentity(MetaDto dto, string expectedFile)
+    {
+        if (string.IsNullOrEmpty(dto.Process)
+            || string.IsNullOrEmpty(dto.Instance)
+            || (dto.State != LogSegmentStates.Open && dto.State != LogSegmentStates.Sealed)
+            || string.IsNullOrEmpty(dto.File)
+            || !string.Equals(dto.File, expectedFile, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return dto;
+    }
+
+    private static List<LogPositionRun>? ParseRuns(List<long[]> positionalRuns)
+    {
+        var runs = new List<LogPositionRun>(positionalRuns.Count);
+        foreach (var run in positionalRuns)
+        {
+            if (run is null || run.Length != 2 || run[1] <= 0 || run[0] < 1)
+            {
+                return null;
+            }
+
+            runs.Add(new LogPositionRun(run[0], run[1]));
+        }
+
+        return runs;
+    }
+
+    private static bool ParseLevels(
+        Dictionary<string, long>? source,
+        Dictionary<LogLevel, long> levels)
+    {
+        if (source is null)
+        {
+            return false;
+        }
+
+        var intact = true;
+        foreach (KeyValuePair<string, long> pair in source)
+        {
+            LogLevel? level = JsonlSegmentPlanner.ParseLevel(pair.Key);
+            if (level is null || pair.Value < 0)
+            {
+                intact = false;
+                continue;
+            }
+
+            levels[level.Value] = pair.Value;
+        }
+
+        if (levels.Count != Enum.GetValues<LogLevel>().Length)
+        {
+            intact = false;
+        }
+
+        return intact;
+    }
+
+    private static bool ParseSubsystems(
+        List<string>? source,
+        List<LogSubsystem> subsystems)
+    {
+        if (source is null)
+        {
+            return false;
+        }
+
+        var intact = true;
+        foreach (var name in source)
+        {
+            if (!Enum.TryParse<LogSubsystem>(name, ignoreCase: true, out LogSubsystem subsystem)
+                || !Enum.IsDefined(subsystem))
+            {
+                intact = false;
+                continue;
+            }
+
+            if (!subsystems.Contains(subsystem))
+            {
+                subsystems.Add(subsystem);
+            }
+        }
+
+        return intact;
+    }
+
+    private static bool ParseBloom(BloomDto? bloomDto, out CorrelationBloom? bloom)
+    {
+        bloom = null;
+        if (bloomDto is null)
+        {
+            return false;
+        }
+
+        if (bloomDto.Bits <= 0
+            || bloomDto.Hashes <= 0
+            || !string.Equals(bloomDto.Encoding, "base64", StringComparison.Ordinal)
+            || string.IsNullOrEmpty(bloomDto.Value))
+        {
+            return false;
+        }
+
+        try
+        {
+            _ = Convert.FromBase64String(bloomDto.Value);
+            bloom = new CorrelationBloom(
+                bloomDto.Bits,
+                bloomDto.Hashes,
+                bloomDto.Encoding!,
+                bloomDto.Value!);
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
     }
 
     private sealed class MetaDto

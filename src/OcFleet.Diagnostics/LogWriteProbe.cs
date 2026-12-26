@@ -53,12 +53,12 @@ public sealed class LogWriteProbe(
 
     public async Task<LogWriteProbeResult> RunAsync(CancellationToken cancellationToken = default)
     {
-        var context = LogCorrelation.NewRoot();
+        OperationContext context = LogCorrelation.NewRoot();
         var spec = new LogEventSpec(
             EventCode,
             LogLevel.Info,
             fields: LogFields.From(("process", LogValue.FromText(process))));
-        var admission = write.TryEmit(spec, context);
+        LogAdmission admission = write.TryEmit(spec, context);
         if (admission == LogAdmission.Filtered)
         {
             return new(LogWriteProbeStatus.LevelFiltered, "the configured log level suppresses info events");
@@ -78,7 +78,7 @@ public sealed class LogWriteProbe(
             return new(LogWriteProbeStatus.Dropped, "the log sink failed to flush the probe event");
         }
 
-        var page = query.ReadPage(new LogFilter(CorrelationId: context.CorrelationId), null, 1);
+        LogPage page = query.ReadPage(new LogFilter(CorrelationId: context.CorrelationId), null, 1);
         if (page.Status != LogPageStatus.Available)
         {
             return new(LogWriteProbeStatus.Unreadable, $"the log store is {page.Status.ToString().ToLowerInvariant()}");
