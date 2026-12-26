@@ -36,7 +36,7 @@ public sealed class EngineLoggingIngressTests
         ILogSink sink = new TestLogSink();
 
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => missing switch
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => missing switch
         {
             "write" => new EngineLogIngress(null!, refHasher, catalog, sink),
             "refHasher" => new EngineLogIngress(write, null!, catalog, sink),
@@ -65,11 +65,11 @@ public sealed class EngineLoggingIngressTests
     public void IngestRejectsInvalidRequestEnvelope(string json)
     {
         // Arrange
-        var ingress = Ingress();
+        EngineLogIngress ingress = Ingress();
         using var document = JsonDocument.Parse(json);
 
         // Act
-        var exception = Assert.Throws<FleetException>(
+        FleetException exception = Assert.Throws<FleetException>(
             () => ingress.Ingest(document.RootElement, "/workspace"));
 
         // Assert
@@ -82,12 +82,12 @@ public sealed class EngineLoggingIngressTests
     public void IngestRejectsAnOversizeRequestPayload()
     {
         // Arrange
-        var ingress = Ingress();
+        EngineLogIngress ingress = Ingress();
         var payload = "{" + new string(' ', LogLimits.PayloadMaxBytes) + "\"origin\":\"plugin\",\"records\":[]}";
         using var document = JsonDocument.Parse(payload);
 
         // Act
-        var exception = Assert.Throws<FleetException>(
+        FleetException exception = Assert.Throws<FleetException>(
             () => ingress.Ingest(document.RootElement, "/workspace"));
 
         // Assert
@@ -101,12 +101,12 @@ public sealed class EngineLoggingIngressTests
     public void IngestRejectsMoreRecordsThanTheBatchCap()
     {
         // Arrange
-        var ingress = Ingress();
+        EngineLogIngress ingress = Ingress();
         var records = string.Join(',', Enumerable.Repeat("{}", LogLimits.BatchMaxRecords + 1));
         using var document = JsonDocument.Parse($"{{\"origin\":\"plugin\",\"records\":[{records}]}}");
 
         // Act
-        var exception = Assert.Throws<FleetException>(
+        FleetException exception = Assert.Throws<FleetException>(
             () => ingress.Ingest(document.RootElement, "/workspace"));
 
         // Assert
@@ -124,7 +124,7 @@ public sealed class EngineLoggingIngressTests
     {
         // Arrange
         var write = new RecordingLogWrite();
-        var ingress = Ingress(write);
+        EngineLogIngress ingress = Ingress(write);
         var json = $$"""
             {
               "root": "/workspace",
@@ -137,7 +137,7 @@ public sealed class EngineLoggingIngressTests
         using var document = JsonDocument.Parse(json);
 
         // Act
-        var result = ingress.Ingest(document.RootElement, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
         Assert.Equal(1, result.Accepted);
@@ -195,12 +195,12 @@ public sealed class EngineLoggingIngressTests
     {
         // Arrange
         var write = new RecordingLogWrite();
-        var ingress = Ingress(write);
+        EngineLogIngress ingress = Ingress(write);
         using var document = JsonDocument.Parse(
             $"{{\"origin\":\"plugin\",\"records\":[{recordJson}]}}");
 
         // Act
-        var result = ingress.Ingest(document.RootElement, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
         Assert.Equal(0, result.Accepted);
@@ -217,7 +217,7 @@ public sealed class EngineLoggingIngressTests
     {
         // Arrange
         var write = new RecordingLogWrite();
-        var ingress = Ingress(write);
+        EngineLogIngress ingress = Ingress(write);
         var record = "{"
             + new string(' ', LogLimits.RecordMaxBytes)
             + "\"event\":\"plugin.rpc.call\",\"attrs\":{\"method\":\"fleet.status\"}}";
@@ -225,7 +225,7 @@ public sealed class EngineLoggingIngressTests
             $"{{\"origin\":\"plugin\",\"records\":[{record}]}}");
 
         // Act
-        var result = ingress.Ingest(document.RootElement, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
         Assert.Equal(0, result.Accepted);
@@ -240,13 +240,13 @@ public sealed class EngineLoggingIngressTests
     {
         // Arrange
         var write = new RecordingLogWrite();
-        var ingress = Ingress(write);
+        EngineLogIngress ingress = Ingress(write);
         var text = new string('a', LogLimits.TextMaxLength + 1);
         using var document = JsonDocument.Parse(
             $"{{\"origin\":\"plugin\",\"records\":[{{\"event\":\"plugin.rpc.call\",\"attrs\":{{\"method\":\"{text}\"}}}}]}}");
 
         // Act
-        var result = ingress.Ingest(document.RootElement, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
         Assert.Equal(1, result.Dropped);
@@ -272,13 +272,13 @@ public sealed class EngineLoggingIngressTests
                 ],
                 allowedOutcomes: [LogOutcome.Ok]),
         ]);
-        var ingress = Ingress(write, catalog: catalog);
+        EngineLogIngress ingress = Ingress(write, catalog: catalog);
         using var document = JsonDocument.Parse(
             "{\"origin\":\"plugin\",\"records\":[{\"event\":\"plugin.rpc.call\","
             + "\"outcome\":\"error\",\"attrs\":{\"method\":\"fleet.status\"}}]}");
 
         // Act
-        var result = ingress.Ingest(document.RootElement, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
         Assert.Equal(1, result.Dropped);
@@ -295,7 +295,7 @@ public sealed class EngineLoggingIngressTests
         write.Admissions.Enqueue(LogAdmission.Accepted);
         write.Admissions.Enqueue(LogAdmission.Filtered);
         write.Admissions.Enqueue(LogAdmission.Dropped);
-        var ingress = Ingress(write);
+        EngineLogIngress ingress = Ingress(write);
         using var document = JsonDocument.Parse(
             """
             {
@@ -309,7 +309,7 @@ public sealed class EngineLoggingIngressTests
             """);
 
         // Act
-        var result = ingress.Ingest(document.RootElement, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
         Assert.Equal(1, result.Accepted);
@@ -328,7 +328,7 @@ public sealed class EngineLoggingIngressTests
     {
         // Arrange
         var write = new RecordingLogWrite();
-        var ingress = Ingress(write);
+        EngineLogIngress ingress = Ingress(write);
         using var document = JsonDocument.Parse(
             "{\"origin\":\"plugin\",\"records\":[{\"event\":\"plugin.rpc.call\","
             + "\"attrs\":{\"method\":\"fleet.status\"}}]}");
@@ -337,7 +337,7 @@ public sealed class EngineLoggingIngressTests
         ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("plugin.rpc.call", spec.EventCode);
         Assert.Equal(LogLevel.Info, spec.Level);
         Assert.Null(spec.Outcome);
@@ -355,7 +355,7 @@ public sealed class EngineLoggingIngressTests
         // Arrange
         var write = new RecordingLogWrite();
         var hasher = new RecordingRefHasher();
-        var ingress = Ingress(write, hasher);
+        EngineLogIngress ingress = Ingress(write, hasher);
         using var document = JsonDocument.Parse(
             $$"""
             {
@@ -378,16 +378,16 @@ public sealed class EngineLoggingIngressTests
             """);
 
         // Act
-        var result = ingress.Ingest(document.RootElement, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
         Assert.Equal(1, result.Accepted);
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal(LogLevel.Info, spec.Level);
         Assert.Equal(LogOutcome.Ok, spec.Outcome);
         Assert.Equal(123, spec.DurationMicroseconds);
         Assert.Equal("plugin", spec.Fields.Values["origin"].Text);
-        var context = Assert.Single(write.Contexts);
+        OperationContext context = Assert.Single(write.Contexts);
         Assert.Equal(ValidCorrelation, context.CorrelationId);
         Assert.Equal(ValidSpan, context.SpanId);
         Assert.Equal(ValidParent, context.ParentSpanId);
@@ -413,7 +413,7 @@ public sealed class EngineLoggingIngressTests
     {
         // Arrange
         var write = new RecordingLogWrite();
-        var ingress = Ingress(write);
+        EngineLogIngress ingress = Ingress(write);
         using var document = JsonDocument.Parse(
             $$"""
             {
@@ -433,7 +433,7 @@ public sealed class EngineLoggingIngressTests
         ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
-        var context = Assert.Single(write.Contexts);
+        OperationContext context = Assert.Single(write.Contexts);
         Assert.Equal(ValidCorrelation, context.CorrelationId);
         Assert.Equal(ValidSpan, context.SpanId);
         Assert.Null(context.ParentSpanId);
@@ -459,16 +459,16 @@ public sealed class EngineLoggingIngressTests
     {
         // Arrange
         var write = new RecordingLogWrite();
-        var ingress = Ingress(write);
+        EngineLogIngress ingress = Ingress(write);
         using var document = JsonDocument.Parse(
             $"{{\"origin\":\"plugin\",\"records\":[{recordJson}]}}");
 
         // Act
-        var result = ingress.Ingest(document.RootElement, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
         Assert.Equal(1, result.Accepted);
-        var context = Assert.Single(write.Contexts);
+        OperationContext context = Assert.Single(write.Contexts);
         Assert.Matches(@"\A[0-9a-f]{32}\z", context.CorrelationId);
         Assert.Matches(@"\A[0-9a-f]{16}\z", context.SpanId);
         Assert.NotEqual(rejectedCorrelation, context.CorrelationId);
@@ -486,7 +486,7 @@ public sealed class EngineLoggingIngressTests
         // Arrange
         var write = new RecordingLogWrite();
         var hasher = new RecordingRefHasher { Responder = (_, _) => null };
-        var ingress = Ingress(write, hasher);
+        EngineLogIngress ingress = Ingress(write, hasher);
         using var document = JsonDocument.Parse(
             """
             {
@@ -506,7 +506,7 @@ public sealed class EngineLoggingIngressTests
         ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
-        var context = Assert.Single(write.Contexts);
+        OperationContext context = Assert.Single(write.Contexts);
         Assert.Null(context.WorkspaceRef);
         Assert.Null(context.TaskRef);
         Assert.Null(context.SessionRef);
@@ -534,11 +534,11 @@ public sealed class EngineLoggingIngressTests
                 ? _ => false
                 : level => (int)level >= (int)Enum.Parse<LogLevel>(enabledFrom, ignoreCase: true),
         };
-        var ingress = Ingress(write);
+        EngineLogIngress ingress = Ingress(write);
         using var document = JsonDocument.Parse("{\"origin\":\"plugin\",\"records\":[]}");
 
         // Act
-        var result = ingress.Ingest(document.RootElement, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
         Assert.Equal(expected, result.MinLevel);
@@ -560,7 +560,7 @@ public sealed class EngineLoggingIngressTests
         using var document = JsonDocument.Parse("{\"origin\":\"plugin\",\"records\":[]}");
 
         // Act
-        var result = ingress.Ingest(document.RootElement, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(document.RootElement, "/workspace");
 
         // Assert
         Assert.Equal(expected, result.Stored);
@@ -575,7 +575,7 @@ public sealed class EngineLoggingIngressTests
     {
         // Arrange
         var write = new RecordingLogWrite();
-        var ingress = Ingress(write);
+        EngineLogIngress ingress = Ingress(write);
         var invalidCodes = new[] { "board.add", "board.show", "", "PLUGIN.RPC.CALL", "plugin.unknown" };
         var outside = LogCatalog.CreateCore().Definitions
             .Where(definition => !definition.FieldRules.ContainsKey("origin"))
@@ -592,10 +592,10 @@ public sealed class EngineLoggingIngressTests
                     attrs = new Dictionary<string, object>(),
                 })));
         using var raw = JsonDocument.Parse($"{{\"origin\":\"plugin\",\"records\":[{records}]}}");
-        var parameters = raw.RootElement.Clone();
+        JsonElement parameters = raw.RootElement.Clone();
 
         // Act
-        var result = ingress.Ingest(parameters, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(parameters, "/workspace");
 
         // Assert
         Assert.Equal(outside.Length, result.Dropped);
@@ -613,7 +613,7 @@ public sealed class EngineLoggingIngressTests
     {
         // Arrange
         var write = new RecordingLogWrite();
-        var ingress = Ingress(write);
+        EngineLogIngress ingress = Ingress(write);
         const int recordCount = 64;
         var validMethods = new List<string>();
         var records = new List<string>();
@@ -641,10 +641,10 @@ public sealed class EngineLoggingIngressTests
 
         using var raw = JsonDocument.Parse(
             $"{{\"origin\":\"plugin\",\"records\":[{string.Join(',', records)}]}}");
-        var parameters = raw.RootElement.Clone();
+        JsonElement parameters = raw.RootElement.Clone();
 
         // Act
-        var result = ingress.Ingest(parameters, "/workspace");
+        EngineLogIngressResult result = ingress.Ingest(parameters, "/workspace");
 
         // Assert
         Assert.Equal(recordCount / 2, result.Accepted);
@@ -661,7 +661,7 @@ public sealed class EngineLoggingIngressTests
             write.Specs,
             spec =>
             {
-                Assert.True(LogCatalog.CreateCore().TryGet(spec.EventCode, out var definition));
+                Assert.True(LogCatalog.CreateCore().TryGet(spec.EventCode, out LogEventDefinition? definition));
                 Assert.True(definition!.AcceptsFields(spec.Fields));
             });
     }

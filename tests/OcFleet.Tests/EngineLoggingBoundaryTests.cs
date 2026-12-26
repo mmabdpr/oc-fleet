@@ -25,7 +25,7 @@ public sealed class EngineLoggingBoundaryTests
         var layout = new LogStoreLayout(root);
 
         // Act
-        var backend = EngineLoggingComposition.Open(layout);
+        EngineLoggingBackend backend = EngineLoggingComposition.Open(layout);
 
         try
         {
@@ -56,12 +56,12 @@ public sealed class EngineLoggingBoundaryTests
         // Arrange
         var root = Directory.CreateTempSubdirectory("oc-fleet-engine-logging-").FullName;
         var layout = new LogStoreLayout(root);
-        var first = EngineLoggingComposition.Open(layout);
+        EngineLoggingBackend first = EngineLoggingComposition.Open(layout);
 
         try
         {
             // Act
-            var second = EngineLoggingComposition.Open(layout);
+            EngineLoggingBackend second = EngineLoggingComposition.Open(layout);
 
             try
             {
@@ -92,8 +92,8 @@ public sealed class EngineLoggingBoundaryTests
         // Arrange
         var root = Directory.CreateTempSubdirectory("oc-fleet-engine-logging-").FullName;
         var layout = new LogStoreLayout(root);
-        var first = EngineLoggingComposition.Open(layout);
-        var second = EngineLoggingComposition.Open(layout);
+        EngineLoggingBackend first = EngineLoggingComposition.Open(layout);
+        EngineLoggingBackend second = EngineLoggingComposition.Open(layout);
         var ingress = new EngineLogIngress(
             second.Pipeline,
             second.RefHasher,
@@ -139,7 +139,7 @@ public sealed class EngineLoggingBoundaryTests
         await File.WriteAllBytesAsync(LogRefHasher.SaltPath(layout), new byte[16]);
 
         // Act
-        var backend = EngineLoggingComposition.Open(layout);
+        EngineLoggingBackend backend = EngineLoggingComposition.Open(layout);
 
         try
         {
@@ -167,7 +167,7 @@ public sealed class EngineLoggingBoundaryTests
         var layout = new LogStoreLayout(root);
 
         // Act
-        var backend = EngineLoggingComposition.Open(layout);
+        EngineLoggingBackend backend = EngineLoggingComposition.Open(layout);
 
         try
         {

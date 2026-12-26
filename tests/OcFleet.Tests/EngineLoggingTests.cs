@@ -18,7 +18,7 @@ public sealed class EngineLoggingTests
     public void EngineLogRequiresAWritePort()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => new EngineLog(null!));
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => new EngineLog(null!));
 
         // Assert
         Assert.Equal("write", exception.ParamName);
@@ -32,7 +32,7 @@ public sealed class EngineLoggingTests
         var write = new RecordingLogWrite();
 
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(
             () => new EngineLog(write, null!));
 
         // Assert
@@ -51,7 +51,7 @@ public sealed class EngineLoggingTests
         log.HostStarted(12);
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("engine.host.start", spec.EventCode);
         Assert.Equal(LogLevel.Info, spec.Level);
         Assert.Equal(12, spec.Fields.Values["protocol"].IntegerValue);
@@ -77,7 +77,7 @@ public sealed class EngineLoggingTests
         log.PeakHourDecision(log.NewOperation(), active, window);
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("engine.peak_hours.decision", spec.EventCode);
         Assert.Equal(expectedState, spec.Fields.Values["state"].Text);
         Assert.Equal(expectedWindow is not null, spec.Fields.Values.ContainsKey("window"));
@@ -99,7 +99,7 @@ public sealed class EngineLoggingTests
         log.LoopStall(log.NewOperation(), new LoopStallLogEntry("outcome", "stalled", 10, 700.9, outcome));
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("engine.loop.stall", spec.EventCode);
         Assert.Equal("outcome", spec.Fields.Values["action"].Text);
         Assert.Equal("stalled", spec.Fields.Values["state"].Text);
@@ -125,22 +125,22 @@ public sealed class EngineLoggingTests
             Process = LogProcess.Engine,
             MinimumLevel = LogLevel.Debug,
         };
-        await using var pipeline = LoggingComposition.CreatePipeline(
+        await using LogPipeline pipeline = LoggingComposition.CreatePipeline(
             options,
             sink,
             TestClocks.Fixed(LoggingFixtures.Timestamp));
         var log = new EngineLog(pipeline, new RecordingLogRefHasher());
-        var operation = log.NewOperation(sessionId: "session-raw");
+        OperationContext operation = log.NewOperation(sessionId: "session-raw");
 
         // Act
         log.LoopStall(operation, new LoopStallLogEntry("outcome", "stalled", 10, 700.9, "restarted"));
         await pipeline.FlushAsync();
 
         // Assert
-        var stats = pipeline.Stats();
+        LogPipelineStats stats = pipeline.Stats();
         Assert.Equal(0, stats.Drops.Filtered(LogDropReason.InvalidEvent));
         Assert.Equal(1, stats.Accepted);
-        var record = Assert.Single(sink.Snapshot());
+        LogRecord record = Assert.Single(sink.Snapshot());
         Assert.Equal("engine.loop.stall", record.Event);
         Assert.Equal(LogLevel.Warn, record.Level);
         Assert.Equal(LogSubsystem.Method, record.Subsystem);
@@ -204,7 +204,7 @@ public sealed class EngineLoggingTests
         log.HostStopped(12, TimeSpan.FromMilliseconds(2_500));
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("engine.host.stop", spec.EventCode);
         Assert.Equal(12, spec.Fields.Values["protocol"].IntegerValue);
         Assert.Equal(2_500, spec.Fields.Values["uptime_ms"].IntegerValue);
@@ -231,7 +231,7 @@ public sealed class EngineLoggingTests
         }
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal(expected, spec.EventCode);
         Assert.Equal("engine", spec.Fields.Values["process"].Text);
     }
@@ -244,13 +244,13 @@ public sealed class EngineLoggingTests
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
 
-        var operation = log.NewOperation();
+        OperationContext operation = log.NewOperation();
 
         // Act
         log.RequestRejected(operation, "add", "invalid_params");
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("engine.request.rejected", spec.EventCode);
         Assert.Equal(LogLevel.Warn, spec.Level);
         Assert.Equal("add", spec.Fields.Values["method"].Text);
@@ -266,13 +266,13 @@ public sealed class EngineLoggingTests
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
 
-        var operation = log.NewOperation();
+        OperationContext operation = log.NewOperation();
 
         // Act
         log.RequestRejected(operation, null, "invalid_request");
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.False(spec.Fields.Values.ContainsKey("method"));
         Assert.Equal("invalid_request", spec.Fields.Values["reason"].Text);
     }
@@ -284,13 +284,13 @@ public sealed class EngineLoggingTests
         // Arrange
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
-        var operation = log.NewOperation();
+        OperationContext operation = log.NewOperation();
 
         // Act
         log.Dispatch(operation, EngineDispatchKind.Command, "add", LogOutcome.Ok, 42, errorCode: null);
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("engine.command.dispatch", spec.EventCode);
         Assert.Equal(LogLevel.Info, spec.Level);
         Assert.Equal(LogOutcome.Ok, spec.Outcome);
@@ -307,13 +307,13 @@ public sealed class EngineLoggingTests
         // Arrange
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
-        var operation = log.NewOperation();
+        OperationContext operation = log.NewOperation();
 
         // Act
         log.Dispatch(operation, EngineDispatchKind.Query, "list", LogOutcome.Error, 7, "fleet_error");
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("engine.query.dispatch", spec.EventCode);
         Assert.Equal(LogLevel.Debug, spec.Level);
         Assert.Equal(LogOutcome.Error, spec.Outcome);
@@ -329,19 +329,19 @@ public sealed class EngineLoggingTests
         // Arrange
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
-        var operation = log.NewOperation();
+        OperationContext operation = log.NewOperation();
 
         // Act
         log.UserAction(operation, "submit", LogOutcome.Error);
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("ui.action.invoke", spec.EventCode);
         Assert.Equal(LogOutcome.Error, spec.Outcome);
         Assert.Equal("plugin", spec.Fields.Values["origin"].Text);
         Assert.Equal("submit", spec.Fields.Values["action"].Text);
         Assert.Equal(["action", "origin"], spec.Fields.Values.Keys.Order().ToArray());
-        Assert.True(LogCatalog.CreateCore().TryGet(spec.EventCode, out var definition));
+        Assert.True(LogCatalog.CreateCore().TryGet(spec.EventCode, out LogEventDefinition? definition));
         Assert.Null(definition.AliasOf);
         Assert.True(definition.AcceptsFields(spec.Fields));
         Assert.True(definition.AllowsOutcome(spec.Outcome));
@@ -375,7 +375,7 @@ public sealed class EngineLoggingTests
             new SystemLogTimeSource(),
             options);
         var log = new EngineLog(pipeline, new RecordingLogRefHasher());
-        var operation = log.NewOperation(
+        OperationContext operation = log.NewOperation(
             correlationId: "0123456789abcdef0123456789abcdef",
             workspace: "/repo/root",
             taskId: "task-raw",
@@ -387,8 +387,8 @@ public sealed class EngineLoggingTests
         await pipeline.FlushAsync();
 
         // Assert
-        var records = sink.Snapshot();
-        var dispatch = Assert.Single(records, record => record.Event == "engine.command.dispatch");
+        IReadOnlyList<LogRecord> records = sink.Snapshot();
+        LogRecord dispatch = Assert.Single(records, record => record.Event == "engine.command.dispatch");
         Assert.Equal(LogLevel.Info, dispatch.Level);
         Assert.Equal(LogSubsystem.Method, dispatch.Subsystem);
         Assert.Equal(LogOutcome.Ok, dispatch.Outcome);
@@ -397,7 +397,7 @@ public sealed class EngineLoggingTests
         Assert.Equal("11111111111111111111111111111111", dispatch.WorkspaceRef);
         Assert.Equal("22222222222222222222222222222222", dispatch.TaskRef);
         Assert.Equal("33333333333333333333333333333333", dispatch.SessionRef);
-        var action = Assert.Single(records, record => record.Event == "ui.action.invoke");
+        LogRecord action = Assert.Single(records, record => record.Event == "ui.action.invoke");
         Assert.Equal(LogLevel.Info, action.Level);
         Assert.Equal(LogSubsystem.Ui, action.Subsystem);
         Assert.Equal(LogOutcome.Ok, action.Outcome);
@@ -422,7 +422,7 @@ public sealed class EngineLoggingTests
         log.LoggingFallback("store_busy");
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("engine.logging.fallback", spec.EventCode);
         Assert.Equal("store_busy", spec.Fields.Values["reason"].Text);
     }
@@ -434,13 +434,13 @@ public sealed class EngineLoggingTests
         // Arrange
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
-        var operation = log.NewOperation();
+        OperationContext operation = log.NewOperation();
 
         // Act
         log.ConfigReloaded(operation, 3);
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("engine.config.reloaded", spec.EventCode);
         Assert.Equal(3, spec.Fields.Values["revision"].IntegerValue);
     }
@@ -452,13 +452,13 @@ public sealed class EngineLoggingTests
         // Arrange
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
-        var operation = log.NewOperation();
+        OperationContext operation = log.NewOperation();
 
         // Act
         log.ConfigReloadRejected(operation, "invalid_config");
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("engine.config.reload_rejected", spec.EventCode);
         Assert.Equal("invalid_config", spec.Fields.Values["reason"].Text);
     }
@@ -518,7 +518,7 @@ public sealed class EngineLoggingTests
         // Arrange
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
-        var drops = DropTelemetry(LogDropReason.QueueFull, 3L);
+        LogDropTelemetry drops = DropTelemetry(LogDropReason.QueueFull, 3L);
         log.ReportDrops(drops);
 
         // Act
@@ -559,7 +559,7 @@ public sealed class EngineLoggingTests
         }
 
         var log = new EngineLog(write);
-        var drops = DropTelemetry(LogDropReason.QueueFull, 3L);
+        LogDropTelemetry drops = DropTelemetry(LogDropReason.QueueFull, 3L);
         log.ReportDrops(drops);
 
         // Act
@@ -629,7 +629,7 @@ public sealed class EngineLoggingTests
     {
         // Arrange
         var catalog = LogCatalog.CreateCore();
-        var specs = new[]
+        LogEventSpec[] specs = new[]
         {
             new LogEventSpec("engine.host.start", LogLevel.Info, fields: ProtocolFields()),
             new LogEventSpec("engine.host.stop", LogLevel.Info, fields: UptimeFields()),
@@ -662,7 +662,7 @@ public sealed class EngineLoggingTests
 
         // Act
         var admitted = specs
-            .Select(spec => catalog.TryGet(spec.EventCode, out var definition)
+            .Select(spec => catalog.TryGet(spec.EventCode, out LogEventDefinition? definition)
                 && definition.AcceptsFields(spec.Fields)
                 && (spec.ErrorCode is null || definition.AllowedErrors.Contains(spec.ErrorCode))
                 && definition.AllowsOutcome(spec.Outcome))
@@ -685,7 +685,7 @@ public sealed class EngineLoggingTests
     public void ReadMethodsClassifyAsQueries(string method)
     {
         // Act
-        var kind = EngineMethods.Classify(method);
+        EngineDispatchKind kind = EngineMethods.Classify(method);
 
         // Assert
         Assert.Equal(EngineDispatchKind.Query, kind);
@@ -705,7 +705,7 @@ public sealed class EngineLoggingTests
     public void WriteMethodsClassifyAsCommands(string method)
     {
         // Act
-        var kind = EngineMethods.Classify(method);
+        EngineDispatchKind kind = EngineMethods.Classify(method);
 
         // Assert
         Assert.Equal(EngineDispatchKind.Command, kind);
@@ -717,7 +717,7 @@ public sealed class EngineLoggingTests
     public void QueryCatalogContainsOnlyQueryClassifications()
     {
         // Act
-        var classified = EngineMethods.QueryNames
+        EngineDispatchKind[] classified = EngineMethods.QueryNames
             .Select(EngineMethods.Classify)
             .Distinct()
             .ToArray();
@@ -734,7 +734,7 @@ public sealed class EngineLoggingTests
         using var document = JsonDocument.Parse("{}");
 
         // Act
-        var dispatch = EngineMethods.ClassifyRequest("list", document.RootElement);
+        EngineDispatchClass dispatch = EngineMethods.ClassifyRequest("list", document.RootElement);
 
         // Assert
         Assert.Equal(EngineDispatchKind.Query, dispatch.Kind);
@@ -758,7 +758,7 @@ public sealed class EngineLoggingTests
         using var document = JsonDocument.Parse($"{{\"name\":\"{name}\"}}");
 
         // Act
-        var dispatch = EngineMethods.ClassifyRequest("tool", document.RootElement);
+        EngineDispatchClass dispatch = EngineMethods.ClassifyRequest("tool", document.RootElement);
 
         // Assert
         Assert.Equal(expectedKind, dispatch.Kind.ToString());
@@ -779,7 +779,7 @@ public sealed class EngineLoggingTests
         using var document = JsonDocument.Parse(parameters);
 
         // Act
-        var dispatch = EngineMethods.ClassifyRequest("tool", document.RootElement);
+        EngineDispatchClass dispatch = EngineMethods.ClassifyRequest("tool", document.RootElement);
 
         // Assert
         Assert.Equal(EngineDispatchKind.Command, dispatch.Kind);
@@ -792,10 +792,10 @@ public sealed class EngineLoggingTests
     {
         // Arrange
         var log = new EngineLog(new RecordingLogWrite());
-        var first = log.NewOperation();
+        OperationContext first = log.NewOperation();
 
         // Act
-        var second = log.NewOperation();
+        OperationContext second = log.NewOperation();
 
         // Assert
         Assert.NotEqual(first.CorrelationId, second.CorrelationId);
@@ -803,7 +803,7 @@ public sealed class EngineLoggingTests
     }
 
     // Test kind: collaboration test. One request operation carries the inbound
-    // correlation id and only the hashed reference pseudonyms from the port;
+    // correlation id and only the hashed reference pseudonyms from the port, so
     // the raw identifiers never enter the operation context.
     [Fact]
     public void NewOperationPropagatesInboundCorrelationAndHashedReferences()
@@ -815,7 +815,7 @@ public sealed class EngineLoggingTests
         const string correlation = "0123456789abcdef0123456789abcdef";
 
         // Act
-        var operation = log.NewOperation(
+        OperationContext operation = log.NewOperation(
             correlation,
             "/workspace/raw",
             "task-raw",
@@ -850,7 +850,7 @@ public sealed class EngineLoggingTests
         var log = new EngineLog(new RecordingLogWrite());
 
         // Act
-        var operation = log.NewOperation(inbound);
+        OperationContext operation = log.NewOperation(inbound);
 
         // Assert
         Assert.Equal(32, operation.CorrelationId.Length);
@@ -868,7 +868,7 @@ public sealed class EngineLoggingTests
         const string correlation = "fedcba9876543210fedcba9876543210";
 
         // Act
-        var operation = log.NewOperation(
+        OperationContext operation = log.NewOperation(
             correlation,
             "/workspace/raw",
             "task-raw",
@@ -890,7 +890,7 @@ public sealed class EngineLoggingTests
             "{\"name\":\"fleet_show\",\"input\":{\"id\":\"T-1\"}}");
 
         // Act
-        var parameters = EngineMethods.LoggingParameters("tool", document.RootElement);
+        JsonElement parameters = EngineMethods.LoggingParameters("tool", document.RootElement);
 
         // Assert
         Assert.Equal("T-1", parameters.GetProperty("id").GetString());
@@ -908,7 +908,7 @@ public sealed class EngineLoggingTests
         using var document = JsonDocument.Parse(json);
 
         // Act
-        var parameters = EngineMethods.LoggingParameters(method, document.RootElement);
+        JsonElement parameters = EngineMethods.LoggingParameters(method, document.RootElement);
 
         // Assert
         Assert.Equal(document.RootElement.GetRawText(), parameters.GetRawText());
@@ -1021,7 +1021,7 @@ public sealed class EngineLoggingTests
         try
         {
             // Act
-            var operation = runtime.Log.NewOperation(
+            OperationContext operation = runtime.Log.NewOperation(
                 "0123456789abcdef0123456789abcdef",
                 "/workspace/raw",
                 "task-raw",
@@ -1046,7 +1046,7 @@ public sealed class EngineLoggingTests
     {
         // Arrange
         var sink = new TestLogSink();
-        var store = new TrackingDisposable();
+        using var store = new TrackingDisposable();
         var runtime = new EngineLoggingRuntime(
             new LogStoreLayout("engine-runtime-stop"),
             _ => Backend(sink, store));
@@ -1088,7 +1088,7 @@ public sealed class EngineLoggingTests
             SinkRetryDelay = TimeSpan.FromMilliseconds(1),
             SinkRetryBudget = TimeSpan.FromMilliseconds(10),
         };
-        var store = new TrackingDisposable();
+        using var store = new TrackingDisposable();
         var runtime = new EngineLoggingRuntime(
             new LogStoreLayout("engine-runtime-flush-failure"),
             _ => Backend(sink, store, options: options));
@@ -1121,51 +1121,11 @@ public sealed class EngineLoggingTests
     {
         // Arrange
         var log = new NullEngineLog();
-        var operation = log.NewOperation();
+        OperationContext operation = log.NewOperation();
 
         // Act
-        var exception = Record.Exception(() =>
-        {
-            switch (eventName)
-            {
-                case "pipeline-start":
-                    log.PipelineStarted();
-                    break;
-                case "host-start":
-                    log.HostStarted(12);
-                    break;
-                case "dispatch":
-                    log.Dispatch(operation, EngineDispatchKind.Command, "add", LogOutcome.Ok, 1, null);
-                    break;
-                case "user-action":
-                    log.UserAction(operation, "add", LogOutcome.Ok);
-                    break;
-                case "rejected":
-                    log.RequestRejected(operation, "add", "invalid_params");
-                    break;
-                case "peak-hours":
-                    log.PeakHourDecision(operation, true, "01:00-04:00");
-                    break;
-                case "loop-stall":
-                    log.LoopStall(operation, new LoopStallLogEntry("restart", "stalled", 10, 700, null));
-                    break;
-                case "fallback":
-                    log.LoggingFallback("store_busy");
-                    break;
-                case "config-reloaded":
-                    log.ConfigReloaded(operation, 2);
-                    break;
-                case "config-rejected":
-                    log.ConfigReloadRejected(operation, "invalid_config");
-                    break;
-                case "host-stop":
-                    log.HostStopped(12, TimeSpan.Zero);
-                    break;
-                case "pipeline-stop":
-                    log.PipelineStopped();
-                    break;
-            }
-        });
+        Exception exception = Record.Exception(() =>
+            InvokeNullEngineLog(log, operation, eventName));
 
         // Assert
         Assert.Null(exception);
@@ -1258,7 +1218,7 @@ public sealed class EngineLoggingTests
         try
         {
             // Act
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
                 async () => await runtime.StartAsync(12));
 
             // Assert
@@ -1280,7 +1240,7 @@ public sealed class EngineLoggingTests
             _ => Backend(new TestLogSink()));
 
         // Act
-        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
             async () => await runtime.StopAsync(12, TimeSpan.Zero));
 
         // Assert
@@ -1298,7 +1258,7 @@ public sealed class EngineLoggingTests
             _ => Backend(new TestLogSink()));
 
         // Act
-        var exception = Record.Exception(runtime.ReportDrops);
+        Exception exception = Record.Exception(runtime.ReportDrops);
 
         // Assert
         Assert.Null(exception);
@@ -1310,7 +1270,7 @@ public sealed class EngineLoggingTests
     public void RuntimeRequiresALayout()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(
             () => new EngineLoggingRuntime(null!, _ => Backend(new TestLogSink())));
 
         // Assert
@@ -1322,7 +1282,7 @@ public sealed class EngineLoggingTests
     public void RuntimeRequiresAnOpenFactory()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(
             () => new EngineLoggingRuntime(new LogStoreLayout("engine-runtime-null"), null!));
 
         // Assert
@@ -1397,7 +1357,7 @@ public sealed class EngineLoggingTests
         var layout = new ThrowingLayout(new UnauthorizedAccessException("denied"));
 
         // Act
-        var backend = EngineLoggingComposition.Open(layout);
+        EngineLoggingBackend backend = EngineLoggingComposition.Open(layout);
 
         try
         {
@@ -1420,7 +1380,7 @@ public sealed class EngineLoggingTests
         var layout = new ThrowingLayout(new InvalidOperationException("unexpected"));
 
         // Act
-        var exception = Assert.Throws<InvalidOperationException>(
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
             () => EngineLoggingComposition.Open(layout));
 
         // Assert
@@ -1437,7 +1397,7 @@ public sealed class EngineLoggingTests
         using var document = JsonDocument.Parse("{\"origin\":\"plugin\",\"records\":[]}");
 
         // Act
-        var result = logging.Ingest(document.RootElement, "/workspace");
+        EngineLogIngressResult result = logging.Ingest(document.RootElement, "/workspace");
 
         // Assert
         Assert.Equal(0, result.Accepted);
@@ -1459,7 +1419,7 @@ public sealed class EngineLoggingTests
         using var document = JsonDocument.Parse("{\"origin\":\"plugin\",\"records\":[]}");
 
         // Act
-        var exception = Assert.Throws<InvalidOperationException>(
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
             () => runtime.Ingest(document.RootElement, "/workspace"));
 
         // Assert
@@ -1490,7 +1450,7 @@ public sealed class EngineLoggingTests
         try
         {
             using var document = JsonDocument.Parse(
-                $$"""
+                """
                 {
                   "root": "/repo",
                   "origin": "gui",
@@ -1522,8 +1482,8 @@ public sealed class EngineLoggingTests
         Assert.Equal(0, result.Dropped);
         Assert.True(result.Stored);
         Assert.Equal("debug", result.MinLevel);
-        var records = sink.Snapshot();
-        var record = Assert.Single(records, item => item.Event == "plugin.rpc.call");
+        IReadOnlyList<LogRecord> records = sink.Snapshot();
+        LogRecord record = Assert.Single(records, item => item.Event == "plugin.rpc.call");
         Assert.Equal(LogProcess.Engine, record.Process);
         Assert.Equal(options.Instance, record.Instance);
         Assert.Equal("0.8.1", record.Build);
@@ -1554,11 +1514,79 @@ public sealed class EngineLoggingTests
     public void OpenRequiresALayout()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(
             () => EngineLoggingComposition.Open(null!));
 
         // Assert
         Assert.Equal("layout", exception.ParamName);
+    }
+
+    private static void InvokeNullEngineLog(
+        NullEngineLog log,
+        OperationContext operation,
+        string eventName)
+    {
+        if (TryInvokeLifecycle(log, eventName))
+        {
+            return;
+        }
+
+        InvokeOperation(log, operation, eventName);
+    }
+
+    private static bool TryInvokeLifecycle(NullEngineLog log, string eventName)
+    {
+        switch (eventName)
+        {
+            case "pipeline-start":
+                log.PipelineStarted();
+                return true;
+            case "host-start":
+                log.HostStarted(12);
+                return true;
+            case "fallback":
+                log.LoggingFallback("store_busy");
+                return true;
+            case "host-stop":
+                log.HostStopped(12, TimeSpan.Zero);
+                return true;
+            case "pipeline-stop":
+                log.PipelineStopped();
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static void InvokeOperation(
+        NullEngineLog log,
+        OperationContext operation,
+        string eventName)
+    {
+        switch (eventName)
+        {
+            case "dispatch":
+                log.Dispatch(operation, EngineDispatchKind.Command, "add", LogOutcome.Ok, 1, null);
+                break;
+            case "user-action":
+                log.UserAction(operation, "add", LogOutcome.Ok);
+                break;
+            case "rejected":
+                log.RequestRejected(operation, "add", "invalid_params");
+                break;
+            case "peak-hours":
+                log.PeakHourDecision(operation, true, "01:00-04:00");
+                break;
+            case "loop-stall":
+                log.LoopStall(operation, new LoopStallLogEntry("restart", "stalled", 10, 700, null));
+                break;
+            case "config-reloaded":
+                log.ConfigReloaded(operation, 2);
+                break;
+            case "config-rejected":
+                log.ConfigReloadRejected(operation, "invalid_config");
+                break;
+        }
     }
 
     private static EngineLoggingBackend Backend(
@@ -1566,23 +1594,30 @@ public sealed class EngineLoggingTests
         IDisposable? store = null,
         string? fallbackReason = null,
         LogPipelineOptions? options = null,
-        LogCatalog? catalog = null)
-    {
-        var pipeline = LoggingComposition.CreatePipeline(
-            options ?? new LogPipelineOptions
-            {
-                Instance = LogPipelineOptions.NewInstanceId(),
-                Build = "0.8.1",
-                Process = LogProcess.Engine,
-            },
-            sink,
-            TestClocks.Fixed(LoggingFixtures.Timestamp));
-        return new EngineLoggingBackend(pipeline, store, fallbackReason)
+        LogCatalog? catalog = null) =>
+        BuildBackend(() => new EngineLoggingBackend(
+            new LogPipeline(
+                sink,
+                new BoundedLogQueue(LogQueueLimits.Producer, new MonitorLogQueueGate()),
+                LogCatalog.CreateCore(),
+                new FleetRedactor(),
+                TestClocks.Fixed(LoggingFixtures.Timestamp),
+                new SystemLogTimeSource(),
+                options ?? new LogPipelineOptions
+                {
+                    Instance = LogPipelineOptions.NewInstanceId(),
+                    Build = "0.8.1",
+                    Process = LogProcess.Engine,
+                }),
+            store,
+            fallbackReason)
         {
             Sink = sink,
             Catalog = catalog ?? LogCatalog.CreateCore(),
-        };
-    }
+        });
+
+    private static EngineLoggingBackend BuildBackend(
+        Func<EngineLoggingBackend> create) => create();
 
     private static LogFields ProtocolFields() =>
         LogFields.From(("protocol", LogValue.FromInteger(12)));
