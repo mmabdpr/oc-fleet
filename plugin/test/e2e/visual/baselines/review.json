@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Reviewed baselines after restoring compact toolbar; selected-VM analyzer measured 230px column header at 14px title/4px gap/8px pad needs 245px vs 212px and loading/error counts still need 227px at 11px title/2px gap, so 10px title/2px gap/2px pad fits 222px of 224px; inspected screenshots",
+  "note": "Render TUI frames with fixed monospace glyph cells and refresh reviewed screenshots",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -145,63 +145,63 @@
     },
     {
       "path": "screenshots/tui/tui-blocked.svg",
-      "sha256": "c88a6cb692e63a43070af8b3aecb3c82b7a5bc97651484376469f6d00a54869d"
+      "sha256": "1e81df9a199d90ddbaad43f1568ae8cdd662deff16c3fe5a495f9ea114e14d8e"
     },
     {
       "path": "screenshots/tui/tui-empty.svg",
-      "sha256": "175e3154de8556984af720318cde9a98c19e61a913f1660cd3d8806bc71f2aec"
+      "sha256": "1eeddc90db96f72c1c07c69c02bcd5f7af6f1f0a08aef462c9f26eac6d00b8b0"
     },
     {
       "path": "screenshots/tui/tui-error.svg",
-      "sha256": "210a06d0c2102f723de2c77344c8f9c9cf80f70b417bd445aa7f5e7a3e7f8c46"
+      "sha256": "368af99df6d90682204a37a12c04398d81027746be00e0b4ce2525fe7097b6f4"
     },
     {
       "path": "screenshots/tui/tui-glossary.svg",
-      "sha256": "23dd5fca6920344f865cebbc78820e75d49e98d8602e514cf158b3ce45e495eb"
+      "sha256": "9a47eea5e01e2c237864f3579ac29af4b8bc06bb1079d4c3b2475bd7bfeae99f"
     },
     {
       "path": "screenshots/tui/tui-help.svg",
-      "sha256": "032b81e10ad975c3af4c5e38eb757778f5ccaa946e8f112106edefdf2aba4703"
+      "sha256": "0f031ee2baf97c12a29906ebaf67f6dbb29a2a4d469e053c2adcd0fe7ff6fa3c"
     },
     {
       "path": "screenshots/tui/tui-loading.svg",
-      "sha256": "6b650679e26bfd26ba4030f1bb4382f07a5c886631c034a1a784c9b447c55aee"
+      "sha256": "6d4086805a117553ba34e4a049bbf444fbef2e02653d7044cdf140ebfef3fa03"
     },
     {
       "path": "screenshots/tui/tui-orchestrator-open.svg",
-      "sha256": "b6c391685da1981cef511c03fde4caf5d0f1e1bb4d59af0bf724a25052d4f565"
+      "sha256": "491bf550750f037ad4b7331f218bfc31b962f1bb0ae5041b2d7bd235f2c5e20d"
     },
     {
       "path": "screenshots/tui/tui-orchestrator-return.svg",
-      "sha256": "4821899c29d1959e38ca9ca5cb19467cceecc8bfc13cc7d6064b3b2ff3615efb"
+      "sha256": "c90a0dcb4abf26391185f9649eee495ba7655909ca42f9167038ea6dec1526ff"
     },
     {
       "path": "screenshots/tui/tui-panel-narrow.svg",
-      "sha256": "d4cafa909d638eb46613f355e5732fee49821e934b2b57fb66c96af03ce42e91"
+      "sha256": "34d857fe85ce71edde28451074e80d989898dc030e9a3c5a28db27e27262030e"
     },
     {
       "path": "screenshots/tui/tui-panel-populated.svg",
-      "sha256": "8033a4057860fe6adb45ac4b6fa05aa4ce75f5ff62da3785704468537ab1e50d"
+      "sha256": "a8a7d91cd85a3d6c46765e2d5e4beb9ab266a62366d38029b391fa9f18837ef3"
     },
     {
       "path": "screenshots/tui/tui-popup.svg",
-      "sha256": "38099bff4a133adebdc1563757b63636d82d8f5ebe3ed8b6f4c0315c6a347274"
+      "sha256": "295ac7eb8016d2ac1a3728f09de35813c5b679d4b11e8ec9220c53544be19bce"
     },
     {
       "path": "screenshots/tui/tui-sort-dialog.svg",
-      "sha256": "552d59ff34a33c2efb162ef7d5c14c6cf48bc2a82927311576b364c8df98dc8f"
+      "sha256": "f72ad262d5ee28d48644bb6410f6d6c94021b556f5a3ee7c7602f0c2ed96af03"
     },
     {
       "path": "screenshots/tui/tui-tags-board-filter.svg",
-      "sha256": "006fea87d13325bf7d8da297b8eb95ace2d973a9dfb329dd18a0a716d43b388c"
+      "sha256": "760bde4c45f0cdc4ff8d3aaa7059b0f7e63d4a13ae0759ff5fe041928107fbee"
     },
     {
       "path": "screenshots/tui/tui-tags-lane-filter.svg",
-      "sha256": "bcf060d3c3e300d57d02d05f9591ac4170c87a1ff44cb57935a20402f8e8b536"
+      "sha256": "3e5f98a9b2667a9a38b9ebc6635018aabf90e61b1ec53250acc96e2196b29250"
     },
     {
       "path": "screenshots/tui/tui-tags.svg",
-      "sha256": "e8e6cea83de949707b6dc7ad540badcbed42cf1bc02c5117376842c3e6dd38d3"
+      "sha256": "e63786dcabc69ce67a520eeb71ff68d3a498789575e97dab0b181dec4e858c6d"
     },
     {
       "path": "tui/tui-blocked.txt",

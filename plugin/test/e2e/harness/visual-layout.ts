@@ -585,14 +585,15 @@ export function renderTerminalFrameSvg(frame: string, options: { cols: number; r
     const escaped = lines
         .map((line, index) => {
             const text = line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+            const x = Array.from(line, (_, position) => (padding + position * charWidth).toFixed(1)).join(" ")
             const y = padding + (index + 1) * lineHeight - 4
-            return `<text x="${padding}" y="${y}" xml:space="preserve">${text}</text>`
+            return `<text x="${x || padding.toFixed(1)}" y="${y}" xml:space="preserve">${text}</text>`
         })
         .join("\n")
     return [
         `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
         `<rect width="${width}" height="${height}" fill="#0b0f14"/>`,
-        `<g fill="#d7dde5" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">`,
+        `<g fill="#d7dde5" font-family="Menlo, 'DejaVu Sans Mono', monospace" font-size="14">`,
         escaped,
         `</g>`,
         `</svg>`,

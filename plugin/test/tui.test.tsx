@@ -1117,7 +1117,7 @@ describe("TUI board shell (state-based render tests)", () => {
         }
     })
 
-    it("renders Doing cards and counts that sit beyond the first list page", async () => {
+    it("renders In progress cards and counts that sit beyond the first list page", async () => {
         // Arrange
         const harness = createHarness()
         wirePaginatedBoard(harness, () => pagedBoardTasks())
@@ -1140,7 +1140,7 @@ describe("TUI board shell (state-based render tests)", () => {
         }
     })
 
-    it("updates Doing cards and counts after a status change and silent refresh", async () => {
+    it("updates In progress cards and counts after a status change and silent refresh", async () => {
         // Arrange
         vi.useFakeTimers()
         const harness = createHarness()

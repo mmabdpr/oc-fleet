@@ -27,9 +27,12 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   and checks row bounds, lane and card borders and padding, lane header
   integrity, popup border/footer overlap, and content outside the popup.
   `normalizeTuiFrame` makes frames diffable; `renderTerminalFrameSvg` renders a
-  frame as a standalone monochrome SVG with an explicit dark background so PNG
-  conversions stay readable (frames carry no ANSI color, so color and contrast
-  review uses the GUI PNGs).
+  frame as a standalone monochrome SVG with an explicit dark background and fixed
+  monospace cells (`Menlo, 'DejaVu Sans Mono', monospace`), placing each code
+  point with an explicit `x` position (`padding + index * 8.4`, one decimal) so
+  box borders stay aligned; empty lines keep only the left padding position. PNG
+  conversions use the same Chromium rasterizer for before/after captures
+  (frames carry no ANSI color, so color and contrast review uses the GUI PNGs).
 - `harness/visual-baseline.ts`: platform-tolerant GUI layout fingerprint
   (scenario, viewport width, container width from the panel, board dialog, or task
   dialog frame, column widths and card order, sorted rendered element keys) and

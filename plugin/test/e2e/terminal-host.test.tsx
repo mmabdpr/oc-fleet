@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { launchTuiHost, resolveTerminalAdapters } from "./harness/terminal-host.ts"
 import { permitUiExecutionGuard } from "./harness/ui-execution-guard.ts"
 import {
@@ -326,6 +326,22 @@ describe("terminal host orchestration (collaboration tests)", () => {
             expect(spawnOptions?.env.TUI_HOST_SCENARIO).toBe("orchestrator-open")
         } finally {
             await host.dispose()
+        }
+    })
+
+    it("does not inherit an ambient TUI orchestrator scenario when none is requested", async () => {
+        // Arrange
+        vi.stubEnv("TUI_HOST_SCENARIO", "orchestrator-return")
+        let setup: Awaited<ReturnType<typeof launchWithFakes>> | undefined
+        try {
+            // Act
+            setup = await launchWithFakes()
+
+            // Assert
+            expect(setup.spawnOptions()?.env.TUI_HOST_SCENARIO).toBeUndefined()
+        } finally {
+            await setup?.host.dispose()
+            vi.unstubAllEnvs()
         }
     })
 

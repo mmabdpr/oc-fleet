@@ -98,6 +98,7 @@ function childEnvironment(
     if (action) env.TUI_HOST_ACTION = action
     else delete env.TUI_HOST_ACTION
     if (scenario) env.TUI_HOST_SCENARIO = scenario
+    else delete env.TUI_HOST_SCENARIO
     return env
 }
 
