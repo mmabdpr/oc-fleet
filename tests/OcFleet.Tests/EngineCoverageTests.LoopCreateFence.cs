@@ -25,8 +25,8 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var first = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_1")));
-        var second = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_2")));
+        JsonElement first = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_1")));
+        JsonElement second = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_2")));
 
         // Assert
         Assert.Equal("reserved", first.GetProperty("action").GetString());
@@ -41,12 +41,12 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var reserved = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_1")));
+        JsonElement reserved = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_1")));
 
         // Act
-        var resolved = Json(harness.Dispatch(
+        JsonElement resolved = Json(harness.Dispatch(
             "loop_create_resolve", CreateParams("create_1", reserved.GetProperty("generation").GetInt64(), "ses_new")));
-        var next = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_2")));
+        JsonElement next = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_2")));
 
         // Assert
         Assert.Equal("resolved", resolved.GetProperty("action").GetString());
@@ -63,8 +63,8 @@ public sealed partial class EngineCoverageTests
         var generation = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_1"))).GetProperty("generation").GetInt64();
 
         // Act
-        var wrong = Json(harness.Dispatch("loop_create_release", CreateParams("create_9", generation)));
-        var released = Json(harness.Dispatch("loop_create_release", CreateParams("create_1", generation)));
+        JsonElement wrong = Json(harness.Dispatch("loop_create_release", CreateParams("create_9", generation)));
+        JsonElement released = Json(harness.Dispatch("loop_create_release", CreateParams("create_1", generation)));
 
         // Assert
         Assert.Equal("stale", wrong.GetProperty("action").GetString());
@@ -84,8 +84,8 @@ public sealed partial class EngineCoverageTests
         var generation = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_1"))).GetProperty("generation").GetInt64();
 
         // Act
-        var stale = Json(harness.Dispatch("loop_create_resolve", CreateParams("create_1", generation - 1, "ses_late")));
-        var second = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_2")));
+        JsonElement stale = Json(harness.Dispatch("loop_create_resolve", CreateParams("create_1", generation - 1, "ses_late")));
+        JsonElement second = Json(harness.Dispatch("loop_create_reserve", CreateParams("create_2")));
 
         // Assert
         Assert.Equal("stale", stale.GetProperty("action").GetString());
@@ -101,7 +101,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var error = Assert.Throws<FleetException>(() =>
+        FleetException error = Assert.Throws<FleetException>(() =>
             harness.Dispatch("loop_create_release", """{"id":"create_1","generation":"abc"}"""));
 
         // Assert
@@ -113,7 +113,7 @@ public sealed partial class EngineCoverageTests
     public void LoopCreateFenceMethodsAreCommands()
     {
         // Act
-        var kinds = CreateFenceMethods
+        EngineDispatchKind[] kinds = CreateFenceMethods
             .Select(EngineMethods.Classify)
             .ToArray();
 

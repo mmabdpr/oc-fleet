@@ -26,7 +26,7 @@ public sealed partial class EngineCoverageTests
         EnableAlwaysPeak(harness);
 
         // Act
-        var result = Json(harness.Dispatch("loop_preflight"));
+        JsonElement result = Json(harness.Dispatch("loop_preflight"));
 
         // Assert
         Assert.True(result.GetProperty("paused").GetBoolean());
@@ -42,7 +42,7 @@ public sealed partial class EngineCoverageTests
         EnableAlwaysPeak(harness);
 
         // Act
-        var result = Json(harness.Dispatch("status"));
+        JsonElement result = Json(harness.Dispatch("status"));
 
         // Assert
         Assert.True(result.GetProperty("paused").GetBoolean());
@@ -59,7 +59,7 @@ public sealed partial class EngineCoverageTests
         EnableAlwaysPeak(harness);
 
         // Act
-        var result = Json(harness.Dispatch("loop_ticker", """{"action":"claim","owner":"plugin","pid":7}"""));
+        JsonElement result = Json(harness.Dispatch("loop_ticker", """{"action":"claim","owner":"plugin","pid":7}"""));
 
         // Assert
         Assert.False(result.GetBoolean());
@@ -76,7 +76,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_ticker", """{"action":"claim","owner":"plugin","pid":7}""");
 
         // Act
-        var observation = harness.ObservePeakHours();
+        PeakHourObservation? observation = harness.ObservePeakHours();
 
         // Assert
         Assert.Equal(new PeakHourObservation(true, "00:00-24:00"), observation);
@@ -92,7 +92,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_preflight");
 
         // Act
-        var observation = harness.ObservePeakHours();
+        PeakHourObservation? observation = harness.ObservePeakHours();
 
         // Assert
         Assert.Null(observation);
@@ -113,7 +113,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_preflight");
 
         // Act
-        var observation = harness.ObservePeakHours();
+        PeakHourObservation? observation = harness.ObservePeakHours();
 
         // Assert
         Assert.Null(observation);
@@ -131,7 +131,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_preflight");
 
         // Act
-        var observation = harness.ObservePeakHours();
+        PeakHourObservation? observation = harness.ObservePeakHours();
 
         // Assert
         Assert.Null(observation);
@@ -149,7 +149,7 @@ public sealed partial class EngineCoverageTests
             InvalidPeakConfig);
 
         // Act
-        var result = Json(harness.Dispatch("loop_decision", "{}"));
+        JsonElement result = Json(harness.Dispatch("loop_decision", "{}"));
 
         // Assert
         Assert.Contains("peak_hour_auto_pause", result.GetProperty("config_diagnostic").GetString(), StringComparison.Ordinal);
@@ -166,7 +166,7 @@ public sealed partial class EngineCoverageTests
             InvalidPeakConfig);
 
         // Act
-        var result = Json(harness.Dispatch("status"));
+        JsonElement result = Json(harness.Dispatch("status"));
 
         // Assert
         Assert.False(result.GetProperty("paused").GetBoolean());
@@ -182,7 +182,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.ObservePeakHours();
 
         // Act
-        var observation = harness.ObservePeakHours();
+        PeakHourObservation? observation = harness.ObservePeakHours();
 
         // Assert
         Assert.Null(observation);
@@ -199,7 +199,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_status", "{}");
 
         // Act
-        var observation = harness.ObservePeakHours();
+        PeakHourObservation? observation = harness.ObservePeakHours();
 
         // Assert
         Assert.Equal(new PeakHourObservation(true, "00:00-24:00"), observation);
@@ -216,7 +216,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Loop.Pause("maintenance");
 
         // Act
-        var result = Json(harness.Dispatch("loop_resume"));
+        JsonElement result = Json(harness.Dispatch("loop_resume"));
 
         // Assert
         Assert.True(result.GetProperty("paused").GetBoolean());
@@ -235,7 +235,7 @@ public sealed partial class EngineCoverageTests
             """{"peak_hour_auto_pause":{"enabled":true,"days":["xyz"]}}""");
 
         // Act
-        var result = Json(harness.Dispatch("loop_preflight"));
+        JsonElement result = Json(harness.Dispatch("loop_preflight"));
 
         // Assert
         Assert.False(result.GetProperty("paused").GetBoolean());
@@ -252,7 +252,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_decision", "{}");
 
         // Act
-        var observation = harness.ObservePeakHours();
+        PeakHourObservation? observation = harness.ObservePeakHours();
 
         // Assert
         Assert.Equal(new PeakHourObservation(true, "00:00-24:00"), observation);

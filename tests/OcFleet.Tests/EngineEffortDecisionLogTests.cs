@@ -58,7 +58,7 @@ public sealed class EngineEffortDecisionLogTests : IDisposable
         var decision = new EffortDecision { Role = "architect", Level = "low", Reason = "pinned" };
 
         // Act
-        var exception = Record.Exception(() => log.Record(_root, null, decision));
+        Exception exception = Record.Exception(() => log.Record(_root, null, decision));
 
         // Assert
         Assert.Null(exception);

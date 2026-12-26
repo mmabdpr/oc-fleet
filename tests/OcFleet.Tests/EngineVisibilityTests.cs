@@ -8,7 +8,7 @@ public sealed class EngineVisibilityTests
     [Fact]
     public void BoardStatusOmitsEngineFieldsUntilPopulated()
     {
-        var status = Status();
+        BoardStatus status = Status();
 
         Assert.Null(status.EngineVersion);
         Assert.Null(status.EngineProtocol);
@@ -21,7 +21,7 @@ public sealed class EngineVisibilityTests
     [Fact]
     public void BoardStatusSerializesEngineVersionAndProtocol()
     {
-        var status = Status() with
+        BoardStatus status = Status() with
         {
             EngineVersion = "0.8.0",
             EngineProtocol = 12,

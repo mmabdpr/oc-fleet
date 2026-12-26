@@ -1,3 +1,4 @@
+using System.Text.Json;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -14,8 +15,8 @@ public sealed partial class EngineCoverageTests
 
     private static FleetTask ClaimedBy(Harness harness, string session)
     {
-        var board = TestBoards.Open(harness.Root);
-        var task = board.AddTask(new AddTaskRequest { Title = "owned", Acceptance = "done", Ready = true });
+        FleetBoard board = TestBoards.Open(harness.Root);
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "owned", Acceptance = "done", Ready = true });
         return board.ClaimTask(task.Id, "fleet-worker", session, null);
     }
 
@@ -24,11 +25,11 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var task = TestBoards.Open(harness.Root).AddTask(new AddTaskRequest { Title = "ready", Acceptance = "done", Ready = true });
+        FleetTask task = TestBoards.Open(harness.Root).AddTask(new AddTaskRequest { Title = "ready", Acceptance = "done", Ready = true });
         _ = harness.Dispatch("loop_fence", SessionParams("ses_old"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() =>
+        FleetException error = Assert.Throws<FleetException>(() =>
             harness.Dispatch("claim", $$"""{"id":"{{task.Id}}","session":"ses_old"}"""));
 
         // Assert
@@ -46,7 +47,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_fence", SessionParams("ses_old"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Dispatch(method, SessionParams("ses_old")));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Dispatch(method, SessionParams("ses_old")));
 
         // Assert
         Assert.Equal("loop_fenced", error.Code);
@@ -60,7 +61,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_fence", SessionParams("ses_old"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Dispatch("claim_next", SessionParams("ses_old")));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Dispatch("claim_next", SessionParams("ses_old")));
 
         // Assert
         Assert.Equal("this loop session was retired by a restart; it may not claim tasks or report ticks", error.Message);
@@ -71,11 +72,11 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var task = TestBoards.Open(harness.Root).AddTask(new AddTaskRequest { Title = "ready", Acceptance = "done", Ready = true });
+        FleetTask task = TestBoards.Open(harness.Root).AddTask(new AddTaskRequest { Title = "ready", Acceptance = "done", Ready = true });
         _ = harness.Dispatch("loop_fence", SessionParams("ses_old"));
 
         // Act
-        var claimed = Json(harness.Dispatch("claim", $$"""{"id":"{{task.Id}}","session":"ses_new"}"""));
+        JsonElement claimed = Json(harness.Dispatch("claim", $$"""{"id":"{{task.Id}}","session":"ses_new"}"""));
 
         // Assert
         Assert.Equal("ses_new", claimed.GetProperty("owner_session").GetString());
@@ -86,10 +87,10 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var task = ClaimedBy(harness, "ses_old");
+        FleetTask task = ClaimedBy(harness, "ses_old");
 
         // Act
-        var reply = Json(harness.Dispatch("loop_fence", SessionParams("ses_old")));
+        JsonElement reply = Json(harness.Dispatch("loop_fence", SessionParams("ses_old")));
 
         // Assert
         Assert.Equal("fenced", reply.GetProperty("action").GetString());
@@ -102,10 +103,10 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var task = ClaimedBy(harness, "ses_other");
+        FleetTask task = ClaimedBy(harness, "ses_other");
 
         // Act
-        var reply = Json(harness.Dispatch("loop_fence", SessionParams("ses_old")));
+        JsonElement reply = Json(harness.Dispatch("loop_fence", SessionParams("ses_old")));
 
         // Assert
         Assert.Equal(0, reply.GetProperty("requeued").GetArrayLength());
@@ -120,7 +121,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_fence", SessionParams("ses_old"));
 
         // Act
-        var again = Json(harness.Dispatch("loop_fence", SessionParams("ses_old")));
+        JsonElement again = Json(harness.Dispatch("loop_fence", SessionParams("ses_old")));
 
         // Assert
         Assert.Equal("already_fenced", again.GetProperty("action").GetString());
@@ -132,7 +133,7 @@ public sealed partial class EngineCoverageTests
         // Arrange
         using var harness = new Harness();
         _ = harness.Dispatch("loop_fence", SessionParams("ses_old"));
-        var task = ClaimedBy(harness, "ses_old");
+        FleetTask task = ClaimedBy(harness, "ses_old");
 
         // Act
         _ = harness.Dispatch("recover", "{}");
@@ -149,7 +150,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_fence", SessionParams("ses_old"));
 
         // Act
-        var placed = Json(harness.Dispatch("loop_place", SessionParams("ses_new")));
+        JsonElement placed = Json(harness.Dispatch("loop_place", SessionParams("ses_new")));
 
         // Assert
         Assert.Equal("placed", placed.GetProperty("action").GetString());
@@ -164,7 +165,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_fence", SessionParams("ses_old"));
 
         // Act
-        var refused = Json(harness.Dispatch("loop_place", SessionParams("ses_old")));
+        JsonElement refused = Json(harness.Dispatch("loop_place", SessionParams("ses_old")));
 
         // Assert
         Assert.Equal("refused", refused.GetProperty("action").GetString());
@@ -175,12 +176,12 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var board = TestBoards.Open(harness.Root);
-        var added = board.AddTask(new AddTaskRequest { Title = "unowned", Acceptance = "done", Ready = true });
-        var task = board.ClaimTask(added.Id, "fleet-worker", null, null);
+        FleetBoard board = TestBoards.Open(harness.Root);
+        FleetTask added = board.AddTask(new AddTaskRequest { Title = "unowned", Acceptance = "done", Ready = true });
+        FleetTask task = board.ClaimTask(added.Id, "fleet-worker", null, null);
 
         // Act
-        var reply = Json(harness.Dispatch("loop_fence", SessionParams("ses_old")));
+        JsonElement reply = Json(harness.Dispatch("loop_fence", SessionParams("ses_old")));
 
         // Assert
         Assert.Equal(0, reply.GetProperty("requeued").GetArrayLength());

@@ -112,7 +112,7 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        var stall = Assert.Single(logging.Events.Events, call => call.Event == "loop_stall");
+        EngineLogCall stall = Assert.Single(logging.Events.Events, call => call.Event == "loop_stall");
         Assert.Equal("restart", stall.Method);
         Assert.Equal("stalled:", stall.Detail);
     }

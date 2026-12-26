@@ -38,7 +38,7 @@ public sealed class EngineCqrsCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         var read = new RecordingReadPort();
         var details = new RecordingDetailReadPort();
         var deliveries = new RecordingDeliveryReadPort();
@@ -123,7 +123,7 @@ public sealed class EngineCqrsCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         var read = new RecordingReadPort();
         var details = new RecordingDetailReadPort();
         var deliveries = new RecordingDeliveryReadPort();
@@ -172,7 +172,7 @@ public sealed class EngineCqrsCoverageTests
     public void TagFilterReachesTheReadPortAndNoWritePort()
     {
         using var repo = new TempRepo();
-        var (adapter, read, writes, taskWrites) = TagAdapter(repo);
+        (FleetBoardAdapter? adapter, RecordingReadPort? read, RecordingWritePort? writes, RecordingTaskCommandPort? taskWrites) = TagAdapter(repo);
 
         _ = adapter.ListTasks(null, false, null, false, null, "web");
 
@@ -187,7 +187,7 @@ public sealed class EngineCqrsCoverageTests
     public void TaggedAddReachesTheWritePortAndNoReadPort()
     {
         using var repo = new TempRepo();
-        var (adapter, read, writes, taskWrites) = TagAdapter(repo);
+        (FleetBoardAdapter? adapter, RecordingReadPort? read, RecordingWritePort? writes, RecordingTaskCommandPort? taskWrites) = TagAdapter(repo);
 
         _ = adapter.AddTask(new AddTaskRequest { Title = "t", Tags = ["a", "b"] });
 
@@ -202,7 +202,7 @@ public sealed class EngineCqrsCoverageTests
     public void TaggedRefineReachesTheWritePortAndNoReadPort()
     {
         using var repo = new TempRepo();
-        var (adapter, read, writes, taskWrites) = TagAdapter(repo);
+        (FleetBoardAdapter? adapter, RecordingReadPort? read, RecordingWritePort? writes, RecordingTaskCommandPort? taskWrites) = TagAdapter(repo);
 
         _ = adapter.Refine("T-0001", true, "actor", new UpdateTaskRequest { Tags = [] });
 
@@ -234,7 +234,7 @@ public sealed class EngineCqrsCoverageTests
             "/repo");
 
         // Act
-        var result = port.Export("/exports/fleet.zip", includeConfig: true);
+        ExportFleetResult result = port.Export("/exports/fleet.zip", includeConfig: true);
 
         // Assert
         Assert.Equal("/exports/fleet.zip", result.Archive);
@@ -244,7 +244,7 @@ public sealed class EngineCqrsCoverageTests
         Assert.Equal(["/repo"], snapshots.Calls);
         Assert.Equal(["/repo"], attachments.Calls.Select(call => call.Root));
         Assert.Equal(snapshots.Bytes, Assert.Single(attachments.Calls).Snapshot);
-        var write = Assert.Single(writer.Calls);
+        (string Destination, ExportFleetPlan Plan) write = Assert.Single(writer.Calls);
         Assert.Equal("/exports/fleet.zip", write.Destination);
         Assert.Equal(result.Entries, write.Plan.Manifest.Entries);
     }
@@ -266,7 +266,7 @@ public sealed class EngineCqrsCoverageTests
         var port = new FleetImportPort(handler, "/repo");
 
         // Act
-        var result = port.Import("/imports/fleet.zip");
+        ImportFleetResult result = port.Import("/imports/fleet.zip");
 
         // Assert
         Assert.Equal("/imports/fleet.zip", result.Archive);
@@ -282,13 +282,13 @@ public sealed class EngineCqrsCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new OcFleet.Engine.FleetBoardSource(
+        IEngineBoard? board = new OcFleet.Engine.FleetBoardSource(
             new FleetRootPaths(TestFiles.FileSystem),
             TestBoards.Source(new SystemGitProbe()),
             TestClocks.Real(), TestFiles.FileSystem, new SystemGitProbe()).Open(repo.Root);
 
         // Act
-        var created = board!.AddTask(new AddTaskRequest
+        FleetTask created = board!.AddTask(new AddTaskRequest
         {
             Title = "Contract task",
             Acceptance = "done",
@@ -305,13 +305,13 @@ public sealed class EngineCqrsCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = new OcFleet.Engine.FleetBoardSource(
+        IEngineBoard? board = new OcFleet.Engine.FleetBoardSource(
             new FleetRootPaths(TestFiles.FileSystem),
             TestBoards.Source(new SystemGitProbe()),
             TestClocks.Real(), TestFiles.FileSystem, new SystemGitProbe()).Open(repo.Root);
 
         // Act
-        var status = board!.StatusSummary();
+        BoardStatus status = board!.StatusSummary();
 
         // Assert
         Assert.Equal(repo.Root, status.Root);
@@ -320,7 +320,7 @@ public sealed class EngineCqrsCoverageTests
 
     private static (OcFleet.Engine.FleetBoardAdapter Adapter, RecordingReadPort Read, RecordingWritePort Writes, RecordingTaskCommandPort TaskWrites) TagAdapter(TempRepo repo)
     {
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         var read = new RecordingReadPort();
         var writes = new RecordingWritePort();
         var taskWrites = new RecordingTaskCommandPort();
@@ -968,7 +968,7 @@ public sealed class EngineCqrsCoverageTests
         public BackupArchiveContents Read(string archive)
         {
             Reads.Add(archive);
-            var entries = new[]
+            BackupArchiveEntry[] entries = new[]
             {
                 new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()),
                 new BackupArchiveEntry("rules.json", "rules"u8.ToArray()),

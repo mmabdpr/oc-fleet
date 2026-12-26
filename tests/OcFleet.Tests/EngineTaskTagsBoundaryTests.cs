@@ -37,11 +37,11 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
         _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
         var path = DropTagsColumn(harness);
-        var engine = harness.CreateEngine();
+        IEngine engine = harness.CreateEngine();
         using var document = JsonDocument.Parse(parameters);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => engine.Dispatch(method, document.RootElement));
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch(method, document.RootElement));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);
@@ -56,7 +56,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
         var path = DropTagsColumn(harness);
         var backup = new VerifyOnlyBackupPort();
-        var engine = harness.CreateEngine(backupPorts: _ => backup);
+        IEngine engine = harness.CreateEngine(backupPorts: _ => backup);
         using var document = JsonDocument.Parse("{\"archive\":\"/imports/a.zip\",\"verify_only\":true}");
 
         // Act
@@ -108,7 +108,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
         _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
         var path = DropTagsColumn(harness);
-        var engine = harness.CreateEngine();
+        IEngine engine = harness.CreateEngine();
         using var document = JsonDocument.Parse("{}");
 
         // Act
@@ -135,7 +135,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
         _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
         var path = DropTagsColumn(harness);
-        var engine = harness.CreateEngine();
+        IEngine engine = harness.CreateEngine();
         using var document = JsonDocument.Parse("{}");
 
         // Act
@@ -153,7 +153,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("add", "{\"title\":\"present\"}");
 
         // Act
-        var status = Json(harness.Dispatch("board_review_status", "{}"));
+        JsonElement status = Json(harness.Dispatch("board_review_status", "{}"));
 
         // Assert
         Assert.True(status.GetProperty("due").GetBoolean());
@@ -190,7 +190,7 @@ public sealed partial class EngineCoverageTests
                 Pooling = false,
             }.ToString());
         connection.Open();
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "DROP TABLE attachments";
         _ = command.ExecuteNonQuery();
     }
@@ -201,7 +201,7 @@ public sealed partial class EngineCoverageTests
         using var connection = new SqliteConnection(
             new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         connection.Open();
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'attachments'";
         return Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
     }
@@ -216,10 +216,10 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("add", "{\"title\":\"plain\"}");
 
         // Act
-        var result = Json(harness.Dispatch(method, "{\"id\":\"T-0001\"}"));
+        JsonElement result = Json(harness.Dispatch(method, "{\"id\":\"T-0001\"}"));
 
         // Assert
-        var task = method == "list" ? result[0] : result;
+        JsonElement task = method == "list" ? result[0] : result;
         Assert.Equal(JsonValueKind.Array, task.GetProperty("tags").ValueKind);
         Assert.Equal(0, task.GetProperty("tags").GetArrayLength());
     }
@@ -234,10 +234,10 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("add", added);
 
         // Act
-        var result = Json(harness.Dispatch("board_tasks", "{}"));
+        JsonElement result = Json(harness.Dispatch("board_tasks", "{}"));
 
         // Assert
-        Assert.True(result[0].TryGetProperty("tags", out var tags), "board_tasks omits tags");
+        Assert.True(result[0].TryGetProperty("tags", out JsonElement tags), "board_tasks omits tags");
         Assert.Equal(expected, tags.EnumerateArray().Select(static tag => tag.GetString()));
     }
 
@@ -252,11 +252,11 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
         var path = DropTagsColumn(harness);
         var opens = new CountingBoardSource();
-        var engine = harness.CreateEngine(wrapBoards: opens.Wrap, processes: new GhScriptRunner());
+        IEngine engine = harness.CreateEngine(wrapBoards: opens.Wrap, processes: new GhScriptRunner());
         using var document = JsonDocument.Parse(DiscoveredExportPlan);
 
         // Act
-        var plan = Json(engine.Dispatch("sync_plan", document.RootElement));
+        JsonElement plan = Json(engine.Dispatch("sync_plan", document.RootElement));
 
         // Assert
         Assert.Equal("export_new", plan.GetProperty("actions")[0].GetProperty("action").GetString());
@@ -272,7 +272,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
         var path = DropTagsColumn(harness);
         var opens = new CountingBoardSource();
-        var engine = harness.CreateEngine(wrapBoards: opens.Wrap);
+        IEngine engine = harness.CreateEngine(wrapBoards: opens.Wrap);
         using var document = JsonDocument.Parse("{\"success\":true}");
 
         // Act
@@ -291,7 +291,7 @@ public sealed partial class EngineCoverageTests
         // Arrange
         using var harness = new Harness();
         _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
-        var engine = harness.CreateEngine(processes: new GhScriptRunner());
+        IEngine engine = harness.CreateEngine(processes: new GhScriptRunner());
         using var warm = JsonDocument.Parse("{}");
         _ = engine.Dispatch("list", warm.RootElement);
         DropAttachmentsTable(harness);
@@ -315,11 +315,11 @@ public sealed partial class EngineCoverageTests
         harness.ClearBoardPool();
         File.Delete(FleetRoot.BoardPath(harness.Root));
         var opens = new CountingBoardSource();
-        var engine = harness.CreateEngine(wrapBoards: opens.Wrap);
+        IEngine engine = harness.CreateEngine(wrapBoards: opens.Wrap);
         using var document = JsonDocument.Parse(parameters);
 
         // Act
-        var status = Json(engine.Dispatch("loop_tick", document.RootElement));
+        JsonElement status = Json(engine.Dispatch("loop_tick", document.RootElement));
 
         // Assert
         Assert.Equal(0, opens.Count);
@@ -334,13 +334,13 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
         var path = DropTagsColumn(harness);
         var opens = new CountingBoardSource();
-        var engine = harness.CreateEngine(wrapBoards: opens.Wrap, processes: new GhScriptRunner());
+        IEngine engine = harness.CreateEngine(wrapBoards: opens.Wrap, processes: new GhScriptRunner());
         using var enable = JsonDocument.Parse("{\"provider\":\"github\",\"mode\":\"export\",\"export_new\":true,\"board\":{\"owner\":\"o\",\"repo\":\"r\"},\"confirmed\":true}");
         _ = engine.Dispatch("sync_enable", enable.RootElement);
         using var document = JsonDocument.Parse("{\"dry_run\":true}");
 
         // Act
-        var run = Json(engine.Dispatch("sync_now", document.RootElement));
+        JsonElement run = Json(engine.Dispatch("sync_now", document.RootElement));
 
         // Assert
         Assert.Equal(JsonValueKind.Object, run.ValueKind);
@@ -354,14 +354,14 @@ public sealed partial class EngineCoverageTests
         // Arrange
         using var harness = new Harness();
         _ = harness.Dispatch("add", "{\"title\":\"present\"}");
-        var engine = harness.CreateEngine();
+        IEngine engine = harness.CreateEngine();
         using var warm = JsonDocument.Parse("{}");
         _ = engine.Dispatch("list", warm.RootElement);
         DropAttachmentsTable(harness);
         using var document = JsonDocument.Parse("{}");
 
         // Act
-        var review = Json(engine.Dispatch("board_review", document.RootElement));
+        JsonElement review = Json(engine.Dispatch("board_review", document.RootElement));
 
         // Assert
         Assert.True(review.GetProperty("created").GetBoolean());
@@ -376,11 +376,11 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("add", "{\"title\":\"legacy\"}");
         var path = DropTagsColumn(harness);
         var opens = new CountingBoardSource();
-        var engine = harness.CreateEngine(wrapBoards: opens.Wrap);
+        IEngine engine = harness.CreateEngine(wrapBoards: opens.Wrap);
         using var document = JsonDocument.Parse("{}");
 
         // Act
-        var status = Json(engine.Dispatch("board_review_complete", document.RootElement));
+        JsonElement status = Json(engine.Dispatch("board_review_complete", document.RootElement));
 
         // Assert
         Assert.NotNull(status.GetProperty("last_reviewed_at").GetString());
@@ -450,7 +450,7 @@ public sealed partial class EngineCoverageTests
             new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
         {
             connection.Open();
-            using var command = connection.CreateCommand();
+            using SqliteCommand command = connection.CreateCommand();
             command.CommandText = "ALTER TABLE tasks DROP COLUMN tags_json";
             _ = command.ExecuteNonQuery();
         }
@@ -464,7 +464,7 @@ public sealed partial class EngineCoverageTests
         using var connection = new SqliteConnection(
             new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
         connection.Open();
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'tags_json'";
         return Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
     }

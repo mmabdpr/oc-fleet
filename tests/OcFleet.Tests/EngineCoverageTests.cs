@@ -21,7 +21,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Loop.Pause("maintenance");
 
         // Act
-        var result = Json(harness.Dispatch("status"));
+        JsonElement result = Json(harness.Dispatch("status"));
 
         // Assert
         Assert.True(result.GetProperty("paused").GetBoolean());
@@ -39,7 +39,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Loop.Pause("maintenance");
 
         // Act
-        var result = Json(harness.Dispatch("needs_tick"));
+        JsonElement result = Json(harness.Dispatch("needs_tick"));
 
         // Assert
         Assert.False(result.GetProperty("needs_tick").GetBoolean());
@@ -55,7 +55,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Loop.Pause("maintenance");
 
         // Act
-        var result = Json(harness.Dispatch("loop_preflight"));
+        JsonElement result = Json(harness.Dispatch("loop_preflight"));
 
         // Assert
         Assert.True(result.GetProperty("initialized").GetBoolean());
@@ -70,7 +70,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var result = Json(harness.Dispatch("loop_preflight"));
+        JsonElement result = Json(harness.Dispatch("loop_preflight"));
 
         // Assert
         Assert.True(result.GetProperty("initialized").GetBoolean());
@@ -93,7 +93,7 @@ public sealed partial class EngineCoverageTests
         string? session)
     {
         // Act
-        var plan = LoopRestartArbiter.Decide(current, expected, paused: false);
+        LoopRestartPlan plan = LoopRestartArbiter.Decide(current, expected, paused: false);
 
         // Assert
         Assert.Equal((action, session, false), (plan.Action, plan.Session, plan.Paused));
@@ -104,7 +104,7 @@ public sealed partial class EngineCoverageTests
     public void LoopRestartArbiterPassesThePauseStateThrough()
     {
         // Act
-        var plan = LoopRestartArbiter.Decide("ses_a", "ses_a", paused: true);
+        LoopRestartPlan plan = LoopRestartArbiter.Decide("ses_a", "ses_a", paused: true);
 
         // Assert
         Assert.Equal(LoopRestartOutcome.NeedsSession, plan.Outcome);
@@ -120,7 +120,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Loop.Pause("maintenance");
 
         // Act
-        var result = Json(harness.Dispatch("loop_restart_plan", """{"current":"ses_a","expected":"ses_a"}"""));
+        JsonElement result = Json(harness.Dispatch("loop_restart_plan", """{"current":"ses_a","expected":"ses_a"}"""));
 
         // Assert
         Assert.Equal("needs_session", result.GetProperty("action").GetString());
@@ -137,7 +137,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var result = Json(harness.Dispatch("loop_restart_plan"));
+        JsonElement result = Json(harness.Dispatch("loop_restart_plan"));
 
         // Assert
         Assert.Equal("no_session", result.GetProperty("action").GetString());
@@ -150,7 +150,7 @@ public sealed partial class EngineCoverageTests
     public void LoopRestartPlanClassifiesAsAQuery()
     {
         // Act
-        var kind = EngineMethods.Classify("loop_restart_plan");
+        EngineDispatchKind kind = EngineMethods.Classify("loop_restart_plan");
 
         // Assert
         Assert.Equal(EngineDispatchKind.Query, kind);
@@ -163,7 +163,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var result = Json(harness.Dispatch("loop_pause", """{"reason":"deploy window"}"""));
+        JsonElement result = Json(harness.Dispatch("loop_pause", """{"reason":"deploy window"}"""));
 
         // Assert
         Assert.True(result.GetProperty("paused").GetBoolean());
@@ -179,7 +179,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Loop.Pause("maintenance");
 
         // Act
-        var result = Json(harness.Dispatch("loop_resume"));
+        JsonElement result = Json(harness.Dispatch("loop_resume"));
 
         // Assert
         Assert.False(result.GetProperty("paused").GetBoolean());
@@ -194,7 +194,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var result = Json(harness.Dispatch("export", """{"archive":"/exports/fleet.zip","include_config":true}"""));
+        JsonElement result = Json(harness.Dispatch("export", """{"archive":"/exports/fleet.zip","include_config":true}"""));
 
         // Assert
         Assert.Equal([("/exports/fleet.zip", true)], harness.Backup.Calls);
@@ -211,7 +211,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var result = Json(harness.Dispatch("export", """{"archive":"/exports/fleet.zip"}"""));
+        JsonElement result = Json(harness.Dispatch("export", """{"archive":"/exports/fleet.zip"}"""));
 
         // Assert
         Assert.Equal([("/exports/fleet.zip", false)], harness.Backup.Calls);
@@ -227,7 +227,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Dispatch("export", "{}"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Dispatch("export", "{}"));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);
@@ -242,7 +242,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "tool",
             """{"name":"fleet_export","session":"ses_export","input":{"archive":"/exports/tool.zip","include_config":true}}"""));
 
@@ -264,11 +264,11 @@ public sealed partial class EngineCoverageTests
         // Arrange
         using var harness = new Harness();
         var backup = new RecordingBackupPort();
-        var engine = harness.CreateEngine(_ => backup);
+        IEngine engine = harness.CreateEngine(_ => backup);
         using var parameters = JsonDocument.Parse("""{"archive":"/exports/factory.zip","include_config":true}""");
 
         // Act
-        var result = Json(engine.Dispatch("export", parameters.RootElement));
+        JsonElement result = Json(engine.Dispatch("export", parameters.RootElement));
 
         // Assert
         Assert.Equal([("/exports/factory.zip", true)], backup.Calls);
@@ -283,10 +283,10 @@ public sealed partial class EngineCoverageTests
         // Arrange
         using var harness = new Harness();
         var archive = Path.Combine(harness.Root, "default-backup.zip");
-        var port = FleetEngineFactory.CreateBackupPort(harness.Root);
+        IEngineBackupPort port = FleetEngineFactory.CreateBackupPort(harness.Root);
 
         // Act
-        var result = port.Export(archive, includeConfig: false);
+        ExportFleetResult result = port.Export(archive, includeConfig: false);
 
         // Assert
         Assert.Equal(archive, result.Archive);
@@ -299,11 +299,11 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var engine = harness.CreateEngineWithoutBackup();
+        FleetEngine engine = harness.CreateEngineWithoutBackup();
         using var parameters = JsonDocument.Parse("""{"archive":"/exports/fleet.zip"}""");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => engine.Dispatch("export", parameters.RootElement));
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch("export", parameters.RootElement));
 
         // Assert
         Assert.Equal("backup_unavailable", error.Code);
@@ -315,22 +315,22 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness(new SqliteBoardConnectionPool());
-        var host = Composition.CreateHost();
+        EngineHost host = Composition.CreateHost();
         var archive = Path.Combine(harness.Root, "portable.zip");
         harness.ClearBoardPool();
         var snapshot = new SqliteBoardSnapshotPort().Capture(harness.Root);
-        var plan = BackupArchivePlan.Create(
+        ExportFleetPlan plan = BackupArchivePlan.Create(
             [new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, snapshot)],
             includesConfig: false,
             warnings: []);
         new ZipBackupArchive().Write(archive, plan);
         var targetRoot = Path.Combine(harness.Root, "imported-target");
         Directory.CreateDirectory(targetRoot);
-        var engine = host.Factory.Create(targetRoot);
+        IEngine engine = host.Factory.Create(targetRoot);
         using var parameters = JsonDocument.Parse(JsonSerializer.Serialize(new { archive }));
 
         // Act
-        var result = Json(engine.Dispatch("import", parameters.RootElement));
+        JsonElement result = Json(engine.Dispatch("import", parameters.RootElement));
 
         // Assert
         Assert.Equal(archive, result.GetProperty("archive").GetString());
@@ -346,13 +346,13 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var factory = Composition.CreateHost().Factory;
+        IEngineFactory factory = Composition.CreateHost().Factory;
         factory.Create(harness.Root).PrepareBoard();
-        var queryEngine = factory.CreateQuery(harness.Root);
+        IEngine queryEngine = factory.CreateQuery(harness.Root);
         using var parameters = JsonDocument.Parse("{}");
 
         // Act
-        var result = Json(queryEngine.Dispatch("status", parameters.RootElement));
+        JsonElement result = Json(queryEngine.Dispatch("status", parameters.RootElement));
 
         // Assert
         Assert.Equal(harness.Root, result.GetProperty("root").GetString());
@@ -366,7 +366,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var result = Json(harness.Dispatch("import", """{"archive":"/imports/fleet.zip"}"""));
+        JsonElement result = Json(harness.Dispatch("import", """{"archive":"/imports/fleet.zip"}"""));
 
         // Assert
         Assert.Equal(["/imports/fleet.zip"], harness.Import.Calls);
@@ -404,7 +404,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Dispatch("import", "{}"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Dispatch("import", "{}"));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);
@@ -419,7 +419,7 @@ public sealed partial class EngineCoverageTests
         using var harness = new Harness();
 
         // Act
-        var result = Json(harness.Dispatch(
+        JsonElement result = Json(harness.Dispatch(
             "tool",
             """{"name":"fleet_import","session":"ses_import","input":{"archive":"/imports/tool.zip","replace":true}}"""));
 
@@ -439,11 +439,11 @@ public sealed partial class EngineCoverageTests
         // Arrange
         using var harness = new Harness();
         var import = new RecordingImportPort();
-        var engine = harness.CreateEngine(importPorts: _ => import);
+        IEngine engine = harness.CreateEngine(importPorts: _ => import);
         using var parameters = JsonDocument.Parse("""{"archive":"/imports/factory.zip"}""");
 
         // Act
-        var result = Json(engine.Dispatch("import", parameters.RootElement));
+        JsonElement result = Json(engine.Dispatch("import", parameters.RootElement));
 
         // Assert
         Assert.Equal(["/imports/factory.zip"], import.Calls);
@@ -458,7 +458,7 @@ public sealed partial class EngineCoverageTests
         var port = new FleetImportPort(null!, "/repo");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Import("/imports/fleet.zip", replaceMode: true));
+        FleetException error = Assert.Throws<FleetException>(() => port.Import("/imports/fleet.zip", replaceMode: true));
 
         // Assert
         Assert.Equal("backup_unavailable", error.Code);
@@ -470,11 +470,11 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var engine = harness.CreateEngineWithoutImport();
+        FleetEngine engine = harness.CreateEngineWithoutImport();
         using var parameters = JsonDocument.Parse("""{"archive":"/imports/fleet.zip"}""");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => engine.Dispatch("import", parameters.RootElement));
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch("import", parameters.RootElement));
 
         // Assert
         Assert.Equal("backup_unavailable", error.Code);
@@ -488,7 +488,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Loop.Pause("maintenance");
 
         // Act
-        var result = Json(harness.Dispatch("loop_ticker", """{"action":"claim","owner":"plugin","pid":7}"""));
+        JsonElement result = Json(harness.Dispatch("loop_ticker", """{"action":"claim","owner":"plugin","pid":7}"""));
 
         // Assert
         Assert.False(result.GetBoolean());
@@ -662,7 +662,7 @@ public sealed partial class EngineCoverageTests
             IProcessRunner? processes = null)
         {
             var git = new SystemGitProbe();
-            var runner = processes ?? TestProcesses.Runner();
+            IProcessRunner runner = processes ?? TestProcesses.Runner();
             var clock = new SystemClock();
             var factory = new FleetEngineFactory(
                 new FleetRootPaths(TestFiles.FileSystem),

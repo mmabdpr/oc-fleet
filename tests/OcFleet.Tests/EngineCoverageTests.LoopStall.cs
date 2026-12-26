@@ -37,7 +37,7 @@ public sealed partial class EngineCoverageTests
         AgePastTheThreshold(harness);
 
         // Act
-        var result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs())));
+        JsonElement result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs())));
 
         // Assert
         Assert.True(result.GetProperty("restart").GetBoolean());
@@ -57,8 +57,8 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs()));
 
         // Act
-        var first = harness.ObserveLoopStall();
-        var second = harness.ObserveLoopStall();
+        LoopStallLogEntry? first = harness.ObserveLoopStall();
+        LoopStallLogEntry? second = harness.ObserveLoopStall();
 
         // Assert
         Assert.Equal("restart", first?.Action);
@@ -75,7 +75,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Loop.Pause("maintenance");
 
         // Act
-        var result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs())));
+        JsonElement result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs())));
 
         // Assert
         Assert.False(result.GetProperty("restart").GetBoolean());
@@ -94,7 +94,7 @@ public sealed partial class EngineCoverageTests
             """{"loop_stall_minutes":0}""");
 
         // Act
-        var result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs())));
+        JsonElement result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs())));
 
         // Assert
         Assert.False(result.GetProperty("restart").GetBoolean());
@@ -110,7 +110,7 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("add", AddReadyTask);
 
         // Act
-        var result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", null)));
+        JsonElement result = Json(harness.Dispatch("loop_stall_observe", StallObservation("ses-1", null)));
 
         // Assert
         Assert.False(result.GetProperty("restart").GetBoolean());
@@ -128,14 +128,14 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs()));
         _ = harness.ObserveLoopStall();
         _ = harness.Dispatch("loop_stall_outcome", """{"session":"ses-1","outcome":"restarted"}""");
-        var outcome = harness.ObserveLoopStall();
+        LoopStallLogEntry? outcome = harness.ObserveLoopStall();
 
         // Act
-        var status = Json(harness.Dispatch("status")).GetProperty("loop_stall");
-        var doctor = Json(harness.Dispatch("doctor"));
-        var check = doctor.GetProperty("checks").EnumerateArray()
+        JsonElement status = Json(harness.Dispatch("status")).GetProperty("loop_stall");
+        JsonElement doctor = Json(harness.Dispatch("doctor"));
+        JsonElement check = doctor.GetProperty("checks").EnumerateArray()
             .Single(c => c.GetProperty("check").GetString() == "loop_stall");
-        var after = harness.ObserveLoopStall();
+        LoopStallLogEntry? after = harness.ObserveLoopStall();
 
         // Assert
         Assert.Equal("restarted", outcome?.Outcome);
@@ -152,15 +152,15 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var factory = Harness.CreateFactory();
-        var commands = factory.Create(harness.Root);
+        FleetEngineFactory factory = Harness.CreateFactory();
+        IEngine commands = factory.Create(harness.Root);
         using var task = JsonDocument.Parse(AddReadyTask);
         _ = commands.Dispatch("add", task.RootElement);
         using var observation = JsonDocument.Parse(StallObservation("ses-1", LongAgoMs()));
         _ = commands.Dispatch("loop_stall_observe", observation.RootElement);
 
         // Act
-        var status = Json(factory.CreateQuery(harness.Root).Dispatch("status", default));
+        JsonElement status = Json(factory.CreateQuery(harness.Root).Dispatch("status", default));
 
         // Assert
         Assert.Equal("watching", status.GetProperty("loop_stall").GetProperty("state").GetString());
@@ -172,18 +172,18 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        var factory = Harness.CreateFactory();
-        var commands = factory.Create(harness.Root);
+        FleetEngineFactory factory = Harness.CreateFactory();
+        IEngine commands = factory.Create(harness.Root);
         using var task = JsonDocument.Parse(AddReadyTask);
         _ = commands.Dispatch("add", task.RootElement);
         using var observation = JsonDocument.Parse(StallObservation("ses-1", LongAgoMs()));
         _ = commands.Dispatch("loop_stall_observe", observation.RootElement);
 
         // Act
-        var doctor = Json(factory.CreateQuery(harness.Root).Dispatch("doctor", default));
+        JsonElement doctor = Json(factory.CreateQuery(harness.Root).Dispatch("doctor", default));
 
         // Assert
-        var check = doctor.GetProperty("checks").EnumerateArray()
+        JsonElement check = doctor.GetProperty("checks").EnumerateArray()
             .Single(c => c.GetProperty("check").GetString() == "loop_stall");
         Assert.Contains("watching", check.GetProperty("detail").GetString());
     }
@@ -199,10 +199,10 @@ public sealed partial class EngineCoverageTests
         _ = harness.Dispatch("loop_stall_observe", StallObservation("ses-1", LongAgoMs()));
 
         // Act
-        var doctor = Json(harness.Dispatch("doctor"));
+        JsonElement doctor = Json(harness.Dispatch("doctor"));
 
         // Assert
-        var check = doctor.GetProperty("checks").EnumerateArray()
+        JsonElement check = doctor.GetProperty("checks").EnumerateArray()
             .Single(c => c.GetProperty("check").GetString() == "loop_stall");
         Assert.Contains("last restart outcome: none", check.GetProperty("detail").GetString());
     }
@@ -218,10 +218,10 @@ public sealed partial class EngineCoverageTests
         File.WriteAllText(Path.Combine(harness.Root, FleetRoot.FleetDir, FleetRoot.ConfigName), config);
 
         // Act
-        var doctor = Json(harness.Dispatch("doctor"));
+        JsonElement doctor = Json(harness.Dispatch("doctor"));
 
         // Assert
-        var check = doctor.GetProperty("checks").EnumerateArray()
+        JsonElement check = doctor.GetProperty("checks").EnumerateArray()
             .Single(c => c.GetProperty("check").GetString() == "loop_stall");
         Assert.True(check.GetProperty("ok").GetBoolean());
         Assert.Contains(expected, check.GetProperty("detail").GetString());

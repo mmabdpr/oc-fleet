@@ -43,10 +43,10 @@ public sealed partial class EngineTests
     public void EveryDispatchRouteIsClassifiedAndOnlyDiagnosticsAreExempt()
     {
         // Arrange
-        var lifecycles = new EngineHarness().CreateEngine().RouteLifecycles;
+        IReadOnlyDictionary<string, BoardLifecycle> lifecycles = new EngineHarness().CreateEngine().RouteLifecycles;
 
         // Act
-        var exempt = lifecycles.Where(pair => pair.Value == BoardLifecycle.Exempt).Select(pair => pair.Key);
+        IEnumerable<string> exempt = lifecycles.Where(pair => pair.Value == BoardLifecycle.Exempt).Select(pair => pair.Key);
 
         // Assert
         Assert.DoesNotContain(BoardLifecycle.Unclassified, lifecycles.Values);
@@ -82,7 +82,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var engine = harness.CreateEngine();
+        FleetEngine engine = harness.CreateEngine();
         using var parameters = JsonDocument.Parse("{}");
 
         // Act
@@ -100,7 +100,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var engine = harness.CreateEngine();
+        FleetEngine engine = harness.CreateEngine();
         using var parameters = JsonDocument.Parse("{}");
 
         // Act
@@ -120,11 +120,11 @@ public sealed partial class EngineTests
         // Arrange
         var harness = new EngineHarness();
         harness.Boards.Board = null;
-        var engine = harness.CreateEngine();
+        FleetEngine engine = harness.CreateEngine();
         using var parameters = JsonDocument.Parse("{}");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => engine.Dispatch(method, parameters.RootElement));
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch(method, parameters.RootElement));
 
         // Assert
         Assert.Equal("not_initialized", error.Code);
@@ -137,7 +137,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var engine = harness.CreateEngine();
+        FleetEngine engine = harness.CreateEngine();
         using var parameters = JsonDocument.Parse("{}");
 
         // Act
@@ -153,7 +153,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var engine = harness.CreateEngine();
+        FleetEngine engine = harness.CreateEngine();
         using var parameters = JsonDocument.Parse("{\"task\":\"T-0001\"}");
 
         // Act
@@ -170,7 +170,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new EngineHarness();
-        var engine = harness.CreateEngine();
+        FleetEngine engine = harness.CreateEngine();
         using var parameters = JsonDocument.Parse("{\"task\":\"T-0001\",\"for_review\":1}");
 
         // Act
@@ -194,7 +194,7 @@ public sealed partial class EngineTests
         }
 
         var pattern = new System.Text.RegularExpressions.Regex(@"\b_?boards\.Open\(|\bports\.Boards\.Open\(");
-        var sources = ProductionProjects
+        IEnumerable<string> sources = ProductionProjects
             .SelectMany(project => Directory.EnumerateFiles(
                 Path.Combine(directory.FullName, "src", project),
                 "*.cs",
@@ -242,7 +242,7 @@ public sealed partial class EngineTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 5));
 
         // Act
-        var result = Json(CandidateEngine(store).Dispatch("loop_candidate_read", default));
+        JsonElement result = Json(CandidateEngine(store).Dispatch("loop_candidate_read", default));
 
         // Assert
         Assert.Equal("ses_b", result.GetProperty("candidate").GetString());
@@ -259,7 +259,7 @@ public sealed partial class EngineTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 5));
 
         // Act
-        var result = Json(CandidateEngine(store).Dispatch("loop_candidate_clear", CandidateParams(5)));
+        JsonElement result = Json(CandidateEngine(store).Dispatch("loop_candidate_clear", CandidateParams(5)));
 
         // Assert
         Assert.Equal("cleared", result.GetProperty("action").GetString());
@@ -276,7 +276,7 @@ public sealed partial class EngineTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 5));
 
         // Act
-        var result = Json(CandidateEngine(store).Dispatch("loop_candidate_clear", CandidateParams(4)));
+        JsonElement result = Json(CandidateEngine(store).Dispatch("loop_candidate_clear", CandidateParams(4)));
 
         // Assert
         Assert.Equal("stale", result.GetProperty("action").GetString());
@@ -293,7 +293,7 @@ public sealed partial class EngineTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 5));
 
         // Act
-        var result = Json(CandidateEngine(store).Dispatch("loop_candidate_clear", CandidateParams(5)));
+        JsonElement result = Json(CandidateEngine(store).Dispatch("loop_candidate_clear", CandidateParams(5)));
 
         // Assert
         Assert.Equal("none", result.GetProperty("action").GetString());
@@ -312,7 +312,7 @@ public sealed partial class EngineTests
         using var parameters = JsonDocument.Parse(json);
 
         // Act
-        var error = Assert.Throws<FleetException>(() =>
+        FleetException error = Assert.Throws<FleetException>(() =>
             CandidateEngine(store).Dispatch("loop_candidate_clear", parameters.RootElement));
 
         // Assert
@@ -342,7 +342,7 @@ public sealed partial class EngineTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 5, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
 
         // Act
-        var result = Json(CandidateEngine(store).Dispatch("loop_candidate_read", default));
+        JsonElement result = Json(CandidateEngine(store).Dispatch("loop_candidate_read", default));
 
         // Assert
         Assert.Equal(("stop_1", "ses_a", "ses_a", 5L), (
@@ -360,12 +360,12 @@ public sealed partial class EngineTests
     public void CandidateReadAfterAResolvedCreateReportsNoPlacement()
     {
         // Arrange
-        var engine = CandidateEngine(new RecordingLifecycleStore());
+        FleetEngine engine = CandidateEngine(new RecordingLifecycleStore());
         engine.Dispatch("loop_create_reserve", JsonElement.Parse("""{"id":"create_1"}"""));
         engine.Dispatch("loop_create_resolve", JsonElement.Parse("""{"generation":1,"id":"create_1","session":"ses_a"}"""));
 
         // Act
-        var result = Json(engine.Dispatch("loop_candidate_read", default));
+        JsonElement result = Json(engine.Dispatch("loop_candidate_read", default));
 
         // Assert
         Assert.Equal(("ses_a", JsonValueKind.Null), (
@@ -383,7 +383,7 @@ public sealed partial class EngineTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 5));
 
         // Act
-        var result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_record", QuotaStopParams(expected, "stop_1", "ses_a")));
+        JsonElement result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_record", QuotaStopParams(expected, "stop_1", "ses_a")));
 
         // Assert
         Assert.Equal((action, generation), (result.GetProperty("action").GetString(), result.GetProperty("generation").GetInt64()));
@@ -398,7 +398,7 @@ public sealed partial class EngineTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 5, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
 
         // Act
-        var result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_record", QuotaStopParams(5, "stop_2", "ses_a")));
+        JsonElement result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_record", QuotaStopParams(5, "stop_2", "ses_a")));
 
         // Assert
         Assert.Equal("pending", result.GetProperty("action").GetString());
@@ -416,7 +416,7 @@ public sealed partial class EngineTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 5, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
 
         // Act
-        var result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_ack", QuotaStopParams(expected, id, null)));
+        JsonElement result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_ack", QuotaStopParams(expected, id, null)));
 
         // Assert
         Assert.Equal((action, saves), (result.GetProperty("action").GetString(), store.Saves.Count));
@@ -432,11 +432,11 @@ public sealed partial class EngineTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 5, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
 
         // Act
-        var result = Json(CandidateEngine(store).Dispatch("loop_fence", JsonElement.Parse("""{"session":"ses_a"}""")));
+        JsonElement result = Json(CandidateEngine(store).Dispatch("loop_fence", JsonElement.Parse("""{"session":"ses_a"}""")));
 
         // Assert
         Assert.Equal(("fenced", 6L), (result.GetProperty("action").GetString(), result.GetProperty("generation").GetInt64()));
-        var saved = Assert.Single(store.Saves);
+        LoopLifecycleCheckpoint saved = Assert.Single(store.Saves);
         Assert.Null(saved.Placement);
         Assert.Equal(6L, saved.Generation);
         Assert.Equal(new QuotaStopIntent("stop_1", "ses_a"), saved.PendingQuotaStop);
@@ -452,7 +452,7 @@ public sealed partial class EngineTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 6, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
 
         // Act
-        var result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_ack", QuotaStopParams(5, "stop_1", null)));
+        JsonElement result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_ack", QuotaStopParams(5, "stop_1", null)));
 
         // Assert
         Assert.Equal(("stale", 6L, "stop_1", "ses_a"), (
@@ -472,14 +472,14 @@ public sealed partial class EngineTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 6, null, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
 
         // Act
-        var result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_ack", QuotaStopParams(6, "stop_1", null)));
+        JsonElement result = Json(CandidateEngine(store).Dispatch("loop_quota_stop_ack", QuotaStopParams(6, "stop_1", null)));
 
         // Assert
         Assert.Equal(("acked", 7L, JsonValueKind.Null), (
             result.GetProperty("action").GetString(),
             result.GetProperty("generation").GetInt64(),
             result.GetProperty("quota_stop").ValueKind));
-        var saved = Assert.Single(store.Saves);
+        LoopLifecycleCheckpoint saved = Assert.Single(store.Saves);
         Assert.Equal(7L, saved.Generation);
         Assert.Null(saved.PendingQuotaStop);
     }

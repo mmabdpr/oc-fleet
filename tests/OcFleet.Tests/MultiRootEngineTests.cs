@@ -12,21 +12,21 @@ public sealed class MultiRootEngineTests
         using var alpha = new TestRepo("oc-fleet-multiroot-alpha-");
         using var beta = new TestRepo("oc-fleet-multiroot-beta-");
 
-        var (process, stderr) = StartEngine();
+        (Process? process, Task<string>? stderr) = StartEngine();
         try
         {
-            var pingAlpha = await Send(process, "ping-alpha", "ping", RootParams(alpha.Root));
+            JsonElement pingAlpha = await Send(process, "ping-alpha", "ping", RootParams(alpha.Root));
             Assert.Equal(alpha.Root, pingAlpha.GetProperty("root").GetString());
             Assert.Equal("0.8.1", pingAlpha.GetProperty("version").GetString());
             Assert.Equal(12, pingAlpha.GetProperty("protocol").GetInt32());
 
-            var pingBeta = await Send(process, "ping-beta", "ping", RootParams(beta.Root));
+            JsonElement pingBeta = await Send(process, "ping-beta", "ping", RootParams(beta.Root));
             Assert.Equal(beta.Root, pingBeta.GetProperty("root").GetString());
             Assert.Equal("0.8.1", pingBeta.GetProperty("version").GetString());
             Assert.Equal(12, pingBeta.GetProperty("protocol").GetInt32());
 
             // One process keeps serving the first root after switching roots.
-            var pingAlphaAgain = await Send(
+            JsonElement pingAlphaAgain = await Send(
                 process,
                 "ping-alpha-again",
                 "ping",
@@ -53,7 +53,7 @@ public sealed class MultiRootEngineTests
             WorkingDirectory = Path.GetTempPath(),
         };
         start.ArgumentList.Add(EnginePath());
-        var process = Process.Start(start)
+        Process process = Process.Start(start)
                       ?? throw new InvalidOperationException("could not start oc-fleet engine");
         return (process, process.StandardError.ReadToEndAsync());
     }
@@ -77,7 +77,7 @@ public sealed class MultiRootEngineTests
         Assert.False(string.IsNullOrWhiteSpace(line), "engine returned no response");
 
         using var document = JsonDocument.Parse(line!);
-        if (document.RootElement.TryGetProperty("error", out var error))
+        if (document.RootElement.TryGetProperty("error", out JsonElement error))
         {
             throw new InvalidOperationException(error.GetRawText());
         }
