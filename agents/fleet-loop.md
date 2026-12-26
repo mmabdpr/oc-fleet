@@ -1010,7 +1010,8 @@ Rules:
   write, commands reach state only through their write port, and the named
   guardrail test exists. If the declaration is missing for a task that changes
   an external read/write path or persistence, stop and report `BLOCKED`; do not
-  invent a boundary. A task that changes no state needs no declaration.
+  invent a boundary. A task that changes no read path, write path, or
+  persistence needs no declaration.
 - If this task declares `Boundary:`, implement to it: classify every changed test
   as state-based unit, collaboration, contract, or true external-boundary
   integration; keep unowned APIs behind owned ports and out of tests; wire
@@ -1083,7 +1084,7 @@ ACCEPTANCE: <verbatim>
 PROJECT RULES: <every applicable must rule, verbatim; include rule IDs>
 GLOSSARY: <applicable terms from fleet_glossary: canonical term, definition, aliases to avoid>
 CQRS: <the task's declaration, or "not applicable — <reason>"; "none" when the
-  task changes no state>
+  task changes no read path, write path, or persistence>
 Boundary: <the task's declaration, or "not applicable — <reason>"; "none" when
   the task touches no unowned boundary and no test>
 ARCHITECT:
@@ -1108,9 +1109,10 @@ For a task with a CQRS declaration, check it against the diff: a query handler
 may not depend on a write port, repository, or store write; a command handler
 must reach state only through its named write port; the read model must not
 expose mutation; and the named guardrail must exist and cover the split. A
-query-to-write dependency or a bypassed write port is S1. If the task changes an
-external read/write path and has no declaration, that is S1 too. Do not demand a
-declaration from a task that changes no state.
+query-to-write dependency or a bypassed write port is S1. If the task changes a
+read path, a write path, or persistence and has no declaration, that is S1 too.
+Do not demand a declaration from a task that changes no read path, write path,
+or persistence.
 
 For a task with a boundary declaration, check it against the diff: every changed
 test has one of the four kinds; an integrated test used for our own component's
