@@ -62,7 +62,6 @@ public sealed partial class EngineCoverageTests
 
         // Assert
         Assert.Equal("restart", first?.Action);
-        Assert.Equal("ses-1", first?.Session);
         Assert.Null(second);
     }
 

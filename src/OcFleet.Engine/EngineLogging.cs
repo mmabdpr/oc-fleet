@@ -278,7 +278,6 @@ internal interface IEngineLog
 internal sealed record LoopStallLogEntry(
     string Action,
     string State,
-    string? Session,
     int ThresholdMinutes,
     double ElapsedSeconds,
     string? Outcome);
@@ -564,11 +563,6 @@ internal sealed class EngineLog : IEngineLog
             ("threshold_minutes", LogValue.FromInteger(entry.ThresholdMinutes)),
             ("silent_seconds", LogValue.FromInteger((int)entry.ElapsedSeconds)),
         };
-        if (entry.Session is not null)
-        {
-            fields.Add(("loop_session", LogValue.FromText(entry.Session)));
-        }
-
         if (entry.Outcome is not null)
         {
             fields.Add(("outcome", LogValue.FromText(entry.Outcome)));

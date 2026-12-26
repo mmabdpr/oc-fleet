@@ -451,7 +451,7 @@ public sealed class LoggingCatalogManifestTests
             .ToArray();
 
         // Assert
-        Assert.Equal(30, catalog.Definitions.Count);
+        Assert.Equal(31, catalog.Definitions.Count);
         Assert.Equal(approved.Order(), events.Select(definition => definition.Code).Order());
         Assert.DoesNotContain(catalog.Definitions, definition => definition.Code.StartsWith("board.", StringComparison.Ordinal));
         Assert.Equal(LogLevel.Info, events.Single(def => def.Code == "plugin.rpc.call").DefaultLevel);
@@ -493,6 +493,44 @@ public sealed class LoggingCatalogManifestTests
                 "transport_error",
             ],
             dropped.FieldRules["reason"].AllowedValues.Order(StringComparer.Ordinal).ToArray());
+    }
+
+    // Test kind: contract test. engine.loop.stall is a closed warn-level method
+    // event with bounded decision fields and no session attribute; the session
+    // reference stays in the record-level SessionRef field.
+    [Fact]
+    public void CatalogEngineLoopStallIsClosedAndCarriesNoSessionAttribute()
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+
+        // Act
+        var found = catalog.TryGet("engine.loop.stall", out var definition);
+
+        // Assert
+        Assert.True(found);
+        Assert.Equal(LogLevel.Warn, definition.DefaultLevel);
+        Assert.Equal(LogSubsystem.Method, definition.Subsystem);
+        Assert.Empty(definition.AllowedErrors);
+        Assert.Empty(definition.AllowedOutcomes);
+        Assert.Equal(
+            ["action", "outcome", "silent_seconds", "state", "threshold_minutes"],
+            definition.FieldRules.Keys.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(
+            ["outcome", "restart"],
+            definition.FieldRules["action"].AllowedValues.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(
+            ["disabled", "idle", "stalled", "unknown", "watching"],
+            definition.FieldRules["state"].AllowedValues.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(
+            ["already_replaced", "busy", "config-error", "failed", "no_session", "restarted"],
+            definition.FieldRules["outcome"].AllowedValues.Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(LogValueKind.Number, definition.FieldRules["threshold_minutes"].Kind);
+        Assert.Equal(0, definition.FieldRules["threshold_minutes"].Minimum);
+        Assert.Equal(LogValueKind.Number, definition.FieldRules["silent_seconds"].Kind);
+        Assert.Equal(0, definition.FieldRules["silent_seconds"].Minimum);
+        Assert.DoesNotContain("session", definition.FieldRules.Keys);
+        Assert.DoesNotContain("loop_session", definition.FieldRules.Keys);
     }
 
     // Test kind: contract test. The shared golden ingress fixture exercises
