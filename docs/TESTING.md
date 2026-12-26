@@ -228,12 +228,16 @@ Two independent checks relate to these tests, and neither proves the other:
   revert-fails check with `fleet_tdd_revert` (the mapped tests that fail with
   the production change reverted, recorded at a commit that precedes or equals
   the submitted head). A task with no testable behavior records
-  `fleet_tdd_skip` with a reason instead. The gate validates the recorded
-  claims and their Git ancestry: `fleet_tdd_map` and `fleet_tdd_revert` record
-  claims and do not execute the test command, so they are not proof that a
-  test actually failed. A reviewer still checks the claim against the
-  acceptance criteria and the diff. Setting `tdd_enabled` to `false` relaxes
-  this gate for a workspace.
+  `fleet_tdd_skip` with a reason instead. The engine enforces the mapping and
+  revert evidence only when the task parses at least one acceptance criterion
+  (one criterion per non-blank line of the acceptance text): a non-exempt task
+  with no acceptance criteria still must record its red and green evidence, or
+  a skip with a reason, but the engine does not require `fleet_tdd_map` or
+  `fleet_tdd_revert` evidence for it. Reviewers still check the recorded claims
+  and the diff. The gate validates the recorded claims and their Git ancestry:
+  `fleet_tdd_map` and `fleet_tdd_revert` record claims and do not execute the
+  test command, so they are not proof that a test actually failed. Setting
+  `tdd_enabled` to `false` relaxes this gate for a workspace.
 - **Opt-in mutation gate.** The deterministic mutation gate described in
   [mutation-gate.md](mutation-gate.md) is off by default
   (`mutation_gate: "off"`). When a workspace sets `mutation_gate` to `fail`, a
@@ -289,8 +293,9 @@ required.
 Consequences when the phase is skipped:
 
 - The engine rejects `fleet_submit` with a stable error code when the required
-  red, green, criterion mapping, or revert evidence is missing or unprovable,
-  unless a task recorded a skip with a reason or `tdd_enabled` is false.
+  red or green evidence, or the mapping and revert evidence for a task with
+  acceptance criteria, is missing or unprovable, unless a task recorded a skip
+  with a reason or `tdd_enabled` is false.
 - The orchestrator rejects a worker handoff that has no red evidence unless the
   task is exempt, and sends the task back to in progress.
 - A reviewer blocks the change request as S1 when red evidence is missing or the
