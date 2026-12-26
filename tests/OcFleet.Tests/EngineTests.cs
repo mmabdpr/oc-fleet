@@ -1371,11 +1371,11 @@ public sealed partial class EngineTests
         var args = new[] { "--help" };
 
         // Act
-        (int code, string? error) = RunMain(args);
+        (int Code, string Error) run = RunMain(args);
 
         // Assert
-        Assert.Equal(0, code);
-        Assert.Equal("oc-fleet-engine [--root PATH]" + Environment.NewLine, error);
+        Assert.Equal(0, run.Code);
+        Assert.Equal("oc-fleet-engine [--root PATH]" + Environment.NewLine, run.Error);
     }
 
     [Fact]
@@ -1385,10 +1385,10 @@ public sealed partial class EngineTests
         var args = Array.Empty<string>();
 
         // Act
-        (int code, string _) = RunMain(args);
+        (int Code, string Error) run = RunMain(args);
 
         // Assert
-        Assert.Equal(0, code);
+        Assert.Equal(0, run.Code);
     }
 
     [Fact]
@@ -1398,10 +1398,10 @@ public sealed partial class EngineTests
         var args = new[] { "--root=" + Path.GetTempPath() };
 
         // Act
-        (int code, string _) = RunMain(args);
+        (int Code, string Error) run = RunMain(args);
 
         // Assert
-        Assert.Equal(0, code);
+        Assert.Equal(0, run.Code);
     }
 
 
