@@ -43,7 +43,7 @@ public sealed class BoardViewFingerprintTests
                     ]),
             ]);
         var firstPrint = BoardViewFingerprint.Compute(BoardViewBuilder.Build(snapshot));
-        var second = BoardViewBuilder.Build(snapshot);
+        BoardView second = BoardViewBuilder.Build(snapshot);
 
         // Act
         var secondPrint = BoardViewFingerprint.Compute(second);
@@ -59,7 +59,7 @@ public sealed class BoardViewFingerprintTests
         // Arrange
         var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
         var firstPrint = BoardViewFingerprint.Compute(BoardViewBuilder.Build(snapshot));
-        var second = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), "filter", null, null);
+        BoardView second = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), "filter", null, null);
 
         // Act
         var secondPrint = BoardViewFingerprint.Compute(second);
@@ -76,7 +76,7 @@ public sealed class BoardViewFingerprintTests
         BoardView view = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardViewFingerprint.Compute(view));
+        Exception exception = Record.Exception(() => BoardViewFingerprint.Compute(view));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);

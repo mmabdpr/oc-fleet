@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
@@ -48,13 +49,13 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var view = RichView();
+            BoardView view = RichView();
 
             // Act
-            var content = AvaloniaBoardViewAdapter.BuildContent(view, recorder.Actions);
+            Control content = AvaloniaBoardViewAdapter.BuildContent(view, recorder.Actions);
 
             // Assert
-            var root = Assert.IsType<Border>(content);
+            Border root = Assert.IsType<Border>(content);
             Assert.Equal(Color.Parse("#11131A"), ((ISolidColorBrush)root.Background!).Color);
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "Fleet board — demo");
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "Doing 1/2 · Ready 0");
@@ -66,11 +67,11 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             Assert.NotNull(ByTag<Button>(content, "refresh"));
             Assert.Equal("Board read failed: offline", ByTag<TextBlock>(content, "error-banner").Text);
 
-            var combo = ByTag<ComboBox>(content, "sort-choice:doing");
+            ComboBox combo = ByTag<ComboBox>(content, "sort-choice:doing");
             Assert.Equal(1, combo.SelectedIndex);
             Assert.Equal(2, combo.ItemCount);
             Assert.Equal("Sort Doing", ToolTip.GetTip(combo));
-            var direction = ByTag<Button>(content, "sort-direction:doing");
+            Button direction = ByTag<Button>(content, "sort-direction:doing");
             Assert.Equal("Priority Asc ↑", direction.Content);
             Assert.NotNull(ByTag<Button>(content, "card:sample-task-01"));
             Assert.NotNull(ByTag<Button>(content, "card:sample-task-02"));
@@ -81,10 +82,10 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "lease expired");
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "empty");
 
-            var blockedText = Descendants(content).OfType<TextBlock>()
+            TextBlock blockedText = Descendants(content).OfType<TextBlock>()
                 .Single(text => text.Text == "blocked: waiting on review");
             Assert.Equal(Color.Parse("#F7768E"), ((ISolidColorBrush)blockedText.Foreground!).Color);
-            var detailClose = ByTag<Button>(content, "detail-close");
+            Button detailClose = ByTag<Button>(content, "detail-close");
             Assert.NotNull(detailClose);
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "sample-task-01 · doing");
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "Ship the board app");
@@ -110,7 +111,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         RunUi(() =>
         {
             // Arrange
-            var view = MinimalView() with
+            BoardView view = MinimalView() with
             {
                 FilterQuery = string.Empty,
                 HasFilter = false,
@@ -131,13 +132,13 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             };
 
             // Act
-            var content = AvaloniaBoardViewAdapter.BuildContent(view, new ActionRecorder().Actions);
+            Control content = AvaloniaBoardViewAdapter.BuildContent(view, new ActionRecorder().Actions);
 
             // Assert
             Assert.DoesNotContain(Descendants(content).OfType<Control>(), control => Equals(control.Tag, "clear-filter"));
             Assert.DoesNotContain(Descendants(content).OfType<Control>(), control => Equals(control.Tag, "error-banner"));
             Assert.DoesNotContain(Descendants(content).OfType<Control>(), control => Equals(control.Tag, "detail-close"));
-            var combo = ByTag<ComboBox>(content, "sort-choice:unknown");
+            ComboBox combo = ByTag<ComboBox>(content, "sort-choice:unknown");
             Assert.Equal(-1, combo.SelectedIndex);
             Assert.Contains(Descendants(content).OfType<TextBlock>(), text => text.Text == "empty");
         });
@@ -157,7 +158,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         RunUi(() =>
         {
             // Arrange
-            var view = MinimalView() with
+            BoardView view = MinimalView() with
             {
                 Columns =
                 [
@@ -174,12 +175,12 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             };
 
             // Act
-            var content = AvaloniaBoardViewAdapter.BuildContent(view, new ActionRecorder().Actions);
+            Control content = AvaloniaBoardViewAdapter.BuildContent(view, new ActionRecorder().Actions);
 
             // Assert
-            var count = Descendants(content).OfType<TextBlock>()
+            TextBlock count = Descendants(content).OfType<TextBlock>()
                 .Single(text => text.Text == "0");
-            var brush = Assert.IsAssignableFrom<ISolidColorBrush>(count.Foreground);
+            ISolidColorBrush brush = Assert.IsType<ISolidColorBrush>(count.Foreground, exactMatch: false);
             Assert.Equal(Color.Parse(expectedColor), brush.Color);
         });
     }
@@ -191,10 +192,10 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         RunUi(() =>
         {
             // Arrange
-            var actions = new ActionRecorder().Actions;
+            BoardViewActions actions = new ActionRecorder().Actions;
 
             // Act
-            var exception = Record.Exception(
+            Exception exception = Record.Exception(
                 () => AvaloniaBoardViewAdapter.BuildContent(null!, actions));
 
             // Assert
@@ -209,10 +210,10 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         RunUi(() =>
         {
             // Arrange
-            var view = MinimalView();
+            BoardView view = MinimalView();
 
             // Act
-            var exception = Record.Exception(
+            Exception exception = Record.Exception(
                 () => AvaloniaBoardViewAdapter.BuildContent(view, null!));
 
             // Assert
@@ -228,10 +229,10 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
+            Control content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
             var window = new Window { Width = 600, Height = 400, Content = content };
             window.Show();
-            var filter = ByTag<TextBox>(window, "filter");
+            TextBox filter = ByTag<TextBox>(window, "filter");
 
             // Act
             filter.Text = "beta";
@@ -251,10 +252,10 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
+            Control content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
             var window = new Window { Width = 600, Height = 400, Content = content };
             window.Show();
-            var filter = ByTag<TextBox>(window, "filter");
+            TextBox filter = ByTag<TextBox>(window, "filter");
 
             // Act
             filter.RaiseEvent(new TextChangedEventArgs(TextBox.TextChangedEvent));
@@ -273,8 +274,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var view = MinimalView() with { FilterQuery = "alpha", HasFilter = true };
-            var content = AvaloniaBoardViewAdapter.BuildContent(view, recorder.Actions);
+            BoardView view = MinimalView() with { FilterQuery = "alpha", HasFilter = true };
+            Control content = AvaloniaBoardViewAdapter.BuildContent(view, recorder.Actions);
 
             // Act
             Click(ByTag<Button>(content, "clear-filter"));
@@ -292,7 +293,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
+            Control content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
 
             // Act
             Click(ByTag<Button>(content, "sync"));
@@ -310,7 +311,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
+            Control content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
 
             // Act
             Click(ByTag<Button>(content, "refresh"));
@@ -328,8 +329,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
-            var combo = ByTag<ComboBox>(content, "sort-choice:doing");
+            Control content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
+            ComboBox combo = ByTag<ComboBox>(content, "sort-choice:doing");
 
             // Act
             combo.SelectedIndex = 1;
@@ -347,8 +348,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
-            var combo = ByTag<ComboBox>(content, "sort-choice:doing");
+            Control content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
+            ComboBox combo = ByTag<ComboBox>(content, "sort-choice:doing");
             combo.SelectedIndex = 1;
 
             // Act
@@ -367,7 +368,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
+            Control content = AvaloniaBoardViewAdapter.BuildContent(MinimalView(), recorder.Actions);
 
             // Act
             Click(ByTag<Button>(content, "sort-direction:doing"));
@@ -385,7 +386,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var content = AvaloniaBoardViewAdapter.BuildContent(RichView(), recorder.Actions);
+            Control content = AvaloniaBoardViewAdapter.BuildContent(RichView(), recorder.Actions);
 
             // Act
             Click(ByTag<Button>(content, "card:sample-task-01"));
@@ -403,7 +404,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var content = AvaloniaBoardViewAdapter.BuildContent(RichView(), recorder.Actions);
+            Control content = AvaloniaBoardViewAdapter.BuildContent(RichView(), recorder.Actions);
 
             // Act
             Click(ByTag<Button>(content, "detail-close"));
@@ -420,8 +421,8 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         RunUi(() =>
         {
             // Arrange
-            var view = RichView();
-            var content = AvaloniaBoardViewAdapter.BuildContent(view, new ActionRecorder().Actions);
+            BoardView view = RichView();
+            Control content = AvaloniaBoardViewAdapter.BuildContent(view, new ActionRecorder().Actions);
             var window = new Window
             {
                 Width = 1440,
@@ -433,7 +434,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             Dispatcher.UIThread.RunJobs();
 
             // Act
-            var frame = window.CaptureRenderedFrame();
+            WriteableBitmap? frame = window.CaptureRenderedFrame();
 
             // Assert
             Assert.NotNull(frame);
@@ -453,7 +454,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 // Arrange
                 var scheduler = new AvaloniaBoardHostScheduler();
                 var ticked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var timer = scheduler.Schedule(
+                IBoardHostTimer timer = scheduler.Schedule(
                     TimeSpan.FromMilliseconds(10),
                     () => ticked.TrySetResult(true));
 
@@ -591,7 +592,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             var surface = new AvaloniaBoardHostSurface(window);
 
             // Act
-            var exception = Record.Exception(() => surface.CaptureScreenshot("unused.png"));
+            Exception exception = Record.Exception(() => surface.CaptureScreenshot("unused.png"));
 
             // Assert
             Assert.IsType<InvalidOperationException>(exception);
@@ -628,22 +629,22 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var tall = TallView();
+            BoardView tall = TallView();
             var window = new Window { Width = 1200, Height = 800 };
             var surface = new AvaloniaBoardHostSurface(window);
             surface.ShowView(tall, recorder.Actions);
             window.Show();
             window.UpdateLayout();
-            var oldBoardScroll = ByTag<ScrollViewer>(window, "board-scroll");
+            ScrollViewer oldBoardScroll = ByTag<ScrollViewer>(window, "board-scroll");
             oldBoardScroll.Offset = new Vector(0, 100);
             ByTag<ScrollViewer>(window, "detail-scroll").Offset = new Vector(0, 40);
-            var oldFilter = ByTag<TextBox>(window, "filter");
+            TextBox oldFilter = ByTag<TextBox>(window, "filter");
             oldFilter.Focus();
             oldFilter.CaretIndex = 2;
             oldFilter.SelectionStart = 1;
             oldFilter.SelectionEnd = 2;
             Dispatcher.UIThread.RunJobs();
-            var next = MinimalView() with
+            BoardView next = MinimalView() with
             {
                 Columns = tall.Columns,
                 FilterQuery = "alpha",
@@ -654,12 +655,12 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             surface.ShowView(next, recorder.Actions);
 
             // Assert
-            var restoredScroll = ByTag<ScrollViewer>(window, "board-scroll");
+            ScrollViewer restoredScroll = ByTag<ScrollViewer>(window, "board-scroll");
             Assert.Equal(100, restoredScroll.Offset.Y);
             Assert.DoesNotContain(
                 Descendants(window).OfType<ScrollViewer>(),
                 scroll => Equals(scroll.Tag, "detail-scroll"));
-            var restoredFilter = ByTag<TextBox>(window, "filter");
+            TextBox restoredFilter = ByTag<TextBox>(window, "filter");
             Assert.True(restoredFilter.IsFocused);
             Assert.Equal(2, restoredFilter.CaretIndex);
             Assert.Equal(1, restoredFilter.SelectionStart);
@@ -680,16 +681,16 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             var surface = new AvaloniaBoardHostSurface(window);
             surface.ShowView(MinimalView(), recorder.Actions);
             window.Show();
-            var oldSync = ByTag<Button>(window, "sync");
+            Button oldSync = ByTag<Button>(window, "sync");
             oldSync.Focus();
             Dispatcher.UIThread.RunJobs();
-            var next = MinimalView() with { SyncLabel = "Link sorts: off", SyncEnabled = false };
+            BoardView next = MinimalView() with { SyncLabel = "Link sorts: off", SyncEnabled = false };
 
             // Act
             surface.ShowView(next, recorder.Actions);
 
             // Assert
-            var restoredSync = ByTag<Button>(window, "sync");
+            Button restoredSync = ByTag<Button>(window, "sync");
             Assert.True(restoredSync.IsFocused);
             window.Close();
         });
@@ -703,7 +704,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var recorder = new ActionRecorder();
-            var filtered = MinimalView() with { FilterQuery = "alpha", HasFilter = true };
+            BoardView filtered = MinimalView() with { FilterQuery = "alpha", HasFilter = true };
             var window = new Window { Width = 1000, Height = 700 };
             var surface = new AvaloniaBoardHostSurface(window);
             surface.ShowView(filtered, recorder.Actions);
@@ -759,7 +760,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             var readyPath = Path.Combine(directory, "ready.json");
             var snapshots = new HostSnapshotPort(HostSnapshot());
             var client = new BoardClient(snapshots, new HostDetailPort());
-            var view = client.LoadInitial();
+            BoardView view = client.LoadInitial();
             var options = BoardHostOptions.Parse(["--ready-file", readyPath]);
             var window = new Window { Width = 1200, Height = 800 };
             var surface = new AvaloniaBoardHostSurface(window);
@@ -776,7 +777,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             window.Show();
             controller.Start();
             scheduler.RunPosted();
-            var filter = ByTag<TextBox>(window, "filter");
+            TextBox filter = ByTag<TextBox>(window, "filter");
             filter.Focus();
             Dispatcher.UIThread.RunJobs();
 
@@ -787,7 +788,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 window.KeyTextInput("l");
 
                 // Assert
-                var current = ByTag<TextBox>(window, "filter");
+                TextBox current = ByTag<TextBox>(window, "filter");
                 Assert.Equal("al", current.Text);
                 Assert.True(current.IsFocused);
                 Assert.Equal(2, current.CaretIndex);
@@ -815,11 +816,11 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
         {
             // Arrange
             var client = new BoardClient(new HostSnapshotPort(HostSnapshot()), new HostDetailPort());
-            var view = client.LoadInitial();
+            BoardView view = client.LoadInitial();
             var options = BoardHostOptions.Parse(["--refresh-ms", "50"]);
 
             // Act
-            var window = AvaloniaBoardHost.CreateWindow(client, view, options);
+            Window window = AvaloniaBoardHost.CreateWindow(client, view, options);
             window.Show();
             Dispatcher.UIThread.RunJobs();
 
@@ -949,9 +950,9 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             ContentControl content when content.Content is Control child => [child],
             _ => [],
         };
-        foreach (var child in children)
+        foreach (Control child in children)
         {
-            foreach (var descendant in Descendants(child))
+            foreach (Control descendant in Descendants(child))
             {
                 yield return descendant;
             }
@@ -969,7 +970,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
 
     private static BoardView TallView()
     {
-        var cards = Enumerable.Range(1, 30)
+        BoardCardView[] cards = Enumerable.Range(1, 30)
             .Select(index => new BoardCardView(
                 $"sample-task-{index:00}",
                 $"Task {index}",
@@ -977,7 +978,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
                 ["deps: sample-task-01"],
                 []))
             .ToArray();
-        var detail = RichView().Detail! with
+        BoardTaskDetailView detail = RichView().Detail! with
         {
             Sections =
             [
@@ -1068,7 +1069,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
 
         public void RunPosted()
         {
-            foreach (var action in Posted.ToArray())
+            foreach (Action action in Posted.ToArray())
             {
                 action();
             }
@@ -1095,7 +1096,7 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
 
     private sealed class FixedHostDiagnostics : IBoardHostDiagnostics
     {
-        public void Report(string message, Exception error)
+        public void Report(string message, Exception exception)
         {
         }
     }

@@ -12,14 +12,14 @@ public sealed class BoardFilterTests
     public void CardsWithoutQueryReturnsACopyInOriginalOrder()
     {
         // Arrange
-        var cards = new[]
+        BoardCardSnapshot[] cards = new[]
         {
             Card("sample-task-01", title: "First", owner: null, touches: []),
             Card("sample-task-02", title: "Second", owner: "worker", touches: []),
         };
 
         // Act
-        var filtered = BoardFilter.Cards(cards, null);
+        IReadOnlyList<BoardCardSnapshot> filtered = BoardFilter.Cards(cards, null);
 
         // Assert
         Assert.NotSame(cards, filtered);
@@ -31,10 +31,10 @@ public sealed class BoardFilterTests
     public void CardsWithWhitespaceQueryReturnsACopy()
     {
         // Arrange
-        var cards = new[] { Card("sample-task-01", title: "First", owner: null, touches: []) };
+        BoardCardSnapshot[] cards = new[] { Card("sample-task-01", title: "First", owner: null, touches: []) };
 
         // Act
-        var filtered = BoardFilter.Cards(cards, "   ");
+        IReadOnlyList<BoardCardSnapshot> filtered = BoardFilter.Cards(cards, "   ");
 
         // Assert
         Assert.Equal(["sample-task-01"], filtered.Select(card => card.Id));
@@ -51,14 +51,14 @@ public sealed class BoardFilterTests
         string expectedId)
     {
         // Arrange
-        var cards = new[]
+        BoardCardSnapshot[] cards = new[]
         {
             Card("sample-task-01", title: "Stream snapshots", owner: "worker-a", touches: ["apps/board"]),
             Card("sample-task-02", title: "Measure memory", owner: "worker-b", touches: ["docs/guide"]),
         };
 
         // Act
-        var filtered = BoardFilter.Cards(cards, query);
+        IReadOnlyList<BoardCardSnapshot> filtered = BoardFilter.Cards(cards, query);
 
         // Assert
         Assert.Equal([expectedId], filtered.Select(card => card.Id));
@@ -69,7 +69,7 @@ public sealed class BoardFilterTests
     public void MatchesDoesNotSpanSeparateFieldsOrTouches()
     {
         // Arrange
-        var card = Card(
+        BoardCardSnapshot card = Card(
             "sample-task-01",
             title: "Stream snapshots",
             owner: "worker-a",
@@ -87,10 +87,10 @@ public sealed class BoardFilterTests
     public void CardsReturnsEmptyWhenNothingMatches()
     {
         // Arrange
-        var cards = new[] { Card("sample-task-01", title: "First", owner: null, touches: []) };
+        BoardCardSnapshot[] cards = new[] { Card("sample-task-01", title: "First", owner: null, touches: []) };
 
         // Act
-        var filtered = BoardFilter.Cards(cards, "missing");
+        IReadOnlyList<BoardCardSnapshot> filtered = BoardFilter.Cards(cards, "missing");
 
         // Assert
         Assert.Empty(filtered);
@@ -104,7 +104,7 @@ public sealed class BoardFilterTests
         IReadOnlyList<BoardCardSnapshot> cards = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardFilter.Cards(cards, "x"));
+        Exception exception = Record.Exception(() => BoardFilter.Cards(cards, "x"));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);
@@ -117,7 +117,7 @@ public sealed class BoardFilterTests
     public void MatchesTreatsBlankQueryAsMatch(string? query)
     {
         // Arrange
-        var card = Card("sample-task-01", title: "First", owner: "worker", touches: []);
+        BoardCardSnapshot card = Card("sample-task-01", title: "First", owner: "worker", touches: []);
 
         // Act
         var matched = BoardFilter.Matches(card, query);
@@ -134,7 +134,7 @@ public sealed class BoardFilterTests
         BoardCardSnapshot card = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardFilter.Matches(card, "x"));
+        Exception exception = Record.Exception(() => BoardFilter.Matches(card, "x"));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);

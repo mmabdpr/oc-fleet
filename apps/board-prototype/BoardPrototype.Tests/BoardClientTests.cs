@@ -20,7 +20,7 @@ public sealed class BoardClientTests
         var client = new BoardClient(snapshots, details);
 
         // Act
-        var view = client.LoadInitial();
+        BoardView view = client.LoadInitial();
 
         // Assert
         Assert.Equal(1, snapshots.ReadCalls);
@@ -42,10 +42,10 @@ public sealed class BoardClientTests
         var client = new BoardClient(snapshots, details);
 
         // Act
-        var exception = Record.Exception(() => client.LoadInitial());
+        Exception exception = Record.Exception(() => client.LoadInitial());
 
         // Assert
-        var failure = Assert.IsType<FleetException>(exception);
+        FleetException failure = Assert.IsType<FleetException>(exception);
         Assert.Equal("board unavailable", failure.Message);
     }
 
@@ -59,10 +59,10 @@ public sealed class BoardClientTests
         var client = new BoardClient(snapshots, details);
 
         // Act
-        var exception = Record.Exception(() => client.LoadInitial());
+        Exception exception = Record.Exception(() => client.LoadInitial());
 
         // Assert
-        var failure = Assert.IsType<FleetException>(exception);
+        FleetException failure = Assert.IsType<FleetException>(exception);
         Assert.Equal("board read failed: disk unavailable", failure.Message);
         Assert.Equal("board_read_failed", failure.Code);
     }
@@ -72,13 +72,13 @@ public sealed class BoardClientTests
     public void LoadInitialPropagatesOutOfMemoryFailure()
     {
         // Arrange
-        var failure = NewOutOfMemoryException();
+        Exception failure = NewOutOfMemoryException();
         var snapshots = new ScriptedSnapshotReadPort(failure);
         var details = new ScriptedDetailReadPort();
         var client = new BoardClient(snapshots, details);
 
         // Act
-        var exception = Record.Exception(() => client.LoadInitial());
+        Exception exception = Record.Exception(() => client.LoadInitial());
 
         // Assert
         Assert.Same(failure, exception);
@@ -92,10 +92,10 @@ public sealed class BoardClientTests
         var client = new BoardClient(new ScriptedSnapshotReadPort(), new ScriptedDetailReadPort());
 
         // Act
-        var exception = Record.Exception(() => client.SetFilter("alpha"));
+        Exception exception = Record.Exception(() => client.SetFilter("alpha"));
 
         // Assert
-        var failure = Assert.IsType<InvalidOperationException>(exception);
+        InvalidOperationException failure = Assert.IsType<InvalidOperationException>(exception);
         Assert.Contains("not been loaded", failure.Message, StringComparison.Ordinal);
     }
 
@@ -104,10 +104,10 @@ public sealed class BoardClientTests
     public void SetFilterFiltersVisibleCardsWithoutChangingTheSnapshot()
     {
         // Arrange
-        var client = LoadedClient();
+        BoardClient client = LoadedClient();
 
         // Act
-        var view = client.SetFilter("alpha");
+        BoardView view = client.SetFilter("alpha");
 
         // Assert
         Assert.True(view.HasFilter);
@@ -123,11 +123,11 @@ public sealed class BoardClientTests
     public void SetFilterNullClearsTheActiveFilter()
     {
         // Arrange
-        var client = LoadedClient();
+        BoardClient client = LoadedClient();
         _ = client.SetFilter("alpha");
 
         // Act
-        var view = client.SetFilter(null);
+        BoardView view = client.SetFilter(null);
 
         // Assert
         Assert.False(view.HasFilter);
@@ -142,11 +142,11 @@ public sealed class BoardClientTests
     public void ClearFilterResetsTheActiveFilter()
     {
         // Arrange
-        var client = LoadedClient();
+        BoardClient client = LoadedClient();
         _ = client.SetFilter("beta");
 
         // Act
-        var view = client.ClearFilter();
+        BoardView view = client.ClearFilter();
 
         // Assert
         Assert.False(view.HasFilter);
@@ -159,10 +159,10 @@ public sealed class BoardClientTests
     public void ChooseSharedSortAppliesAChoiceAcrossAllColumns()
     {
         // Arrange
-        var client = LoadedClient();
+        BoardClient client = LoadedClient();
 
         // Act
-        var view = client.ChooseSharedSort("completed", "asc");
+        BoardView view = client.ChooseSharedSort("completed", "asc");
 
         // Assert
         Assert.True(view.SyncEnabled);
@@ -180,11 +180,11 @@ public sealed class BoardClientTests
     public void ChooseSharedSortDefaultClearsSorting()
     {
         // Arrange
-        var client = LoadedClient();
+        BoardClient client = LoadedClient();
         _ = client.ChooseSharedSort("priority", "asc");
 
         // Act
-        var view = client.ChooseSharedSort("default");
+        BoardView view = client.ChooseSharedSort("default");
 
         // Assert
         Assert.Equal("Sort: Default order", view.SortSummary);
@@ -200,10 +200,10 @@ public sealed class BoardClientTests
     public void ChooseSortAppliesTheSelectedSortAndDirection()
     {
         // Arrange
-        var client = LoadedClient();
+        BoardClient client = LoadedClient();
 
         // Act
-        var view = client.ChooseSort("doing", "priority", "asc");
+        BoardView view = client.ChooseSort("doing", "priority", "asc");
 
         // Assert
         Assert.Equal("Sort: Priority Asc ↑", view.SortSummary);
@@ -215,11 +215,11 @@ public sealed class BoardClientTests
     public void ChooseSortDefaultRestoresOriginalOrder()
     {
         // Arrange
-        var client = LoadedClient();
+        BoardClient client = LoadedClient();
         _ = client.ChooseSort("doing", "priority");
 
         // Act
-        var view = client.ChooseSort("doing", "default");
+        BoardView view = client.ChooseSort("doing", "default");
 
         // Assert
         Assert.Equal("Sort: Default order", view.SortSummary);
@@ -231,10 +231,10 @@ public sealed class BoardClientTests
     public void ChooseSortWithoutDirectionUsesTheSharedDefaultDirection()
     {
         // Arrange
-        var client = LoadedClient();
+        BoardClient client = LoadedClient();
 
         // Act
-        var view = client.ChooseSort("doing", "title");
+        BoardView view = client.ChooseSort("doing", "title");
 
         // Assert
         Assert.Equal("Sort: Title Asc ↑", view.SortSummary);
@@ -246,10 +246,10 @@ public sealed class BoardClientTests
     public void FlipSortReversesTheActiveSort()
     {
         // Arrange
-        var client = LoadedClient();
+        BoardClient client = LoadedClient();
 
         // Act
-        var view = client.FlipSort("doing");
+        BoardView view = client.FlipSort("doing");
 
         // Assert
         Assert.Equal("Sort: Last changed Asc ↑", view.SortSummary);
@@ -261,10 +261,10 @@ public sealed class BoardClientTests
     public void ToggleSyncTurnsOffSharedSorting()
     {
         // Arrange
-        var client = LoadedClient();
+        BoardClient client = LoadedClient();
 
         // Act
-        var view = client.ToggleSync();
+        BoardView view = client.ToggleSync();
 
         // Assert
         Assert.False(view.SyncEnabled);
@@ -277,10 +277,10 @@ public sealed class BoardClientTests
     {
         // Arrange
         var details = new ScriptedDetailReadPort(Detail("sample-task-01", "Alpha detail"));
-        var client = LoadedClient(details: details);
+        BoardClient client = LoadedClient(details: details);
 
         // Act
-        var view = client.OpenDetail("sample-task-01");
+        BoardView view = client.OpenDetail("sample-task-01");
 
         // Assert
         Assert.Equal(["sample-task-01"], details.TaskIds);
@@ -297,11 +297,11 @@ public sealed class BoardClientTests
         var details = new ScriptedDetailReadPort(
             Detail("sample-task-01", "First detail"),
             new FleetException("unknown task missing", "unknown_task"));
-        var client = LoadedClient(details: details);
+        BoardClient client = LoadedClient(details: details);
         _ = client.OpenDetail("sample-task-01");
 
         // Act
-        var view = client.OpenDetail("sample-task-02");
+        BoardView view = client.OpenDetail("sample-task-02");
 
         // Assert
         Assert.Null(view.Detail);
@@ -316,11 +316,11 @@ public sealed class BoardClientTests
         var details = new ScriptedDetailReadPort(
             Detail("sample-task-01", "First detail"),
             new UnexpectedDetailFailureException("detail renderer crashed"));
-        var client = LoadedClient(details: details);
+        BoardClient client = LoadedClient(details: details);
         _ = client.OpenDetail("sample-task-01");
 
         // Act
-        var view = client.OpenDetail("sample-task-02");
+        BoardView view = client.OpenDetail("sample-task-02");
 
         // Assert
         Assert.Null(view.Detail);
@@ -332,12 +332,12 @@ public sealed class BoardClientTests
     public void OpenDetailPropagatesOutOfMemoryFailure()
     {
         // Arrange
-        var failure = NewOutOfMemoryException();
+        Exception failure = NewOutOfMemoryException();
         var details = new ScriptedDetailReadPort(failure);
-        var client = LoadedClient(details: details);
+        BoardClient client = LoadedClient(details: details);
 
         // Act
-        var exception = Record.Exception(() => client.OpenDetail("sample-task-01"));
+        Exception exception = Record.Exception(() => client.OpenDetail("sample-task-01"));
 
         // Assert
         Assert.Same(failure, exception);
@@ -348,11 +348,11 @@ public sealed class BoardClientTests
     public void CloseDetailClearsTheSelectedDetail()
     {
         // Arrange
-        var client = LoadedClient(details: new ScriptedDetailReadPort(Detail("sample-task-01", "Alpha detail")));
+        BoardClient client = LoadedClient(details: new ScriptedDetailReadPort(Detail("sample-task-01", "Alpha detail")));
         _ = client.OpenDetail("sample-task-01");
 
         // Act
-        var view = client.CloseDetail();
+        BoardView view = client.CloseDetail();
 
         // Assert
         Assert.Null(view.Detail);
@@ -377,7 +377,7 @@ public sealed class BoardClientTests
         _ = client.Refresh();
 
         // Act
-        var view = client.Refresh();
+        BoardView view = client.Refresh();
 
         // Assert
         Assert.Null(view.Error);
@@ -394,10 +394,10 @@ public sealed class BoardClientTests
         var snapshots = new ScriptedSnapshotReadPort(
             Snapshot(),
             new FleetException("board offline", "board_read_failed"));
-        var client = LoadedClient(snapshots: snapshots);
+        BoardClient client = LoadedClient(snapshots: snapshots);
 
         // Act
-        var view = client.Refresh();
+        BoardView view = client.Refresh();
 
         // Assert
         Assert.Equal("board offline", view.Error);
@@ -419,7 +419,7 @@ public sealed class BoardClientTests
         _ = client.OpenDetail("sample-task-01");
 
         // Act
-        var view = client.Refresh();
+        BoardView view = client.Refresh();
 
         // Assert
         Assert.Equal("Alpha detail", view.Detail!.Title);
@@ -441,7 +441,7 @@ public sealed class BoardClientTests
         _ = client.OpenDetail("sample-task-01");
 
         // Act
-        var view = client.Refresh();
+        BoardView view = client.Refresh();
 
         // Assert
         Assert.Null(view.Detail);
@@ -465,7 +465,7 @@ public sealed class BoardClientTests
         _ = client.OpenDetail("sample-task-01");
 
         // Act
-        var view = client.Refresh();
+        BoardView view = client.Refresh();
 
         // Assert
         Assert.Null(view.Detail);
@@ -489,7 +489,7 @@ public sealed class BoardClientTests
         _ = client.OpenDetail("sample-task-01");
 
         // Act
-        var view = client.Refresh();
+        BoardView view = client.Refresh();
 
         // Assert
         Assert.Null(view.Detail);
@@ -504,10 +504,10 @@ public sealed class BoardClientTests
         // Arrange
         var failure = new UnexpectedSnapshotFailureException("snapshot parser crashed");
         var snapshots = new ScriptedSnapshotReadPort(Snapshot(), failure);
-        var client = LoadedClient(snapshots: snapshots);
+        BoardClient client = LoadedClient(snapshots: snapshots);
 
         // Act
-        var view = client.Refresh();
+        BoardView view = client.Refresh();
 
         // Assert
         Assert.Equal("board read failed: snapshot parser crashed", view.Error);
@@ -519,12 +519,12 @@ public sealed class BoardClientTests
     public void RefreshPropagatesOutOfMemorySnapshotFailure()
     {
         // Arrange
-        var failure = NewOutOfMemoryException();
+        Exception failure = NewOutOfMemoryException();
         var snapshots = new ScriptedSnapshotReadPort(Snapshot(), failure);
-        var client = LoadedClient(snapshots: snapshots);
+        BoardClient client = LoadedClient(snapshots: snapshots);
 
         // Act
-        var exception = Record.Exception(() => client.Refresh());
+        Exception exception = Record.Exception(() => client.Refresh());
 
         // Assert
         Assert.Same(failure, exception);
@@ -659,7 +659,7 @@ public sealed class BoardClientTests
     private static Exception NewOutOfMemoryException() =>
         (OutOfMemoryException)Activator.CreateInstance(typeof(OutOfMemoryException), "memory exhausted")!;
 
-    private sealed class UnexpectedDetailFailureException(string message) : Exception(message);
+    public sealed class UnexpectedDetailFailureException(string message) : Exception(message);
 
-    private sealed class UnexpectedSnapshotFailureException(string message) : Exception(message);
+    public sealed class UnexpectedSnapshotFailureException(string message) : Exception(message);
 }

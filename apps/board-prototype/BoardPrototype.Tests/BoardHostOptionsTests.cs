@@ -69,10 +69,10 @@ public sealed class BoardHostOptionsTests
         string[] args = ["--unknown"];
 
         // Act
-        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
 
         // Assert
-        var argument = Assert.IsType<ArgumentException>(exception);
+        ArgumentException argument = Assert.IsType<ArgumentException>(exception);
         Assert.Contains("unknown option '--unknown'", argument.Message, StringComparison.Ordinal);
         Assert.Contains(BoardHostOptions.Usage, argument.Message, StringComparison.Ordinal);
     }
@@ -85,7 +85,7 @@ public sealed class BoardHostOptionsTests
         IReadOnlyList<string> args = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);
@@ -108,10 +108,10 @@ public sealed class BoardHostOptionsTests
         string[] args = [flag];
 
         // Act
-        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
 
         // Assert
-        var argument = Assert.IsType<ArgumentException>(exception);
+        ArgumentException argument = Assert.IsType<ArgumentException>(exception);
         Assert.Contains($"option '{flag}' needs a value", argument.Message, StringComparison.Ordinal);
     }
 
@@ -123,10 +123,10 @@ public sealed class BoardHostOptionsTests
         string[] args = ["--root", "   "];
 
         // Act
-        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
 
         // Assert
-        var argument = Assert.IsType<ArgumentException>(exception);
+        ArgumentException argument = Assert.IsType<ArgumentException>(exception);
         Assert.Contains("option '--root' needs a value", argument.Message, StringComparison.Ordinal);
     }
 
@@ -138,10 +138,10 @@ public sealed class BoardHostOptionsTests
         string[] args = ["--refresh-ms", "fast"];
 
         // Act
-        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
 
         // Assert
-        var argument = Assert.IsType<ArgumentException>(exception);
+        ArgumentException argument = Assert.IsType<ArgumentException>(exception);
         Assert.Contains("option '--refresh-ms' needs a positive integer", argument.Message, StringComparison.Ordinal);
     }
 
@@ -153,10 +153,10 @@ public sealed class BoardHostOptionsTests
         string[] args = ["--refresh-ms", "0"];
 
         // Act
-        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
 
         // Assert
-        var argument = Assert.IsType<ArgumentException>(exception);
+        ArgumentException argument = Assert.IsType<ArgumentException>(exception);
         Assert.Contains("option '--refresh-ms' needs a positive integer", argument.Message, StringComparison.Ordinal);
     }
 
@@ -168,10 +168,10 @@ public sealed class BoardHostOptionsTests
         string[] args = ["--exit-after-ms", "soon"];
 
         // Act
-        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
 
         // Assert
-        var argument = Assert.IsType<ArgumentException>(exception);
+        ArgumentException argument = Assert.IsType<ArgumentException>(exception);
         Assert.Contains("option '--exit-after-ms' needs a positive integer", argument.Message, StringComparison.Ordinal);
     }
 
@@ -183,10 +183,10 @@ public sealed class BoardHostOptionsTests
         string[] args = ["--exit-after-ms", "-5"];
 
         // Act
-        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
 
         // Assert
-        var argument = Assert.IsType<ArgumentException>(exception);
+        ArgumentException argument = Assert.IsType<ArgumentException>(exception);
         Assert.Contains("option '--exit-after-ms' needs a positive integer", argument.Message, StringComparison.Ordinal);
     }
 
@@ -198,10 +198,10 @@ public sealed class BoardHostOptionsTests
         string[] args = ["--sort", "title", "--sort-direction", "sideways"];
 
         // Act
-        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
 
         // Assert
-        var argument = Assert.IsType<ArgumentException>(exception);
+        ArgumentException argument = Assert.IsType<ArgumentException>(exception);
         Assert.Contains("option '--sort-direction' needs 'asc' or 'desc'", argument.Message, StringComparison.Ordinal);
     }
 
@@ -213,10 +213,10 @@ public sealed class BoardHostOptionsTests
         string[] args = ["--sort-direction", "asc"];
 
         // Act
-        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+        Exception exception = Record.Exception(() => BoardHostOptions.Parse(args));
 
         // Assert
-        var argument = Assert.IsType<ArgumentException>(exception);
+        ArgumentException argument = Assert.IsType<ArgumentException>(exception);
         Assert.Contains("option '--sort-direction' needs '--sort'", argument.Message, StringComparison.Ordinal);
     }
 

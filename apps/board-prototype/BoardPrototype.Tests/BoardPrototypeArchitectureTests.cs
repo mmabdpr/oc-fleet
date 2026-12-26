@@ -17,14 +17,14 @@ public sealed class BoardPrototypeArchitectureTests
     public void SnapshotReadPortExposesOnlyTheReadOperation()
     {
         // Arrange
-        var port = typeof(IBoardSnapshotReadPort);
+        Type port = typeof(IBoardSnapshotReadPort);
 
         // Act
-        var methods = port.GetMethods();
-        var properties = port.GetProperties();
+        MethodInfo[] methods = port.GetMethods();
+        PropertyInfo[] properties = port.GetProperties();
 
         // Assert
-        var method = Assert.Single(methods);
+        MethodInfo method = Assert.Single(methods);
         Assert.Equal("Read", method.Name);
         Assert.Empty(method.GetParameters());
         Assert.Equal(typeof(BoardSnapshot), method.ReturnType);
@@ -36,14 +36,14 @@ public sealed class BoardPrototypeArchitectureTests
     public void DetailReadPortExposesOnlyTheReadOperation()
     {
         // Arrange
-        var port = typeof(IBoardTaskDetailReadPort);
+        Type port = typeof(IBoardTaskDetailReadPort);
 
         // Act
-        var methods = port.GetMethods();
-        var properties = port.GetProperties();
+        MethodInfo[] methods = port.GetMethods();
+        PropertyInfo[] properties = port.GetProperties();
 
         // Assert
-        var method = Assert.Single(methods);
+        MethodInfo method = Assert.Single(methods);
         Assert.Equal("Read", method.Name);
         Assert.Equal([typeof(string)], method.GetParameters().Select(parameter => parameter.ParameterType));
         Assert.Equal(typeof(BoardTaskDetailSnapshot), method.ReturnType);
@@ -55,11 +55,11 @@ public sealed class BoardPrototypeArchitectureTests
     public void SnapshotReadAdapterDependsOnlyOnTheBoardQueryHandler()
     {
         // Arrange
-        var adapter = typeof(BoardQuerySnapshotReadAdapter);
+        Type adapter = typeof(BoardQuerySnapshotReadAdapter);
 
         // Act
-        var constructor = Assert.Single(adapter.GetConstructors());
-        var parameterTypes = constructor.GetParameters()
+        ConstructorInfo constructor = Assert.Single(adapter.GetConstructors());
+        Type[] parameterTypes = constructor.GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
@@ -73,11 +73,11 @@ public sealed class BoardPrototypeArchitectureTests
     public void DetailReadAdapterDependsOnlyOnTheBoardQueryHandler()
     {
         // Arrange
-        var adapter = typeof(BoardQueryDetailReadAdapter);
+        Type adapter = typeof(BoardQueryDetailReadAdapter);
 
         // Act
-        var constructor = Assert.Single(adapter.GetConstructors());
-        var parameterTypes = constructor.GetParameters()
+        ConstructorInfo constructor = Assert.Single(adapter.GetConstructors());
+        Type[] parameterTypes = constructor.GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
@@ -91,11 +91,11 @@ public sealed class BoardPrototypeArchitectureTests
     public void BoardClientDependsOnlyOnOwnedReadPorts()
     {
         // Arrange
-        var client = typeof(BoardClient);
+        Type client = typeof(BoardClient);
 
         // Act
-        var constructor = Assert.Single(client.GetConstructors());
-        var parameterTypes = constructor.GetParameters()
+        ConstructorInfo constructor = Assert.Single(client.GetConstructors());
+        Type[] parameterTypes = constructor.GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
@@ -110,11 +110,11 @@ public sealed class BoardPrototypeArchitectureTests
     public void BoardQueryHandlerDependsOnlyOnTheBoardReadPort()
     {
         // Arrange
-        var handler = typeof(BoardQueryHandler);
+        Type handler = typeof(BoardQueryHandler);
 
         // Act
-        var constructor = Assert.Single(handler.GetConstructors());
-        var parameterTypes = constructor.GetParameters()
+        ConstructorInfo constructor = Assert.Single(handler.GetConstructors());
+        Type[] parameterTypes = constructor.GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
@@ -127,11 +127,11 @@ public sealed class BoardPrototypeArchitectureTests
     public void BoardHostControllerDependsOnlyOnOwnedPortsAndClient()
     {
         // Arrange
-        var controller = typeof(BoardHostController);
+        Type controller = typeof(BoardHostController);
 
         // Act
-        var constructor = Assert.Single(controller.GetConstructors());
-        var parameterTypes = constructor.GetParameters()
+        ConstructorInfo constructor = Assert.Single(controller.GetConstructors());
+        Type[] parameterTypes = constructor.GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
@@ -154,15 +154,15 @@ public sealed class BoardPrototypeArchitectureTests
     public void BoardFileReadGuardsWrapOnlyTheOwnedReadPorts()
     {
         // Arrange
-        var snapshotGuard = typeof(BoardFileSnapshotReadGuard);
-        var detailGuard = typeof(BoardFileDetailReadGuard);
+        Type snapshotGuard = typeof(BoardFileSnapshotReadGuard);
+        Type detailGuard = typeof(BoardFileDetailReadGuard);
 
         // Act
-        var snapshotParameters = Assert.Single(snapshotGuard.GetConstructors())
+        Type[] snapshotParameters = Assert.Single(snapshotGuard.GetConstructors())
             .GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
-        var detailParameters = Assert.Single(detailGuard.GetConstructors())
+        Type[] detailParameters = Assert.Single(detailGuard.GetConstructors())
             .GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
@@ -179,7 +179,7 @@ public sealed class BoardPrototypeArchitectureTests
     public void OwnedCoreAssemblyDoesNotReferenceUiFrameworks()
     {
         // Arrange
-        var assembly = typeof(BoardSnapshot).Assembly;
+        Assembly assembly = typeof(BoardSnapshot).Assembly;
 
         // Act
         var references = assembly.GetReferencedAssemblies()

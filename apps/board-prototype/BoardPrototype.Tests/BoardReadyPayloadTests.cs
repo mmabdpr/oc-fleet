@@ -16,7 +16,7 @@ public sealed class BoardReadyPayloadTests
     public void CreateProjectsBoardCountsProcessTimestampAndScreenshotName()
     {
         // Arrange
-        var view = View();
+        BoardView view = View();
         var readyAt = DateTimeOffset.Parse("2026-01-01T12:00:00Z", CultureInfo.InvariantCulture);
 
         // Act
@@ -40,7 +40,7 @@ public sealed class BoardReadyPayloadTests
     public void CreateOmitsScreenshotWhenNoPathWasRequested()
     {
         // Arrange
-        var view = View();
+        BoardView view = View();
         var readyAt = DateTimeOffset.Parse("2026-01-01T12:00:00Z", CultureInfo.InvariantCulture);
 
         // Act
@@ -55,7 +55,7 @@ public sealed class BoardReadyPayloadTests
     public void CreateCarriesFilterDetailSyncAndErrorState()
     {
         // Arrange
-        var view = View() with
+        BoardView view = View() with
         {
             FilterQuery = "  example  ",
             HasFilter = true,
@@ -84,7 +84,7 @@ public sealed class BoardReadyPayloadTests
         var readyAt = DateTimeOffset.Parse("2026-01-01T12:00:00Z", CultureInfo.InvariantCulture);
 
         // Act
-        var exception = Record.Exception(() => BoardReadyPayload.Create(null!, 4321, readyAt, null));
+        Exception exception = Record.Exception(() => BoardReadyPayload.Create(null!, 4321, readyAt, null));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);
@@ -95,7 +95,7 @@ public sealed class BoardReadyPayloadTests
     public void ToJsonUsesTheRuntimeFieldNamesConsumedByLaunchChecks()
     {
         // Arrange
-        var view = View() with { HasFilter = true, FilterQuery = "example" };
+        BoardView view = View() with { HasFilter = true, FilterQuery = "example" };
         var readyAt = DateTimeOffset.Parse("2026-01-01T12:00:00Z", CultureInfo.InvariantCulture);
         var payload = BoardReadyPayload.Create(view, 4321, readyAt, "board.png");
 
@@ -104,7 +104,7 @@ public sealed class BoardReadyPayloadTests
 
         // Assert
         using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
+        JsonElement root = document.RootElement;
         Assert.Equal("example-board", root.GetProperty("board").GetString());
         Assert.Equal(2, root.GetProperty("columns").GetInt32());
         Assert.Equal(2, root.GetProperty("cards").GetInt32());
