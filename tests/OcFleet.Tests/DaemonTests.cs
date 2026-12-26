@@ -1495,9 +1495,9 @@ public sealed class DaemonTests
     {
         var clock = new OcFleet.Core.SystemClock();
         DateTimeOffset before = DateTimeOffset.UtcNow.AddMinutes(-1);
-        DateTimeOffset after = DateTimeOffset.UtcNow.AddMinutes(1);
 
         DateTimeOffset now = clock.UtcNow;
+        DateTimeOffset after = DateTimeOffset.UtcNow.AddMinutes(1);
 
         Assert.InRange(now, before, after);
     }
@@ -1507,9 +1507,9 @@ public sealed class DaemonTests
     {
         var clock = new OcFleet.Core.SystemClock();
 
-        clock.Sleep(TimeSpan.Zero);
+        Exception? result = Record.Exception(() => clock.Sleep(TimeSpan.Zero));
 
-        System.Diagnostics.Debug.Assert((Thread.CurrentThread.ThreadState & ThreadState.WaitSleepJoin) == 0);
+        Assert.Null(result);
     }
 
     [Fact]
@@ -1538,8 +1538,6 @@ public sealed class DaemonTests
             var file = Path.Combine(directory, "file.txt");
             var moved = Path.Combine(directory, "moved.txt");
             var overwritten = Path.Combine(directory, "overwritten.txt");
-            var subdirectory = Path.Combine(directory, "sub");
-            var lockPath = Path.Combine(directory, "daemon.lock");
 
             bool existsBeforeWrite = fileSystem.FileExists(file);
             fileSystem.WriteAllText(file, "one");
@@ -1559,19 +1557,6 @@ public sealed class DaemonTests
             fileSystem.Delete(moved);
             bool deletedGone = fileSystem.FileExists(moved);
 
-            fileSystem.CreateDirectory(subdirectory);
-            bool subdirectoryExists = fileSystem.DirectoryExists(subdirectory);
-            bool missingExists = fileSystem.DirectoryExists(Path.Combine(directory, "missing"));
-
-            fileSystem.WriteAllText(Path.Combine(subdirectory, "a.log"), string.Empty);
-            fileSystem.WriteAllText(Path.Combine(subdirectory, "b.txt"), string.Empty);
-            IReadOnlyList<string> logs = fileSystem.GetFiles(subdirectory, "*.log");
-
-            Stream? first = fileSystem.TryOpenExclusiveLock(lockPath);
-            Stream? blockedWhileLocked = fileSystem.TryOpenExclusiveLock(lockPath);
-            first?.Dispose();
-            using Stream? second = fileSystem.TryOpenExclusiveLock(lockPath);
-
             Assert.False(existsBeforeWrite);
             Assert.True(existsAfterWrite);
             Assert.Equal("one", written);
@@ -1581,9 +1566,54 @@ public sealed class DaemonTests
             Assert.True(movedExists);
             Assert.Equal("new", overwrittenContent);
             Assert.False(deletedGone);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SystemFileSystem_CreatesDirectoryAndFiltersFilesByGlob()
+    {
+        var fileSystem = new SystemFileSystem();
+        var directory = NewTempDirectory();
+        try
+        {
+            var subdirectory = Path.Combine(directory, "sub");
+
+            fileSystem.CreateDirectory(subdirectory);
+            bool subdirectoryExists = fileSystem.DirectoryExists(subdirectory);
+            bool missingExists = fileSystem.DirectoryExists(Path.Combine(directory, "missing"));
+
+            fileSystem.WriteAllText(Path.Combine(subdirectory, "a.log"), string.Empty);
+            fileSystem.WriteAllText(Path.Combine(subdirectory, "b.txt"), string.Empty);
+            IReadOnlyList<string> logs = fileSystem.GetFiles(subdirectory, "*.log");
+
             Assert.True(subdirectoryExists);
             Assert.False(missingExists);
             Assert.Single(logs);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SystemFileSystem_RejectsExclusiveLockWhileHeldAndReopensAfterRelease()
+    {
+        var fileSystem = new SystemFileSystem();
+        var directory = NewTempDirectory();
+        try
+        {
+            var lockPath = Path.Combine(directory, "daemon.lock");
+
+            Stream? first = fileSystem.TryOpenExclusiveLock(lockPath);
+            Stream? blockedWhileLocked = fileSystem.TryOpenExclusiveLock(lockPath);
+            first?.Dispose();
+            using Stream? second = fileSystem.TryOpenExclusiveLock(lockPath);
+
             Assert.NotNull(first);
             Assert.Null(blockedWhileLocked);
             Assert.NotNull(second);
