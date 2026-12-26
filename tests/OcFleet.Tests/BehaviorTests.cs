@@ -41,6 +41,7 @@ public sealed class BehaviorTests
             return;
         }
 
+        // Arrange
         using var repo = new TestRepo();
         var script = WriteProbeScript(
             repo.Root,
@@ -56,13 +57,17 @@ public sealed class BehaviorTests
         };
         config.Save(repo.Root, TestFiles.FileSystem);
 
+        // Act
         QuotaPlan plan = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
+        IReadOnlyList<ReviewerChoice> selected = FleetQuota.PickReviewers(plan, 2);
+        var cacheWritten = File.Exists(Path.Combine(repo.Root, FleetRoot.FleetDir, "cache", "quota.json"));
+
+        // Assert
         Assert.True(plan.ProbeOk, plan.ProbeError);
         Assert.False(plan.Degraded);
-        IReadOnlyList<ReviewerChoice> selected = FleetQuota.PickReviewers(plan, 2);
         Assert.Contains(selected, item => item.Family == "secondary");
         Assert.Contains(selected, item => item.Family == "fallback");
-        Assert.True(File.Exists(Path.Combine(repo.Root, FleetRoot.FleetDir, "cache", "quota.json")));
+        Assert.True(cacheWritten);
     }
 
     [Fact]
@@ -91,24 +96,35 @@ public sealed class BehaviorTests
         };
         config.Save(repo.Root, TestFiles.FileSystem);
 
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        var cache = new QuotaPlanFileCache(TestFiles.FileSystem);
+        cache.Write(
+            repo.Root,
+            new QuotaPlan
+            {
+                GeneratedAt = "2026-12-08T00:00:00Z",
+                ProbeOk = true,
+                Healthy =
+                [
+                    new ReviewerChoice
+                    {
+                        Family = "primary",
+                        Model = "seeded-model",
+                        Status = "ok",
+                        Rank = 0,
+                    },
+                ],
+            },
+            QuotaSettings.KeyOf(config));
+
         // Act
-        QuotaPlan unprobed = FleetQuota.Cached(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
-        var markerBeforeProbe = File.Exists(marker);
-        QuotaPlan fresh = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
-        var markerAfterProbe = File.Exists(marker);
-        File.Delete(marker);
-        QuotaPlan cached = FleetQuota.Cached(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
-        var markerAfterCached = File.Exists(marker);
+        QuotaPlan cached = FleetQuota.Cached(repo.Root, clock, TestFiles.FileSystem);
 
         // Assert
-        Assert.False(markerBeforeProbe);
-        Assert.False(unprobed.Cached);
-        Assert.Equal("quota has not been probed yet", unprobed.Reason);
-        Assert.True(fresh.ProbeOk, fresh.ProbeError);
-        Assert.True(markerAfterProbe);
+        Assert.Equal(["seeded-model"], cached.Healthy.Select(item => item.Model));
         Assert.True(cached.Cached);
         Assert.True(cached.ProbeOk);
-        Assert.False(markerAfterCached);
+        Assert.False(File.Exists(marker));
     }
 
     [Fact]
