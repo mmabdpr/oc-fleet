@@ -1,3 +1,6 @@
+import { mkdirSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { createBoardDataPort, type BoardDataPort } from "./harness/board-data.ts"
 import { desktopGuiTimeouts, launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
@@ -25,6 +28,7 @@ type PerColumnProbe = {
         headerRight: number
     }>
     viewportWidth: number
+    geometry: ShortWindowGeometry
 }
 
 type ColumnProbe = {
@@ -38,7 +42,33 @@ type ColumnProbe = {
     scrollTop: number
     documentScrollHeight: number
     windowInnerHeight: number
-    columns: Array<{ key: string; x: number; y: number; width: number }>
+    columns: Array<{ key: string; x: number; y: number; width: number; height: number }>
+    geometry: ShortWindowGeometry
+}
+
+type ShortWindowGeometry = {
+    window: { innerWidth: number; innerHeight: number }
+    document: { scrollHeight: number; clientHeight: number }
+    shell: Record<string, unknown> | null
+    commandBar: Record<string, unknown> | null
+    panel: Record<string, unknown> | null
+    boardRoot: Record<string, unknown> | null
+    row: Record<string, unknown> | null
+    columnHeader: Record<string, unknown> | null
+    doneList: Record<string, unknown> | null
+    wheelPoint: { x: number; y: number; hitKey: string; hitInsideDone: boolean; hitPath: string[] }
+    doneScrollTop: number
+    rowScrollTop: number
+}
+
+// Writes a rendered frame next to the other e2e artifacts for visual review.
+async function keepFrame(host: DesktopGuiHost, mode: string, name: string): Promise<void> {
+    const root =
+        process.env.OC_FLEET_E2E_ARTIFACTS ??
+        resolve(dirname(fileURLToPath(import.meta.url)), "../../..", "artifacts", "e2e")
+    const dir = join(root, "short-window", mode)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, `${name}.png`), Buffer.from(await host.screenshot(), "base64"))
 }
 
 // Brings the Done column into the horizontal viewport of the board row.
@@ -47,7 +77,62 @@ const SCROLL_DONE_INTO_VIEW = `(() => {
   return true
 })()`
 
+const SHORT_WINDOW_GEOMETRY_FN = `() => {
+  const query = (key) => document.querySelector('[data-key="' + key + '"]')
+  const measure = (el) => {
+    if (!el) return null
+    const rect = el.getBoundingClientRect()
+    const style = getComputedStyle(el)
+    return {
+      key: el.dataset.key || el.tagName,
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      clientHeight: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+      clientWidth: el.clientWidth,
+      scrollWidth: el.scrollWidth,
+      overflowX: style.overflowX,
+      overflowY: style.overflowY,
+      scrollTop: el.scrollTop
+    }
+  }
+  const shell = query("host-shell")
+  const row = query("fleet-columns")
+  const done = query("fleet-column-cards-done")
+  const doneRect = done ? done.getBoundingClientRect() : null
+  const x = doneRect ? doneRect.left + doneRect.width / 2 : 0
+  const y = doneRect ? doneRect.top + doneRect.height / 2 : 0
+  const hit = doneRect ? document.elementFromPoint(x, y) : null
+  const path = []
+  for (let el = hit; el && path.length < 8; el = el.parentElement) {
+    path.push(el.dataset && el.dataset.key ? el.dataset.key : el.tagName)
+  }
+  return {
+    window: { innerWidth: window.innerWidth, innerHeight: window.innerHeight },
+    document: { scrollHeight: document.documentElement.scrollHeight, clientHeight: document.documentElement.clientHeight },
+    shell: measure(shell),
+    commandBar: measure(query("host-commands")),
+    panel: measure(query("host-panel") || query("host-dialog-board")),
+    boardRoot: measure(query("fleet-panel")),
+    row: measure(row),
+    columnHeader: measure(query("fleet-column-header-done")),
+    doneList: measure(done),
+    wheelPoint: {
+      x,
+      y,
+      hitKey: hit && hit.dataset && hit.dataset.key ? hit.dataset.key : hit ? hit.tagName : "",
+      hitInsideDone: Boolean(done && hit && (hit === done || done.contains(hit))),
+      hitPath: path
+    },
+    doneScrollTop: done ? done.scrollTop : 0,
+    rowScrollTop: row ? row.scrollTop : 0
+  }
+}`
+
 const PER_COLUMN_PROBE = `(() => {
+  const geometry = (${SHORT_WINDOW_GEOMETRY_FN})()
   const row = document.querySelector('[data-key="fleet-columns"]')
   const ids = ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]
   const columns = ids.map((id) => {
@@ -65,10 +150,11 @@ const PER_COLUMN_PROBE = `(() => {
       headerRight: header.right
     }
   })
-  return { rowScrollTop: row.scrollTop, windowInnerHeight: window.innerHeight, viewportWidth: window.innerWidth, columns }
+  return { rowScrollTop: row.scrollTop, windowInnerHeight: window.innerHeight, viewportWidth: window.innerWidth, columns, geometry }
 })()`
 
 const COLUMN_LAYOUT_PROBE = `(() => {
+  const geometry = (${SHORT_WINDOW_GEOMETRY_FN})()
   const row = document.querySelector('[data-key="fleet-columns"]')
   if (!row) return null
   const style = getComputedStyle(row)
@@ -77,7 +163,7 @@ const COLUMN_LAYOUT_PROBE = `(() => {
     .filter((el) => keys.has((el.dataset.key || "").slice("fleet-column-".length)))
     .map((el) => {
       const rect = el.getBoundingClientRect()
-      return { key: el.dataset.key, x: rect.x, y: rect.y, width: rect.width }
+      return { key: el.dataset.key, x: rect.x, y: rect.y, width: rect.width, height: rect.height }
     })
   return {
     overflowX: style.overflowX,
@@ -90,7 +176,8 @@ const COLUMN_LAYOUT_PROBE = `(() => {
     scrollTop: row.scrollTop,
     documentScrollHeight: document.documentElement.scrollHeight,
     windowInnerHeight: window.innerHeight,
-    columns
+    columns,
+    geometry
   }
 })()`
 
@@ -143,6 +230,7 @@ describe(
             shortHost = await launchChromeGuiHost({
                 timeoutMs: timeouts.launchTimeoutMs,
                 height: SHORT_VIEWPORT_HEIGHT,
+                viewport: { width: 1280, height: SHORT_VIEWPORT_HEIGHT },
             })
         }, timeouts.hookTimeoutMs)
 
@@ -183,7 +271,7 @@ describe(
         for (const mode of ["side", "popup", "inbox"] as const) {
             it(`does not scroll the board row vertically in the ${mode} layout`, async () => {
                 // Arrange
-                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}`)
+                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}&shortWindow=1`)
 
                 // Act
                 const probe = await shortHost.evaluate<ColumnProbe | null>(COLUMN_LAYOUT_PROBE)
@@ -191,27 +279,42 @@ describe(
                 // Assert
                 expect(probe).not.toBeNull()
                 if (!probe) return
-                expect(probe.documentScrollHeight).toBeLessThanOrEqual(probe.windowInnerHeight)
-                expect(probe.overflowY).toBe("hidden")
-                expect(probe.scrollHeight).toBeLessThanOrEqual(probe.clientHeight)
-                expect(probe.scrollTop).toBe(0)
+                const diagnostic = JSON.stringify(probe.geometry)
+                expect(probe.windowInnerHeight, diagnostic).toBe(SHORT_VIEWPORT_HEIGHT)
+                expect(probe.documentScrollHeight, diagnostic).toBeLessThanOrEqual(probe.windowInnerHeight)
+                expect(probe.overflowY, diagnostic).toBe("hidden")
+                expect(probe.clientHeight, diagnostic).toBeGreaterThan(0)
+                expect(probe.scrollHeight, diagnostic).toBeLessThanOrEqual(probe.clientHeight)
+                expect(probe.scrollTop, diagnostic).toBe(0)
+                expect(probe.columns, diagnostic).toHaveLength(7)
+                for (const column of probe.columns) expect(column.height, diagnostic).toBeGreaterThan(0)
                 const tops = new Set(probe.columns.map((column) => Math.round(column.y)))
-                expect(tops.size).toBe(1)
+                expect(tops.size, diagnostic).toBe(1)
                 const lefts = probe.columns.map((column) => column.x)
-                expect(lefts).toEqual([...lefts].sort((a, b) => a - b))
-                expect(new Set(lefts).size).toBe(lefts.length)
+                expect(lefts, diagnostic).toEqual([...lefts].sort((a, b) => a - b))
+                expect(new Set(lefts).size, diagnostic).toBe(lefts.length)
             })
 
             it(`wheels only the long column's cards and keeps headers in view in the ${mode} layout`, async () => {
                 // Arrange
-                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}`)
+                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}&shortWindow=1`)
                 await shortHost.evaluate<boolean>(SCROLL_DONE_INTO_VIEW)
                 const before = await shortHost.evaluate<PerColumnProbe>(PER_COLUMN_PROBE)
+                const diagnostic = JSON.stringify(before.geometry)
+                const doneBefore = before.columns.find((column) => column.key === "fleet-column-done")
+                await keepFrame(shortHost, mode, "loaded")
 
                 // Act
                 await shortHost.wheelKey("fleet-column-cards-done", 400)
+                await keepFrame(shortHost, mode, "wheel-after")
 
                 // Assert
+                expect(before.windowInnerHeight, diagnostic).toBe(SHORT_VIEWPORT_HEIGHT)
+                expect(doneBefore?.overflowY, diagnostic).toBe("auto")
+                expect(doneBefore?.clientHeight ?? 0, diagnostic).toBeGreaterThan(0)
+                expect(doneBefore?.scrollHeight ?? 0, diagnostic).toBeGreaterThan(doneBefore?.clientHeight ?? 0)
+                expect(doneBefore?.scrollTop ?? 0, diagnostic).toBe(0)
+                expect(before.geometry.wheelPoint.hitInsideDone, diagnostic).toBe(true)
                 await expect
                     .poll(async () => {
                         const probe = await shortHost.evaluate<PerColumnProbe>(PER_COLUMN_PROBE)
@@ -224,6 +327,7 @@ describe(
                 expect(scrolled.map((column) => column.key)).toEqual(["fleet-column-done"])
                 const long = after.columns.find((column) => column.key === "fleet-column-done")
                 expect(long?.overflowY).toBe("auto")
+                expect(long?.clientHeight ?? 0).toBeGreaterThan(0)
                 expect(long?.scrollHeight).toBeGreaterThan(long?.clientHeight ?? 0)
                 after.columns.forEach((column, index) => {
                     expect(column.headerY).toBe(before.columns[index].headerY)
