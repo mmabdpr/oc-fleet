@@ -1,12 +1,14 @@
 # Command/query separation (CQRS)
 
-Audience: oc-fleet contributors and reviewers adding or changing handlers,
-ports, or persistence. This document records how the oc-fleet codebase
-separates read paths from write paths, how handlers are wired, and how the
-guardrail in `tests/OcFleet.Tests/ArchitectureGuardrailTests.cs` keeps the
-separation from eroding. It is normative for new and changed code, together with
-[TESTING.md](TESTING.md). For a portable, project-neutral version of the same
-practices, see [CQRS-PLAYBOOK.md](CQRS-PLAYBOOK.md).
+Audience: oc-fleet contributors, reviewers, and verifiers adding or changing
+handlers, ports, or persistence. This document records how the oc-fleet
+codebase separates read paths from write paths, how handlers are wired, and
+how the guardrail in `tests/OcFleet.Tests/ArchitectureGuardrailTests.cs` keeps
+the separation from eroding. It is normative for new and changed code, together
+with [TESTING.md](TESTING.md). For a portable, project-neutral version of the
+same practices, see [CQRS-PLAYBOOK.md](CQRS-PLAYBOOK.md); for a runnable C# and
+TypeScript example, see
+[the CQRS reference skeleton](examples/cqrs-skeleton/README.md).
 
 CQRS here means a narrow, in-process split, not an event-sourced system and not
 a second architecture layered beside the testing program. Commands mutate state
@@ -368,28 +370,33 @@ Both share the vocabulary and the four test kinds.
 ## CQRS declarations for a change
 
 The vocabulary and tools differ per language and framework, but the separation
-is the same. A change can record its boundary through a short, risk-based
-declaration instead of a separate design document.
+is the same. A qualifying change records its boundary through a short
+declaration instead of a separate design document. The runnable
+[reference skeleton](examples/cqrs-skeleton/README.md) shows the ports,
+handlers, and guardrails in C# and TypeScript.
 
 ### When the declaration is required
 
-A change declares CQRS when it adds or changes a write path, a read path, or
+A change declares CQRS when it adds or changes a read path, a write path, or
 persistent state in any system. That includes a new endpoint that persists, a
 background job that repairs data, a migration, a cache, a queue consumer, and a
 report that reads stored state.
 
-A change records `CQRS: not applicable — <reason>` when it touches no
-persistence: docs, copy, styling, build metadata, a read-only investigation, or
-a pure refactor that moves no state. The reason is one line; it is not a
-checklist. Do not add a declaration to every change, and do not treat
-"not applicable" as a judgment call that needs a reviewer debate when the diff
-plainly changes no state.
+A change records `CQRS: not applicable — <reason>` only when it changes no read
+path, write path, or persistence: for example documentation, copy, styling,
+build metadata, or a pure refactor that moves no state. An investigation that
+changes no files takes the same exemption with a one-line reason. The reason
+states why the change touches none of those paths; it is not a checklist. Do
+not add a declaration to every change, and do not treat "not applicable" as a
+judgment call that needs a reviewer debate when the diff plainly changes none
+of them.
 
 ### The declaration
 
 Put this block in the change description or task, next to its acceptance
-criteria. Keep it to one line per field. Use the repository's own words for
-handlers and ports; C# is not required.
+criteria. Keep it to one line per field. All four fields are required for a
+qualifying change. Use the repository's own words for handlers and ports; C#
+is not required.
 
 ```text
 CQRS:
@@ -419,9 +426,11 @@ Guardrail: <test or check that proves queries cannot write and commands use the 
   bypasses its write port. A manual review is accepted only when no
   automatable check is practical, and the reviewer records why.
 
-Risk decides depth. A single read-only endpoint needs the boundary and
-read-model lines and can say "no write path". A migration or a multi-writer
-service needs all four lines and a real guardrail.
+Use explicit entries when one side does not exist. A read-only endpoint still
+fills all four fields: it names the state and read path, records "no write path"
+(or "no commands") in the relevant fields, describes the read model, and names
+the guardrail. A write-only job does the same in reverse. Risk changes how much
+detail each line needs, not how many fields are present.
 
 ### Example declaration
 
@@ -446,7 +455,9 @@ Guardrail: tests/architecture/order-ports.test.ts fails if a query handler
 The same shape works in Go (`OrderWritePort` interface), Python (a protocol), or
 Rust (a trait): the declaration names the boundary, not a framework.
 
-### Reviewing a declaration
+### Reviewer and verifier responsibilities
+
+#### Reviewer
 
 A reviewer compares the declaration with the diff and records one of:
 
@@ -469,6 +480,8 @@ name. A second example: a command handler is declared over `OrderWritePort`, but
 the diff opens its own database client. The write port is bypassed, so the
 reviewer blocks and points at the composition root where the port is wired.
 
+#### Verifier
+
 Verification does not re-review the design. It runs the declared guardrail
 command and confirms the architecture test or focused test is present and
 green, then reports the exact command and exit code. For a change that declares
@@ -490,3 +503,8 @@ When a new read or write operation is needed:
    document.
 6. Run the full gates: `dotnet restore --locked-mode`, the Release build,
    `dotnet format --verify-no-changes`, the test suite, and the coverage gate.
+
+The [reference skeleton](examples/cqrs-skeleton/README.md) is a runnable
+example of this sequence in C# and TypeScript with its own tests and coverage
+thresholds. It is documentation, not part of the product solution or coverage
+denominator.
