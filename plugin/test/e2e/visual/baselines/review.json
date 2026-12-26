@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Footer reads c orchestrator in popup, loading, and error views; tag chip and tag filter baselines unchanged",
+  "note": "Task detail overlay: chips, label and value rows, description first, single header row. Terminal views reviewed with the tag chips and tag filters",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -25,7 +25,7 @@
     },
     {
       "path": "gui/gui-inbox-task-detail.json",
-      "sha256": "27979486f565823b2a288c51c0e052f257f0863b54e42e20c3f80a3b65df60a7"
+      "sha256": "d3877062493393965a534956da20e3a3970e30b2c4493c9e4f3e05c4bfc1d81a"
     },
     {
       "path": "gui/gui-mobile.json",
@@ -65,7 +65,7 @@
     },
     {
       "path": "gui/gui-side-task-detail.json",
-      "sha256": "bf019647350972156c2a4dd8ab9024f230ac83dd51496e8e57c1e71468f36c3f"
+      "sha256": "92d330713439e3ec8973baf76f0118208a239882a5e891671bfedf3888f12aed"
     },
     {
       "path": "gui/gui-sort-dialog.json",
@@ -93,7 +93,7 @@
     },
     {
       "path": "screenshots/gui/gui-inbox-task-detail.png",
-      "sha256": "248b1a5624b06d2bdbe2c15e00894f3d87579da8ae12897dfdb097b56dea81eb"
+      "sha256": "d1479c963c92c7d5d1f3e861a0ff20e2cb454bd30397ab2d66b64684b3e74f83"
     },
     {
       "path": "screenshots/gui/gui-mobile.png",
@@ -133,7 +133,7 @@
     },
     {
       "path": "screenshots/gui/gui-side-task-detail.png",
-      "sha256": "197b6865146253b9fbf0bdf77908a2d9530e672d1545835dfac4161fe8c687b5"
+      "sha256": "f9e849c99ad1d6b6f96a416db773ad3d5a5beec91482f1dd594800c3c9f9580a"
     },
     {
       "path": "screenshots/gui/gui-sort-dialog.png",
