@@ -1,3 +1,4 @@
+using System.Reflection;
 using OcFleet.Core;
 
 namespace OcFleet.Tests;
@@ -28,7 +29,7 @@ public sealed class FleetBackupImportHandlerTests
         var query = new ImportFleetQuery { Root = "/repo" };
 
         // Act
-        var result = handler.Execute("/exports/fleet.zip", query);
+        ImportFleetResult result = handler.Execute("/exports/fleet.zip", query);
 
         // Assert
         Assert.Equal(
@@ -38,7 +39,7 @@ public sealed class FleetBackupImportHandlerTests
         Assert.Equal(["read:/exports/fleet.zip"], reader.Reads);
         Assert.Equal(FleetRoot.BackupStagingPath("/repo"), reader.ExtractStaging[0]);
         Assert.Equal(FleetRoot.BackupStagingPath("/repo"), staged.StagingRoots[0]);
-        var apply = Assert.Single(target.Applied);
+        (string Root, string StagingRoot, BackupImportPlan Plan) apply = Assert.Single(target.Applied);
         Assert.Equal("/repo", apply.Root);
         Assert.Equal(FleetRoot.BackupStagingPath("/repo"), apply.StagingRoot);
         Assert.Equal(["board.sqlite3", "rules.json"], apply.Plan.Entries.Select(entry => entry.Path));
@@ -59,9 +60,9 @@ public sealed class FleetBackupImportHandlerTests
     {
         // Arrange
         var log = new List<string>();
-        var invalid = ValidContents();
-        var original = invalid.Entries[0];
-        var invalidEntries = invalid.Entries.ToArray();
+        BackupArchiveContents invalid = ValidContents();
+        BackupArchiveEntry original = invalid.Entries[0];
+        BackupArchiveEntry[] invalidEntries = invalid.Entries.ToArray();
         invalidEntries[0] = new BackupArchiveEntry(
             original.Path,
             original.Content.Concat([(byte)'x']).ToArray());
@@ -78,7 +79,7 @@ public sealed class FleetBackupImportHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" }));
 
         // Assert
@@ -106,7 +107,7 @@ public sealed class FleetBackupImportHandlerTests
         var handler = new ImportFleetHandler(reader, new BackupArchiveValidator(), staged, target, lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" }));
 
         // Assert
@@ -139,7 +140,7 @@ public sealed class FleetBackupImportHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" }));
 
         // Assert
@@ -169,7 +170,7 @@ public sealed class FleetBackupImportHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" }));
 
         // Assert
@@ -199,7 +200,7 @@ public sealed class FleetBackupImportHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" }));
 
         // Assert
@@ -231,7 +232,7 @@ public sealed class FleetBackupImportHandlerTests
             lockPort);
 
         // Act
-        var result = handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" });
+        ImportFleetResult result = handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" });
 
         // Assert
         Assert.Equal("/exports/fleet.zip", result.Archive);
@@ -265,7 +266,7 @@ public sealed class FleetBackupImportHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" }));
 
         // Assert
@@ -296,7 +297,7 @@ public sealed class FleetBackupImportHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" }));
 
         // Assert
@@ -325,7 +326,7 @@ public sealed class FleetBackupImportHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "  " }));
 
         // Assert
@@ -351,7 +352,7 @@ public sealed class FleetBackupImportHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetBackupImport.Execute("  ", new ImportFleetQuery { Root = "/repo" }, handler));
 
         // Assert
@@ -365,10 +366,10 @@ public sealed class FleetBackupImportHandlerTests
     public void CommandHandlerDependsOnWritePortsAndReadOnlyCollaborators()
     {
         // Arrange
-        var constructor = typeof(ImportFleetHandler).GetConstructors().Single();
+        ConstructorInfo constructor = typeof(ImportFleetHandler).GetConstructors().Single();
 
         // Act
-        var dependencies = constructor.GetParameters().Select(parameter => parameter.ParameterType).ToArray();
+        Type[] dependencies = constructor.GetParameters().Select(parameter => parameter.ParameterType).ToArray();
 
         // Assert
         Assert.Equal(
@@ -478,7 +479,7 @@ public sealed class FleetBackupImportHandlerTests
     {
         public BackupImportTargetState State { get; init; } = new();
 
-        public Dictionary<string, string> Bytes { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> Bytes { get; } = [with(StringComparer.Ordinal)];
 
         public List<(string Root, string StagingRoot, BackupImportPlan Plan)> Applied { get; } = [];
 

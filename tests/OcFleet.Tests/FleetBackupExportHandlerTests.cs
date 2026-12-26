@@ -1,3 +1,4 @@
+using System.Reflection;
 using OcFleet.Core;
 
 namespace OcFleet.Tests;
@@ -32,7 +33,7 @@ public sealed class FleetBackupExportHandlerTests
         var query = new ExportFleetQuery { Root = "/repo" };
 
         // Act
-        var plan = handler.Execute(query);
+        ExportFleetPlan plan = handler.Execute(query);
 
         // Assert
         Assert.Equal([("/repo", false)], source.Calls);
@@ -68,7 +69,7 @@ public sealed class FleetBackupExportHandlerTests
         var query = new ExportFleetQuery { Root = "/repo", IncludeConfig = true };
 
         // Act
-        var plan = handler.Execute(query);
+        ExportFleetPlan plan = handler.Execute(query);
 
         // Assert
         Assert.Equal([("/repo", true)], source.Calls);
@@ -93,7 +94,7 @@ public sealed class FleetBackupExportHandlerTests
         var query = new ExportFleetQuery { Root = "/repo" };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => handler.Execute(query));
+        FleetException error = Assert.Throws<FleetException>(() => handler.Execute(query));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -111,7 +112,7 @@ public sealed class FleetBackupExportHandlerTests
         var query = new ExportFleetQuery { Root = "  " };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => handler.Execute(query));
+        FleetException error = Assert.Throws<FleetException>(() => handler.Execute(query));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);
@@ -125,10 +126,10 @@ public sealed class FleetBackupExportHandlerTests
     public void HandlerDependsOnlyOnReadPorts()
     {
         // Arrange
-        var constructor = Assert.Single(typeof(ExportFleetHandler).GetConstructors());
+        ConstructorInfo constructor = Assert.Single(typeof(ExportFleetHandler).GetConstructors());
 
         // Act
-        var dependencies = constructor.GetParameters().Select(parameter => parameter.ParameterType).ToArray();
+        Type[] dependencies = constructor.GetParameters().Select(parameter => parameter.ParameterType).ToArray();
 
         // Assert
         Assert.Equal(
@@ -177,7 +178,7 @@ public sealed class FleetBackupExportHandlerTests
         var query = new ExportFleetQuery { Root = "/repo" };
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetBackupExport.Execute("  ", query, handler, writer));
 
         // Assert
@@ -209,10 +210,10 @@ public sealed class FleetBackupExportHandlerTests
         var query = new ExportFleetQuery { Root = "/repo", IncludeConfig = true };
 
         // Act
-        var result = FleetBackupExport.Execute("/exports/fleet.zip", query, handler, writer);
+        ExportFleetResult result = FleetBackupExport.Execute("/exports/fleet.zip", query, handler, writer);
 
         // Assert
-        var call = Assert.Single(writer.Calls);
+        (string Destination, ExportFleetPlan Plan) call = Assert.Single(writer.Calls);
         Assert.Equal("/exports/fleet.zip", call.Destination);
         Assert.Equal(result.Entries, call.Plan.Manifest.Entries);
         Assert.Equal("/exports/fleet.zip", result.Archive);
@@ -240,7 +241,7 @@ public sealed class FleetBackupExportHandlerTests
         var query = new ExportFleetQuery { Root = "/repo" };
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetBackupExport.Execute("/exports/fleet.zip", query, handler, writer));
 
         // Assert
@@ -254,7 +255,7 @@ public sealed class FleetBackupExportHandlerTests
 
         public IReadOnlyList<BackupArchiveEntry> Entries { get; init; } = [];
 
-        public Dictionary<string, string> State { get; init; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> State { get; init; } = [with(StringComparer.Ordinal)];
 
         public IReadOnlyList<BackupArchiveEntry> ReadDurableState(string root, bool includeConfig)
         {

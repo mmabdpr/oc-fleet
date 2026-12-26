@@ -38,7 +38,7 @@ public sealed class PersistenceCoverageTests : IDisposable
 
     private static void DropAttachmentSchema(FleetDbContextFactory factory)
     {
-        using var context = factory.Create();
+        using FleetDbContext context = factory.Create();
         context.Database.ExecuteSqlRaw("DROP INDEX IF EXISTS idx_attachments_task");
         context.Database.ExecuteSqlRaw("DROP TABLE attachments");
     }
@@ -51,7 +51,7 @@ public sealed class PersistenceCoverageTests : IDisposable
         Assert.Equal(expectedPath, missing.DatabasePath);
         Assert.False(File.Exists(expectedPath));
 
-        var error = Assert.Throws<FleetException>(() => new FleetDbContextFactory(_root));
+        FleetException error = Assert.Throws<FleetException>(() => new FleetDbContextFactory(_root));
         Assert.Equal("not_initialized", error.Code);
         Assert.Contains(expectedPath, error.Message, StringComparison.Ordinal);
 
@@ -60,15 +60,15 @@ public sealed class PersistenceCoverageTests : IDisposable
 
         var existing = new FleetDbContextFactory(_root);
         Assert.Equal(expectedPath, existing.DatabasePath);
-        using var context = existing.Create();
+        using FleetDbContext context = existing.Create();
         Assert.True(context.Database.CanConnect());
     }
 
     [Fact]
     public void MetaRoundTripsInsertUpdateAndFallback()
     {
-        var factory = CreateFactory();
-        using var context = factory.Create();
+        FleetDbContextFactory factory = CreateFactory();
+        using FleetDbContext context = factory.Create();
         Assert.Null(context.GetMeta("missing"));
         Assert.Equal("fallback", context.GetMeta("missing", "fallback"));
 
@@ -85,8 +85,8 @@ public sealed class PersistenceCoverageTests : IDisposable
     [Fact]
     public void LogEventWritesTimestampAndSerializedData()
     {
-        var factory = CreateFactory();
-        using var context = factory.Create();
+        FleetDbContextFactory factory = CreateFactory();
+        using FleetDbContext context = factory.Create();
         context.LogEvent(new SystemClock(), null, "init");
         context.LogEvent(new SystemClock(), "T-0001", "updated", "tester", new { field = "title" });
         context.SaveChanges();
@@ -123,8 +123,8 @@ public sealed class PersistenceCoverageTests : IDisposable
     [Fact]
     public void EntitiesRoundTripEveryMappedValue()
     {
-        var factory = CreateFactory();
-        using (var context = factory.Create())
+        FleetDbContextFactory factory = CreateFactory();
+        using (FleetDbContext context = factory.Create())
         {
             context.Tasks.Add(new TaskEntity
             {
@@ -190,8 +190,8 @@ public sealed class PersistenceCoverageTests : IDisposable
             context.SaveChanges();
         }
 
-        using var read = factory.Create();
-        var task = read.Tasks.AsNoTracking().Single().ToDomain();
+        using FleetDbContext read = factory.Create();
+        FleetTask task = read.Tasks.AsNoTracking().Single().ToDomain();
         Assert.Equal("T-0001", task.Id);
         Assert.Equal("Title", task.Title);
         Assert.Equal("Body", task.Body);
@@ -220,11 +220,11 @@ public sealed class PersistenceCoverageTests : IDisposable
         Assert.Equal("2026-01-05T00:00:00Z", task.UpdatedAt);
         Assert.Equal("2026-01-06T00:00:00Z", task.CompletedAt);
 
-        var dependency = read.Dependencies.AsNoTracking().Single();
+        DependencyEntity dependency = read.Dependencies.AsNoTracking().Single();
         Assert.Equal("T-0001", dependency.TaskId);
         Assert.Equal("T-0000", dependency.DependsOn);
 
-        var review = read.Reviews.AsNoTracking().Single();
+        ReviewEntity review = read.Reviews.AsNoTracking().Single();
         Assert.True(review.Id > 0);
         Assert.Equal("T-0001", review.TaskId);
         Assert.Equal(At, review.At);
@@ -236,7 +236,7 @@ public sealed class PersistenceCoverageTests : IDisposable
         Assert.Equal("session-1", review.Session);
         Assert.Equal("abc123", review.HeadSha);
 
-        var verification = read.Verifications.AsNoTracking().Single();
+        VerificationEntity verification = read.Verifications.AsNoTracking().Single();
         Assert.True(verification.Id > 0);
         Assert.Equal("T-0001", verification.TaskId);
         Assert.Equal(At, verification.At);
@@ -245,7 +245,7 @@ public sealed class PersistenceCoverageTests : IDisposable
         Assert.Equal("session-1", verification.Session);
         Assert.Equal("abc123", verification.HeadSha);
 
-        var assumption = read.Assumptions.AsNoTracking().Single();
+        AssumptionEntity assumption = read.Assumptions.AsNoTracking().Single();
         Assert.True(assumption.Id > 0);
         Assert.Equal("T-0001", assumption.TaskId);
         Assert.Equal(At, assumption.At);
@@ -258,8 +258,8 @@ public sealed class PersistenceCoverageTests : IDisposable
     [Fact]
     public void ExplicitUpdatePersistsEnumZeroValues()
     {
-        var factory = CreateFactory();
-        using (var context = factory.Create())
+        FleetDbContextFactory factory = CreateFactory();
+        using (FleetDbContext context = factory.Create())
         {
             context.Tasks.Add(new TaskEntity
             {
@@ -276,17 +276,17 @@ public sealed class PersistenceCoverageTests : IDisposable
             context.SaveChanges();
         }
 
-        using (var context = factory.Create())
+        using (FleetDbContext context = factory.Create())
         {
-            var entity = context.Tasks.Single(task => task.Id == "T-0001");
+            TaskEntity entity = context.Tasks.Single(task => task.Id == "T-0001");
             entity.Status = TaskStatus.Backlog;
             entity.Size = TaskSize.Xs;
             entity.Risk = TaskRisk.Trivial;
             context.SaveChanges();
         }
 
-        using var read = factory.Create();
-        var stored = read.Tasks.AsNoTracking().Single(task => task.Id == "T-0001");
+        using FleetDbContext read = factory.Create();
+        TaskEntity stored = read.Tasks.AsNoTracking().Single(task => task.Id == "T-0001");
         Assert.Equal(TaskStatus.Backlog, stored.Status);
         Assert.Equal(TaskSize.Xs, stored.Size);
         Assert.Equal(TaskRisk.Trivial, stored.Risk);
@@ -295,8 +295,8 @@ public sealed class PersistenceCoverageTests : IDisposable
     [Fact]
     public void ModelPreservesTablesColumnsDefaultsKeysAndIndexes()
     {
-        using var context = new FleetDbContextFactory(_root, create: true).Create();
-        var model = context.Model;
+        using FleetDbContext context = new FleetDbContextFactory(_root, create: true).Create();
+        IModel model = context.Model;
 
         AssertColumns<MetaEntity>(model, "meta", ["key", "value"]);
         AssertColumns<TaskEntity>(
@@ -414,8 +414,8 @@ public sealed class PersistenceCoverageTests : IDisposable
     [Fact]
     public void AttachmentTableShapeMatchesTheModel()
     {
-        var factory = CreateFactory();
-        using var context = factory.Create();
+        FleetDbContextFactory factory = CreateFactory();
+        using FleetDbContext context = factory.Create();
 
         var columns = context.Database
             .SqlQueryRaw<string>("SELECT name AS \"Value\" FROM pragma_table_info('attachments') ORDER BY cid")
@@ -425,7 +425,7 @@ public sealed class PersistenceCoverageTests : IDisposable
             .ToList();
         var indexNames = context.Database
             .SqlQueryRaw<string>("SELECT name AS \"Value\" FROM pragma_index_list('attachments') ORDER BY name")
-            .ToList()
+            .AsEnumerable()
             .Where(name => name.StartsWith("idx_", StringComparison.Ordinal))
             .ToList();
 
@@ -449,12 +449,12 @@ public sealed class PersistenceCoverageTests : IDisposable
     [Fact]
     public void ConstructingTheFactoryDoesNotCreateTheAttachmentsTable()
     {
-        var factory = CreateFactory();
+        FleetDbContextFactory factory = CreateFactory();
         DropAttachmentSchema(factory);
 
         _ = new FleetDbContextFactory(_root);
 
-        using var context = factory.Create();
+        using FleetDbContext context = factory.Create();
         Assert.Empty(
             context.Database
                 .SqlQueryRaw<string>(
@@ -477,12 +477,12 @@ public sealed class PersistenceCoverageTests : IDisposable
     [Fact]
     public void EnsureSchemaUpgradedCreatesTheAttachmentsTable()
     {
-        var factory = CreateFactory();
+        FleetDbContextFactory factory = CreateFactory();
         DropAttachmentSchema(factory);
 
         factory.EnsureSchemaUpgraded();
 
-        using var context = factory.Create();
+        using FleetDbContext context = factory.Create();
         Assert.Equal(
             ["attachments"],
             context.Database
@@ -506,7 +506,7 @@ public sealed class PersistenceCoverageTests : IDisposable
 
         factory.EnsureCreated();
 
-        using var context = factory.Create();
+        using FleetDbContext context = factory.Create();
         Assert.True(context.Database.CanConnect());
         Assert.Empty(context.Tasks);
         Assert.Empty(context.Attachments);
@@ -544,8 +544,8 @@ public sealed class PersistenceCoverageTests : IDisposable
     [Fact]
     public void StoreDefaultsFillColumnsOmittedByRawInserts()
     {
-        var factory = CreateFactory();
-        using var context = factory.Create();
+        FleetDbContextFactory factory = CreateFactory();
+        using FleetDbContext context = factory.Create();
         context.Database.ExecuteSqlRaw(
             "INSERT INTO tasks (id, title, verify_required, iteration, attempts, created_at, updated_at) " +
             "VALUES ('T-0001', 'Title', 0, 0, 0, '2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')");
@@ -562,7 +562,7 @@ public sealed class PersistenceCoverageTests : IDisposable
             "VALUES ('2026-01-02T03:04:05Z', 'assume', 1)");
         context.Database.ExecuteSqlRaw("INSERT INTO meta (\"key\", value) VALUES ('schema', '1')");
 
-        var task = context.Tasks.AsNoTracking().Single();
+        TaskEntity task = context.Tasks.AsNoTracking().Single();
         Assert.Equal(TaskStatus.Backlog, task.Status);
         Assert.Equal(50, task.Priority);
         Assert.Equal(TaskSize.S, task.Size);
@@ -577,13 +577,13 @@ public sealed class PersistenceCoverageTests : IDisposable
         Assert.Equal(0, task.Attempts);
         Assert.Null(task.ParentId);
 
-        var storedEvent = context.Events.AsNoTracking().Single();
+        EventEntity storedEvent = context.Events.AsNoTracking().Single();
         Assert.True(storedEvent.Id > 0);
         Assert.Null(storedEvent.TaskId);
         Assert.Null(storedEvent.Actor);
         Assert.Equal("{}", storedEvent.DataJson);
 
-        var review = context.Reviews.AsNoTracking().Single();
+        ReviewEntity review = context.Reviews.AsNoTracking().Single();
         Assert.Equal(ReviewVerdict.Approve, review.Verdict);
         Assert.Equal(string.Empty, review.Summary);
         Assert.Equal(string.Empty, review.Findings);
@@ -591,13 +591,13 @@ public sealed class PersistenceCoverageTests : IDisposable
         Assert.Null(review.Session);
         Assert.Null(review.HeadSha);
 
-        var verification = context.Verifications.AsNoTracking().Single();
+        VerificationEntity verification = context.Verifications.AsNoTracking().Single();
         Assert.Equal(VerificationStatus.Pass, verification.Status);
         Assert.Equal(string.Empty, verification.Evidence);
         Assert.Null(verification.Session);
         Assert.Null(verification.HeadSha);
 
-        var assumption = context.Assumptions.AsNoTracking().Single();
+        AssumptionEntity assumption = context.Assumptions.AsNoTracking().Single();
         Assert.Null(assumption.TaskId);
         Assert.Equal(string.Empty, assumption.Rationale);
         Assert.Equal("active", assumption.Status);
@@ -609,7 +609,7 @@ public sealed class PersistenceCoverageTests : IDisposable
     private static void AssertColumns<TEntity>(IModel model, string table, string[] columns)
         where TEntity : class
     {
-        var entity = model.FindEntityType(typeof(TEntity))!;
+        IEntityType entity = model.FindEntityType(typeof(TEntity))!;
         Assert.Equal(table, entity.GetTableName());
         Assert.Equal(
             columns.Order(StringComparer.Ordinal),
@@ -619,7 +619,7 @@ public sealed class PersistenceCoverageTests : IDisposable
     private static void AssertKey<TEntity>(IModel model, params string[] properties)
         where TEntity : class
     {
-        var key = model.FindEntityType(typeof(TEntity))!.FindPrimaryKey()!;
+        IKey key = model.FindEntityType(typeof(TEntity))!.FindPrimaryKey()!;
         Assert.Equal(properties, key.Properties.Select(property => property.Name));
     }
 
@@ -634,7 +634,7 @@ public sealed class PersistenceCoverageTests : IDisposable
     private static void AssertIndex<TEntity>(IModel model, string name, params string[] properties)
         where TEntity : class
     {
-        var index = model.FindEntityType(typeof(TEntity))!
+        IIndex index = model.FindEntityType(typeof(TEntity))!
             .GetIndexes()
             .Single(candidate => candidate.GetDatabaseName() == name);
         Assert.Equal(properties, index.Properties.Select(property => property.Name));
@@ -940,10 +940,10 @@ public sealed class ModelsCoverageTests
     [Fact]
     public void FleetTaskSerializesSnakeCaseAndOmitsNullSections()
     {
-        var task = NewTask();
+        FleetTask task = NewTask();
         var json = JsonSerializer.Serialize(task, FleetJson.Options);
         using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
+        JsonElement root = document.RootElement;
         Assert.Equal("T-0001", root.GetProperty("id").GetString());
         Assert.Equal("Title", root.GetProperty("title").GetString());
         Assert.Equal("Body", root.GetProperty("body").GetString());
@@ -971,7 +971,7 @@ public sealed class ModelsCoverageTests
     [Fact]
     public void FleetTaskDeserializesNestedSections()
     {
-        var original = NewTask() with
+        FleetTask original = NewTask() with
         {
             SyncReference = "#24",
             Reviews =
@@ -1018,18 +1018,18 @@ public sealed class ModelsCoverageTests
         };
 
         var json = JsonSerializer.Serialize(original, FleetJson.Options);
-        var parsed = JsonSerializer.Deserialize<FleetTask>(json, FleetJson.Options);
+        FleetTask? parsed = JsonSerializer.Deserialize<FleetTask>(json, FleetJson.Options);
         Assert.NotNull(parsed);
         Assert.Equal("T-0001", parsed.Id);
         Assert.Equal("#24", parsed.SyncReference);
         Assert.Equal(TaskStatus.Review, parsed.Status);
         Assert.Equal(["src/A.cs"], parsed.Touches);
-        var review = Assert.Single(parsed.Reviews!);
+        ReviewRecord review = Assert.Single(parsed.Reviews!);
         Assert.Equal(ReviewVerdict.ApproveWithNotes, review.Verdict);
         Assert.Equal("model-a", review.ModelId);
-        var verification = Assert.Single(parsed.Verifications!);
+        VerificationRecord verification = Assert.Single(parsed.Verifications!);
         Assert.Equal(VerificationStatus.Pass, verification.Status);
-        var storedEvent = Assert.Single(parsed.Events!);
+        TaskEventRecord storedEvent = Assert.Single(parsed.Events!);
         Assert.Equal("added", storedEvent.Kind);
         Assert.Equal(1, storedEvent.Data.GetProperty("n").GetInt32());
     }
@@ -1046,7 +1046,7 @@ public sealed class ModelsCoverageTests
         };
         var json = JsonSerializer.Serialize(status, FleetJson.Options);
         using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
+        JsonElement root = document.RootElement;
         Assert.Equal("repo-root", root.GetProperty("root").GetString());
         Assert.Equal(1, root.GetProperty("counts").GetProperty("ready").GetInt32());
         Assert.Equal("auto", root.GetProperty("wip").GetProperty("mode").GetString());

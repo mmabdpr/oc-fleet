@@ -14,7 +14,7 @@ public sealed class RuleTests : IDisposable
     public void AddListScopeArchiveAndLinkPersist()
     {
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var scoped = rules.Add(
+        ProjectRule scoped = rules.Add(
             "No avoidable allocations",
             "Do not introduce unnecessary heap allocations in hot paths.",
             kind: "prevention",
@@ -23,7 +23,7 @@ public sealed class RuleTests : IDisposable
             scope: ["src/**"],
             source: "bug",
             sourceTask: "T-0007");
-        var global = rules.Add(
+        ProjectRule global = rules.Add(
             "Keep public APIs compatible",
             "Do not break existing callers.",
             kind: "policy",
@@ -35,12 +35,12 @@ public sealed class RuleTests : IDisposable
         Assert.True(File.Exists(FleetRoot.RulesPath(_root)));
         Assert.True(File.Exists(FleetRoot.RulesMarkdownPath(_root)));
 
-        var reloaded = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem).List();
+        IReadOnlyList<ProjectRule> reloaded = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem).List();
         Assert.Equal(2, reloaded.Count);
         Assert.Equal("R-0002", Assert.Single(new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem).List(touches: ["docs/readme.md"])).Id);
         Assert.Equal(2, new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem).List(touches: ["src/core/Board.cs"]).Count);
 
-        var updated = rules.Update(
+        ProjectRule updated = rules.Update(
             scoped.Id,
             new RuleUpdate
             {
@@ -64,7 +64,7 @@ public sealed class RuleTests : IDisposable
     public void UpdatedDotDirectoryScopePersistsLiterally()
     {
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var rule = rules.Add("Workflow hygiene", "Keep workflows tidy.", scope: ["docs/**"]);
+        ProjectRule rule = rules.Add("Workflow hygiene", "Keep workflows tidy.", scope: ["docs/**"]);
 
         _ = rules.Update(rule.Id, new RuleUpdate { Scope = [".github/workflows/ci.yml", "./.fleet/config.json"] });
 
@@ -83,7 +83,7 @@ public sealed class RuleTests : IDisposable
         _ = seeded.Add("Workflow hygiene", "Keep workflows tidy.", scope: [".github/workflows/ci.yml"]);
         var fresh = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
 
-        var matches = fresh.List(touches: [touch]);
+        IReadOnlyList<ProjectRule> matches = fresh.List(touches: [touch]);
 
         Assert.Equal(expected, matches.Count);
     }
@@ -95,7 +95,7 @@ public sealed class RuleTests : IDisposable
         var path = FleetRoot.RulesPath(_root);
         File.WriteAllText(path, "{not-json");
 
-        var error = Assert.Throws<FleetException>(() => new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem).List());
+        FleetException error = Assert.Throws<FleetException>(() => new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem).List());
         Assert.Equal("invalid_rules", error.Code);
         Assert.Equal("{not-json", File.ReadAllText(path));
     }
@@ -108,9 +108,11 @@ public sealed class RuleTests : IDisposable
         }
         catch (IOException)
         {
+            // Best effort cleanup.
         }
         catch (UnauthorizedAccessException)
         {
+            // Best effort cleanup.
         }
     }
 }

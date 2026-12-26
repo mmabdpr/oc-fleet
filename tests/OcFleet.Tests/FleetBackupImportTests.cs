@@ -51,11 +51,11 @@ public sealed class FleetBackupImportTests
             new("attachments/T-0001/A-1", "attachment"u8.ToArray()),
             new("board.sqlite3", "board"u8.ToArray()),
         ];
-        var contents = Contents(entries, includesConfig: true, warnings: ["note"]);
+        BackupArchiveContents contents = Contents(entries, includesConfig: true, warnings: ["note"]);
         var validator = new BackupArchiveValidator();
 
         // Act
-        var plan = validator.Validate(contents);
+        BackupImportPlan plan = validator.Validate(contents);
 
         // Assert
         Assert.Equal(1, plan.Manifest.Schema);
@@ -81,7 +81,7 @@ public sealed class FleetBackupImportTests
         var validator = new BackupArchiveValidator();
 
         // Act
-        var plan = validator.Validate(Contents(entries));
+        BackupImportPlan plan = validator.Validate(Contents(entries));
 
         // Assert
         Assert.False(plan.Manifest.IncludesConfig);
@@ -97,7 +97,7 @@ public sealed class FleetBackupImportTests
         var validator = new BackupArchiveValidator();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(null!));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(null!));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -112,7 +112,7 @@ public sealed class FleetBackupImportTests
         var contents = new BackupArchiveContents { ManifestBytes = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -123,12 +123,12 @@ public sealed class FleetBackupImportTests
     public void ValidateRejectsOversizedManifestBytes()
     {
         // Arrange
-        var entries = new[] { new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()) };
-        var contents = Contents(entries);
+        BackupArchiveEntry[] entries = new[] { new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()) };
+        BackupArchiveContents contents = Contents(entries);
         var validator = new BackupArchiveValidator(new BackupLimits { MaxManifestBytes = 4 });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("backup_limit_exceeded", error.Code);
@@ -143,7 +143,7 @@ public sealed class FleetBackupImportTests
         var contents = new BackupArchiveContents { ManifestBytes = "{broken"u8.ToArray() };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -160,7 +160,7 @@ public sealed class FleetBackupImportTests
         var contents = new BackupArchiveContents { ManifestBytes = Encoding.UTF8.GetBytes(json) };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -172,10 +172,10 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var contents = RawManifest("{\"schema\":1,\"schema\":1}");
+        BackupArchiveContents contents = RawManifest("{\"schema\":1,\"schema\":1}");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -187,10 +187,10 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var contents = RawManifest("{\"format\":\"oc-fleet-backup\",\"includes_config\":false,\"warnings\":[],\"entries\":[]}");
+        BackupArchiveContents contents = RawManifest("{\"format\":\"oc-fleet-backup\",\"includes_config\":false,\"warnings\":[],\"entries\":[]}");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -205,10 +205,10 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var contents = RawManifest(ManifestJson(entries: "", schema: schema));
+        BackupArchiveContents contents = RawManifest(ManifestJson(entries: "", schema: schema));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -220,10 +220,10 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var contents = RawManifest(ManifestJson(entries: "", schema: "2"));
+        BackupArchiveContents contents = RawManifest(ManifestJson(entries: "", schema: "2"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("unsupported_backup_schema", error.Code);
@@ -236,10 +236,10 @@ public sealed class FleetBackupImportTests
         // Arrange
         var validator = new BackupArchiveValidator();
         var json = ManifestJson(entries: "").Replace("{\"schema\"", "{\"extra\":1,\"schema\"", StringComparison.Ordinal);
-        var contents = RawManifest(json);
+        BackupArchiveContents contents = RawManifest(json);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -252,10 +252,10 @@ public sealed class FleetBackupImportTests
         // Arrange
         var validator = new BackupArchiveValidator();
         var json = ManifestJson(entries: "").Replace(",\"format\":\"oc-fleet-backup\"", string.Empty, StringComparison.Ordinal);
-        var contents = RawManifest(json);
+        BackupArchiveContents contents = RawManifest(json);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -267,10 +267,10 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var contents = RawManifest(ManifestJson(entries: "", format: "\"other\""));
+        BackupArchiveContents contents = RawManifest(ManifestJson(entries: "", format: "\"other\""));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -282,10 +282,10 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var contents = RawManifest(ManifestJson(entries: "", format: "1"));
+        BackupArchiveContents contents = RawManifest(ManifestJson(entries: "", format: "1"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -297,10 +297,10 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var contents = RawManifest(ManifestJson(entries: "", includesConfig: "\"false\""));
+        BackupArchiveContents contents = RawManifest(ManifestJson(entries: "", includesConfig: "\"false\""));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -312,10 +312,10 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var contents = RawManifest(ManifestJson(entries: "", warnings: "{}"));
+        BackupArchiveContents contents = RawManifest(ManifestJson(entries: "", warnings: "{}"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -327,10 +327,10 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var contents = RawManifest(ManifestJson(entries: "", warnings: "[1]"));
+        BackupArchiveContents contents = RawManifest(ManifestJson(entries: "", warnings: "[1]"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -342,10 +342,10 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var contents = RawManifest(ManifestJsonRawEntries("{}"));
+        BackupArchiveContents contents = RawManifest(ManifestJsonRawEntries("{}"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -357,10 +357,10 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var contents = RawManifest(ManifestJsonRawEntries("[1]"));
+        BackupArchiveContents contents = RawManifest(ManifestJsonRawEntries("[1]"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -373,10 +373,10 @@ public sealed class FleetBackupImportTests
         // Arrange
         var validator = new BackupArchiveValidator();
         var entry = "{\"path\":\"board.sqlite3\",\"path\":\"board.sqlite3\",\"byte_size\":1,\"sha256\":\"" + new string('0', 64) + "\"}";
-        var contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
+        BackupArchiveContents contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -389,10 +389,10 @@ public sealed class FleetBackupImportTests
         // Arrange
         var validator = new BackupArchiveValidator();
         var entry = "{\"path\":\"board.sqlite3\",\"byte_size\":1,\"sha256\":\"" + new string('0', 64) + "\",\"extra\":1}";
-        var contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
+        BackupArchiveContents contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -404,11 +404,11 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var validator = new BackupArchiveValidator();
-        var entry = "{\"path\":\"board.sqlite3\",\"byte_size\":1}";
-        var contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
+        const string entry = "{\"path\":\"board.sqlite3\",\"byte_size\":1}";
+        BackupArchiveContents contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -421,10 +421,10 @@ public sealed class FleetBackupImportTests
         // Arrange
         var validator = new BackupArchiveValidator();
         var entry = "{\"path\":1,\"byte_size\":1,\"sha256\":\"" + new string('0', 64) + "\"}";
-        var contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
+        BackupArchiveContents contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -442,10 +442,10 @@ public sealed class FleetBackupImportTests
         // Arrange
         var validator = new BackupArchiveValidator();
         var entry = EntryJson(path, "x"u8.ToArray());
-        var contents = RawManifest(ManifestJson(entries: entry));
+        BackupArchiveContents contents = RawManifest(ManifestJson(entries: entry));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -458,10 +458,10 @@ public sealed class FleetBackupImportTests
         // Arrange
         var validator = new BackupArchiveValidator();
         var entry = EntryJson("board.sqlite3", "x"u8.ToArray());
-        var contents = RawManifest(ManifestJson(entries: $"{entry},{entry}"));
+        BackupArchiveContents contents = RawManifest(ManifestJson(entries: $"{entry},{entry}"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -474,10 +474,10 @@ public sealed class FleetBackupImportTests
         // Arrange
         var validator = new BackupArchiveValidator();
         var entry = "{\"path\":\"board.sqlite3\",\"byte_size\":\"1\",\"sha256\":\"" + new string('0', 64) + "\"}";
-        var contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
+        BackupArchiveContents contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -490,10 +490,10 @@ public sealed class FleetBackupImportTests
         // Arrange
         var validator = new BackupArchiveValidator();
         var entry = "{\"path\":\"board.sqlite3\",\"byte_size\":-1,\"sha256\":\"" + new string('0', 64) + "\"}";
-        var contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
+        BackupArchiveContents contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -508,10 +508,10 @@ public sealed class FleetBackupImportTests
         // Arrange
         var validator = new BackupArchiveValidator();
         var entry = "{\"path\":\"board.sqlite3\",\"byte_size\":1,\"sha256\":\"" + sha + "\"}";
-        var contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
+        BackupArchiveContents contents = RawManifest(ManifestJsonRawEntries($"[{entry}]"));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -527,10 +527,10 @@ public sealed class FleetBackupImportTests
             "attachments/T-0001/A-1",
             "x"u8.ToArray(),
             byteSize: AttachmentRules.MaxByteSize + 1L);
-        var contents = RawManifest(ManifestJson(entries: entry));
+        BackupArchiveContents contents = RawManifest(ManifestJson(entries: entry));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("backup_limit_exceeded", error.Code);
@@ -543,10 +543,10 @@ public sealed class FleetBackupImportTests
         // Arrange
         var validator = new BackupArchiveValidator();
         var entry = EntryJson("rules.json", "rules"u8.ToArray());
-        var contents = RawManifest(ManifestJson(entries: entry));
+        BackupArchiveContents contents = RawManifest(ManifestJson(entries: entry));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -557,7 +557,7 @@ public sealed class FleetBackupImportTests
     public void ValidateRejectsManifestOverEntryCountLimit()
     {
         // Arrange
-        var entries = new[]
+        BackupArchiveEntry[] entries = new[]
         {
             new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()),
             new BackupArchiveEntry("rules.json", "rules"u8.ToArray()),
@@ -565,7 +565,7 @@ public sealed class FleetBackupImportTests
         var validator = new BackupArchiveValidator(new BackupLimits { MaxEntries = 1 });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(Contents(entries)));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(Contents(entries)));
 
         // Assert
         Assert.Equal("backup_limit_exceeded", error.Code);
@@ -585,7 +585,7 @@ public sealed class FleetBackupImportTests
         var validator = new BackupArchiveValidator();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -597,12 +597,12 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var board = new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray());
-        var contents = Contents([board]);
+        BackupArchiveContents contents = Contents([board]);
         contents = contents with { Entries = [board, board] };
         var validator = new BackupArchiveValidator();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -614,7 +614,7 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var board = new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray());
-        var contents = Contents([board]);
+        BackupArchiveContents contents = Contents([board]);
         contents = contents with
         {
             Entries = [board, new BackupArchiveEntry("../escape", "x"u8.ToArray())],
@@ -622,7 +622,7 @@ public sealed class FleetBackupImportTests
         var validator = new BackupArchiveValidator();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -657,7 +657,7 @@ public sealed class FleetBackupImportTests
         var root = Path.Combine(Path.GetTempPath(), "backup-resolver-root");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => BackupPathResolver.RequireContainedPath(root, path));
+        FleetException error = Assert.Throws<FleetException>(() => BackupPathResolver.RequireContainedPath(root, path));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -669,7 +669,7 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var board = new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray());
-        var contents = Contents([board]);
+        BackupArchiveContents contents = Contents([board]);
         contents = contents with
         {
             Entries = [board, new BackupArchiveEntry("sync/config.json", "{}"u8.ToArray())],
@@ -677,7 +677,7 @@ public sealed class FleetBackupImportTests
         var validator = new BackupArchiveValidator();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -690,11 +690,11 @@ public sealed class FleetBackupImportTests
         // Arrange
         var board = new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray());
         var rules = new BackupArchiveEntry("rules.json", "rules"u8.ToArray());
-        var contents = Contents([board, rules]) with { Entries = [board] };
+        BackupArchiveContents contents = Contents([board, rules]) with { Entries = [board] };
         var validator = new BackupArchiveValidator();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -706,14 +706,14 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var board = new BackupArchiveEntry("board.sqlite3", "abc"u8.ToArray());
-        var contents = Contents([board]) with
+        BackupArchiveContents contents = Contents([board]) with
         {
             Entries = [new BackupArchiveEntry("board.sqlite3", "abcd"u8.ToArray())],
         };
         var validator = new BackupArchiveValidator();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("backup_size_mismatch", error.Code);
@@ -725,14 +725,14 @@ public sealed class FleetBackupImportTests
     {
         // Arrange
         var board = new BackupArchiveEntry("board.sqlite3", "abc"u8.ToArray());
-        var contents = Contents([board]) with
+        BackupArchiveContents contents = Contents([board]) with
         {
             Entries = [new BackupArchiveEntry("board.sqlite3", "abd"u8.ToArray())],
         };
         var validator = new BackupArchiveValidator();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(contents));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(contents));
 
         // Assert
         Assert.Equal("backup_checksum_mismatch", error.Code);
@@ -747,7 +747,7 @@ public sealed class FleetBackupImportTests
         var validator = new BackupArchiveValidator(new BackupLimits { MaxEntryBytes = 2 });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(Contents([board])));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(Contents([board])));
 
         // Assert
         Assert.Equal("backup_limit_exceeded", error.Code);
@@ -763,7 +763,7 @@ public sealed class FleetBackupImportTests
         var validator = new BackupArchiveValidator(new BackupLimits { MaxTotalBytes = 5 });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(Contents([board, rules])));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(Contents([board, rules])));
 
         // Assert
         Assert.Equal("backup_limit_exceeded", error.Code);
@@ -809,7 +809,7 @@ public sealed class FleetBackupImportTests
         var target = new SqliteBoardImportTarget();
 
         // Act
-        var state = target.Inspect(root);
+        BackupImportTargetState state = target.Inspect(root);
 
         // Assert
         Assert.Equal(before, HashTree(root));
@@ -829,11 +829,11 @@ public sealed class FleetBackupImportTests
         var staging = Path.Combine(temp.Root, "staging");
         Directory.CreateDirectory(targetRoot);
         Directory.CreateDirectory(staging);
-        var plan = Plan([new BackupArchiveEntry("../escape", "x"u8.ToArray())]);
+        BackupImportPlan plan = Plan([new BackupArchiveEntry("../escape", "x"u8.ToArray())]);
         var target = new SqliteBoardImportTarget();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -851,11 +851,11 @@ public sealed class FleetBackupImportTests
         Directory.CreateDirectory(targetRoot);
         WriteFile(staging, "board.sqlite3", "not sqlite");
         var board = new BackupArchiveEntry("board.sqlite3", "not sqlite"u8.ToArray());
-        var plan = Plan([board, board]);
+        BackupImportPlan plan = Plan([board, board]);
         var target = new SqliteBoardImportTarget();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -872,11 +872,11 @@ public sealed class FleetBackupImportTests
         var staging = Path.Combine(temp.Root, "staging");
         Directory.CreateDirectory(targetRoot);
         Directory.CreateDirectory(staging);
-        var plan = Plan([new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray())]);
+        BackupImportPlan plan = Plan([new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray())]);
         var target = new SqliteBoardImportTarget();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
 
         // Assert
         Assert.Equal("backup_import_failed", error.Code);
@@ -893,11 +893,11 @@ public sealed class FleetBackupImportTests
         var staging = Path.Combine(temp.Root, "staging");
         Directory.CreateDirectory(targetRoot);
         WriteFile(staging, "board.sqlite3", "not a sqlite database");
-        var plan = Plan([new BackupArchiveEntry("board.sqlite3", "not a sqlite database"u8.ToArray())]);
+        BackupImportPlan plan = Plan([new BackupArchiveEntry("board.sqlite3", "not a sqlite database"u8.ToArray())]);
         var target = new SqliteBoardImportTarget();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
 
         // Assert
         Assert.Equal("backup_import_failed", error.Code);
@@ -924,14 +924,14 @@ public sealed class FleetBackupImportTests
             new("board.sqlite3", boardBytes),
             new("rules.json", "new rules"u8.ToArray()),
         ];
-        var plan = Plan(entries);
+        BackupImportPlan plan = Plan(entries);
         var beforeTarget = HashTree(targetRoot);
         var beforeStagingBoard = File.ReadAllBytes(Path.Combine(staging, "board.sqlite3"));
         var files = new FailingMoveFileSystem(new SystemBackupFileSystem(), int.MaxValue);
         var target = new SqliteBoardImportTarget(files);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
 
         // Assert
         Assert.Equal("target_not_empty", error.Code);
@@ -960,12 +960,12 @@ public sealed class FleetBackupImportTests
             new("attachments/T-0001/A-1", "one"u8.ToArray()),
             new("attachments/T-0001/A-2", "two"u8.ToArray()),
         ];
-        var plan = Plan(entries);
+        BackupImportPlan plan = Plan(entries);
         var files = new FailingMoveFileSystem(new SystemBackupFileSystem(), failOnMove: 3);
         var target = new SqliteBoardImportTarget(files);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
 
         // Assert
         Assert.Equal("backup_import_failed", error.Code);
@@ -991,12 +991,12 @@ public sealed class FleetBackupImportTests
             new("attachments/T-0001/A-1", "one"u8.ToArray()),
             new("attachments/T-0001/A-2", "two"u8.ToArray()),
         ];
-        var plan = Plan(entries);
+        BackupImportPlan plan = Plan(entries);
         var files = new FailingRollbackFileSystem(failOnMove: 3);
         var target = new SqliteBoardImportTarget(files);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
 
         // Assert
         Assert.Equal("backup_import_failed", error.Code);
@@ -1022,7 +1022,7 @@ public sealed class FleetBackupImportTests
             new("board.sqlite3", boardBytes),
             new("rules.json", "archived rules"u8.ToArray()),
         ];
-        var plan = Plan(entries);
+        BackupImportPlan plan = Plan(entries);
         var rulesDestination = FleetRoot.RulesPath(targetRoot);
         var foreignBytes = "concurrent foreign rules"u8.ToArray();
         var files = new SystemBackupFileSystem(
@@ -1036,7 +1036,7 @@ public sealed class FleetBackupImportTests
         var target = new SqliteBoardImportTarget(files);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
 
         // Assert
         Assert.Equal("backup_import_failed", error.Code);
@@ -1066,11 +1066,11 @@ public sealed class FleetBackupImportTests
             new("rules.json", "archived rules"u8.ToArray()),
             new("board.sqlite3", boardBytes),
         ];
-        var plan = Plan(entries);
+        BackupImportPlan plan = Plan(entries);
         var target = new SqliteBoardImportTarget();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
 
         // Assert
         Assert.Equal("backup_import_failed", error.Code);
@@ -1098,7 +1098,7 @@ public sealed class FleetBackupImportTests
             new("attachments/T-0001/A-1", "one"u8.ToArray()),
             new("attachments/T-0001/A-2", "two"u8.ToArray()),
         ];
-        var plan = Plan(entries);
+        BackupImportPlan plan = Plan(entries);
         var attachmentDirectory = Path.Combine(
             targetRoot,
             FleetRoot.FleetDir,
@@ -1119,7 +1119,7 @@ public sealed class FleetBackupImportTests
         var target = new SqliteBoardImportTarget(files);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.Apply(targetRoot, staging, plan));
 
         // Assert
         Assert.Equal("backup_import_failed", error.Code);
@@ -1133,7 +1133,7 @@ public sealed class FleetBackupImportTests
         bool includesConfig = false,
         IReadOnlyList<string>? warnings = null)
     {
-        var manifest = BuildManifest(entries, includesConfig, warnings);
+        BackupManifest manifest = BuildManifest(entries, includesConfig, warnings);
         return new BackupArchiveContents
         {
             ManifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, FleetJson.Options),
@@ -1163,7 +1163,7 @@ public sealed class FleetBackupImportTests
 
     private static BackupImportPlan Plan(IReadOnlyList<BackupArchiveEntry> entries)
     {
-        var manifest = BuildManifest(entries);
+        BackupManifest manifest = BuildManifest(entries);
         return new BackupImportPlan { Manifest = manifest, Entries = entries };
     }
 

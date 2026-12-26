@@ -20,15 +20,15 @@ public sealed class FleetBoardCoverageTests
     {
         using var fixture = new BoardFixture();
 
-        var blank = Assert.Throws<FleetException>(
+        FleetException blank = Assert.Throws<FleetException>(
             () => fixture.Board.AddTask(new AddTaskRequest { Title = "   " }));
         Assert.Equal("invalid_task", blank.Code);
 
-        var parent = Assert.Throws<FleetException>(
+        FleetException parent = Assert.Throws<FleetException>(
             () => fixture.Board.AddTask(new AddTaskRequest { Title = "child", ParentId = "T-9999" }));
         Assert.Equal("unknown_task", parent.Code);
 
-        var dependency = Assert.Throws<FleetException>(
+        FleetException dependency = Assert.Throws<FleetException>(
             () => fixture.Board.AddTask(new AddTaskRequest { Title = "child", DependsOn = ["T-9999"] }));
         Assert.Equal("unknown_task", dependency.Code);
     }
@@ -38,19 +38,19 @@ public sealed class FleetBoardCoverageTests
     {
         using var fixture = new BoardFixture();
 
-        var trivial = fixture.Board.AddTask(new AddTaskRequest { Title = "trivial", Risk = TaskRisk.Trivial });
+        FleetTask trivial = fixture.Board.AddTask(new AddTaskRequest { Title = "trivial", Risk = TaskRisk.Trivial });
         Assert.Equal(0, trivial.ReviewCount);
         Assert.False(trivial.VerifyRequired);
 
-        var standard = fixture.Board.AddTask(new AddTaskRequest { Title = "standard" });
+        FleetTask standard = fixture.Board.AddTask(new AddTaskRequest { Title = "standard" });
         Assert.Equal(1, standard.ReviewCount);
         Assert.False(standard.VerifyRequired);
 
-        var risky = fixture.Board.AddTask(new AddTaskRequest { Title = "risky", Risk = TaskRisk.Risky });
+        FleetTask risky = fixture.Board.AddTask(new AddTaskRequest { Title = "risky", Risk = TaskRisk.Risky });
         Assert.Equal(2, risky.ReviewCount);
         Assert.True(risky.VerifyRequired);
 
-        var overridden = fixture.Board.AddTask(new AddTaskRequest
+        FleetTask overridden = fixture.Board.AddTask(new AddTaskRequest
         {
             Title = "overridden",
             Risk = TaskRisk.Risky,
@@ -60,13 +60,13 @@ public sealed class FleetBoardCoverageTests
         Assert.Equal(2, overridden.ReviewCount);
         Assert.False(overridden.VerifyRequired);
 
-        var clamped = fixture.Board.AddTask(new AddTaskRequest { Title = "clamped", ReviewCount = -5 });
+        FleetTask clamped = fixture.Board.AddTask(new AddTaskRequest { Title = "clamped", ReviewCount = -5 });
         Assert.Equal(1, clamped.ReviewCount);
 
-        var iteration = fixture.Board.AddTask(new AddTaskRequest { Title = "iteration", Iteration = 7 });
+        FleetTask iteration = fixture.Board.AddTask(new AddTaskRequest { Title = "iteration", Iteration = 7 });
         Assert.Equal(7, iteration.Iteration);
 
-        var ready = fixture.Board.AddTask(new AddTaskRequest
+        FleetTask ready = fixture.Board.AddTask(new AddTaskRequest
         {
             Title = "ready",
             Acceptance = "done",
@@ -75,7 +75,7 @@ public sealed class FleetBoardCoverageTests
         });
         Assert.Equal(TaskStatus.Ready, ready.Status);
 
-        var backlog = fixture.Board.AddTask(new AddTaskRequest { Title = "backlog" });
+        FleetTask backlog = fixture.Board.AddTask(new AddTaskRequest { Title = "backlog" });
         Assert.Equal(TaskStatus.Backlog, backlog.Status);
         Assert.Equal(1, backlog.Iteration);
     }
@@ -85,11 +85,11 @@ public sealed class FleetBoardCoverageTests
     {
         using var fixture = new BoardFixture();
 
-        var missing = Assert.Throws<FleetException>(
+        FleetException missing = Assert.Throws<FleetException>(
             () => fixture.Board.AddTask(new AddTaskRequest { Title = "ready", Ready = true }));
         Assert.Equal("not_refined", missing.Code);
 
-        var large = Assert.Throws<FleetException>(() => fixture.Board.AddTask(new AddTaskRequest
+        FleetException large = Assert.Throws<FleetException>(() => fixture.Board.AddTask(new AddTaskRequest
         {
             Title = "large",
             Acceptance = "done",
@@ -104,11 +104,11 @@ public sealed class FleetBoardCoverageTests
     {
         using var fixture = new BoardFixture(seedMeta: false);
 
-        var first = fixture.Board.AddTask(new AddTaskRequest { Title = "first" });
+        FleetTask first = fixture.Board.AddTask(new AddTaskRequest { Title = "first" });
         Assert.Equal("T-0001", first.Id);
         Assert.Equal(1, first.Iteration);
 
-        var second = fixture.Board.AddTask(new AddTaskRequest { Title = "second" });
+        FleetTask second = fixture.Board.AddTask(new AddTaskRequest { Title = "second" });
         Assert.Equal("T-0002", second.Id);
     }
 
@@ -116,10 +116,10 @@ public sealed class FleetBoardCoverageTests
     public void AddTaskLinksParentsAndDependencies()
     {
         using var fixture = new BoardFixture();
-        var parent = fixture.Board.AddTask(new AddTaskRequest { Title = "parent" });
-        var dependency = fixture.Board.AddTask(new AddTaskRequest { Title = "dependency" });
+        FleetTask parent = fixture.Board.AddTask(new AddTaskRequest { Title = "parent" });
+        FleetTask dependency = fixture.Board.AddTask(new AddTaskRequest { Title = "dependency" });
 
-        var child = fixture.Board.AddTask(new AddTaskRequest
+        FleetTask child = fixture.Board.AddTask(new AddTaskRequest
         {
             Title = "child",
             ParentId = parent.Id,
@@ -138,16 +138,16 @@ public sealed class FleetBoardCoverageTests
     {
         using var fixture = new BoardFixture();
 
-        var unknown = Assert.Throws<FleetException>(
+        FleetException unknown = Assert.Throws<FleetException>(
             () => fixture.Board.UpdateTask("T-9999", new UpdateTaskRequest { Priority = 1 }));
         Assert.Equal("unknown_task", unknown.Code);
 
-        var task = fixture.Board.AddTask(new AddTaskRequest { Title = "task" });
-        var blank = Assert.Throws<FleetException>(
+        FleetTask task = fixture.Board.AddTask(new AddTaskRequest { Title = "task" });
+        FleetException blank = Assert.Throws<FleetException>(
             () => fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "   " }));
         Assert.Equal("invalid_params", blank.Code);
 
-        var unchanged = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest());
+        FleetTask unchanged = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest());
         Assert.Equal("task", unchanged.Title);
     }
 
@@ -155,7 +155,7 @@ public sealed class FleetBoardCoverageTests
     public void UpdateTaskAppliesEveryFieldAndKeepsOmittedOnes()
     {
         using var fixture = new BoardFixture();
-        var task = fixture.Board.AddTask(new AddTaskRequest
+        FleetTask task = fixture.Board.AddTask(new AddTaskRequest
         {
             Title = "old",
             Acceptance = "old acceptance",
@@ -168,7 +168,7 @@ public sealed class FleetBoardCoverageTests
             ReviewCount = 1,
         });
 
-        var updated = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest
+        FleetTask updated = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest
         {
             Title = " new ",
             Acceptance = " accept ",
@@ -193,7 +193,7 @@ public sealed class FleetBoardCoverageTests
         Assert.True(updated.VerifyRequired);
         Assert.Equal("body", updated.Body);
 
-        var titleOnly = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "renamed" });
+        FleetTask titleOnly = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest { Title = "renamed" });
         Assert.Equal("renamed", titleOnly.Title);
         Assert.Equal("accept", titleOnly.Acceptance);
         Assert.Equal(["a", "b"], titleOnly.Touches);
@@ -210,27 +210,27 @@ public sealed class FleetBoardCoverageTests
     public void UpdateTaskRiskDefaultsWhenReviewFieldsAreOmitted()
     {
         using var fixture = new BoardFixture();
-        var task = fixture.Board.AddTask(new AddTaskRequest { Title = "task", Risk = TaskRisk.Risky });
+        FleetTask task = fixture.Board.AddTask(new AddTaskRequest { Title = "task", Risk = TaskRisk.Risky });
 
-        var trivial = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest { Risk = TaskRisk.Trivial });
+        FleetTask trivial = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest { Risk = TaskRisk.Trivial });
         Assert.Equal(0, trivial.ReviewCount);
         Assert.False(trivial.VerifyRequired);
 
-        var standard = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest { Risk = TaskRisk.Standard });
+        FleetTask standard = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest { Risk = TaskRisk.Standard });
         Assert.Equal(1, standard.ReviewCount);
         Assert.False(standard.VerifyRequired);
 
-        var risky = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest { Risk = TaskRisk.Risky });
+        FleetTask risky = fixture.Board.UpdateTask(task.Id, new UpdateTaskRequest { Risk = TaskRisk.Risky });
         Assert.Equal(2, risky.ReviewCount);
         Assert.True(risky.VerifyRequired);
 
-        var explicitReview = fixture.Board.UpdateTask(
+        FleetTask explicitReview = fixture.Board.UpdateTask(
             task.Id,
             new UpdateTaskRequest { Risk = TaskRisk.Trivial, ReviewCount = 2 });
         Assert.Equal(2, explicitReview.ReviewCount);
         Assert.True(explicitReview.VerifyRequired);
 
-        var explicitVerify = fixture.Board.UpdateTask(
+        FleetTask explicitVerify = fixture.Board.UpdateTask(
             task.Id,
             new UpdateTaskRequest { Risk = TaskRisk.Risky, VerifyRequired = false });
         Assert.Equal(2, explicitVerify.ReviewCount);
@@ -243,9 +243,9 @@ public sealed class FleetBoardCoverageTests
     public void RefineUpdatesFieldsWithoutPromotingWhenNotReady()
     {
         using var fixture = new BoardFixture();
-        var task = fixture.Board.AddTask(new AddTaskRequest { Title = "task", Acceptance = "done" });
+        FleetTask task = fixture.Board.AddTask(new AddTaskRequest { Title = "task", Acceptance = "done" });
 
-        var refined = fixture.Board.Refine(
+        FleetTask refined = fixture.Board.Refine(
             task.Id,
             ready: false,
             changes: new UpdateTaskRequest { Title = "renamed" });
@@ -258,15 +258,15 @@ public sealed class FleetBoardCoverageTests
     public void RefinePromotesBacklogTasksAndKeepsReadyTasksReady()
     {
         using var fixture = new BoardFixture();
-        var task = fixture.Board.AddTask(new AddTaskRequest { Title = "task", Acceptance = "done" });
+        FleetTask task = fixture.Board.AddTask(new AddTaskRequest { Title = "task", Acceptance = "done" });
 
-        var promoted = fixture.Board.Refine(task.Id, actor: "worker");
+        FleetTask promoted = fixture.Board.Refine(task.Id, actor: "worker");
         Assert.Equal(TaskStatus.Ready, promoted.Status);
 
-        var again = fixture.Board.Refine(task.Id);
+        FleetTask again = fixture.Board.Refine(task.Id);
         Assert.Equal(TaskStatus.Ready, again.Status);
 
-        var unknown = Assert.Throws<FleetException>(() => fixture.Board.Refine("T-9999"));
+        FleetException unknown = Assert.Throws<FleetException>(() => fixture.Board.Refine("T-9999"));
         Assert.Equal("unknown_task", unknown.Code);
     }
 
@@ -274,9 +274,9 @@ public sealed class FleetBoardCoverageTests
     public void RefineRejectsTasksWithoutAcceptance()
     {
         using var fixture = new BoardFixture();
-        var task = fixture.Board.AddTask(new AddTaskRequest { Title = "task" });
+        FleetTask task = fixture.Board.AddTask(new AddTaskRequest { Title = "task" });
 
-        var error = Assert.Throws<FleetException>(() => fixture.Board.Refine(task.Id));
+        FleetException error = Assert.Throws<FleetException>(() => fixture.Board.Refine(task.Id));
         Assert.Equal("not_refined", error.Code);
     }
 
@@ -286,23 +286,23 @@ public sealed class FleetBoardCoverageTests
     public void AddDependencyAddsOnceAndRejectsInvalidEdges()
     {
         using var fixture = new BoardFixture();
-        var first = fixture.Board.AddTask(new AddTaskRequest { Title = "first" });
-        var second = fixture.Board.AddTask(new AddTaskRequest { Title = "second" });
+        FleetTask first = fixture.Board.AddTask(new AddTaskRequest { Title = "first" });
+        FleetTask second = fixture.Board.AddTask(new AddTaskRequest { Title = "second" });
 
-        var linked = fixture.Board.AddDependency(first.Id, second.Id, "tester");
+        FleetTask linked = fixture.Board.AddDependency(first.Id, second.Id, "tester");
         Assert.Equal([second.Id], linked.Deps);
 
-        var duplicate = fixture.Board.AddDependency(first.Id, second.Id);
+        FleetTask duplicate = fixture.Board.AddDependency(first.Id, second.Id);
         Assert.Equal([second.Id], duplicate.Deps);
 
-        var self = Assert.Throws<FleetException>(() => fixture.Board.AddDependency(first.Id, first.Id));
+        FleetException self = Assert.Throws<FleetException>(() => fixture.Board.AddDependency(first.Id, first.Id));
         Assert.Equal("invalid_dep", self.Code);
 
-        var unknownTask = Assert.Throws<FleetException>(
+        FleetException unknownTask = Assert.Throws<FleetException>(
             () => fixture.Board.AddDependency("T-9999", second.Id));
         Assert.Equal("unknown_task", unknownTask.Code);
 
-        var unknownDependency = Assert.Throws<FleetException>(
+        FleetException unknownDependency = Assert.Throws<FleetException>(
             () => fixture.Board.AddDependency(first.Id, "T-9999"));
         Assert.Equal("unknown_task", unknownDependency.Code);
     }
@@ -311,23 +311,23 @@ public sealed class FleetBoardCoverageTests
     public void AddDependencyRejectsCyclesAndVisitsSharedDependenciesOnce()
     {
         using var fixture = new BoardFixture();
-        var a = fixture.Board.AddTask(new AddTaskRequest { Title = "a" });
-        var b = fixture.Board.AddTask(new AddTaskRequest { Title = "b" });
-        var c = fixture.Board.AddTask(new AddTaskRequest { Title = "c" });
-        var d = fixture.Board.AddTask(new AddTaskRequest { Title = "d" });
-        var x = fixture.Board.AddTask(new AddTaskRequest { Title = "x" });
+        FleetTask a = fixture.Board.AddTask(new AddTaskRequest { Title = "a" });
+        FleetTask b = fixture.Board.AddTask(new AddTaskRequest { Title = "b" });
+        FleetTask c = fixture.Board.AddTask(new AddTaskRequest { Title = "c" });
+        FleetTask d = fixture.Board.AddTask(new AddTaskRequest { Title = "d" });
+        FleetTask x = fixture.Board.AddTask(new AddTaskRequest { Title = "x" });
 
         _ = fixture.Board.AddDependency(a.Id, b.Id);
         _ = fixture.Board.AddDependency(b.Id, c.Id);
 
-        var cycle = Assert.Throws<FleetException>(() => fixture.Board.AddDependency(c.Id, a.Id));
+        FleetException cycle = Assert.Throws<FleetException>(() => fixture.Board.AddDependency(c.Id, a.Id));
         Assert.Equal("invalid_dep", cycle.Code);
 
         _ = fixture.Board.AddDependency(a.Id, c.Id);
         _ = fixture.Board.AddDependency(b.Id, d.Id);
         _ = fixture.Board.AddDependency(c.Id, d.Id);
 
-        var linked = fixture.Board.AddDependency(x.Id, a.Id);
+        FleetTask linked = fixture.Board.AddDependency(x.Id, a.Id);
         Assert.Equal([a.Id], linked.Deps);
     }
 
@@ -343,11 +343,11 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask("T-0103", TaskStatus.Done, priority: 30, createdAt: "2026-01-04T00:00:00Z");
         fixture.Archive("T-0100", TaskStatus.Backlog);
 
-        var active = fixture.Board.ListTasks();
+        IReadOnlyList<FleetTask> active = fixture.Board.ListTasks();
         Assert.Equal(3, active.Count);
         Assert.DoesNotContain(active, task => task.Id == "T-0100");
 
-        var withArchived = fixture.Board.ListTasks(includeArchived: true);
+        IReadOnlyList<FleetTask> withArchived = fixture.Board.ListTasks(includeArchived: true);
         Assert.Equal(4, withArchived.Count);
         Assert.NotNull(withArchived.Single(task => task.Id == "T-0100").ArchivedAt);
         Assert.Null(withArchived.Single(task => task.Id == "T-0101").ArchivedAt);
@@ -376,27 +376,27 @@ public sealed class FleetBoardCoverageTests
         fixture.AddVerification("T-0200", VerificationStatus.Pass, "head");
         fixture.AddEvent("T-0200", "submitted");
 
-        var bare = fixture.Board.GetTask("T-0200");
+        FleetTask bare = fixture.Board.GetTask("T-0200");
         Assert.Null(bare.Reviews);
         Assert.Equal(1, bare.Approvals);
         Assert.True(bare.Verified);
         Assert.True(bare.CanFinish);
 
-        var full = fixture.Board.GetTask("T-0200", includeReviews: true);
+        FleetTask full = fixture.Board.GetTask("T-0200", includeReviews: true);
         Assert.Single(full.Reviews!);
         Assert.Single(full.Verifications!);
         Assert.Single(full.Events!);
 
         fixture.SeedTask("T-0201", TaskStatus.Review);
         fixture.AddReview("T-0201", "primary", ReviewVerdict.Block, null);
-        var unheaded = fixture.Board.GetTask("T-0201");
+        FleetTask unheaded = fixture.Board.GetTask("T-0201");
         Assert.Equal(0, unheaded.Approvals);
         Assert.Equal(1, unheaded.BlockCount);
 
         fixture.SeedTask("T-0202", TaskStatus.Review, headSha: "head-2");
         fixture.AddReview("T-0202", "primary", ReviewVerdict.Approve, null);
         fixture.AddReview("T-0202", "secondary", ReviewVerdict.Block, "other");
-        var mixed = fixture.Board.GetTask("T-0202");
+        FleetTask mixed = fixture.Board.GetTask("T-0202");
         Assert.Equal(1, mixed.Approvals);
         Assert.Equal(1, mixed.ReviewTotal);
         Assert.Equal(0, mixed.BlockCount);
@@ -413,9 +413,9 @@ public sealed class FleetBoardCoverageTests
             "T-0300",
             TaskStatus.Doing,
             size: TaskSize.S,
+            leaseUntil: "2020-01-01T00:00:00Z",
             owner: "worker",
             ownerSession: "session",
-            leaseUntil: "2020-01-01T00:00:00Z",
             touchesJson: "[\"src/a.cs\"]",
             createdAt: "2026-01-01T00:00:00Z");
         fixture.SeedTask(
@@ -438,8 +438,8 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask(
             "T-0310",
             TaskStatus.Review,
-            headSha: "head-1",
             reviewCount: 2,
+            headSha: "head-1",
             createdAt: "2026-01-10T00:00:00Z");
         fixture.AddReview("T-0310", "primary", ReviewVerdict.Approve, "head-1");
         fixture.AddReview("T-0310", "secondary", ReviewVerdict.ApproveWithNotes, null);
@@ -450,8 +450,8 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask(
             "T-0311",
             TaskStatus.Review,
-            headSha: "head-2",
             reviewCount: 2,
+            headSha: "head-2",
             createdAt: "2026-01-11T00:00:00Z");
         fixture.AddReview("T-0311", "primary", ReviewVerdict.Approve, "head-2");
         fixture.Deliver(
@@ -473,16 +473,16 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask(
             "T-0312",
             TaskStatus.Review,
-            headSha: "head-3",
             verifyRequired: true,
+            headSha: "head-3",
             createdAt: "2026-01-12T00:00:00Z");
         fixture.Deliver("T-0312", number: null, merged: false);
 
         fixture.SeedTask(
             "T-0313",
             TaskStatus.Review,
-            headSha: "head-4",
             verifyRequired: true,
+            headSha: "head-4",
             createdAt: "2026-01-13T00:00:00Z");
         fixture.AddReview("T-0313", "primary", ReviewVerdict.Approve, "head-4");
         fixture.AddVerification("T-0313", VerificationStatus.Pass, "head-4");
@@ -490,8 +490,8 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask(
             "T-0314",
             TaskStatus.Review,
-            headSha: "head-5",
             verifyRequired: true,
+            headSha: "head-5",
             createdAt: "2026-01-14T00:00:00Z");
         fixture.AddReview("T-0314", "primary", ReviewVerdict.Approve, "head-5");
         fixture.AddVerification("T-0314", VerificationStatus.Pass, null);
@@ -507,8 +507,8 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask(
             "T-0316",
             TaskStatus.Review,
-            headSha: "head-7",
             verifyRequired: true,
+            headSha: "head-7",
             createdAt: "2026-01-16T00:00:00Z");
         fixture.AddReview("T-0316", "primary", ReviewVerdict.Approve, "head-7");
         fixture.AddVerification("T-0316", VerificationStatus.Pass, "other");
@@ -550,7 +550,7 @@ public sealed class FleetBoardCoverageTests
             createdAt: "2026-01-23T12:00:00Z");
         fixture.SeedTask("T-0322", TaskStatus.Cancelled, createdAt: "2026-01-24T00:00:00Z");
 
-        var status = fixture.Board.StatusSummary();
+        BoardStatus status = fixture.Board.StatusSummary();
 
         Assert.Equal(2, status.Counts.Backlog);
         Assert.Equal(5, status.Counts.Ready);
@@ -576,7 +576,7 @@ public sealed class FleetBoardCoverageTests
         Assert.Equal(["T-0300"], status.ExpiredLeases);
 
         Assert.Equal(5, status.ReviewsPending.Count);
-        var verificationPending = status.ReviewsPending.Single(task => task.Id == "T-0312");
+        ReviewPendingTask verificationPending = status.ReviewsPending.Single(task => task.Id == "T-0312");
         Assert.Equal(0, verificationPending.Approvals);
         Assert.Equal(1, verificationPending.Required);
         Assert.False(verificationPending.Verified);
@@ -587,7 +587,7 @@ public sealed class FleetBoardCoverageTests
         Assert.DoesNotContain(status.ReviewsPending, task => task.Id == "T-0313");
         Assert.DoesNotContain(status.ReviewsPending, task => task.Id == "T-0314");
 
-        var pendingDelivery = Assert.Single(status.DeliveryPending);
+        DeliveryPendingTask pendingDelivery = Assert.Single(status.DeliveryPending);
         Assert.Equal("T-0311", pendingDelivery.Id);
         Assert.Equal("https://example.test/pr/7", pendingDelivery.Url);
         Assert.Equal("passing", pendingDelivery.ChecksState);
@@ -606,7 +606,7 @@ public sealed class FleetBoardCoverageTests
         Assert.True(status.Ready.Single(task => task.Id == "T-0302").Claimable);
         Assert.False(status.Ready.Single(task => task.Id == "T-0303").Claimable);
         Assert.False(status.Ready.Single(task => task.Id == "T-0304").Claimable);
-        var dependentReady = status.Ready.Single(task => task.Id == "T-0307");
+        ReadyTask dependentReady = status.Ready.Single(task => task.Id == "T-0307");
         Assert.Equal(["T-0319"], dependentReady.Deps);
         Assert.True(dependentReady.Claimable);
 
@@ -633,7 +633,7 @@ public sealed class FleetBoardCoverageTests
         using var idle = new BoardFixture();
         idle.SeedTask("T-0400", TaskStatus.Backlog, acceptance: string.Empty);
 
-        var status = idle.Board.StatusSummary();
+        BoardStatus status = idle.Board.StatusSummary();
         Assert.Contains(
             status.Reasons,
             reason => reason.Contains("1 backlog task(s) lack acceptance criteria", StringComparison.Ordinal));
@@ -642,7 +642,7 @@ public sealed class FleetBoardCoverageTests
         full.SeedTask("T-0401", TaskStatus.Backlog, acceptance: string.Empty);
         full.SeedTask("T-0402", TaskStatus.Doing, leaseUntil: "2999-01-01T00:00:00Z");
 
-        var busy = full.Board.StatusSummary();
+        BoardStatus busy = full.Board.StatusSummary();
         Assert.DoesNotContain(
             busy.Reasons,
             reason => reason.Contains("lack acceptance criteria", StringComparison.Ordinal));
@@ -686,7 +686,7 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask("T-0506", TaskStatus.Cancelled, priority: 60, createdAt: "2026-01-07T00:00:00Z");
         fixture.Archive("T-0506", TaskStatus.Cancelled);
 
-        var tasks = fixture.Board.BoardTasks();
+        IReadOnlyList<BoardTask> tasks = fixture.Board.BoardTasks();
 
         Assert.Equal(6, tasks.Count);
         Assert.DoesNotContain(tasks, task => task.Id == "T-0506");
@@ -719,7 +719,7 @@ public sealed class FleetBoardCoverageTests
         _ = fixture.Board.AddTask(new AddTaskRequest { Title = "card", Tags = added });
 
         // Act
-        var tasks = fixture.Board.BoardTasks();
+        IReadOnlyList<BoardTask> tasks = fixture.Board.BoardTasks();
 
         // Assert
         Assert.Equal(added, Assert.Single(tasks).Tags);
@@ -744,7 +744,7 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask("T-0801", dependencyStatus);
 
         // Act
-        var dependent = fixture.Board.GetTask("T-0800");
+        FleetTask dependent = fixture.Board.GetTask("T-0800");
 
         // Assert
         Assert.Equal(expected, dependent.DepsDone);
@@ -769,7 +769,7 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask("T-0811", dependencyStatus);
 
         // Act
-        var status = fixture.Board.StatusSummary();
+        BoardStatus status = fixture.Board.StatusSummary();
 
         // Assert
         if (expected)
@@ -795,7 +795,7 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask("T-0823", TaskStatus.Blocked);
 
         // Act
-        var tasks = fixture.Board.ListTasks();
+        IReadOnlyList<FleetTask> tasks = fixture.Board.ListTasks();
 
         // Assert
         Assert.True(tasks.Single(task => task.Id == "T-0820").DepsDone);
@@ -810,8 +810,8 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask(
             "T-0600",
             TaskStatus.Review,
-            headSha: "h1",
             verifyRequired: true,
+            headSha: "h1",
             createdAt: "2026-01-01T00:00:00Z");
         fixture.AddReview("T-0600", "primary", ReviewVerdict.Approve, "h1");
         fixture.AddVerification("T-0600", VerificationStatus.Pass, null);
@@ -819,8 +819,8 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask(
             "T-0601",
             TaskStatus.Review,
-            headSha: "h2",
             verifyRequired: true,
+            headSha: "h2",
             createdAt: "2026-01-02T00:00:00Z");
         fixture.AddVerification("T-0601", VerificationStatus.Fail, "h2");
 
@@ -829,8 +829,8 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask(
             "T-0603",
             TaskStatus.Review,
-            headSha: "h3",
             verifyRequired: true,
+            headSha: "h3",
             createdAt: "2026-01-04T00:00:00Z");
         fixture.AddReview("T-0603", "primary", ReviewVerdict.Approve, "h3");
         fixture.AddVerification("T-0603", VerificationStatus.Pass, "other");
@@ -875,34 +875,34 @@ public sealed class FleetBoardCoverageTests
             leaseUntil: "2999-01-01T00:00:00Z",
             createdAt: "2026-01-10T00:00:00Z");
 
-        var tasks = fixture.Board.ListTasks();
+        IReadOnlyList<FleetTask> tasks = fixture.Board.ListTasks();
 
-        var verified = tasks.Single(task => task.Id == "T-0600");
+        FleetTask verified = tasks.Single(task => task.Id == "T-0600");
         Assert.Equal(1, verified.Approvals);
         Assert.True(verified.Verified);
         Assert.True(verified.CanFinish);
 
-        var unapproved = tasks.Single(task => task.Id == "T-0601");
+        FleetTask unapproved = tasks.Single(task => task.Id == "T-0601");
         Assert.Equal(0, unapproved.Approvals);
         Assert.False(unapproved.Verified);
         Assert.False(unapproved.CanFinish);
 
         Assert.False(tasks.Single(task => task.Id == "T-0602").CanFinish);
 
-        var staleVerification = tasks.Single(task => task.Id == "T-0603");
+        FleetTask staleVerification = tasks.Single(task => task.Id == "T-0603");
         Assert.False(staleVerification.Verified);
         Assert.False(staleVerification.CanFinish);
 
-        var unheaded = tasks.Single(task => task.Id == "T-0604");
+        FleetTask unheaded = tasks.Single(task => task.Id == "T-0604");
         Assert.True(unheaded.Verified);
         Assert.True(unheaded.CanFinish);
 
-        var blocked = tasks.Single(task => task.Id == "T-0605");
+        FleetTask blocked = tasks.Single(task => task.Id == "T-0605");
         Assert.Equal(0, blocked.Approvals);
         Assert.Equal(1, blocked.BlockCount);
         Assert.False(blocked.CanFinish);
 
-        var insufficient = tasks.Single(task => task.Id == "T-0606");
+        FleetTask insufficient = tasks.Single(task => task.Id == "T-0606");
         Assert.Equal(0, insufficient.Approvals);
         Assert.Equal(1, insufficient.ReviewTotal);
         Assert.False(insufficient.CanFinish);
@@ -929,11 +929,11 @@ public sealed class FleetBoardCoverageTests
     {
         using var fixture = new BoardFixture();
         fixture.SeedTask("T-0700", TaskStatus.Ready);
-        using var database = fixture.Factory.Create();
+        using FleetDbContext database = fixture.Factory.Create();
 
         Assert.Equal("T-0700", FleetBoard.RequireTask(database, "T-0700").Id);
 
-        var error = Assert.Throws<FleetException>(() => FleetBoard.RequireTask(database, "T-9999"));
+        FleetException error = Assert.Throws<FleetException>(() => FleetBoard.RequireTask(database, "T-9999"));
         Assert.Equal("unknown_task", error.Code);
     }
 
@@ -942,18 +942,18 @@ public sealed class FleetBoardCoverageTests
     {
         FleetBoard.ValidateReady("done", TaskSize.Xs);
 
-        var missing = Assert.Throws<FleetException>(() => FleetBoard.ValidateReady("  ", TaskSize.S));
+        FleetException missing = Assert.Throws<FleetException>(() => FleetBoard.ValidateReady("  ", TaskSize.S));
         Assert.Equal("not_refined", missing.Code);
 
-        var large = Assert.Throws<FleetException>(() => FleetBoard.ValidateReady("done", TaskSize.L));
+        FleetException large = Assert.Throws<FleetException>(() => FleetBoard.ValidateReady("done", TaskSize.L));
         Assert.Equal("too_large", large.Code);
     }
 
     [Fact]
     public void ClaimReasonExplainsEveryBlocker()
     {
-        var auto = Plan("auto", maxTasks: 4, maxLoad: 4, load: 0);
-        var active = new[] { new FleetBoard.ActiveWork("T-0002", TaskSize.S, ["src/a.cs"]) };
+        CapacityPlan auto = Plan("auto", maxTasks: 4, maxLoad: 4, load: 0);
+        FleetBoard.ActiveWork[] active = new[] { new FleetBoard.ActiveWork("T-0002", TaskSize.S, ["src/a.cs"]) };
 
         Assert.Equal(
             "status is doing",
@@ -1053,7 +1053,7 @@ public sealed class FleetBoardCoverageTests
     public void ClaimReasonInstanceOverloadUsesTheTaskState()
     {
         using var fixture = new BoardFixture();
-        var task = fixture.Board.AddTask(new AddTaskRequest
+        FleetTask task = fixture.Board.AddTask(new AddTaskRequest
         {
             Title = "ready",
             Acceptance = "done",
@@ -1070,20 +1070,20 @@ public sealed class FleetBoardCoverageTests
         fixture.SeedTask("T-0800", TaskStatus.Doing, size: TaskSize.M, touchesJson: "[\"src/a.cs\"]");
         fixture.SeedTask("T-0801", TaskStatus.Ready, touchesJson: "[\"docs\"]");
 
-        var owned = fixture.Board.ActiveWorkItems();
-        var work = Assert.Single(owned);
+        IReadOnlyList<FleetBoard.ActiveWork> owned = fixture.Board.ActiveWorkItems();
+        FleetBoard.ActiveWork work = Assert.Single(owned);
         Assert.Equal("T-0800", work.Id);
         Assert.Equal(TaskSize.M, work.Size);
         Assert.Equal(["src/a.cs"], work.Touches);
 
-        using var database = fixture.Factory.Create();
+        using FleetDbContext database = fixture.Factory.Create();
         Assert.Equal("T-0800", Assert.Single(fixture.Board.ActiveWorkItems(database)).Id);
     }
 
     [Fact]
     public void BacklogRefinementReasonRequiresIdleClaimableCapacity()
     {
-        var plan = Plan("fixed", maxTasks: 4, maxLoad: 4, load: 0);
+        CapacityPlan plan = Plan("fixed", maxTasks: 4, maxLoad: 4, load: 0);
 
         Assert.False(FleetBoard.ShouldReportBacklogRefinement(0, 0, 0, plan));
         Assert.False(FleetBoard.ShouldReportBacklogRefinement(1, 1, 0, plan));
@@ -1160,7 +1160,7 @@ public sealed class FleetBoardCoverageTests
     public void WriteWithRetryGivesUpAfterTheRetryBudget()
     {
         var calls = 0;
-        var error = Assert.Throws<SqliteException>(() => FleetBoard.WriteWithRetry<int>(TestClocks.Real(), () =>
+        SqliteException error = Assert.Throws<SqliteException>(() => FleetBoard.WriteWithRetry<int>(TestClocks.Real(), () =>
         {
             calls++;
             throw new SqliteException("busy", 5);
@@ -1180,7 +1180,7 @@ public sealed class FleetBoardCoverageTests
         Assert.Equal(FleetRoot.BoardPath(fixture.Root), fixture.Board.DatabasePath);
         Assert.Equal(3, fixture.Board.Configuration.Wip.Doing);
         Assert.Equal(fixture.Board.DatabasePath, fixture.Board.Contexts.DatabasePath);
-        using var context = fixture.Board.NewContext();
+        using FleetDbContext context = fixture.Board.NewContext();
         Assert.NotNull(context);
         Assert.False(fixture.Board.HasRemote);
     }
@@ -1215,7 +1215,7 @@ public sealed class FleetBoardCoverageTests
             Factory.EnsureCreated();
             if (seedMeta)
             {
-                using var database = Factory.Create();
+                using FleetDbContext database = Factory.Create();
                 database.SetMeta("next_task", "1");
                 database.SetMeta("current_iteration", "1");
                 database.SaveChanges();
@@ -1254,7 +1254,7 @@ public sealed class FleetBoardCoverageTests
             string? parentId = null,
             string createdAt = "2026-01-01T00:00:00Z")
         {
-            using var database = Factory.Create();
+            using FleetDbContext database = Factory.Create();
             database.Tasks.Add(new TaskEntity
             {
                 Id = id,
@@ -1285,14 +1285,14 @@ public sealed class FleetBoardCoverageTests
 
         public void SeedDependency(string taskId, string dependsOn)
         {
-            using var database = Factory.Create();
+            using FleetDbContext database = Factory.Create();
             database.Dependencies.Add(new DependencyEntity { TaskId = taskId, DependsOn = dependsOn });
             database.SaveChanges();
         }
 
         public void AddReview(string taskId, string family, ReviewVerdict verdict, string? headSha)
         {
-            using var database = Factory.Create();
+            using FleetDbContext database = Factory.Create();
             database.Reviews.Add(new ReviewEntity
             {
                 TaskId = taskId,
@@ -1306,7 +1306,7 @@ public sealed class FleetBoardCoverageTests
 
         public void AddVerification(string taskId, VerificationStatus status, string? headSha)
         {
-            using var database = Factory.Create();
+            using FleetDbContext database = Factory.Create();
             database.Verifications.Add(new VerificationEntity
             {
                 TaskId = taskId,
@@ -1319,7 +1319,7 @@ public sealed class FleetBoardCoverageTests
 
         public void AddEvent(string taskId, string kind)
         {
-            using var database = Factory.Create();
+            using FleetDbContext database = Factory.Create();
             database.Events.Add(new EventEntity
             {
                 TaskId = taskId,

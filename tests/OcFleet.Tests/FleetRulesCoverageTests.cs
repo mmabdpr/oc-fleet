@@ -13,19 +13,19 @@ public sealed class FleetRulesCoverageTests : IDisposable
     public void GetNormalizesIdsAndRejectsMissingRules()
     {
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var rule = rules.Add("Keep tests deterministic", "Tests must not depend on wall-clock time.");
+        ProjectRule rule = rules.Add("Keep tests deterministic", "Tests must not depend on wall-clock time.");
 
         Assert.Equal(rule.Id, rules.Get(rule.Id).Id);
         Assert.Equal(rule.Id, rules.Get("  r-0001  ").Id);
         Assert.Equal(rule.Id, rules.Get("0001").Id);
 
-        var invalid = Assert.Throws<FleetException>(() => rules.Get("  "));
+        FleetException invalid = Assert.Throws<FleetException>(() => rules.Get("  "));
         Assert.Equal("invalid_rule", invalid.Code);
 
-        var missing = Assert.Throws<FleetException>(() => rules.Get("R-0999"));
+        FleetException missing = Assert.Throws<FleetException>(() => rules.Get("R-0999"));
         Assert.Equal("rule_not_found", missing.Code);
 
-        var empty = Assert.Throws<FleetException>(() => rules.Get("R-X"));
+        FleetException empty = Assert.Throws<FleetException>(() => rules.Get("R-X"));
         Assert.Equal("rule_not_found", empty.Code);
     }
 
@@ -48,11 +48,11 @@ public sealed class FleetRulesCoverageTests : IDisposable
             }
             """);
 
-        var added = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem).Add("Eight", "eight");
+        ProjectRule added = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem).Add("Eight", "eight");
         Assert.Equal("R-0008", added.Id);
 
         File.WriteAllText(path, "null");
-        var empty = Assert.Throws<FleetException>(() => new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem).Load());
+        FleetException empty = Assert.Throws<FleetException>(() => new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem).Load());
         Assert.Equal("invalid_rules", empty.Code);
     }
 
@@ -60,7 +60,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
     public void AddAppliesDefaultsAndBlankNormalization()
     {
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var rule = rules.Add(
+        ProjectRule rule = rules.Add(
             "  Trim me  ",
             "  Body  ",
             check: "  dotnet test  ",
@@ -80,7 +80,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
         Assert.True(rule.Active);
         Assert.Equal(FleetTime.Format(DateTimeOffset.UtcNow)[..10], rule.CreatedAt[..10]);
 
-        var detailed = rules.Add(
+        ProjectRule detailed = rules.Add(
             "Complete",
             "All fields set",
             kind: " Policy ",
@@ -120,7 +120,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => rules.Add("title", "text", kind: "unknown"));
+        FleetException error = Assert.Throws<FleetException>(() => rules.Add("title", "text", kind: "unknown"));
 
         // Assert
         Assert.Equal("kind must be one of policy, requirement, convention, prevention", error.Message);
@@ -139,7 +139,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var rule = rules.Add("title", "text", kind: submitted);
+        ProjectRule rule = rules.Add("title", "text", kind: submitted);
 
         // Assert
         Assert.Equal(stored, rule.Kind);
@@ -151,10 +151,10 @@ public sealed class FleetRulesCoverageTests : IDisposable
     {
         // Arrange
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var rule = rules.Add("title", "text");
+        ProjectRule rule = rules.Add("title", "text");
 
         // Act
-        var updated = rules.Update(rule.Id, new RuleUpdate { Kind = "forbidden" });
+        ProjectRule updated = rules.Update(rule.Id, new RuleUpdate { Kind = "forbidden" });
 
         // Assert
         Assert.Equal("policy", updated.Kind);
@@ -166,7 +166,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
         // Arrange
         var path = FleetRoot.RulesPath(_root);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var legacy = """
+        const string legacy = """
             { "schema": 1, "next_id": 3, "rules": [
               { "id": "R-0001", "title": "Old", "text": "old", "kind": "forbidden", "created_at": "x", "updated_at": "x" },
               { "id": "R-0002", "title": "New", "text": "new", "kind": "convention", "created_at": "x", "updated_at": "x" } ] }
@@ -176,7 +176,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
         var rules = new FleetRules(_root, TestClocks.Real(), files);
 
         // Act
-        var listed = rules.List(includeInactive: true);
+        IReadOnlyList<ProjectRule> listed = rules.List(includeInactive: true);
 
         // Assert
         Assert.Equal(["policy", "convention"], listed.Select(rule => rule.Kind).ToArray());
@@ -190,9 +190,9 @@ public sealed class FleetRulesCoverageTests : IDisposable
     public void UpdatePatchesEveryFieldAndCanClearOptionalValues()
     {
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var rule = rules.Add("Original", "Original text");
+        ProjectRule rule = rules.Add("Original", "Original text");
 
-        var updated = rules.Update(
+        ProjectRule updated = rules.Update(
             "0001",
             new RuleUpdate
             {
@@ -217,7 +217,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
         Assert.Equal("T-9", updated.PreventionTask);
         Assert.False(updated.Active);
 
-        var cleared = rules.Update(
+        ProjectRule cleared = rules.Update(
             rule.Id,
             new RuleUpdate
             {
@@ -232,7 +232,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
         Assert.Null(cleared.PreventionTask);
         Assert.True(cleared.Active);
 
-        var unchanged = rules.Update(rule.Id, new RuleUpdate());
+        ProjectRule unchanged = rules.Update(rule.Id, new RuleUpdate());
         Assert.Equal(updated.Title, unchanged.Title);
         Assert.Equal(updated.Text, unchanged.Text);
         Assert.Equal(updated.Kind, unchanged.Kind);
@@ -245,7 +245,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
     public void UpdateRejectsInvalidFieldsAndMissingRules()
     {
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var rule = rules.Add("Original", "Original text");
+        ProjectRule rule = rules.Add("Original", "Original text");
 
         AssertValidation(() => rules.Update(rule.Id, new RuleUpdate { Title = " " }));
         AssertValidation(() => rules.Update(rule.Id, new RuleUpdate { Text = " " }));
@@ -253,7 +253,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
         AssertValidation(() => rules.Update(rule.Id, new RuleUpdate { Severity = "unknown" }));
         AssertValidation(() => rules.Update(rule.Id, new RuleUpdate { Enforcement = "unknown" }));
 
-        var missing = Assert.Throws<FleetException>(() => rules.Update("R-0999", new RuleUpdate()));
+        FleetException missing = Assert.Throws<FleetException>(() => rules.Update("R-0999", new RuleUpdate()));
         Assert.Equal("rule_not_found", missing.Code);
     }
 
@@ -261,9 +261,9 @@ public sealed class FleetRulesCoverageTests : IDisposable
     public void ListFiltersArchivedRulesAndScope()
     {
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var scoped = rules.Add("Scoped", "Scoped text", scope: ["src/**"]);
-        var global = rules.Add("Global", "Global text");
-        var archived = rules.Add("Archived", "Archived text");
+        ProjectRule scoped = rules.Add("Scoped", "Scoped text", scope: ["src/**"]);
+        ProjectRule global = rules.Add("Global", "Global text");
+        ProjectRule archived = rules.Add("Archived", "Archived text");
 
         _ = rules.Archive(archived.Id);
 
@@ -284,7 +284,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
         var rules = new FleetRules(_root, TestClocks.Real(), TestFiles.FileSystem);
         Assert.Contains("_No project rules yet._", rules.RenderMarkdown([]), StringComparison.Ordinal);
 
-        var scoped = rules.Add(
+        ProjectRule scoped = rules.Add(
             "Scoped rule",
             "Scoped body",
             kind: "prevention",
@@ -295,7 +295,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
             source: "bug",
             sourceTask: "T-1",
             preventionTask: "T-2");
-        var global = rules.Add(
+        ProjectRule global = rules.Add(
             "Global rule",
             "Global body",
             kind: "policy",
@@ -343,7 +343,7 @@ public sealed class FleetRulesCoverageTests : IDisposable
 
     private static void AssertValidation(Action action)
     {
-        var error = Assert.Throws<FleetException>(action);
+        FleetException error = Assert.Throws<FleetException>(action);
         Assert.Equal("invalid_rule", error.Code);
     }
 }

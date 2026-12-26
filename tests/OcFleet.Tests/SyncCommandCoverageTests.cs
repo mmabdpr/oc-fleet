@@ -18,13 +18,13 @@ public sealed class SyncCommandCoverageTests
     public void PlanQueriesReadOnlyPortsAndReturnsPlanReadModel()
     {
         // Arrange
-        var config = EnabledConfig();
+        FleetSyncConfig config = EnabledConfig();
         var store = new FakeQueryStore { Config = config };
         var reader = new FakeReader();
         var handler = new SyncQueryHandler(store, new FakeReaderFactory(reader), new ThrowingBoardReader());
 
         // Act
-        var model = handler.Plan();
+        SyncPlanReadModel model = handler.Plan();
 
         // Assert
         Assert.True(model.Plan.Discovered);
@@ -55,7 +55,7 @@ public sealed class SyncCommandCoverageTests
             new ThrowingBoardReader());
 
         // Act
-        var model = handler.Status();
+        SyncStatusReadModel model = handler.Status();
 
         // Assert
         Assert.True(model.Status.Config.Enabled);
@@ -69,7 +69,7 @@ public sealed class SyncCommandCoverageTests
     public void QueryPortsExposeOnlyReadOperations()
     {
         // Arrange
-        var ports = new[]
+        Type[] ports = new[]
         {
             typeof(ISyncQueryStore),
             typeof(ISyncRemoteReader),
@@ -78,7 +78,7 @@ public sealed class SyncCommandCoverageTests
         };
 
         // Act
-        var nonReadMembers = ports
+        MemberInfo[] nonReadMembers = ports
             .SelectMany(port => port.GetMembers())
             .Where(IsWriteMember)
             .ToArray();
@@ -92,10 +92,10 @@ public sealed class SyncCommandCoverageTests
     public void QueryHandlerDependsOnlyOnReadPorts()
     {
         // Arrange
-        var constructor = typeof(SyncQueryHandler).GetConstructors().Single();
+        ConstructorInfo constructor = typeof(SyncQueryHandler).GetConstructors().Single();
 
         // Act
-        var parameterTypes = constructor.GetParameters()
+        Type[] parameterTypes = constructor.GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
@@ -119,13 +119,13 @@ public sealed class SyncCommandCoverageTests
             lockPort);
 
         // Act
-        var status = handler.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
+        SyncStatus status = handler.Enable(new FleetSyncConfig { Provider = "github", Mode = "plan" }, confirmed: true);
 
         // Assert
         Assert.NotNull(store.SavedConfig);
         Assert.True(store.SavedConfig!.Enabled);
         Assert.Equal("bidirectional", store.SavedConfig.Mode);
-        var syncEvent = Assert.Single(store.Events);
+        SyncEvent syncEvent = Assert.Single(store.Events);
         Assert.Equal("enable", syncEvent.Kind);
         Assert.Equal("enable", syncEvent.Action);
         Assert.Equal(1, lockPort.AcquireCalls);
@@ -146,12 +146,12 @@ public sealed class SyncCommandCoverageTests
             lockPort);
 
         // Act
-        var status = handler.Disable();
+        SyncStatus status = handler.Disable();
 
         // Assert
         Assert.NotNull(store.SavedConfig);
         Assert.False(store.SavedConfig!.Enabled);
-        var syncEvent = Assert.Single(store.Events);
+        SyncEvent syncEvent = Assert.Single(store.Events);
         Assert.Equal("disable", syncEvent.Kind);
         Assert.Equal(1, lockPort.AcquireCalls);
         Assert.False(status.Config.Enabled);
@@ -161,10 +161,10 @@ public sealed class SyncCommandCoverageTests
     public void CommandHandlerDependsOnlyOnWritePortsAndCoordination()
     {
         // Arrange
-        var constructor = typeof(SyncCommandHandler).GetConstructors().Single();
+        ConstructorInfo constructor = typeof(SyncCommandHandler).GetConstructors().Single();
 
         // Act
-        var parameterTypes = constructor.GetParameters()
+        Type[] parameterTypes = constructor.GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
@@ -188,8 +188,8 @@ public sealed class SyncCommandCoverageTests
         var factory = new SyncProviderFactory(temp.Root, new SystemGitProbe(), TestProcesses.Runner(), TestClocks.Real());
 
         // Act
-        var reader = factory.CreateReader("github");
-        var writer = factory.CreateWriter("github");
+        ISyncRemoteReader reader = factory.CreateReader("github");
+        ISyncRemoteWriter writer = factory.CreateWriter("github");
 
         // Assert
         Assert.Equal("github", reader.Name);

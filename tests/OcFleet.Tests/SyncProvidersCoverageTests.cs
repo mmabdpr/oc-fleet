@@ -22,7 +22,7 @@ public sealed class SyncProvidersCoverageTests
         Assert.IsType<GithubKanbanProvider>(KanbanProviders.Create(Root, "  GitHub ", new SystemGitProbe(), new FakeProcess(), TestClocks.Real()));
         Assert.IsType<GitlabKanbanProvider>(KanbanProviders.Create(Root, "GITLAB", new SystemGitProbe(), new FakeProcess(), TestClocks.Real()));
 
-        var exception = Assert.Throws<FleetException>(() => KanbanProviders.Create(Root, "jira", new SystemGitProbe(), new FakeProcess(), TestClocks.Real()));
+        FleetException exception = Assert.Throws<FleetException>(() => KanbanProviders.Create(Root, "jira", new SystemGitProbe(), new FakeProcess(), TestClocks.Real()));
         Assert.Equal("sync_unsupported", exception.Code);
         Assert.Contains("jira", exception.Message, StringComparison.Ordinal);
     }
@@ -38,7 +38,7 @@ public sealed class SyncProvidersCoverageTests
         Assert.Equal("/fake/gh", cli.Require("gh"));
 
         process.Missing.Add("glab");
-        var exception = Assert.Throws<FleetException>(() => cli.Require("glab"));
+        FleetException exception = Assert.Throws<FleetException>(() => cli.Require("glab"));
         Assert.Equal("sync_cli_missing", exception.Code);
         Assert.Contains("glab CLI was not found", exception.Message, StringComparison.Ordinal);
     }
@@ -50,12 +50,12 @@ public sealed class SyncProvidersCoverageTests
         var cli = new SyncCli(process);
 
         process.Respond(new ProcessResult(0, "[]", string.Empty, TimedOut: true));
-        var timeout = Assert.Throws<FleetException>(() => cli.Run(Root, "gh", ["issue", "list"]));
+        FleetException timeout = Assert.Throws<FleetException>(() => cli.Run(Root, "gh", ["issue", "list"]));
         Assert.Equal("sync_cli_failed", timeout.Code);
         Assert.Contains("timed out", timeout.Message, StringComparison.Ordinal);
 
         process.Respond(0, "[]");
-        var result = cli.Run(Root, "gh", ["issue", "list"]);
+        ProcessResult result = cli.Run(Root, "gh", ["issue", "list"]);
         Assert.Equal("[]", result.StdOut);
         Assert.Equal("/fake/gh", process.Calls[^1].Executable);
         Assert.Equal(["issue", "list"], process.Calls[^1].Arguments);
@@ -72,7 +72,7 @@ public sealed class SyncProvidersCoverageTests
 
         var git = processes.Which("git");
         Assert.False(string.IsNullOrWhiteSpace(git));
-        var version = processes.Run(git!, ["--version"], Environment.CurrentDirectory);
+        ProcessResult version = processes.Run(git!, ["--version"], Environment.CurrentDirectory);
         Assert.Equal(0, version.ExitCode);
         Assert.Contains("git version", version.StdOut, StringComparison.Ordinal);
 
@@ -121,11 +121,11 @@ public sealed class SyncProvidersCoverageTests
     [Fact]
     public void FailureClassifiesAuthErrors()
     {
-        var auth = SyncCli.Failure("gh issue list", new ProcessResult(1, string.Empty, "bad credentials"));
+        FleetException auth = SyncCli.Failure("gh issue list", new ProcessResult(1, string.Empty, "bad credentials"));
         Assert.Equal("sync_auth", auth.Code);
         Assert.Contains("gh issue list failed", auth.Message, StringComparison.Ordinal);
 
-        var other = SyncCli.Failure("gh issue list", new ProcessResult(1, "stdout", "boom"));
+        FleetException other = SyncCli.Failure("gh issue list", new ProcessResult(1, "stdout", "boom"));
         Assert.Equal("sync_cli_failed", other.Code);
         Assert.Contains("boom", other.Message, StringComparison.Ordinal);
     }
@@ -135,12 +135,12 @@ public sealed class SyncProvidersCoverageTests
     [Fact]
     public void ParseRejectsInvalidJson()
     {
-        using (var document = SyncJson.Parse("""{"a":1}""", "op"))
+        using (JsonDocument document = SyncJson.Parse("""{"a":1}""", "op"))
         {
             Assert.Equal(JsonValueKind.Object, document.RootElement.ValueKind);
         }
 
-        var exception = Assert.Throws<FleetException>(() => SyncJson.Parse("{", "gh issue list"));
+        FleetException exception = Assert.Throws<FleetException>(() => SyncJson.Parse("{", "gh issue list"));
         Assert.Equal("sync_cli_failed", exception.Code);
         Assert.Contains("returned invalid JSON", exception.Message, StringComparison.Ordinal);
     }
@@ -150,7 +150,7 @@ public sealed class SyncProvidersCoverageTests
     {
         using var document = JsonDocument.Parse(
             """{"Name":"x","number":42,"truth":true,"lie":false,"nil":null,"list":[1],"obj":{},"other":"y"}""");
-        var root = document.RootElement;
+        JsonElement root = document.RootElement;
 
         Assert.Equal("x", SyncJson.String(root, "name"));
         Assert.Equal("42", SyncJson.String(root, "NUMBER"));
@@ -169,7 +169,7 @@ public sealed class SyncProvidersCoverageTests
     public void IntParsesNumbersAndRejectsGarbage()
     {
         using var document = JsonDocument.Parse("""{"number":7,"text":"8","bad":"x"}""");
-        var root = document.RootElement;
+        JsonElement root = document.RootElement;
 
         Assert.Equal(7, SyncJson.Int(root, "number"));
         Assert.Equal(8, SyncJson.Int(root, "text"));
@@ -231,7 +231,7 @@ public sealed class SyncProvidersCoverageTests
             0,
             """{"title":"Fleet","url":"https://example.test/board","number":9}""");
 
-        var board = harness.Provider.Discover(Config(number: 7));
+        RemoteBoard board = harness.Provider.Discover(Config(number: 7));
 
         Assert.True(board.Exists);
         Assert.Equal("github", board.Provider);
@@ -249,14 +249,14 @@ public sealed class SyncProvidersCoverageTests
     {
         var nonAuth = new GithubHarness();
         nonAuth.Process.Respond(1, string.Empty, "boom");
-        var missing = nonAuth.Provider.Discover(Config(number: 7));
+        RemoteBoard missing = nonAuth.Provider.Discover(Config(number: 7));
         Assert.False(missing.Exists);
         Assert.Equal(7, missing.Number);
         Assert.Equal("boom", missing.Error);
 
         var auth = new GithubHarness();
         auth.Process.Respond(1, string.Empty, "401 Unauthorized");
-        var exception = Assert.Throws<FleetException>(() => auth.Provider.Discover(Config(number: 7)));
+        FleetException exception = Assert.Throws<FleetException>(() => auth.Provider.Discover(Config(number: 7)));
         Assert.Equal("sync_auth", exception.Code);
     }
 
@@ -267,7 +267,7 @@ public sealed class SyncProvidersCoverageTests
         harness.Process.Respond(0, """{"projects":[{"number":3,"title":"Board"}]}""");
         harness.Process.Respond(0, """{"title":"Board","number":3}""");
 
-        var board = harness.Provider.Discover(Config());
+        RemoteBoard board = harness.Provider.Discover(Config());
 
         Assert.Equal(3, board.Number);
         Assert.Equal("Board", board.Name);
@@ -287,7 +287,7 @@ public sealed class SyncProvidersCoverageTests
             """{"projects":[{"number":1,"title":"Alpha"},{"number":2,"title":"Team"}]}""");
         harness.Process.Respond(0, """{"title":"Team"}""");
 
-        var board = harness.Provider.Discover(Config(name: "tEaM"));
+        RemoteBoard board = harness.Provider.Discover(Config(name: "tEaM"));
 
         Assert.Equal(2, board.Number);
         Assert.Equal("Team", board.Name);
@@ -301,7 +301,7 @@ public sealed class SyncProvidersCoverageTests
             0,
             """{"projects":[{"number":1,"title":"Alpha"},{"number":2,"title":"Beta"}]}""");
 
-        var board = harness.Provider.Discover(Config(name: "nope"));
+        RemoteBoard board = harness.Provider.Discover(Config(name: "nope"));
 
         Assert.True(board.Exists);
         Assert.True(board.UsedIssuesFallback);
@@ -316,13 +316,13 @@ public sealed class SyncProvidersCoverageTests
     {
         var nonAuth = new GithubHarness();
         nonAuth.Process.Respond(1, string.Empty, "boom");
-        var inaccessible = nonAuth.Provider.Discover(Config());
+        RemoteBoard inaccessible = nonAuth.Provider.Discover(Config());
         Assert.True(inaccessible.UsedIssuesFallback);
         Assert.Equal("boom", inaccessible.Error);
 
         var auth = new GithubHarness();
         auth.Process.Respond(1, string.Empty, "not logged in");
-        var exception = Assert.Throws<FleetException>(() => auth.Provider.Discover(Config()));
+        FleetException exception = Assert.Throws<FleetException>(() => auth.Provider.Discover(Config()));
         Assert.Equal("sync_auth", exception.Code);
     }
 
@@ -331,14 +331,14 @@ public sealed class SyncProvidersCoverageTests
     {
         var missing = new GithubHarness();
         missing.Process.Respond(0, "{}");
-        var missingBoard = missing.Provider.Discover(Config());
+        RemoteBoard missingBoard = missing.Provider.Discover(Config());
         Assert.Equal(
             "no project board configured; using repository issues",
             missingBoard.Error);
 
         var wrongKind = new GithubHarness();
         wrongKind.Process.Respond(0, """{"projects":{}}""");
-        var wrongKindBoard = wrongKind.Provider.Discover(Config());
+        RemoteBoard wrongKindBoard = wrongKind.Provider.Discover(Config());
         Assert.Equal(
             "no project board configured; using repository issues",
             wrongKindBoard.Error);
@@ -351,7 +351,7 @@ public sealed class SyncProvidersCoverageTests
         harness.Process.Respond(0, """{"projects":[{"title":"No id"},{"number":4}]}""");
         harness.Process.Respond(0, "{}");
 
-        var board = harness.Provider.Discover(Config());
+        RemoteBoard board = harness.Provider.Discover(Config());
 
         Assert.Equal(4, board.Number);
         Assert.Null(board.Name);
@@ -367,7 +367,7 @@ public sealed class SyncProvidersCoverageTests
             """{"nameWithOwner":"cli-owner/cli-repo","url":"https://github.com/cli-owner/cli-repo"}""");
         harness.Process.Respond(0, "{}");
 
-        var board = harness.Provider.Discover(Config(owner: null, repo: null, number: 5));
+        RemoteBoard board = harness.Provider.Discover(Config(owner: null, repo: null, number: 5));
 
         Assert.Equal("cli-owner", board.Owner);
         Assert.Equal("cli-owner/cli-repo", board.Repo);
@@ -381,40 +381,40 @@ public sealed class SyncProvidersCoverageTests
     {
         var full = new GithubHarness();
         full.Process.Respond(0, "{}");
-        var fullBoard = full.Provider.Discover(Config(owner: null, repo: "owner/name", number: 1));
+        RemoteBoard fullBoard = full.Provider.Discover(Config(owner: null, repo: "owner/name", number: 1));
         Assert.Equal("owner", fullBoard.Owner);
         Assert.Equal("owner/name", fullBoard.Repo);
         Assert.Equal("project view 1 --owner owner --format json", full.Process.Calls[0].Line);
 
         var named = new GithubHarness();
         named.Process.Respond(0, "{}");
-        var namedBoard = named.Provider.Discover(Config(owner: "owner", repo: "name", number: 1));
+        RemoteBoard namedBoard = named.Provider.Discover(Config(owner: "owner", repo: "name", number: 1));
         Assert.Equal("owner/name", namedBoard.Repo);
         Assert.Equal("project view 1 --owner owner --format json", named.Process.Calls[0].Line);
 
         var trailing = new GithubHarness();
         trailing.Process.Respond(0, """{"nameWithOwner":"acme/first","url":"u"}""");
         trailing.Process.Respond(0, "{}");
-        var trailingBoard = trailing.Provider.Discover(Config(owner: "acme", repo: "owner/", number: 1));
+        RemoteBoard trailingBoard = trailing.Provider.Discover(Config(owner: "acme", repo: "owner/", number: 1));
         Assert.Equal("acme/first", trailingBoard.Repo);
         Assert.Equal("repo view --json nameWithOwner,url", trailing.Process.Calls[0].Line);
 
         var leading = new GithubHarness();
         leading.Process.Respond(0, """{"nameWithOwner":"acme/second","url":"u"}""");
         leading.Process.Respond(0, "{}");
-        var leadingBoard = leading.Provider.Discover(Config(owner: "acme", repo: "/repo", number: 1));
+        RemoteBoard leadingBoard = leading.Provider.Discover(Config(owner: "acme", repo: "/repo", number: 1));
         Assert.Equal("acme/second", leadingBoard.Repo);
 
         var noOwner = new GithubHarness();
         noOwner.Process.Respond(0, """{"nameWithOwner":"acme/third","url":"u"}""");
         noOwner.Process.Respond(0, "{}");
-        var noOwnerBoard = noOwner.Provider.Discover(Config(owner: "  ", repo: "repo", number: 1));
+        RemoteBoard noOwnerBoard = noOwner.Provider.Discover(Config(owner: "  ", repo: "repo", number: 1));
         Assert.Equal("acme/third", noOwnerBoard.Repo);
 
         var blankRepo = new GithubHarness();
         blankRepo.Process.Respond(0, """{"nameWithOwner":"acme/fourth","url":"u"}""");
         blankRepo.Process.Respond(0, "{}");
-        var blankRepoBoard = blankRepo.Provider.Discover(Config(owner: "acme", repo: "  ", number: 1));
+        RemoteBoard blankRepoBoard = blankRepo.Provider.Discover(Config(owner: "acme", repo: "  ", number: 1));
         Assert.Equal("acme/fourth", blankRepoBoard.Repo);
     }
 
@@ -423,27 +423,27 @@ public sealed class SyncProvidersCoverageTests
     {
         var plain = new GithubHarness();
         plain.Process.Respond(1, string.Empty, "fatal");
-        var plainException = Assert.Throws<FleetException>(
+        FleetException plainException = Assert.Throws<FleetException>(
             () => plain.Provider.Discover(Config(owner: null, repo: null, number: 1)));
         Assert.Equal("sync_board_missing", plainException.Code);
         Assert.Contains("cannot resolve GitHub repository", plainException.Message, StringComparison.Ordinal);
 
         var auth = new GithubHarness();
         auth.Process.Respond(1, string.Empty, "unauthorized");
-        var authException = Assert.Throws<FleetException>(
+        FleetException authException = Assert.Throws<FleetException>(
             () => auth.Provider.Discover(Config(owner: null, repo: null, number: 1)));
         Assert.Equal("sync_auth", authException.Code);
 
         var empty = new GithubHarness();
         empty.Process.Respond(0, "{}");
-        var emptyException = Assert.Throws<FleetException>(
+        FleetException emptyException = Assert.Throws<FleetException>(
             () => empty.Provider.Discover(Config(owner: null, repo: null, number: 1)));
         Assert.Equal("sync_board_missing", emptyException.Code);
         Assert.Contains("did not return a repository", emptyException.Message, StringComparison.Ordinal);
 
         var noSlash = new GithubHarness();
         noSlash.Process.Respond(0, """{"nameWithOwner":"noslash"}""");
-        var noSlashException = Assert.Throws<FleetException>(
+        FleetException noSlashException = Assert.Throws<FleetException>(
             () => noSlash.Provider.Discover(Config(owner: null, repo: null, number: 1)));
         Assert.Equal("sync_board_missing", noSlashException.Code);
     }
@@ -456,15 +456,15 @@ public sealed class SyncProvidersCoverageTests
         var harness = new GithubHarness();
 
         harness.Process.Respond(0, "[]");
-        Assert.Empty(harness.Provider.Snapshot(Config(), Board(fallback: true, number: null)));
+        Assert.Empty(harness.Provider.Snapshot(Config(), Board(number: null, fallback: true)));
         Assert.Contains("issue list", harness.Process.Calls[0].Line, StringComparison.Ordinal);
 
         harness.Process.Respond(0, "[]");
-        Assert.Empty(harness.Provider.Snapshot(Config(), Board(fallback: false, number: null)));
+        Assert.Empty(harness.Provider.Snapshot(Config(), Board(number: null, fallback: false)));
         Assert.Contains("issue list", harness.Process.Calls[1].Line, StringComparison.Ordinal);
 
         harness.Process.Respond(0, "{}");
-        Assert.Empty(harness.Provider.Snapshot(Config(), Board(fallback: false, number: 4)));
+        Assert.Empty(harness.Provider.Snapshot(Config(), Board(number: 4, fallback: false)));
         Assert.Contains("project item-list 4", harness.Process.Calls[2].Line, StringComparison.Ordinal);
     }
 
@@ -474,11 +474,11 @@ public sealed class SyncProvidersCoverageTests
         var harness = new GithubHarness();
         harness.Process.Respond(0, ProjectItemsJson);
 
-        var items = harness.Provider.Snapshot(Config(), Board(number: 4));
+        IReadOnlyList<RemoteItem> items = harness.Provider.Snapshot(Config(), Board(number: 4));
 
         Assert.Equal(8, items.Count);
 
-        var first = items[0];
+        RemoteItem first = items[0];
         Assert.Equal("I1", first.Id);
         Assert.Equal("11", first.Number);
         Assert.Equal("First", first.Title);
@@ -490,7 +490,7 @@ public sealed class SyncProvidersCoverageTests
         Assert.True(first.IsClosed);
         Assert.Equal(["Todo", "Done"], first.Labels);
 
-        var second = items[1];
+        RemoteItem second = items[1];
         Assert.Equal("I2", second.Id);
         Assert.Equal("12", second.Number);
         Assert.Equal("Second", second.Title);
@@ -544,18 +544,18 @@ public sealed class SyncProvidersCoverageTests
     {
         var plain = new GithubHarness();
         plain.Process.Respond(1, string.Empty, "boom");
-        var plainException = Assert.Throws<FleetException>(
+        FleetException plainException = Assert.Throws<FleetException>(
             () => plain.Provider.Snapshot(Config(), Board(number: 4)));
         Assert.Equal("sync_cli_failed", plainException.Code);
 
         var auth = new GithubHarness();
         auth.Process.Respond(1, string.Empty, "unauthorized");
-        var authException = Assert.Throws<FleetException>(
+        FleetException authException = Assert.Throws<FleetException>(
             () => auth.Provider.Snapshot(Config(), Board(number: 4)));
         Assert.Equal("sync_auth", authException.Code);
 
         var noOwner = new GithubHarness();
-        var ownerException = Assert.Throws<FleetException>(() => noOwner.Provider.Snapshot(
+        FleetException ownerException = Assert.Throws<FleetException>(() => noOwner.Provider.Snapshot(
             Config(owner: null),
             Board(number: 4, owner: null)));
         Assert.Equal("sync_board_missing", ownerException.Code);
@@ -569,11 +569,11 @@ public sealed class SyncProvidersCoverageTests
         var harness = new GithubHarness();
         harness.Process.Respond(0, IssuesJson);
 
-        var items = harness.Provider.Snapshot(Config(), Board(fallback: true, repo: null));
+        IReadOnlyList<RemoteItem> items = harness.Provider.Snapshot(Config(), Board(fallback: true, repo: null));
 
         Assert.Equal(2, items.Count);
 
-        var done = items[0];
+        RemoteItem done = items[0];
         Assert.Equal("4", done.Id);
         Assert.Equal("Done", done.Title);
         Assert.Equal("b4", done.Body);
@@ -583,7 +583,7 @@ public sealed class SyncProvidersCoverageTests
         Assert.True(done.IsClosed);
         Assert.Equal(["Done"], done.Labels);
 
-        var todo = items[1];
+        RemoteItem todo = items[1];
         Assert.Equal("5", todo.Id);
         Assert.Equal("Todo", todo.Status);
         Assert.Equal(string.Empty, todo.Body);
@@ -603,13 +603,13 @@ public sealed class SyncProvidersCoverageTests
 
         var plain = new GithubHarness();
         plain.Process.Respond(1, string.Empty, "boom");
-        var plainException = Assert.Throws<FleetException>(
+        FleetException plainException = Assert.Throws<FleetException>(
             () => plain.Provider.Snapshot(Config(), Board(fallback: true)));
         Assert.Equal("sync_cli_failed", plainException.Code);
 
         var auth = new GithubHarness();
         auth.Process.Respond(1, string.Empty, "bad credentials");
-        var authException = Assert.Throws<FleetException>(
+        FleetException authException = Assert.Throws<FleetException>(
             () => auth.Provider.Snapshot(Config(), Board(fallback: true)));
         Assert.Equal("sync_auth", authException.Code);
     }
@@ -622,7 +622,7 @@ public sealed class SyncProvidersCoverageTests
         var harness = new GithubHarness();
         harness.Process.Respond(0, """{"number":17,"html_url":"https://example.test/issues/17"}""");
 
-        var item = harness.Provider.Create(
+        RemoteItem item = harness.Provider.Create(
             Config(),
             Board(fallback: true),
             Draft(title: "New", body: "Body", status: "Todo", "bug", "prio"));
@@ -646,9 +646,9 @@ public sealed class SyncProvidersCoverageTests
         var harness = new GithubHarness();
         harness.Process.Respond(0, "{}");
 
-        var item = harness.Provider.Create(
+        RemoteItem item = harness.Provider.Create(
             Config(),
-            Board(fallback: false, number: null),
+            Board(number: null, fallback: false),
             Draft(status: "Todo"));
 
         Assert.Equal(string.Empty, item.Id);
@@ -663,13 +663,13 @@ public sealed class SyncProvidersCoverageTests
     {
         var auth = new GithubHarness();
         auth.Process.Respond(1, string.Empty, "bad credentials");
-        var authException = Assert.Throws<FleetException>(
+        FleetException authException = Assert.Throws<FleetException>(
             () => auth.Provider.Create(Config(), Board(fallback: true), Draft()));
         Assert.Equal("sync_auth", authException.Code);
 
         var plain = new GithubHarness();
         plain.Process.Respond(1, string.Empty, "boom");
-        var plainException = Assert.Throws<FleetException>(
+        FleetException plainException = Assert.Throws<FleetException>(
             () => plain.Provider.Create(Config(), Board(fallback: true), Draft()));
         Assert.Equal("sync_cli_failed", plainException.Code);
     }
@@ -681,9 +681,9 @@ public sealed class SyncProvidersCoverageTests
         harness.Process.Respond(0, """{"number":"17","html_url":"u17"}""");
         harness.Process.Respond(0, """{"id":"ITEM"}""");
 
-        var item = harness.Provider.Create(
+        RemoteItem item = harness.Provider.Create(
             Config(owner: null),
-            Board(number: 2, fallback: false, owner: null, repo: null),
+            Board(number: 2, fallback: false, repo: null, owner: null),
             Draft(status: "Todo"));
 
         Assert.Equal("ITEM", item.Id);
@@ -703,7 +703,7 @@ public sealed class SyncProvidersCoverageTests
         harness.Process.Respond(0, """{"number":"18","html_url":"u18"}""");
         harness.Process.Respond(0, """{"id":"ITEM"}""");
 
-        var item = harness.Provider.Create(
+        RemoteItem item = harness.Provider.Create(
             Config(),
             Board(number: 2, fallback: false),
             Draft(status: "  "));
@@ -718,7 +718,7 @@ public sealed class SyncProvidersCoverageTests
         var rejected = new GithubHarness();
         rejected.Process.Respond(0, """{"number":"1","html_url":"u"}""");
         rejected.Process.Respond(1, string.Empty, "boom");
-        var rejectedException = Assert.Throws<FleetException>(() => rejected.Provider.Create(
+        FleetException rejectedException = Assert.Throws<FleetException>(() => rejected.Provider.Create(
             Config(),
             Board(number: 2, fallback: false),
             Draft()));
@@ -727,7 +727,7 @@ public sealed class SyncProvidersCoverageTests
         var missingId = new GithubHarness();
         missingId.Process.Respond(0, """{"number":"1","html_url":"u"}""");
         missingId.Process.Respond(0, "{}");
-        var missingIdException = Assert.Throws<FleetException>(() => missingId.Provider.Create(
+        FleetException missingIdException = Assert.Throws<FleetException>(() => missingId.Provider.Create(
             Config(),
             Board(number: 2, fallback: false),
             Draft()));
@@ -826,7 +826,7 @@ public sealed class SyncProvidersCoverageTests
     {
         var auth = new GithubHarness();
         auth.Process.Respond(1, string.Empty, "401 Unauthorized");
-        var authException = Assert.Throws<FleetException>(() => auth.Provider.Update(
+        FleetException authException = Assert.Throws<FleetException>(() => auth.Provider.Update(
             Config(),
             Board(fallback: true),
             Item(title: "old"),
@@ -835,7 +835,7 @@ public sealed class SyncProvidersCoverageTests
 
         var plain = new GithubHarness();
         plain.Process.Respond(1, string.Empty, "boom");
-        var plainException = Assert.Throws<FleetException>(() => plain.Provider.Update(
+        FleetException plainException = Assert.Throws<FleetException>(() => plain.Provider.Update(
             Config(),
             Board(fallback: true),
             Item(title: "old"),
@@ -849,7 +849,7 @@ public sealed class SyncProvidersCoverageTests
         var harness = new GithubHarness();
         harness.Process.Respond(1, string.Empty, "boom");
 
-        var exception = Assert.Throws<FleetException>(() => harness.Provider.Update(
+        FleetException exception = Assert.Throws<FleetException>(() => harness.Provider.Update(
             Config(),
             Board(fallback: true),
             Item(number: "5", title: "same", status: "Todo", "Todo"),
@@ -891,7 +891,7 @@ public sealed class SyncProvidersCoverageTests
     public void GithubUpdateProjectStatusRequiresOwner()
     {
         var noOwner = new GithubHarness();
-        var ownerException = Assert.Throws<FleetException>(() => noOwner.Provider.Update(
+        FleetException ownerException = Assert.Throws<FleetException>(() => noOwner.Provider.Update(
             Config(owner: null),
             Board(number: 2, fallback: false, owner: null),
             Item(status: "Todo"),
@@ -974,7 +974,7 @@ public sealed class SyncProvidersCoverageTests
             """{"path_with_namespace":"group/proj","name":"Proj","web_url":"https://gitlab.test/group/proj"}""");
         harness.Process.Respond(0, """[{"id":9,"name":"Board"}]""");
 
-        var board = harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj"));
+        RemoteBoard board = harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj"));
 
         Assert.True(board.Exists);
         Assert.Equal("gitlab", board.Provider);
@@ -996,7 +996,7 @@ public sealed class SyncProvidersCoverageTests
         named.Process.Respond(
             0,
             """[{"id":1,"name":"Alpha"},{"id":2,"name":"Team"}]""");
-        var namedBoard = named.Provider.Discover(
+        RemoteBoard namedBoard = named.Provider.Discover(
             Config(provider: "gitlab", owner: null, repo: "group/proj", name: "tEaM"));
         Assert.Equal(2, namedBoard.Number);
         Assert.Equal("Team", namedBoard.Name);
@@ -1006,7 +1006,7 @@ public sealed class SyncProvidersCoverageTests
         unmatched.Process.Respond(
             0,
             """[{"id":1,"name":"Alpha"},{"id":2,"name":"Team"}]""");
-        var unmatchedBoard = unmatched.Provider.Discover(
+        RemoteBoard unmatchedBoard = unmatched.Provider.Discover(
             Config(provider: "gitlab", owner: null, repo: "group/proj", name: "nope"));
         Assert.Equal(1, unmatchedBoard.Number);
         Assert.Equal("Alpha", unmatchedBoard.Name);
@@ -1017,7 +1017,7 @@ public sealed class SyncProvidersCoverageTests
     {
         var notFound = new GitlabHarness();
         notFound.Process.Respond(1, string.Empty, "404 Not Found");
-        var missing = notFound.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj"));
+        RemoteBoard missing = notFound.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj"));
         Assert.False(missing.Exists);
         Assert.Equal("gitlab", missing.Provider);
         Assert.Equal("group/proj", missing.Repo);
@@ -1026,7 +1026,7 @@ public sealed class SyncProvidersCoverageTests
 
         var forbidden = new GitlabHarness();
         forbidden.Process.Respond(1, string.Empty, "403");
-        var forbiddenBoard = forbidden.Provider.Discover(
+        RemoteBoard forbiddenBoard = forbidden.Provider.Discover(
             Config(provider: "gitlab", owner: null, repo: "group/proj"));
         Assert.False(forbiddenBoard.Exists);
     }
@@ -1036,13 +1036,13 @@ public sealed class SyncProvidersCoverageTests
     {
         var auth = new GitlabHarness();
         auth.Process.Respond(1, string.Empty, "bad credentials");
-        var authException = Assert.Throws<FleetException>(
+        FleetException authException = Assert.Throws<FleetException>(
             () => auth.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj")));
         Assert.Equal("sync_auth", authException.Code);
 
         var plain = new GitlabHarness();
         plain.Process.Respond(1, string.Empty, "boom");
-        var plainException = Assert.Throws<FleetException>(
+        FleetException plainException = Assert.Throws<FleetException>(
             () => plain.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj")));
         Assert.Equal("sync_cli_failed", plainException.Code);
     }
@@ -1054,7 +1054,7 @@ public sealed class SyncProvidersCoverageTests
         harness.Process.Respond(0, """{"path_with_namespace":"group/proj","name":"Proj"}""");
         harness.Process.Respond(1, string.Empty, "boom");
 
-        var board = harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj"));
+        RemoteBoard board = harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj"));
 
         Assert.True(board.Exists);
         Assert.True(board.UsedIssuesFallback);
@@ -1070,7 +1070,7 @@ public sealed class SyncProvidersCoverageTests
         var empty = new GitlabHarness();
         empty.Process.Respond(0, "{}");
         empty.Process.Respond(0, "[]");
-        var emptyBoard = empty.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj"));
+        RemoteBoard emptyBoard = empty.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj"));
         Assert.True(emptyBoard.UsedIssuesFallback);
         Assert.Equal("group/proj", emptyBoard.Name);
         Assert.Equal("group/proj", emptyBoard.Repo);
@@ -1082,7 +1082,7 @@ public sealed class SyncProvidersCoverageTests
         var wrongKind = new GitlabHarness();
         wrongKind.Process.Respond(0, """{"path_with_namespace":"group/proj"}""");
         wrongKind.Process.Respond(0, "{}");
-        var wrongKindBoard = wrongKind.Provider.Discover(
+        RemoteBoard wrongKindBoard = wrongKind.Provider.Discover(
             Config(provider: "gitlab", owner: null, repo: "group/proj"));
         Assert.Equal(
             "no GitLab issue board found; using project issues",
@@ -1096,7 +1096,7 @@ public sealed class SyncProvidersCoverageTests
         harness.Process.Respond(0, """{"path_with_namespace":"group/proj"}""");
         harness.Process.Respond(0, """[{"name":"No id"},{"id":2}]""");
 
-        var board = harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj"));
+        RemoteBoard board = harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj"));
 
         Assert.Equal(2, board.Number);
         Assert.Equal("group/proj", board.Name);
@@ -1109,7 +1109,7 @@ public sealed class SyncProvidersCoverageTests
         harness.Process.Respond(0, """{"path_with_namespace":"group/proj"}""");
         harness.Process.Respond(1, string.Empty, "unauthorized");
 
-        var exception = Assert.Throws<FleetException>(
+        FleetException exception = Assert.Throws<FleetException>(
             () => harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "group/proj")));
 
         Assert.Equal("sync_auth", exception.Code);
@@ -1122,7 +1122,7 @@ public sealed class SyncProvidersCoverageTests
         harness.Process.Respond(0, "{}");
         harness.Process.Respond(0, "[]");
 
-        var board = harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "proj"));
+        RemoteBoard board = harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: "proj"));
 
         Assert.Equal(string.Empty, board.Owner);
         Assert.Equal("proj", board.Repo);
@@ -1135,7 +1135,7 @@ public sealed class SyncProvidersCoverageTests
         var ownerPath = new GitlabHarness();
         ownerPath.Process.Respond(0, """{"path_with_namespace":"group/proj"}""");
         ownerPath.Process.Respond(0, "[]");
-        var ownerBoard = ownerPath.Provider.Discover(
+        RemoteBoard ownerBoard = ownerPath.Provider.Discover(
             Config(provider: "gitlab", owner: "group/proj", repo: null));
         Assert.Equal("group/proj", ownerBoard.Repo);
         Assert.Equal("api projects/group%2Fproj", ownerPath.Process.Calls[0].Line);
@@ -1143,14 +1143,14 @@ public sealed class SyncProvidersCoverageTests
         var ownerRepo = new GitlabHarness();
         ownerRepo.Process.Respond(0, """{"path_with_namespace":"group/proj"}""");
         ownerRepo.Process.Respond(0, "[]");
-        var ownerRepoBoard = ownerRepo.Provider.Discover(
+        RemoteBoard ownerRepoBoard = ownerRepo.Provider.Discover(
             Config(provider: "gitlab", owner: "group", repo: "proj"));
         Assert.Equal("group/proj", ownerRepoBoard.Repo);
 
         var padded = new GitlabHarness();
         padded.Process.Respond(0, """{"path_with_namespace":"group/proj"}""");
         padded.Process.Respond(0, "[]");
-        var paddedBoard = padded.Provider.Discover(
+        RemoteBoard paddedBoard = padded.Provider.Discover(
             Config(provider: "gitlab", owner: null, repo: " group/proj "));
         Assert.Equal("group/proj", paddedBoard.Repo);
     }
@@ -1168,7 +1168,7 @@ public sealed class SyncProvidersCoverageTests
         harness.Process.Respond(0, """{"path_with_namespace":"group/proj"}""");
         harness.Process.Respond(0, "[]");
 
-        var board = harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: null));
+        RemoteBoard board = harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: null));
 
         Assert.Equal(expected, board.Repo);
         Assert.Equal(["remote", "get-url", "origin"], harness.Git.Calls[0]);
@@ -1186,7 +1186,7 @@ public sealed class SyncProvidersCoverageTests
         var harness = new GitlabHarness();
         harness.Git.Remote = remote;
 
-        var exception = Assert.Throws<FleetException>(
+        FleetException exception = Assert.Throws<FleetException>(
             () => harness.Provider.Discover(Config(provider: "gitlab", owner: null, repo: null)));
 
         Assert.Equal("sync_board_missing", exception.Code);
@@ -1202,13 +1202,13 @@ public sealed class SyncProvidersCoverageTests
         var harness = new GitlabHarness();
         harness.Process.Respond(0, GitlabIssuesJson);
 
-        var items = harness.Provider.Snapshot(
+        IReadOnlyList<RemoteItem> items = harness.Provider.Snapshot(
             Config(provider: "gitlab", owner: null, repo: "group/proj"),
             new RemoteBoard { Provider = "gitlab", Exists = true });
 
         Assert.Equal(2, items.Count);
 
-        var closed = items[0];
+        RemoteItem closed = items[0];
         Assert.Equal("1", closed.Id);
         Assert.Equal("1", closed.Number);
         Assert.Equal("One", closed.Title);
@@ -1219,7 +1219,7 @@ public sealed class SyncProvidersCoverageTests
         Assert.True(closed.IsClosed);
         Assert.Equal(["In Progress"], closed.Labels);
 
-        var open = items[1];
+        RemoteItem open = items[1];
         Assert.Equal("4", open.Id);
         Assert.Equal("Four", open.Title);
         Assert.Equal("Todo", open.Status);
@@ -1253,14 +1253,14 @@ public sealed class SyncProvidersCoverageTests
     {
         var auth = new GitlabHarness();
         auth.Process.Respond(1, string.Empty, "unauthorized");
-        var authException = Assert.Throws<FleetException>(() => auth.Provider.Snapshot(
+        FleetException authException = Assert.Throws<FleetException>(() => auth.Provider.Snapshot(
             Config(provider: "gitlab", owner: null, repo: "group/proj"),
             new RemoteBoard { Provider = "gitlab", Exists = true }));
         Assert.Equal("sync_auth", authException.Code);
 
         var plain = new GitlabHarness();
         plain.Process.Respond(1, string.Empty, "boom");
-        var plainException = Assert.Throws<FleetException>(() => plain.Provider.Snapshot(
+        FleetException plainException = Assert.Throws<FleetException>(() => plain.Provider.Snapshot(
             Config(provider: "gitlab", owner: null, repo: "group/proj"),
             new RemoteBoard { Provider = "gitlab", Exists = true }));
         Assert.Equal("sync_cli_failed", plainException.Code);
@@ -1276,7 +1276,7 @@ public sealed class SyncProvidersCoverageTests
             0,
             """{"iid":"7","web_url":"u7","updated_at":"t7","labels":[{"name":"Done"}]}""");
 
-        var item = harness.Provider.Create(
+        RemoteItem item = harness.Provider.Create(
             Config(provider: "gitlab", owner: null, repo: "group/proj"),
             new RemoteBoard { Provider = "gitlab", Exists = true },
             Draft(title: "New", body: "Body", status: "Todo", "bug"));
@@ -1300,7 +1300,7 @@ public sealed class SyncProvidersCoverageTests
         var harness = new GitlabHarness();
         harness.Process.Respond(0, """{"labels":[]}""");
 
-        var item = harness.Provider.Create(
+        RemoteItem item = harness.Provider.Create(
             Config(provider: "gitlab", owner: null, repo: "group/proj"),
             new RemoteBoard { Provider = "gitlab", Exists = true },
             Draft(title: "New", body: "Body", status: "Todo", "bug"));
@@ -1313,7 +1313,7 @@ public sealed class SyncProvidersCoverageTests
 
         var noLabels = new GitlabHarness();
         noLabels.Process.Respond(0, "{}");
-        var plain = noLabels.Provider.Create(
+        RemoteItem plain = noLabels.Provider.Create(
             Config(provider: "gitlab", owner: null, repo: "group/proj"),
             new RemoteBoard { Provider = "gitlab", Exists = true },
             Draft(title: "New", body: "Body", status: "Todo"));
@@ -1326,7 +1326,7 @@ public sealed class SyncProvidersCoverageTests
     {
         var auth = new GitlabHarness();
         auth.Process.Respond(1, string.Empty, "401 Unauthorized");
-        var authException = Assert.Throws<FleetException>(() => auth.Provider.Create(
+        FleetException authException = Assert.Throws<FleetException>(() => auth.Provider.Create(
             Config(provider: "gitlab", owner: null, repo: "group/proj"),
             new RemoteBoard { Provider = "gitlab", Exists = true },
             Draft()));
@@ -1334,7 +1334,7 @@ public sealed class SyncProvidersCoverageTests
 
         var plain = new GitlabHarness();
         plain.Process.Respond(1, string.Empty, "boom");
-        var plainException = Assert.Throws<FleetException>(() => plain.Provider.Create(
+        FleetException plainException = Assert.Throws<FleetException>(() => plain.Provider.Create(
             Config(provider: "gitlab", owner: null, repo: "group/proj"),
             new RemoteBoard { Provider = "gitlab", Exists = true },
             Draft()));
@@ -1431,7 +1431,7 @@ public sealed class SyncProvidersCoverageTests
     {
         var harness = new GitlabHarness();
 
-        var exception = Assert.Throws<FleetException>(() => harness.Provider.Update(
+        FleetException exception = Assert.Throws<FleetException>(() => harness.Provider.Update(
             Config(provider: "gitlab", owner: null, repo: "group/proj"),
             new RemoteBoard { Provider = "gitlab", Exists = true },
             Item(number: "  ", title: "old"),
@@ -1447,7 +1447,7 @@ public sealed class SyncProvidersCoverageTests
     {
         var auth = new GitlabHarness();
         auth.Process.Respond(1, string.Empty, "401 Unauthorized");
-        var authException = Assert.Throws<FleetException>(() => auth.Provider.Update(
+        FleetException authException = Assert.Throws<FleetException>(() => auth.Provider.Update(
             Config(provider: "gitlab", owner: null, repo: "group/proj"),
             new RemoteBoard { Provider = "gitlab", Exists = true },
             Item(number: "5", title: "old"),
@@ -1456,7 +1456,7 @@ public sealed class SyncProvidersCoverageTests
 
         var plain = new GitlabHarness();
         plain.Process.Respond(1, string.Empty, "boom");
-        var plainException = Assert.Throws<FleetException>(() => plain.Provider.Update(
+        FleetException plainException = Assert.Throws<FleetException>(() => plain.Provider.Update(
             Config(provider: "gitlab", owner: null, repo: "group/proj"),
             new RemoteBoard { Provider = "gitlab", Exists = true },
             Item(number: "5", title: "old"),
@@ -1599,12 +1599,12 @@ public sealed class SyncProvidersCoverageTests
         params ProcessResult[] responses)
     {
         var harness = new GithubHarness();
-        foreach (var response in responses)
+        foreach (ProcessResult response in responses)
         {
             harness.Process.Respond(response);
         }
 
-        var exception = Assert.Throws<FleetException>(() => harness.Provider.Update(
+        FleetException exception = Assert.Throws<FleetException>(() => harness.Provider.Update(
             Config(),
             Board(number: 2, fallback: false),
             Item(status: "Todo"),
@@ -1646,7 +1646,7 @@ public sealed class SyncProvidersCoverageTests
 
         public Queue<ProcessResult> Responses { get; } = new();
 
-        public HashSet<string> Missing { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> Missing { get; } = [with(StringComparer.Ordinal)];
 
         public string? Which(string command) => Missing.Contains(command) ? null : "/fake/" + command;
 
@@ -1675,7 +1675,7 @@ public sealed class SyncProvidersCoverageTests
             return this;
         }
 
-        public FakeProcess Respond(int exitCode, string stdout, string stderr = "") =>
+        public void Respond(int exitCode, string stdout, string stderr = "") =>
             Respond(new ProcessResult(exitCode, stdout, stderr));
     }
 
@@ -1709,14 +1709,5 @@ public sealed class SyncProvidersCoverageTests
 
         public PathListing ListPaths(string root, int sampleLimit = 0, int timeoutMilliseconds = 60_000) =>
             new(0, []);
-    }
-
-    private sealed class FakeClock : IClock
-    {
-        public DateTimeOffset UtcNow => new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
-
-        public void Sleep(TimeSpan duration)
-        {
-        }
     }
 }

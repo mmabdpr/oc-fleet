@@ -16,7 +16,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
     public void AddNormalizesLinksAndSetsClosedAt()
     {
         var store = new FleetPostmortems(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var open = store.Add(new PostmortemInput
+        Postmortem open = store.Add(new PostmortemInput
         {
             Title = "  Lost updates  ",
             Summary = "  summary  ",
@@ -47,7 +47,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
         Assert.Equal(["T-3"], open.GateTaskIds);
         Assert.Null(open.ClosedAt);
 
-        var closed = store.Add(new PostmortemInput
+        Postmortem closed = store.Add(new PostmortemInput
         {
             Title = "Already closed",
             RootCause = "cause",
@@ -90,16 +90,16 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
         };
         File.WriteAllText(path, JsonSerializer.Serialize(book, FleetJson.Options));
 
-        var added = new FleetPostmortems(_root, TestClocks.Real(), TestFiles.FileSystem).Add(Input(title: "Next"));
+        Postmortem added = new FleetPostmortems(_root, TestClocks.Real(), TestFiles.FileSystem).Add(Input(title: "Next"));
         Assert.Equal("PM-0009", added.Id);
 
         File.WriteAllText(path, "null");
-        var empty = new FleetPostmortems(_root, TestClocks.Real(), TestFiles.FileSystem).Load();
+        PostmortemBook empty = new FleetPostmortems(_root, TestClocks.Real(), TestFiles.FileSystem).Load();
         Assert.Equal(1, empty.NextId);
         Assert.Empty(empty.Postmortems);
 
         File.WriteAllText(path, "{not-json");
-        var error = Assert.Throws<FleetException>(() => new FleetPostmortems(_root, TestClocks.Real(), TestFiles.FileSystem).Load());
+        FleetException error = Assert.Throws<FleetException>(() => new FleetPostmortems(_root, TestClocks.Real(), TestFiles.FileSystem).Load());
         Assert.Equal("invalid_postmortems", error.Code);
 
         File.Delete(path);
@@ -110,17 +110,17 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
     public void GetNormalizesIdsAndReportsMissingItems()
     {
         var store = new FleetPostmortems(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var item = store.Add(Input());
+        Postmortem item = store.Add(Input());
 
         Assert.Equal(item.Id, store.Get(item.Id).Id);
         Assert.Equal(item.Id, store.Get("  1  ").Id);
         Assert.Equal(item.Id, store.Get(" pm-0001 ").Id);
 
-        var missing = Assert.Throws<FleetException>(() => store.Get("PM-0999"));
+        FleetException missing = Assert.Throws<FleetException>(() => store.Get("PM-0999"));
         Assert.Equal("not_found", missing.Code);
-        var named = Assert.Throws<FleetException>(() => store.Get("PM-X"));
+        FleetException named = Assert.Throws<FleetException>(() => store.Get("PM-X"));
         Assert.Equal("not_found", named.Code);
-        var text = Assert.Throws<FleetException>(() => store.Get("ABC"));
+        FleetException text = Assert.Throws<FleetException>(() => store.Get("ABC"));
         Assert.Equal("not_found", text.Code);
     }
 
@@ -128,9 +128,9 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
     public void UpdatePatchesEveryFieldAndManagesClosedAt()
     {
         var store = new FleetPostmortems(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var created = store.Add(Input());
+        Postmortem created = store.Add(Input());
 
-        var updated = store.Update(
+        Postmortem updated = store.Update(
             "1",
             new PostmortemUpdate
             {
@@ -162,10 +162,10 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
         Assert.Equal(["T-5"], updated.GateTaskIds);
         Assert.NotNull(updated.ClosedAt);
 
-        var closedAgain = store.Update(created.Id, new PostmortemUpdate { Status = "closed" });
+        Postmortem closedAgain = store.Update(created.Id, new PostmortemUpdate { Status = "closed" });
         Assert.Equal(updated.ClosedAt, closedAgain.ClosedAt);
 
-        var reopened = store.Update(
+        Postmortem reopened = store.Update(
             created.Id,
             new PostmortemUpdate
             {
@@ -188,7 +188,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
         Assert.Empty(reopened.RuleIds);
         Assert.Empty(reopened.GateTaskIds);
 
-        var unchanged = store.Update(created.Id, new PostmortemUpdate());
+        Postmortem unchanged = store.Update(created.Id, new PostmortemUpdate());
         Assert.Equal(reopened.Title, unchanged.Title);
         Assert.Equal(reopened.RootCause, unchanged.RootCause);
         Assert.Equal(reopened.Resolution, unchanged.Resolution);
@@ -198,7 +198,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
     public void UpdateRejectsInvalidFieldsAndMissingItems()
     {
         var store = new FleetPostmortems(_root, TestClocks.Real(), TestFiles.FileSystem);
-        var item = store.Add(Input());
+        Postmortem item = store.Add(Input());
 
         AssertValidation(() => store.Update(item.Id, new PostmortemUpdate { Title = " " }));
         AssertValidation(() => store.Update(item.Id, new PostmortemUpdate { RootCause = " " }));
@@ -206,7 +206,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
         AssertValidation(() => store.Update(item.Id, new PostmortemUpdate { Severity = "minor" }));
         AssertValidation(() => store.Update(item.Id, new PostmortemUpdate { Status = "archived" }));
 
-        var missing = Assert.Throws<FleetException>(() => store.Update("PM-0999", new PostmortemUpdate()));
+        FleetException missing = Assert.Throws<FleetException>(() => store.Update("PM-0999", new PostmortemUpdate()));
         Assert.Equal("not_found", missing.Code);
     }
 
@@ -238,7 +238,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
             store.RenderMarkdown([]),
             StringComparison.Ordinal);
 
-        var detailed = store.Add(new PostmortemInput
+        Postmortem detailed = store.Add(new PostmortemInput
         {
             Title = "Detailed",
             Summary = "summary",
@@ -251,7 +251,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
             RuleIds = ["r-1"],
             GateTaskIds = ["t-2"],
         });
-        var sparse = store.Add(Input(title: "Sparse"));
+        Postmortem sparse = store.Add(Input(title: "Sparse"));
         _ = store.Update(sparse.Id, new PostmortemUpdate { Status = "closed" });
 
         var markdown = store.RenderMarkdown();
@@ -331,7 +331,7 @@ public sealed class FleetPostmortemsCoverageTests : IDisposable
 
     private static void AssertValidation(Action action)
     {
-        var error = Assert.Throws<FleetException>(action);
+        FleetException error = Assert.Throws<FleetException>(action);
         Assert.Equal("validation", error.Code);
     }
 }

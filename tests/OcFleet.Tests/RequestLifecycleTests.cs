@@ -19,7 +19,7 @@ public sealed class RequestLifecycleTests
         var busy = new BusyRequest("add", Ms(0));
 
         // Act
-        var timing = RequestLifecycleTracker.MeasureStart(
+        RequestStartTiming timing = RequestLifecycleTracker.MeasureStart(
             Ms(100),
             Ms(100 + RequestLifecycleTracker.BusyWaitThresholdMs),
             busy);
@@ -38,7 +38,7 @@ public sealed class RequestLifecycleTests
         var busy = new BusyRequest("sync", Ms(10));
 
         // Act
-        var timing = RequestLifecycleTracker.MeasureStart(Ms(100), Ms(200), busy);
+        RequestStartTiming timing = RequestLifecycleTracker.MeasureStart(Ms(100), Ms(200), busy);
 
         // Assert
         Assert.Equal(100, timing.QueueWaitMs);
@@ -54,7 +54,7 @@ public sealed class RequestLifecycleTests
         var receivedAt = Ms(0);
 
         // Act
-        var timing = RequestLifecycleTracker.MeasureStart(receivedAt, Ms(500), null);
+        RequestStartTiming timing = RequestLifecycleTracker.MeasureStart(receivedAt, Ms(500), null);
 
         // Assert
         Assert.Equal(500, timing.QueueWaitMs);
@@ -95,10 +95,10 @@ public sealed class RequestLifecycleTests
     {
         // Arrange
         var tracker = new RequestLifecycleTracker();
-        var lifecycle = tracker.Begin(Ms(0));
+        RequestLifecycle lifecycle = tracker.Begin(Ms(0));
         var write = new RecordingWrite();
         var log = new EngineLog(write);
-        var operation = log.NewOperation();
+        OperationContext operation = log.NewOperation();
         lifecycle.Received(log, operation, "add");
         lifecycle.Received(log, operation, "add");
         lifecycle.Started(log, operation, "add", Ms(5));
@@ -120,7 +120,7 @@ public sealed class RequestLifecycleTests
     {
         // Arrange
         var tracker = new RequestLifecycleTracker();
-        var lifecycle = tracker.Begin(Ms(0));
+        RequestLifecycle lifecycle = tracker.Begin(Ms(0));
         var write = new RecordingWrite();
         var log = new EngineLog(write);
 
@@ -146,7 +146,7 @@ public sealed class RequestLifecycleTests
         log.RequestReceived(log.NewOperation(), "r7", "list");
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal("engine.request.received", spec.EventCode);
         Assert.Equal(LogLevel.Debug, spec.Level);
         Assert.Equal("r7", spec.Fields.Values["request_id"].Text);
@@ -165,7 +165,7 @@ public sealed class RequestLifecycleTests
         log.RequestStarted(log.NewOperation(), "r2", "list", 80, "sync", 400);
 
         // Assert
-        var fields = Assert.Single(write.Specs).Fields.Values;
+        IReadOnlyDictionary<string, LogValue> fields = Assert.Single(write.Specs).Fields.Values;
         Assert.Equal(80, fields["queue_wait_ms"].IntegerValue);
         Assert.Equal("sync", fields["busy_method"].Text);
         Assert.Equal(400, fields["busy_age_ms"].IntegerValue);
@@ -183,7 +183,7 @@ public sealed class RequestLifecycleTests
         log.RequestStarted(log.NewOperation(), "r2", "list", 1, null, null);
 
         // Assert
-        var fields = Assert.Single(write.Specs).Fields.Values;
+        IReadOnlyDictionary<string, LogValue> fields = Assert.Single(write.Specs).Fields.Values;
         Assert.False(fields.ContainsKey("busy_method"));
         Assert.False(fields.ContainsKey("busy_age_ms"));
     }
@@ -200,7 +200,7 @@ public sealed class RequestLifecycleTests
         log.RequestFinished(log.NewOperation(), "r3", "add", 2, 15, LogOutcome.Error, "bogus_code");
 
         // Assert
-        var spec = Assert.Single(write.Specs);
+        LogEventSpec spec = Assert.Single(write.Specs);
         Assert.Equal(LogOutcome.Error, spec.Outcome);
         Assert.Equal("fleet_error", spec.ErrorCode);
         Assert.Equal(15, spec.Fields.Values["duration_ms"].IntegerValue);
@@ -220,7 +220,7 @@ public sealed class RequestLifecycleTests
         log.RequestFinished(log.NewOperation(), "r3", null, null, 0, LogOutcome.Error, "invalid_request");
 
         // Assert
-        var fields = Assert.Single(write.Specs).Fields.Values;
+        IReadOnlyDictionary<string, LogValue> fields = Assert.Single(write.Specs).Fields.Values;
         Assert.False(fields.ContainsKey("method"));
         Assert.False(fields.ContainsKey("queue_wait_ms"));
     }
@@ -232,7 +232,7 @@ public sealed class RequestLifecycleTests
         // Arrange
         var write = new RecordingWrite { DebugEnabled = false };
         var log = new EngineLog(write);
-        var operation = log.NewOperation();
+        OperationContext operation = log.NewOperation();
 
         // Act
         log.RequestReceived(operation, "r1", "add");
@@ -249,10 +249,10 @@ public sealed class RequestLifecycleTests
     {
         // Arrange
         var log = new NullEngineLog();
-        var operation = log.NewOperation();
+        OperationContext operation = log.NewOperation();
 
         // Act
-        var exception = Record.Exception(() =>
+        Exception exception = Record.Exception(() =>
         {
             log.RequestReceived(operation, "r1", "add");
             log.RequestStarted(operation, "r1", "add", 0, null, null);
@@ -273,9 +273,9 @@ public sealed class RequestLifecycleTests
         var codes = new[] { "engine.request.received", "engine.request.started", "engine.request.finished" };
 
         // Act
-        var definitions = codes.Select(code =>
+        LogEventDefinition[] definitions = codes.Select(code =>
         {
-            Assert.True(catalog.TryGet(code, out var definition));
+            Assert.True(catalog.TryGet(code, out LogEventDefinition? definition));
             return definition!;
         }).ToArray();
 

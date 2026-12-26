@@ -28,7 +28,7 @@ public sealed class FleetBackupContractTests
         ];
 
         // Act
-        var plan = BackupArchivePlan.Create(entries, includesConfig: false, warnings: []);
+        ExportFleetPlan plan = BackupArchivePlan.Create(entries, includesConfig: false, warnings: []);
         using var document = JsonDocument.Parse(plan.ManifestBytes);
 
         // Assert
@@ -69,7 +69,7 @@ public sealed class FleetBackupContractTests
         };
 
         // Act
-        var actual = FleetBackupFormat.DurableFiles;
+        IReadOnlyList<string> actual = FleetBackupFormat.DurableFiles;
 
         // Assert
         Assert.Equal(expected, actual);
@@ -190,7 +190,9 @@ public sealed class FleetBackupContractTests
             .Where(path =>
             {
                 var source = File.ReadAllText(path);
-                return constructorTokens.Any(token => source.Contains(token, StringComparison.Ordinal));
+                return Array.Exists(
+                    constructorTokens,
+                    token => source.Contains(token, StringComparison.Ordinal));
             })
             .Select(RelativePath)
             .ToArray();
@@ -235,7 +237,7 @@ public sealed class FleetBackupContractTests
         var query = new VerifyFleetQuery { Archive = "  " };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => handler.Execute(query));
+        FleetException error = Assert.Throws<FleetException>(() => handler.Execute(query));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);
@@ -254,7 +256,7 @@ public sealed class FleetBackupContractTests
         var query = new VerifyFleetQuery { Archive = "/archives/fleet.zip" };
 
         // Act
-        var result = handler.Execute(query);
+        VerifyFleetResult result = handler.Execute(query);
 
         // Assert
         Assert.Equal("/archives/fleet.zip", result.Archive);
@@ -282,7 +284,7 @@ public sealed class FleetBackupContractTests
         var query = new VerifyFleetQuery { Archive = "/archives/fleet.zip" };
 
         // Act
-        var result = handler.Execute(query);
+        VerifyFleetResult result = handler.Execute(query);
 
         // Assert
         Assert.Equal("none", result.Status.Attachments);
@@ -296,8 +298,8 @@ public sealed class FleetBackupContractTests
     public void VerifyHandlerMapsCorruptChecksumsToAStableErrorWithoutExtracting()
     {
         // Arrange
-        var contents = VerifyContents();
-        var entries = contents.Entries.ToArray();
+        BackupArchiveContents contents = VerifyContents();
+        BackupArchiveEntry[] entries = contents.Entries.ToArray();
         var rules = Array.FindIndex(entries, entry => entry.Path == "rules.json");
         entries[rules] = entries[rules] with { Content = "RULEZ"u8.ToArray() };
         var reader = new StubArchiveReader(contents with { Entries = entries });
@@ -305,7 +307,7 @@ public sealed class FleetBackupContractTests
         var query = new VerifyFleetQuery { Archive = "/archives/corrupt.zip" };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => handler.Execute(query));
+        FleetException error = Assert.Throws<FleetException>(() => handler.Execute(query));
 
         // Assert
         Assert.Equal("backup_checksum_mismatch", error.Code);
@@ -318,7 +320,7 @@ public sealed class FleetBackupContractTests
     public void VerifyHandlerMapsUnsupportedSchemasToAStableError()
     {
         // Arrange
-        var contents = VerifyContents() with
+        BackupArchiveContents contents = VerifyContents() with
         {
             ManifestBytes = Encoding.UTF8.GetBytes(
                 "{\"schema\":9,\"format\":\"oc-fleet-backup\",\"includes_config\":false,"
@@ -329,7 +331,7 @@ public sealed class FleetBackupContractTests
         var query = new VerifyFleetQuery { Archive = "/archives/newer.zip" };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => handler.Execute(query));
+        FleetException error = Assert.Throws<FleetException>(() => handler.Execute(query));
 
         // Assert
         Assert.Equal("unsupported_backup_schema", error.Code);
@@ -350,7 +352,7 @@ public sealed class FleetBackupContractTests
         var query = new VerifyFleetQuery { Archive = "/archives/broken.zip" };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => handler.Execute(query));
+        FleetException error = Assert.Throws<FleetException>(() => handler.Execute(query));
 
         // Assert
         Assert.Equal("backup_read_failed", error.Code);
@@ -372,7 +374,7 @@ public sealed class FleetBackupContractTests
         var handler = new VerifyFleetHandler(new ZipBackupArchiveReader(), new BackupArchiveValidator());
 
         // Act
-        var result = FleetBackupVerify.Execute(archive, handler);
+        VerifyFleetResult result = FleetBackupVerify.Execute(archive, handler);
 
         // Assert
         Assert.Equal(archive, result.Archive);
@@ -407,7 +409,7 @@ public sealed class FleetBackupContractTests
             journal);
 
         // Act
-        var result = adapter.Export("/repo", "/exports/archive.zip", includeConfig: false);
+        ExportFleetResult result = adapter.Export("/repo", "/exports/archive.zip", includeConfig: false);
 
         // Assert
         Assert.Equal("/exports/archive.zip", result.Archive);
@@ -438,7 +440,7 @@ public sealed class FleetBackupContractTests
             journal);
 
         // Act
-        var result = adapter.Verify("/exports/archive.zip");
+        VerifyFleetResult result = adapter.Verify("/exports/archive.zip");
 
         // Assert
         Assert.Equal("valid", result.Status.Attachments);
@@ -470,7 +472,7 @@ public sealed class FleetBackupContractTests
                 new StubLock()));
 
         // Act
-        var result = adapter.Import("/repo", "/imports/archive.zip");
+        ImportFleetResult result = adapter.Import("/repo", "/imports/archive.zip");
 
         // Assert
         Assert.Equal("/imports/archive.zip", result.Archive);
@@ -498,7 +500,7 @@ public sealed class FleetBackupContractTests
             new RestoreFleetHandler(reader, new BackupArchiveValidator(), staged, replaceTarget, locks));
 
         // Act
-        var result = adapter.Replace("/repo", "/imports/archive.zip");
+        ImportFleetResult result = adapter.Replace("/repo", "/imports/archive.zip");
 
         // Assert
         Assert.Equal("/imports/archive.zip", result.Archive);
@@ -520,7 +522,7 @@ public sealed class FleetBackupContractTests
             "/repo");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Verify("/archives/archive.zip"));
+        FleetException error = Assert.Throws<FleetException>(() => port.Verify("/archives/archive.zip"));
 
         // Assert
         Assert.Equal("backup_unavailable", error.Code);
@@ -539,7 +541,7 @@ public sealed class FleetBackupContractTests
             verify: new VerifyFleetHandler(reader, new BackupArchiveValidator()));
 
         // Act
-        var result = port.Verify("/archives/archive.zip");
+        VerifyFleetResult result = port.Verify("/archives/archive.zip");
 
         // Assert
         Assert.Equal("valid", result.Status.Manifest);
@@ -558,7 +560,7 @@ public sealed class FleetBackupContractTests
         var target = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(target);
         var archive = WriteValidArchive(temp, attachment: true);
-        var engine = CreateBackupEngine(target);
+        IEngine engine = CreateBackupEngine(target);
         using var parameters = JsonDocument.Parse(
             JsonSerializer.Serialize(new { archive, verify_only = true }));
 
@@ -586,11 +588,11 @@ public sealed class FleetBackupContractTests
         Directory.CreateDirectory(target);
         var backup = new StubExportOnlyBackupPort();
         var import = new StubEngineImportPort();
-        var engine = CreateBackupEngine(target, backup, import);
+        IEngine engine = CreateBackupEngine(target, backup, import);
         using var parameters = JsonDocument.Parse("""{"archive":"/imports/archive.zip","verify_only":true}""");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => engine.Dispatch("import", parameters.RootElement));
+        FleetException error = Assert.Throws<FleetException>(() => engine.Dispatch("import", parameters.RootElement));
 
         // Assert
         Assert.Equal("backup_unavailable", error.Code);
@@ -607,7 +609,7 @@ public sealed class FleetBackupContractTests
         var target = Path.Combine(temp.Root, "target");
         Directory.CreateDirectory(target);
         var archive = WriteValidArchive(temp);
-        var engine = CreateBackupEngine(target);
+        IEngine engine = CreateBackupEngine(target);
         using var parameters = JsonDocument.Parse(
             JsonSerializer.Serialize(new
             {
@@ -639,13 +641,13 @@ public sealed class FleetBackupContractTests
             new("rules.json", "rules"u8.ToArray()),
             new("board.sqlite3", "board"u8.ToArray()),
         ];
-        var plan = BackupArchivePlan.Create(entries, includesConfig: false, warnings: []);
+        ExportFleetPlan plan = BackupArchivePlan.Create(entries, includesConfig: false, warnings: []);
         var archive = Path.Combine(temp.Root, "fleet.zip");
         new ZipBackupArchive().Write(archive, plan);
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var contents = reader.Read(archive);
+        BackupArchiveContents contents = reader.Read(archive);
 
         // Assert
         Assert.Equal(plan.ManifestBytes, contents.ManifestBytes);
@@ -660,7 +662,7 @@ public sealed class FleetBackupContractTests
         // Arrange
         using var temp = new TempDirectory();
         var staging = Path.Combine(temp.Root, "staging");
-        var exportPlan = BackupArchivePlan.Create(
+        ExportFleetPlan exportPlan = BackupArchivePlan.Create(
             [
                 new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()),
                 new BackupArchiveEntry("attachments/T-0001/A-1", "bytes"u8.ToArray()),
@@ -701,7 +703,7 @@ public sealed class FleetBackupContractTests
         using var temp = new TempDirectory();
         var parent = Path.Combine(temp.Root, "staging-parent");
         var staging = Path.Combine(parent, "staging");
-        var exportPlan = BackupArchivePlan.Create(
+        ExportFleetPlan exportPlan = BackupArchivePlan.Create(
             [new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray())],
             includesConfig: false,
             warnings: []);
@@ -716,7 +718,7 @@ public sealed class FleetBackupContractTests
         reader.Extract(plan, staging);
 
         // Assert
-        var expected = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        const UnixFileMode expected = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
         Assert.Equal(expected, File.GetUnixFileMode(parent));
         Assert.Equal(expected, File.GetUnixFileMode(staging));
     }
@@ -731,7 +733,7 @@ public sealed class FleetBackupContractTests
         var staging = Path.Combine(temp.Root, "staging");
         Directory.CreateDirectory(staging);
         var files = new RecordingBackupFileSystem();
-        var exportPlan = BackupArchivePlan.Create(
+        ExportFleetPlan exportPlan = BackupArchivePlan.Create(
             [
                 new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()),
                 new BackupArchiveEntry("attachments/T-0001/A-1", "bytes"u8.ToArray()),
@@ -790,7 +792,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var exception = Record.Exception(() => reader.CleanupStaging(staging));
+        Exception exception = Record.Exception(() => reader.CleanupStaging(staging));
 
         // Assert
         Assert.Null(exception);
@@ -807,7 +809,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader(new BackupLimits(), new FailingCleanupFileSystem());
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.CleanupStaging(staging));
+        FleetException error = Assert.Throws<FleetException>(() => reader.CleanupStaging(staging));
 
         // Assert
         Assert.Equal("backup_cleanup_failed", error.Code);
@@ -829,7 +831,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader(new BackupLimits(), new FailingCleanupFileSystem());
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -843,7 +845,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Read("  "));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Read("  "));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);
@@ -855,14 +857,14 @@ public sealed class FleetBackupContractTests
     {
         // Arrange
         var reader = new ZipBackupArchiveReader();
-        var exportPlan = BackupArchivePlan.Create(
+        ExportFleetPlan exportPlan = BackupArchivePlan.Create(
             [new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray())],
             includesConfig: false,
             warnings: []);
         var plan = new BackupImportPlan { Manifest = exportPlan.Manifest, Entries = exportPlan.Entries };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, "  "));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Extract(plan, "  "));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);
@@ -876,7 +878,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.CleanupStaging("  "));
+        FleetException error = Assert.Throws<FleetException>(() => reader.CleanupStaging("  "));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);
@@ -893,7 +895,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Read(archive));
 
         // Assert
         Assert.Equal("backup_read_failed", error.Code);
@@ -910,7 +912,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Read(archive));
 
         // Assert
         Assert.Equal("invalid_backup_manifest", error.Code);
@@ -942,7 +944,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Read(archive));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -955,7 +957,7 @@ public sealed class FleetBackupContractTests
         // Arrange
         using var temp = new TempDirectory();
         var archive = Path.Combine(temp.Root, "duplicate.zip");
-        using (var stream = File.Create(archive))
+        using (FileStream stream = File.Create(archive))
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
         {
             WriteEntry(zip, "rules.json", "one"u8.ToArray());
@@ -965,7 +967,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Read(archive));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -986,7 +988,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader(new BackupLimits { MaxEntries = 1 });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Read(archive));
 
         // Assert
         Assert.Equal("backup_limit_exceeded", error.Code);
@@ -1000,7 +1002,7 @@ public sealed class FleetBackupContractTests
         using var source = new MemoryStream("abcdefgh"u8.ToArray());
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => ZipBackupArchiveReader.ReadEntry(source, "rules.json", 4));
 
         // Assert
@@ -1019,7 +1021,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader(new BackupLimits { MaxEntryBytes = 2 });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Read(archive));
 
         // Assert
         Assert.Equal("backup_limit_exceeded", error.Code);
@@ -1040,7 +1042,7 @@ public sealed class FleetBackupContractTests
             new BackupLimits { MaxEntryBytes = 10, MaxTotalBytes = 3 });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Read(archive));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Read(archive));
 
         // Assert
         Assert.Equal("backup_limit_exceeded", error.Code);
@@ -1055,7 +1057,7 @@ public sealed class FleetBackupContractTests
         var staging = Path.Combine(temp.Root, "staging");
         Directory.CreateDirectory(staging);
         File.WriteAllText(Path.Combine(staging, "stale.txt"), "stale");
-        var exportPlan = BackupArchivePlan.Create(
+        ExportFleetPlan exportPlan = BackupArchivePlan.Create(
             [new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray())],
             includesConfig: false,
             warnings: []);
@@ -1085,7 +1087,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -1108,7 +1110,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -1130,7 +1132,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Extract(plan, staging));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -1145,7 +1147,7 @@ public sealed class FleetBackupContractTests
         using var temp = new TempDirectory();
         var stagingFile = Path.Combine(temp.Root, "staging-file");
         File.WriteAllText(stagingFile, "occupied");
-        var exportPlan = BackupArchivePlan.Create(
+        ExportFleetPlan exportPlan = BackupArchivePlan.Create(
             [new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray())],
             includesConfig: false,
             warnings: []);
@@ -1153,7 +1155,7 @@ public sealed class FleetBackupContractTests
         var reader = new ZipBackupArchiveReader();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Extract(plan, stagingFile));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Extract(plan, stagingFile));
 
         // Assert
         Assert.Equal("backup_extract_failed", error.Code);
@@ -1193,7 +1195,7 @@ public sealed class FleetBackupContractTests
         var files = new SystemBackupFileSystem();
 
         // Act
-        var error = Assert.ThrowsAny<IOException>(() => files.Move(source, destination));
+        IOException error = Assert.ThrowsAny<IOException>(() => files.Move(source, destination));
 
         // Assert
         Assert.NotNull(error.Message);
@@ -1216,7 +1218,7 @@ public sealed class FleetBackupContractTests
             static _ => throw new InvalidOperationException("injected cleanup failure"));
 
         // Act
-        var error = Assert.ThrowsAny<Exception>(() => files.Move(source, destination));
+        Exception error = Assert.ThrowsAny<Exception>(() => files.Move(source, destination));
 
         // Assert
         Assert.IsNotType<InvalidOperationException>(error);
@@ -1238,7 +1240,7 @@ public sealed class FleetBackupContractTests
         var files = new SystemBackupFileSystem(static (_, _) => throw new IOException("cross-device link"));
 
         // Act
-        var error = Assert.Throws<DirectoryNotFoundException>(() => files.Move(source, destination));
+        DirectoryNotFoundException error = Assert.Throws<DirectoryNotFoundException>(() => files.Move(source, destination));
 
         // Assert
         Assert.Equal(bytes, File.ReadAllBytes(source));
@@ -1266,7 +1268,7 @@ public sealed class FleetBackupContractTests
         var bytes = "source bytes"u8.ToArray();
         File.WriteAllBytes(source, bytes);
         var files = new SystemBackupFileSystem(static (_, _) => throw new IOException("cross-device link"));
-        var originalMode = File.GetUnixFileMode(sourceDirectory);
+        UnixFileMode originalMode = File.GetUnixFileMode(sourceDirectory);
         try
         {
             File.SetUnixFileMode(
@@ -1274,7 +1276,7 @@ public sealed class FleetBackupContractTests
                 UnixFileMode.UserRead | UnixFileMode.UserExecute);
 
             // Act
-            var error = Assert.ThrowsAny<Exception>(() => files.Move(source, destination));
+            Exception error = Assert.ThrowsAny<Exception>(() => files.Move(source, destination));
 
             // Assert
             Assert.NotNull(error.Message);
@@ -1297,11 +1299,11 @@ public sealed class FleetBackupContractTests
         CreateStagingBoard(temp.Root);
         InsertAttachment(temp.Root, "T-0001", "A-1", bytes);
         WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", bytes);
-        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+        BackupImportPlan plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
         var validator = new SqliteBackupStagedBoardValidator();
 
         // Act
-        var exception = Record.Exception(() => validator.Validate(temp.Root, plan));
+        Exception exception = Record.Exception(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Null(exception);
@@ -1319,7 +1321,7 @@ public sealed class FleetBackupContractTests
         var validator = new SqliteBackupStagedBoardValidator();
 
         // Act
-        var exception = Record.Exception(() => validator.Validate(temp.Root, plan));
+        Exception exception = Record.Exception(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Null(exception);
@@ -1337,7 +1339,7 @@ public sealed class FleetBackupContractTests
         var validator = new SqliteBackupStagedBoardValidator();
 
         // Act
-        var exception = Record.Exception(() => validator.Validate(temp.Root, plan));
+        Exception exception = Record.Exception(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Null(exception);
@@ -1355,7 +1357,7 @@ public sealed class FleetBackupContractTests
         var validator = new SqliteBackupStagedBoardValidator();
 
         // Act
-        var exception = Record.Exception(() => validator.Validate(temp.Root, plan));
+        Exception exception = Record.Exception(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Null(exception);
@@ -1370,7 +1372,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate("  ", plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate("  ", plan));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);
@@ -1386,7 +1388,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_board", error.Code);
@@ -1403,7 +1405,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_board", error.Code);
@@ -1433,7 +1435,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_board", error.Code);
@@ -1451,7 +1453,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_board", error.Code);
@@ -1469,7 +1471,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("unsupported_board_schema", error.Code);
@@ -1489,7 +1491,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_board", error.Code);
@@ -1503,12 +1505,12 @@ public sealed class FleetBackupContractTests
         using var temp = new TempDirectory();
         CreateStagingBoard(temp.Root);
         ExecuteSql(Path.Combine(temp.Root, "board.sqlite3"), "DROP TABLE attachments");
-        var entry = AttachmentEntry("T-0001", "A-1", "bytes"u8.ToArray());
-        var plan = ImportPlan(entry);
+        BackupArchiveEntry entry = AttachmentEntry("T-0001", "A-1", "bytes"u8.ToArray());
+        BackupImportPlan plan = ImportPlan(entry);
         var validator = new SqliteBackupStagedBoardValidator();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1526,7 +1528,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1544,7 +1546,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1561,10 +1563,10 @@ public sealed class FleetBackupContractTests
         InsertRawAttachment(temp.Root, "A-1", "T-0001", ".fleet/attachments/T-0001/other", bytes.LongLength, AttachmentRules.ComputeSha256(bytes));
         WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", bytes);
         var validator = new SqliteBackupStagedBoardValidator();
-        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+        BackupImportPlan plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1583,7 +1585,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1600,10 +1602,10 @@ public sealed class FleetBackupContractTests
         InsertRawAttachment(temp.Root, "A-1", "T-0001", ".fleet/attachments/T-0001/A-1", bytes.LongLength + 1, AttachmentRules.ComputeSha256(bytes));
         WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", bytes);
         var validator = new SqliteBackupStagedBoardValidator();
-        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+        BackupImportPlan plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1620,10 +1622,10 @@ public sealed class FleetBackupContractTests
         InsertRawAttachment(temp.Root, "A-1", "T-0001", ".fleet/attachments/T-0001/A-1", bytes.LongLength, new string('0', 64));
         WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", bytes);
         var validator = new SqliteBackupStagedBoardValidator();
-        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+        BackupImportPlan plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1639,10 +1641,10 @@ public sealed class FleetBackupContractTests
         CreateStagingBoard(temp.Root);
         InsertAttachment(temp.Root, "T-0001", "A-1", bytes);
         var validator = new SqliteBackupStagedBoardValidator();
-        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+        BackupImportPlan plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1659,10 +1661,10 @@ public sealed class FleetBackupContractTests
         InsertAttachment(temp.Root, "T-0001", "A-1", bytes);
         WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", "other"u8.ToArray());
         var validator = new SqliteBackupStagedBoardValidator();
-        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+        BackupImportPlan plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1678,10 +1680,10 @@ public sealed class FleetBackupContractTests
         CreateStagingBoard(temp.Root);
         WriteStagedBytes(temp.Root, "attachments/T-0001/A-1", bytes);
         var validator = new SqliteBackupStagedBoardValidator();
-        var plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
+        BackupImportPlan plan = ImportPlan(AttachmentEntry("T-0001", "A-1", bytes));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1705,7 +1707,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1740,7 +1742,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_attachment", error.Code);
@@ -1758,7 +1760,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_board", error.Code);
@@ -1777,7 +1779,7 @@ public sealed class FleetBackupContractTests
         var plan = new BackupImportPlan { Manifest = new BackupManifest(), Entries = [] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
+        FleetException error = Assert.Throws<FleetException>(() => validator.Validate(temp.Root, plan));
 
         // Assert
         Assert.Equal("invalid_backup_board", error.Code);
@@ -1798,7 +1800,7 @@ public sealed class FleetBackupContractTests
         var lockPath = FleetRoot.BackupLockPath(targetRoot, lockDirectory);
 
         // Act
-        using var held = lockPort.Acquire(targetRoot);
+        using IDisposable held = lockPort.Acquire(targetRoot);
 
         // Assert
         Assert.True(File.Exists(lockPath));
@@ -1824,7 +1826,7 @@ public sealed class FleetBackupContractTests
         var lockDirectory = Path.Combine(temp.Root, "locks");
         var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
         var lockPath = FleetRoot.BackupLockPath(targetRoot, lockDirectory);
-        var held = lockPort.Acquire(targetRoot);
+        IDisposable held = lockPort.Acquire(targetRoot);
 
         // Act
         held.Dispose();
@@ -1844,7 +1846,7 @@ public sealed class FleetBackupContractTests
         Directory.CreateDirectory(FleetRoot.FleetDirPath(temp.Root));
         var lockDirectory = Path.Combine(temp.Root, "locks");
         var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
-        var held = lockPort.Acquire(temp.Root);
+        IDisposable held = lockPort.Acquire(temp.Root);
 
         // Act
         held.Dispose();
@@ -1863,11 +1865,11 @@ public sealed class FleetBackupContractTests
         using var temp = new TempDirectory();
         var lockDirectory = Path.Combine(temp.Root, "locks");
         var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
-        var held = lockPort.Acquire(temp.Root);
+        IDisposable held = lockPort.Acquire(temp.Root);
         held.Dispose();
 
         // Act
-        var exception = Record.Exception(held.Dispose);
+        Exception exception = Record.Exception(held.Dispose);
 
         // Assert
         Assert.Null(exception);
@@ -1883,10 +1885,10 @@ public sealed class FleetBackupContractTests
         var lockDirectory = Path.Combine(temp.Root, "locks");
         var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
         var lockPath = FleetRoot.BackupLockPath(temp.Root, lockDirectory);
-        using var held = lockPort.Acquire(temp.Root);
+        using IDisposable held = lockPort.Acquire(temp.Root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => lockPort.Acquire(temp.Root));
+        FleetException error = Assert.Throws<FleetException>(() => lockPort.Acquire(temp.Root));
 
         // Assert
         Assert.Equal("backup_locked", error.Code);
@@ -1905,7 +1907,7 @@ public sealed class FleetBackupContractTests
         lockPort.Acquire(temp.Root).Dispose();
 
         // Act
-        using var reacquired = lockPort.Acquire(temp.Root);
+        using IDisposable reacquired = lockPort.Acquire(temp.Root);
 
         // Assert
         Assert.NotNull(reacquired);
@@ -1921,12 +1923,12 @@ public sealed class FleetBackupContractTests
         using var temp = new TempDirectory();
         var lockDirectory = Path.Combine(temp.Root, "locks");
         var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
-        var first = lockPort.Acquire(temp.Root);
+        IDisposable first = lockPort.Acquire(temp.Root);
         first.Dispose();
-        using var reacquired = lockPort.Acquire(temp.Root);
+        using IDisposable reacquired = lockPort.Acquire(temp.Root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => lockPort.Acquire(temp.Root));
+        FleetException error = Assert.Throws<FleetException>(() => lockPort.Acquire(temp.Root));
 
         // Assert
         Assert.Equal("backup_locked", error.Code);
@@ -1943,10 +1945,10 @@ public sealed class FleetBackupContractTests
         Directory.CreateDirectory(targetRoot);
         var lockDirectory = Path.Combine(temp.Root, "locks");
         var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
-        using var held = lockPort.Acquire(targetRoot + Path.DirectorySeparatorChar);
+        using IDisposable held = lockPort.Acquire(targetRoot + Path.DirectorySeparatorChar);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => lockPort.Acquire(targetRoot));
+        FleetException error = Assert.Throws<FleetException>(() => lockPort.Acquire(targetRoot));
 
         // Assert
         Assert.Equal("backup_locked", error.Code);
@@ -1969,10 +1971,10 @@ public sealed class FleetBackupContractTests
         Directory.CreateSymbolicLink(alias, targetRoot);
         var lockDirectory = Path.Combine(temp.Root, "locks");
         var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
-        using var held = lockPort.Acquire(targetRoot);
+        using IDisposable held = lockPort.Acquire(targetRoot);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => lockPort.Acquire(alias));
+        FleetException error = Assert.Throws<FleetException>(() => lockPort.Acquire(alias));
 
         // Assert
         Assert.Equal("backup_locked", error.Code);
@@ -1993,10 +1995,10 @@ public sealed class FleetBackupContractTests
         Directory.CreateDirectory(targetRoot);
         var lockDirectory = Path.Combine(temp.Root, "locks");
         var lockPort = new FileBackupLock(TestFiles.FileSystem, lockDirectory);
-        using var held = lockPort.Acquire(targetRoot);
+        using IDisposable held = lockPort.Acquire(targetRoot);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => lockPort.Acquire(targetRoot.ToUpperInvariant()));
+        FleetException error = Assert.Throws<FleetException>(() => lockPort.Acquire(targetRoot.ToUpperInvariant()));
 
         // Assert
         Assert.Equal("backup_locked", error.Code);
@@ -2036,7 +2038,7 @@ public sealed class FleetBackupContractTests
         Directory.CreateDirectory(directory);
 
         // Act
-        var exception = Record.Exception(() => FleetRoot.RestrictDirectoryToOwner(directory, windows: true));
+        Exception exception = Record.Exception(() => FleetRoot.RestrictDirectoryToOwner(directory, windows: true));
 
         // Assert
         Assert.Null(exception);
@@ -2159,7 +2161,7 @@ public sealed class FleetBackupContractTests
         var path = Path.Combine(stagingRoot, "board.sqlite3");
         using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
         connection.Open();
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText =
             """
             INSERT INTO attachments (id, task_id, original_file_name, display_name, media_type, byte_size, sha256, created_at, storage_path)
@@ -2177,7 +2179,7 @@ public sealed class FleetBackupContractTests
     {
         using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
         connection.Open();
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = sql;
         _ = command.ExecuteNonQuery();
     }
@@ -2186,7 +2188,7 @@ public sealed class FleetBackupContractTests
     {
         using var connection = new SqliteConnection($"Data Source={path};Mode=ReadOnly;Pooling=False");
         connection.Open();
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = sql;
         return command.ExecuteScalar()!;
     }
@@ -2224,7 +2226,7 @@ public sealed class FleetBackupContractTests
         var path = Path.Combine(stagingRoot, "board.sqlite3");
         using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
         connection.Open();
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText =
             """
             INSERT INTO attachments (id, task_id, original_file_name, display_name, media_type, byte_size, sha256, created_at, storage_path)
@@ -2242,21 +2244,21 @@ public sealed class FleetBackupContractTests
 
     private static void WriteZip(string path, params (string Name, byte[] Content, int Attributes)[] entries)
     {
-        using var stream = File.Create(path);
+        using FileStream stream = File.Create(path);
         using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
-        foreach (var entry in entries)
+        foreach ((string Name, byte[] Content, int Attributes) entry in entries)
         {
-            var archiveEntry = zip.CreateEntry(entry.Name);
+            ZipArchiveEntry archiveEntry = zip.CreateEntry(entry.Name);
             archiveEntry.ExternalAttributes = entry.Attributes;
-            using var output = archiveEntry.Open();
+            using Stream output = archiveEntry.Open();
             output.Write(entry.Content, 0, entry.Content.Length);
         }
     }
 
     private static void WriteEntry(ZipArchive archive, string name, byte[] content)
     {
-        var entry = archive.CreateEntry(name);
-        using var output = entry.Open();
+        ZipArchiveEntry entry = archive.CreateEntry(name);
+        using Stream output = entry.Open();
         output.Write(content, 0, content.Length);
     }
 
@@ -2417,7 +2419,7 @@ public sealed class FleetBackupContractTests
             entries.Add(new("attachments/T-0001/A-1", "file"u8.ToArray()));
         }
 
-        var plan = BackupArchivePlan.Create(entries, includesConfig: false, warnings: []);
+        ExportFleetPlan plan = BackupArchivePlan.Create(entries, includesConfig: false, warnings: []);
         var archive = Path.Combine(temp.Root, "archive-" + Guid.NewGuid().ToString("N") + ".zip");
         new ZipBackupArchive().Write(archive, plan);
         return archive;
@@ -2429,10 +2431,10 @@ public sealed class FleetBackupContractTests
         IEngineImportPort? import = null)
     {
         var git = new SystemGitProbe();
-        var runner = TestProcesses.Runner();
+        IProcessRunner runner = TestProcesses.Runner();
         var clock = new SystemClock();
-        var backupPort = backup ?? FleetEngineFactory.CreateBackupPort(root, TestFiles.FileSystem);
-        var importPort = import ?? FleetEngineFactory.CreateImportPort(root, TestFiles.FileSystem);
+        IEngineBackupPort backupPort = backup ?? FleetEngineFactory.CreateBackupPort(root, TestFiles.FileSystem);
+        IEngineImportPort importPort = import ?? FleetEngineFactory.CreateImportPort(root, TestFiles.FileSystem);
         var factory = new FleetEngineFactory(
             new FleetRootPaths(TestFiles.FileSystem),
             new FleetGitRunner(git),
@@ -2635,7 +2637,7 @@ public sealed class FleetBackupContractTests
     {
         public List<string> Calls { get; } = [];
 
-        public ImportFleetResult Import(string archive, bool replace)
+        public ImportFleetResult Import(string archive, bool replace = false)
         {
             Calls.Add(archive);
             return new ImportFleetResult

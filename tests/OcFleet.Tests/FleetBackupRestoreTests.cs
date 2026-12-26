@@ -28,7 +28,7 @@ public sealed class FleetBackupRestoreTests
         var journal = new BackupRestoreJournal { Phase = from, Paths = ["board.sqlite3"] };
 
         // Act
-        var advanced = journal.Advance(to);
+        BackupRestoreJournal advanced = journal.Advance(to);
 
         // Assert
         Assert.Equal(to, advanced.Phase);
@@ -51,7 +51,7 @@ public sealed class FleetBackupRestoreTests
         var journal = new BackupRestoreJournal { Phase = from, Paths = ["board.sqlite3"] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => journal.Advance(to));
+        FleetException error = Assert.Throws<FleetException>(() => journal.Advance(to));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -87,7 +87,7 @@ public sealed class FleetBackupRestoreTests
         var json = BackupRestoreJournalCodec.Serialize(journal);
 
         // Act
-        var parsed = BackupRestoreJournalCodec.Parse(json);
+        BackupRestoreJournal parsed = BackupRestoreJournalCodec.Parse(json);
 
         // Assert
         Assert.Contains($"\"phase\": \"{code}\"", json, StringComparison.Ordinal);
@@ -106,7 +106,7 @@ public sealed class FleetBackupRestoreTests
         const string json = """{"schema":1,"phase":"stashed","paths":["board.sqlite3"]}""";
 
         // Act
-        var parsed = BackupRestoreJournalCodec.Parse(json);
+        BackupRestoreJournal parsed = BackupRestoreJournalCodec.Parse(json);
 
         // Assert
         Assert.Equal(RestorePhase.Stashed, parsed.Phase);
@@ -122,7 +122,7 @@ public sealed class FleetBackupRestoreTests
         BackupRestoreJournal? journal = null;
 
         // Act
-        var error = Assert.Throws<FleetException>(() => BackupRestoreJournalCodec.Serialize(journal!));
+        FleetException error = Assert.Throws<FleetException>(() => BackupRestoreJournalCodec.Serialize(journal!));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -136,7 +136,7 @@ public sealed class FleetBackupRestoreTests
         var journal = new BackupRestoreJournal { Phase = (RestorePhase)99, Paths = ["board.sqlite3"] };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => BackupRestoreJournalCodec.Serialize(journal));
+        FleetException error = Assert.Throws<FleetException>(() => BackupRestoreJournalCodec.Serialize(journal));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -173,7 +173,7 @@ public sealed class FleetBackupRestoreTests
         var text = json;
 
         // Act
-        var error = Assert.Throws<FleetException>(() => BackupRestoreJournalCodec.Parse(text));
+        FleetException error = Assert.Throws<FleetException>(() => BackupRestoreJournalCodec.Parse(text));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -263,7 +263,7 @@ public sealed class FleetBackupRestoreTests
         var store = new FileBackupRestoreJournalStore(TestFiles.FileSystem);
 
         // Act
-        var journal = store.Read(root);
+        BackupRestoreJournal? journal = store.Read(root);
 
         // Assert
         Assert.Null(journal);
@@ -281,7 +281,7 @@ public sealed class FleetBackupRestoreTests
         var store = new FileBackupRestoreJournalStore(TestFiles.FileSystem, restoreDirectory);
 
         // Act
-        var journal = store.Read(root);
+        BackupRestoreJournal? journal = store.Read(root);
 
         // Assert
         Assert.Null(journal);
@@ -298,7 +298,7 @@ public sealed class FleetBackupRestoreTests
         var store = new FileBackupRestoreJournalStore(TestFiles.FileSystem, restoreDirectory);
 
         // Act
-        var journal = store.Read(root);
+        BackupRestoreJournal? journal = store.Read(root);
 
         // Assert
         Assert.Null(journal);
@@ -323,7 +323,7 @@ public sealed class FleetBackupRestoreTests
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory);
 
         // Act
-        var journal = store.Read(root);
+        BackupRestoreJournal? journal = store.Read(root);
 
         // Assert
         Assert.Null(journal);
@@ -348,7 +348,7 @@ public sealed class FleetBackupRestoreTests
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory);
 
         // Act
-        var journal = store.Read(root);
+        BackupRestoreJournal? journal = store.Read(root);
 
         // Assert
         Assert.Null(journal);
@@ -372,7 +372,7 @@ public sealed class FleetBackupRestoreTests
         store.Write(root, expected);
 
         // Act
-        var journal = store.Read(root);
+        BackupRestoreJournal? journal = store.Read(root);
 
         // Assert
         Assert.NotNull(journal);
@@ -416,7 +416,7 @@ public sealed class FleetBackupRestoreTests
         var store = new FileBackupRestoreJournalStore(TestFiles.FileSystem, restoreDirectory);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => store.Read(root));
+        FleetException error = Assert.Throws<FleetException>(() => store.Read(root));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -437,7 +437,7 @@ public sealed class FleetBackupRestoreTests
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => store.Write(root, new BackupRestoreJournal { Paths = ["board.sqlite3"] }));
 
         // Assert
@@ -464,7 +464,7 @@ public sealed class FleetBackupRestoreTests
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => store.Write(root, new BackupRestoreJournal { Paths = ["board.sqlite3"] }));
 
         // Assert
@@ -487,7 +487,7 @@ public sealed class FleetBackupRestoreTests
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => store.Delete(root));
+        FleetException error = Assert.Throws<FleetException>(() => store.Delete(root));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -508,7 +508,7 @@ public sealed class FleetBackupRestoreTests
         var lockPort = new RecordingExportLock(log);
 
         // Act
-        var result = FleetBackupExport.Execute(
+        ExportFleetResult result = FleetBackupExport.Execute(
             "/exports/fleet.zip",
             new ExportFleetQuery { Root = "/repo" },
             handler,
@@ -536,7 +536,7 @@ public sealed class FleetBackupRestoreTests
         var lockPort = new RecordingExportLock(log);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetBackupExport.Execute(
                 "  ",
                 new ExportFleetQuery { Root = "/repo" },
@@ -567,7 +567,7 @@ public sealed class FleetBackupRestoreTests
             new BackupRestoreJournal { Phase = RestorePhase.Installed, Paths = ["board.sqlite3"] });
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetBackupExport.Execute(
                 "/exports/fleet.zip",
                 new ExportFleetQuery { Root = "/repo" },
@@ -598,7 +598,7 @@ public sealed class FleetBackupRestoreTests
         var journal = new RecordingExportJournalStore(log, null);
 
         // Act
-        var result = FleetBackupExport.Execute(
+        ExportFleetResult result = FleetBackupExport.Execute(
             "/exports/fleet.zip",
             new ExportFleetQuery { Root = "/repo" },
             handler,
@@ -623,7 +623,7 @@ public sealed class FleetBackupRestoreTests
         var target = new SqliteBoardImportTarget();
 
         // Act
-        var exception = Record.Exception(() => target.RecoverInterruptedRestore(root));
+        Exception exception = Record.Exception(() => target.RecoverInterruptedRestore(root));
 
         // Assert
         Assert.Null(exception);
@@ -640,7 +640,7 @@ public sealed class FleetBackupRestoreTests
         var target = new SqliteBoardReplaceTarget(BoardPool, new SqliteBackupStagedBoardMigrator());
 
         // Act
-        var empty = target.Inspect(emptyRoot);
+        BackupImportTargetState empty = target.Inspect(emptyRoot);
 
         // Assert
         Assert.True(empty.IsEmpty);
@@ -662,7 +662,7 @@ public sealed class FleetBackupRestoreTests
         var target = new SqliteBoardReplaceTarget(BoardPool, new SqliteBackupStagedBoardMigrator());
 
         // Act
-        var populated = target.Inspect(populatedRoot);
+        BackupImportTargetState populated = target.Inspect(populatedRoot);
 
         // Assert
         Assert.True(populated.BoardExists);
@@ -683,7 +683,7 @@ public sealed class FleetBackupRestoreTests
         var target = new SqliteBoardReplaceTarget(TestFiles.FileSystem, BoardPool, new SqliteBackupStagedBoardMigrator());
 
         // Act
-        var state = target.Inspect(root);
+        BackupImportTargetState state = target.Inspect(root);
 
         // Assert
         Assert.False(state.BoardExists);
@@ -702,10 +702,10 @@ public sealed class FleetBackupRestoreTests
         {
             ReadFailure = new FleetException("corrupt journal", "restore_failed"),
         };
-        var target = CreateTarget(TestFiles.FileSystem, journal, temp, root);
+        SqliteBoardReplaceTarget target = CreateTarget(TestFiles.FileSystem, journal, temp, root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.RecoverInterruptedRestore(root));
+        FleetException error = Assert.Throws<FleetException>(() => target.RecoverInterruptedRestore(root));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -723,10 +723,10 @@ public sealed class FleetBackupRestoreTests
         {
             ReadFailure = new IOException("injected journal read failure"),
         };
-        var target = CreateTarget(TestFiles.FileSystem, journal, temp, root);
+        SqliteBoardReplaceTarget target = CreateTarget(TestFiles.FileSystem, journal, temp, root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.RecoverInterruptedRestore(root));
+        FleetException error = Assert.Throws<FleetException>(() => target.RecoverInterruptedRestore(root));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -743,8 +743,8 @@ public sealed class FleetBackupRestoreTests
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var rollbackPath = FleetRoot.BackupRollbackPath(root, restoreDirectory, false);
         WriteText(rollbackPath, "board.sqlite3", "stale");
-        var files = TestFiles.FileSystem;
-        var target = CreateTarget(files, new FileBackupRestoreJournalStore(files, restoreDirectory, false), temp, root, restoreDirectory);
+        IFleetFileSystem files = TestFiles.FileSystem;
+        SqliteBoardReplaceTarget target = CreateTarget(files, new FileBackupRestoreJournalStore(files, restoreDirectory, false), temp, root, restoreDirectory);
 
         // Act
         target.RecoverInterruptedRestore(root);
@@ -770,10 +770,10 @@ public sealed class FleetBackupRestoreTests
                 ? new IOException("injected stale cleanup failure")
                 : null,
         };
-        var target = CreateTarget(files, new FileBackupRestoreJournalStore(files, restoreDirectory, false), temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, new FileBackupRestoreJournalStore(files, restoreDirectory, false), temp, root, restoreDirectory);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.RecoverInterruptedRestore(root));
+        FleetException error = Assert.Throws<FleetException>(() => target.RecoverInterruptedRestore(root));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -791,14 +791,14 @@ public sealed class FleetBackupRestoreTests
         WriteText(root, ".fleet/board.sqlite3", "installed board");
         var rollbackPath = FleetRoot.BackupRollbackPath(root, restoreDirectory, false);
         WriteText(rollbackPath, "board.sqlite3", "old board");
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         store.Write(root, new BackupRestoreJournal
         {
             Phase = RestorePhase.Committed,
             Paths = ["board.sqlite3"],
         });
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
         target.RecoverInterruptedRestore(root);
@@ -818,14 +818,14 @@ public sealed class FleetBackupRestoreTests
         var root = Path.Combine(temp.Root, "target");
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         WriteText(root, ".fleet/board.sqlite3", "old board");
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         store.Write(root, new BackupRestoreJournal
         {
             Phase = RestorePhase.RolledBack,
             Paths = ["board.sqlite3"],
         });
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
         target.RecoverInterruptedRestore(root);
@@ -847,14 +847,14 @@ public sealed class FleetBackupRestoreTests
         var rollbackPath = FleetRoot.BackupRollbackPath(root, restoreDirectory, false);
         WriteText(rollbackPath, "board.sqlite3", "old board");
         WriteText(rollbackPath, "attachments/T-0001/A-1", "old attachment");
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         store.Write(root, new BackupRestoreJournal
         {
             Phase = RestorePhase.Prepared,
             Paths = ["attachments", "board.sqlite3", "rules.json"],
         });
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
         target.RecoverInterruptedRestore(root);
@@ -883,14 +883,14 @@ public sealed class FleetBackupRestoreTests
         var rollbackPath = FleetRoot.BackupRollbackPath(root, restoreDirectory, false);
         WriteText(rollbackPath, "board.sqlite3", "old board");
         WriteText(rollbackPath, "attachments/T-0001/A-1", "old attachment");
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         store.Write(root, new BackupRestoreJournal
         {
             Phase = RestorePhase.Stashed,
             Paths = ["attachments", "board.sqlite3", "RULES.md", "rules.json"],
         });
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
         target.RecoverInterruptedRestore(root);
@@ -914,14 +914,14 @@ public sealed class FleetBackupRestoreTests
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var rollbackPath = FleetRoot.BackupRollbackPath(root, restoreDirectory, false);
         WriteText(rollbackPath, "sync/config.json", "old sync");
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         store.Write(root, new BackupRestoreJournal
         {
             Phase = RestorePhase.Stashed,
             Paths = ["sync/config.json"],
         });
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
         target.RecoverInterruptedRestore(root);
@@ -948,10 +948,10 @@ public sealed class FleetBackupRestoreTests
             },
             WriteFailure = new IOException("injected rollback journal failure"),
         };
-        var target = CreateTarget(TestFiles.FileSystem, journal, temp, root);
+        SqliteBoardReplaceTarget target = CreateTarget(TestFiles.FileSystem, journal, temp, root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.RecoverInterruptedRestore(root));
+        FleetException error = Assert.Throws<FleetException>(() => target.RecoverInterruptedRestore(root));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -968,11 +968,11 @@ public sealed class FleetBackupRestoreTests
         var staging = Path.Combine(temp.Root, "staging");
         Directory.CreateDirectory(root);
         Directory.CreateDirectory(staging);
-        var plan = Plan(new BackupArchiveEntry("../escape", "x"u8.ToArray()));
-        var target = CreateTarget(TestFiles.FileSystem, temp, root);
+        BackupImportPlan plan = Plan(new BackupArchiveEntry("../escape", "x"u8.ToArray()));
+        SqliteBoardReplaceTarget target = CreateTarget(TestFiles.FileSystem, temp, root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -990,11 +990,11 @@ public sealed class FleetBackupRestoreTests
         Directory.CreateDirectory(root);
         var board = new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray());
         WriteBytes(staging, "board.sqlite3", "board"u8.ToArray());
-        var plan = Plan(board, board);
-        var target = CreateTarget(TestFiles.FileSystem, temp, root);
+        BackupImportPlan plan = Plan(board, board);
+        SqliteBoardReplaceTarget target = CreateTarget(TestFiles.FileSystem, temp, root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
 
         // Assert
         Assert.Equal("invalid_backup_entry", error.Code);
@@ -1011,11 +1011,11 @@ public sealed class FleetBackupRestoreTests
         var staging = Path.Combine(temp.Root, "staging");
         Directory.CreateDirectory(root);
         Directory.CreateDirectory(staging);
-        var plan = Plan(new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()));
-        var target = CreateTarget(TestFiles.FileSystem, temp, root);
+        BackupImportPlan plan = Plan(new BackupArchiveEntry("board.sqlite3", "board"u8.ToArray()));
+        SqliteBoardReplaceTarget target = CreateTarget(TestFiles.FileSystem, temp, root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -1032,11 +1032,11 @@ public sealed class FleetBackupRestoreTests
         var staging = Path.Combine(temp.Root, "staging");
         Directory.CreateDirectory(root);
         WriteBytes(staging, "board.sqlite3", "not a sqlite database"u8.ToArray());
-        var plan = Plan(new BackupArchiveEntry("board.sqlite3", "not a sqlite database"u8.ToArray()));
-        var target = CreateTarget(TestFiles.FileSystem, temp, root);
+        BackupImportPlan plan = Plan(new BackupArchiveEntry("board.sqlite3", "not a sqlite database"u8.ToArray()));
+        SqliteBoardReplaceTarget target = CreateTarget(TestFiles.FileSystem, temp, root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -1054,15 +1054,15 @@ public sealed class FleetBackupRestoreTests
         WriteText(root, ".fleet/board.sqlite3", "old board");
         var boardBytes = CreateMinimalBoardBytes(temp.Root);
         WriteBytes(staging, "board.sqlite3", boardBytes);
-        var plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
+        BackupImportPlan plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
         var journal = new StubJournalStore
         {
             WriteFailure = new IOException("injected journal write failure"),
         };
-        var target = CreateTarget(TestFiles.FileSystem, journal, temp, root);
+        SqliteBoardReplaceTarget target = CreateTarget(TestFiles.FileSystem, journal, temp, root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -1089,14 +1089,14 @@ public sealed class FleetBackupRestoreTests
         WriteBytes(staging, "board.sqlite3", boardBytes);
         WriteText(staging, "rules.json", "new rules");
         WriteText(staging, "attachments/T-0002/A-new", "new attachment");
-        var plan = Plan(
+        BackupImportPlan plan = Plan(
             new BackupArchiveEntry("board.sqlite3", boardBytes),
             new BackupArchiveEntry("rules.json", "new rules"u8.ToArray()),
             new BackupArchiveEntry("attachments/T-0002/A-new", "new attachment"u8.ToArray()));
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
         target.ApplyReplace(root, staging, plan);
@@ -1127,7 +1127,7 @@ public sealed class FleetBackupRestoreTests
         WriteText(root, ".fleet/board.sqlite3", "old board");
         var boardBytes = "new board"u8.ToArray();
         WriteBytes(staging, "board.sqlite3", boardBytes);
-        var plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
+        BackupImportPlan plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
         var log = new List<string>();
         var pool = new RecordingBoardConnectionPool(log);
         var journal = new StubJournalStore { Log = log };
@@ -1170,7 +1170,7 @@ public sealed class FleetBackupRestoreTests
         WriteText(root, ".fleet/board.sqlite3", "old board");
         var boardBytes = "new board"u8.ToArray();
         WriteBytes(staging, "board.sqlite3", boardBytes);
-        var plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
+        BackupImportPlan plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
         var log = new List<string>();
         var pool = new RecordingBoardConnectionPool(log);
         var journal = new StubJournalStore { Log = log };
@@ -1188,7 +1188,7 @@ public sealed class FleetBackupRestoreTests
             new RecordingStagedBoardMigrator(log));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -1256,10 +1256,10 @@ public sealed class FleetBackupRestoreTests
         var boardBytes = CreateMinimalBoardBytes(temp.Root);
         WriteBytes(staging, "board.sqlite3", boardBytes);
         WriteText(staging, "rules.json", "new rules");
-        var plan = Plan(
+        BackupImportPlan plan = Plan(
             new BackupArchiveEntry("board.sqlite3", boardBytes),
             new BackupArchiveEntry("rules.json", "new rules"u8.ToArray()));
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         var target = new SqliteBoardReplaceTarget(files, store, restoreDirectory, false, BoardPool, new SqliteBackupStagedBoardMigrator());
@@ -1292,11 +1292,11 @@ public sealed class FleetBackupRestoreTests
             new("config.json", "new config"u8.ToArray()),
             new("sync/config.json", "new sync"u8.ToArray()),
         ];
-        var plan = Plan(entries, includesConfig: true);
-        var files = TestFiles.FileSystem;
+        BackupImportPlan plan = Plan(entries, includesConfig: true);
+        IFleetFileSystem files = TestFiles.FileSystem;
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
         target.ApplyReplace(root, staging, plan);
@@ -1318,11 +1318,11 @@ public sealed class FleetBackupRestoreTests
         Directory.CreateDirectory(root);
         var boardBytes = CreateMinimalBoardBytes(temp.Root);
         WriteBytes(staging, "board.sqlite3", boardBytes);
-        var plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
-        var files = TestFiles.FileSystem;
+        BackupImportPlan plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
+        IFleetFileSystem files = TestFiles.FileSystem;
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
         target.ApplyReplace(root, staging, plan);
@@ -1348,7 +1348,7 @@ public sealed class FleetBackupRestoreTests
         WriteBytes(staging, "board.sqlite3", boardBytes);
         WriteText(staging, "rules.json", "new rules");
         WriteText(staging, "attachments/T-0002/A-new", "new attachment");
-        var plan = Plan(
+        BackupImportPlan plan = Plan(
             new BackupArchiveEntry("board.sqlite3", boardBytes),
             new BackupArchiveEntry("rules.json", "new rules"u8.ToArray()),
             new BackupArchiveEntry("attachments/T-0002/A-new", "new attachment"u8.ToArray()));
@@ -1369,10 +1369,10 @@ public sealed class FleetBackupRestoreTests
         };
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -1397,10 +1397,10 @@ public sealed class FleetBackupRestoreTests
         var boardBytes = CreateMinimalBoardBytes(temp.Root);
         WriteBytes(staging, "board.sqlite3", boardBytes);
         WriteText(staging, "attachments/T-0002/A-new", "new attachment");
-        var plan = Plan(
+        BackupImportPlan plan = Plan(
             new BackupArchiveEntry("board.sqlite3", boardBytes),
             new BackupArchiveEntry("attachments/T-0002/A-new", "new attachment"u8.ToArray()));
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         var validator = new StubStagedBoardValidator
@@ -1410,7 +1410,7 @@ public sealed class FleetBackupRestoreTests
         var target = new SqliteBoardReplaceTarget(files, store, validator, restoreDirectory, false, BoardPool, new SqliteBackupStagedBoardMigrator());
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -1431,7 +1431,7 @@ public sealed class FleetBackupRestoreTests
         var boardBytes = CreateMinimalBoardBytes(temp.Root);
         WriteBytes(staging, "board.sqlite3", boardBytes);
         WriteText(staging, "rules.json", "new rules");
-        var plan = Plan(
+        BackupImportPlan plan = Plan(
             new BackupArchiveEntry("board.sqlite3", boardBytes),
             new BackupArchiveEntry("rules.json", "new rules"u8.ToArray()));
         var rulesPath = FleetRoot.RulesPath(root);
@@ -1451,10 +1451,10 @@ public sealed class FleetBackupRestoreTests
         };
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -1476,7 +1476,7 @@ public sealed class FleetBackupRestoreTests
         WriteBytes(staging, "board.sqlite3", boardBytes);
         WriteText(staging, "rules.json", "new rules");
         WriteText(staging, "sync/config.json", "new sync");
-        var plan = Plan(
+        BackupImportPlan plan = Plan(
             new BackupArchiveEntry("board.sqlite3", boardBytes),
             new BackupArchiveEntry("rules.json", "new rules"u8.ToArray()),
             new BackupArchiveEntry("sync/config.json", "new sync"u8.ToArray()));
@@ -1502,10 +1502,10 @@ public sealed class FleetBackupRestoreTests
         };
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -1526,7 +1526,7 @@ public sealed class FleetBackupRestoreTests
         var boardBytes = CreateMinimalBoardBytes(temp.Root);
         WriteBytes(staging, "board.sqlite3", boardBytes);
         WriteText(staging, "rules.json", "new rules");
-        var plan = Plan(
+        BackupImportPlan plan = Plan(
             new BackupArchiveEntry("board.sqlite3", boardBytes),
             new BackupArchiveEntry("rules.json", "new rules"u8.ToArray()));
         var rulesPath = FleetRoot.RulesPath(root);
@@ -1556,10 +1556,10 @@ public sealed class FleetBackupRestoreTests
             },
         };
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
+        FleetException error = Assert.Throws<FleetException>(() => target.ApplyReplace(root, staging, plan));
 
         // Assert
         Assert.Equal("restore_failed", error.Code);
@@ -1581,7 +1581,7 @@ public sealed class FleetBackupRestoreTests
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var rollbackPath = FleetRoot.BackupRollbackPath(root, restoreDirectory, false);
         WriteText(rollbackPath, "rules.json", "old rules");
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         store.Write(root, new BackupRestoreJournal
         {
@@ -1589,7 +1589,7 @@ public sealed class FleetBackupRestoreTests
             Paths = ["attachments", "board.sqlite3", "postmortems.json", "rules.json"],
             BackedUpPaths = ["attachments", "board.sqlite3", "postmortems.json", "rules.json"],
         });
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
         target.RecoverInterruptedRestore(root);
@@ -1615,7 +1615,7 @@ public sealed class FleetBackupRestoreTests
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var rollbackPath = FleetRoot.BackupRollbackPath(root, restoreDirectory, false);
         Directory.CreateDirectory(rollbackPath);
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         store.Write(root, new BackupRestoreJournal
         {
@@ -1623,7 +1623,7 @@ public sealed class FleetBackupRestoreTests
             Paths = ["attachments", "board.sqlite3"],
             BackedUpPaths = ["attachments", "board.sqlite3"],
         });
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
 
         // Act
         target.RecoverInterruptedRestore(root);
@@ -1651,7 +1651,7 @@ public sealed class FleetBackupRestoreTests
         WriteBytes(staging, "board.sqlite3", boardBytes);
         WriteText(staging, "rules.json", "new rules");
         WriteText(staging, "attachments/T-0002/A-new", "new attachment");
-        var plan = Plan(
+        BackupImportPlan plan = Plan(
             new BackupArchiveEntry("board.sqlite3", boardBytes),
             new BackupArchiveEntry("rules.json", "new rules"u8.ToArray()),
             new BackupArchiveEntry("attachments/T-0002/A-new", "new attachment"u8.ToArray()));
@@ -1682,7 +1682,7 @@ public sealed class FleetBackupRestoreTests
             },
         };
         var store = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
-        var target = CreateTarget(files, store, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, store, temp, root, restoreDirectory);
         _ = Record.Exception(() => target.ApplyReplace(root, staging, plan));
 
         // Act
@@ -1727,7 +1727,7 @@ public sealed class FleetBackupRestoreTests
         Directory.CreateDirectory(root);
         var boardBytes = CreateMinimalBoardBytes(temp.Root);
         WriteBytes(staging, "board.sqlite3", boardBytes);
-        var plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
+        BackupImportPlan plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
         var restoreDirectory = FleetRoot.BackupRestoreDirectory(root);
         var files = new BackupTestFileSystem
         {
@@ -1762,8 +1762,8 @@ public sealed class FleetBackupRestoreTests
         var staging = Path.Combine(temp.Root, "staging");
         var boardBytes = CreateMinimalBoardBytes(temp.Root);
         WriteBytes(staging, "board.sqlite3", boardBytes);
-        var plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
-        var files = TestFiles.FileSystem;
+        BackupImportPlan plan = Plan(new BackupArchiveEntry("board.sqlite3", boardBytes));
+        IFleetFileSystem files = TestFiles.FileSystem;
         var restoreDirectory = Path.Combine(temp.Root, "restore");
         var inner = new FileBackupRestoreJournalStore(files, restoreDirectory, false);
         var journal = new StubJournalStore
@@ -1771,7 +1771,7 @@ public sealed class FleetBackupRestoreTests
             Inner = inner,
             DeleteFailure = new IOException("injected committed cleanup failure"),
         };
-        var target = CreateTarget(files, journal, temp, root, restoreDirectory);
+        SqliteBoardReplaceTarget target = CreateTarget(files, journal, temp, root, restoreDirectory);
 
         // Act
         target.ApplyReplace(root, staging, plan);
@@ -1909,15 +1909,9 @@ public sealed class FleetBackupRestoreTests
 
     private sealed class StubJournalStore : IBackupRestoreJournalStore
     {
-        private BackupRestoreJournal? _journal;
-
         public FileBackupRestoreJournalStore? Inner { get; init; }
 
-        public BackupRestoreJournal? Journal
-        {
-            get => _journal;
-            init => _journal = value;
-        }
+        public BackupRestoreJournal? Journal { get; set; }
 
         public List<string>? Log { get; init; }
 
@@ -1937,7 +1931,7 @@ public sealed class FleetBackupRestoreTests
                 throw ReadFailure;
             }
 
-            return Inner is not null ? Inner.Read(root) : _journal;
+            return Inner is not null ? Inner.Read(root) : Journal;
         }
 
         public void Write(string root, BackupRestoreJournal journal)
@@ -1955,7 +1949,7 @@ public sealed class FleetBackupRestoreTests
                 return;
             }
 
-            _journal = journal;
+            Journal = journal;
         }
 
         public void Delete(string root)
@@ -1966,7 +1960,7 @@ public sealed class FleetBackupRestoreTests
             }
 
             Inner?.Delete(root);
-            _journal = null;
+            Journal = null;
         }
     }
 
@@ -2036,10 +2030,10 @@ public sealed class FleetBackupRestoreTests
             return journal;
         }
 
-        public void Write(string root, BackupRestoreJournal value)
+        public void Write(string root, BackupRestoreJournal journal)
         {
             _ = root;
-            _ = value;
+            _ = journal;
             throw new NotSupportedException();
         }
 
@@ -2195,7 +2189,7 @@ internal sealed class ScriptedStagedBoardValidator : IBackupStagedBoardValidator
     public void Validate(string stagingRoot, BackupImportPlan plan)
     {
         _calls++;
-        var exception = Failure?.Invoke(_calls, stagingRoot, plan);
+        Exception? exception = Failure?.Invoke(_calls, stagingRoot, plan);
         if (exception is not null)
         {
             throw exception;

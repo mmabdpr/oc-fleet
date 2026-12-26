@@ -25,11 +25,11 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var task = AddReady(board, "claim through ports");
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask task = AddReady(board, "claim through ports");
 
         // Act
-        var claimed = board.ClaimNext("worker", "session-1", leaseMinutes: 5);
+        FleetTask? claimed = board.ClaimNext("worker", "session-1", leaseMinutes: 5);
 
         // Assert
         Assert.NotNull(claimed);
@@ -38,7 +38,7 @@ public sealed class LifecycleCoverageTests
         Assert.Equal("worker", claimed.Owner);
         Assert.Equal("session-1", claimed.OwnerSession);
         Assert.Equal(1, claimed.Attempts);
-        var lease = FleetTime.Parse(claimed.LeaseUntil);
+        DateTimeOffset? lease = FleetTime.Parse(claimed.LeaseUntil);
         Assert.NotNull(lease);
         Assert.InRange(
             lease.Value,
@@ -47,14 +47,14 @@ public sealed class LifecycleCoverageTests
         var worktree = board.WorktreePath(task.Id);
         Assert.Equal(worktree, claimed.Worktree);
         Assert.Equal(FleetBoard.BranchName(task.Id), claimed.Branch);
-        var call = Assert.Single(git.RunCalls);
+        (string Root, string[] Arguments) call = Assert.Single(git.RunCalls);
         Assert.Equal(repo.Root, call.Root);
         Assert.Equal(
             ["worktree", "add", "-b", FleetBoard.BranchName(task.Id), worktree, "HEAD"],
             call.Arguments);
         Assert.Contains(FleetBoard.BranchName(task.Id), git.BranchExistsCalls.Select(item => item.Branch));
         Assert.Contains(Path.GetDirectoryName(worktree), files.CreatedDirectories);
-        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        IReadOnlyList<TaskEventRecord> events = board.GetTask(task.Id, includeReviews: true).Events!;
         Assert.Contains(events, item => item.Kind == "claimed");
         Assert.Contains(events, item => item.Kind == "worktree_ready");
         Assert.DoesNotContain(events, item => item.Kind == "promoted");
@@ -67,18 +67,18 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var task = AddReady(board, "existing branch");
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask task = AddReady(board, "existing branch");
         git.Branches.Add(FleetBoard.BranchName(task.Id));
 
         // Act
-        var claimed = board.ClaimNext("worker");
+        FleetTask? claimed = board.ClaimNext("worker");
 
         // Assert
         Assert.NotNull(claimed);
         Assert.Equal(TaskStatus.Doing, claimed.Status);
         var worktree = board.WorktreePath(task.Id);
-        var call = Assert.Single(git.RunCalls);
+        (string Root, string[] Arguments) call = Assert.Single(git.RunCalls);
         Assert.Equal(
             ["worktree", "add", worktree, FleetBoard.BranchName(task.Id)],
             call.Arguments);
@@ -91,11 +91,11 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var task = AddTask(board, "promote through ports", touches: ["src/promote.cs"]);
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask task = AddTask(board, "promote through ports", touches: ["src/promote.cs"]);
 
         // Act
-        var claimed = board.ClaimNext("worker", "session-promote");
+        FleetTask? claimed = board.ClaimNext("worker", "session-promote");
 
         // Assert
         Assert.NotNull(claimed);
@@ -103,15 +103,15 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(TaskStatus.Doing, claimed.Status);
         Assert.Equal("worker", claimed.Owner);
         Assert.Equal("session-promote", claimed.OwnerSession);
-        var stored = board.GetTask(task.Id, includeReviews: true);
+        FleetTask stored = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Doing, stored.Status);
         Assert.Equal(FleetBoard.BranchName(task.Id), stored.Branch);
         Assert.Equal(board.WorktreePath(task.Id), stored.Worktree);
-        var events = stored.Events!;
+        IReadOnlyList<TaskEventRecord> events = stored.Events!;
         Assert.Contains(events, item => item.Kind == "promoted");
         Assert.Contains(events, item => item.Kind == "claimed");
         Assert.Contains(events, item => item.Kind == "worktree_ready");
-        var call = Assert.Single(git.RunCalls);
+        (string Root, string[] Arguments) call = Assert.Single(git.RunCalls);
         Assert.Equal(
             ["worktree", "add", "-b", FleetBoard.BranchName(task.Id), stored.Worktree!, "HEAD"],
             call.Arguments);
@@ -123,16 +123,16 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         Configure(repo.Root, config => config.MaxAttempts = 1);
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "retry limit");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "retry limit");
         SetState(repo.Root, task.Id, entity => entity.Attempts = 1);
 
         // Act
-        var claimed = board.ClaimNext("worker");
+        FleetTask? claimed = board.ClaimNext("worker");
 
         // Assert
         Assert.Null(claimed);
-        var blocked = board.GetTask(task.Id, includeReviews: true);
+        FleetTask blocked = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Blocked, blocked.Status);
         Assert.Equal("retry limit reached", blocked.BlockedReason);
         Assert.Equal(1, blocked.Attempts);
@@ -146,8 +146,8 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var task = AddReady(board, "retry worktree");
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask task = AddReady(board, "retry worktree");
         var worktree = board.WorktreePath(task.Id);
         git.RunHandler = arguments => arguments.Length >= 2
             && arguments[0] == "worktree"
@@ -156,11 +156,11 @@ public sealed class LifecycleCoverageTests
             : new GitResult(0, string.Empty, string.Empty);
 
         // Act
-        var claimed = board.ClaimNext("worker");
+        FleetTask? claimed = board.ClaimNext("worker");
 
         // Assert
         Assert.Null(claimed);
-        var stillReady = board.GetTask(task.Id, includeReviews: true);
+        FleetTask stillReady = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Ready, stillReady.Status);
         Assert.Equal(1, stillReady.Attempts);
         Assert.Null(stillReady.Worktree);
@@ -184,21 +184,21 @@ public sealed class LifecycleCoverageTests
         Configure(repo.Root, config => config.Wip.Doing = 2);
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var conflicting = AddTask(board, "conflicting branch", ready: true, priority: 20, touches: ["src/conflict.cs"]);
-        var other = AddTask(board, "claimable", ready: true, priority: 10, touches: ["src/claimable.cs"]);
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask conflicting = AddTask(board, "conflicting branch", ready: true, priority: 20, touches: ["src/conflict.cs"]);
+        FleetTask other = AddTask(board, "claimable", ready: true, priority: 10, touches: ["src/claimable.cs"]);
         var conflictPath = board.WorktreePath(conflicting.Id);
         git.RunHandler = arguments => arguments.Contains(conflictPath)
             ? new GitResult(1, string.Empty, "conflict")
             : new GitResult(0, string.Empty, string.Empty);
 
         // Act
-        var claimed = board.ClaimNext("worker");
+        FleetTask? claimed = board.ClaimNext("worker");
 
         // Assert
         Assert.NotNull(claimed);
         Assert.Equal(other.Id, claimed.Id);
-        var stillReady = board.GetTask(conflicting.Id, includeReviews: true);
+        FleetTask stillReady = board.GetTask(conflicting.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Ready, stillReady.Status);
         Assert.Equal(1, stillReady.Attempts);
         Assert.Equal(1, stillReady.Events!.Count(item => item.Kind == "claim_reverted"));
@@ -214,19 +214,19 @@ public sealed class LifecycleCoverageTests
         Configure(repo.Root, config => config.MaxAttempts = 1);
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var task = AddTask(board, "revert backlog promotion", touches: ["src/revert.cs"]);
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask task = AddTask(board, "revert backlog promotion", touches: ["src/revert.cs"]);
         var worktree = board.WorktreePath(task.Id);
         git.RunHandler = arguments => arguments.Contains(worktree)
             ? new GitResult(1, string.Empty, "conflict")
             : new GitResult(0, string.Empty, string.Empty);
 
         // Act
-        var claimed = board.ClaimNext("worker");
+        FleetTask? claimed = board.ClaimNext("worker");
 
         // Assert
         Assert.Null(claimed);
-        var reverted = board.GetTask(task.Id, includeReviews: true);
+        FleetTask reverted = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Backlog, reverted.Status);
         Assert.Equal(0, reverted.Attempts);
         Assert.Null(reverted.Owner);
@@ -235,7 +235,7 @@ public sealed class LifecycleCoverageTests
         Assert.Null(reverted.BlockedReason);
         Assert.Equal(2, reverted.Events!.Count(item => item.Kind == "promotion_reverted"));
         Assert.DoesNotContain(reverted.Events!, item => item.Kind == "promotion_blocked");
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
         Assert.Equal(1, status.ActionableBacklog);
         Assert.True(status.Stalled);
     }
@@ -247,8 +247,8 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var task = AddTask(board, "persistent promotion failure", touches: ["src/persistent.cs"]);
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask task = AddTask(board, "persistent promotion failure", touches: ["src/persistent.cs"]);
         AddEvent(repo.Root, task.Id, "promotion_reverted", new { reason = "worktree_failed", failures = 1 });
         AddEvent(repo.Root, task.Id, "promotion_reverted", new { reason = "worktree_failed", failures = 2 });
         var worktree = board.WorktreePath(task.Id);
@@ -257,11 +257,11 @@ public sealed class LifecycleCoverageTests
             : new GitResult(0, string.Empty, string.Empty);
 
         // Act
-        var claimed = board.ClaimNext("worker");
+        FleetTask? claimed = board.ClaimNext("worker");
 
         // Assert
         Assert.Null(claimed);
-        var blocked = board.GetTask(task.Id, includeReviews: true);
+        FleetTask blocked = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Blocked, blocked.Status);
         Assert.Equal(0, blocked.Attempts);
         Assert.Null(blocked.Owner);
@@ -272,9 +272,9 @@ public sealed class LifecycleCoverageTests
             blocked.BlockedReason);
         Assert.Single(blocked.Events!, item => item.Kind == "promotion_blocked");
         Assert.Equal(2, blocked.Events!.Count(item => item.Kind == "promotion_reverted"));
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
         Assert.Equal(0, status.ActionableBacklog);
-        var blockedStatus = Assert.Single(status.Blocked);
+        BlockedTask blockedStatus = Assert.Single(status.Blocked);
         Assert.Equal(task.Id, blockedStatus.Id);
         Assert.Equal(
             "automatic promotion failed 3 times: worktree creation failed",
@@ -288,8 +288,8 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var task = AddTask(board, "blocked promotion", touches: ["src/blocked.cs"]);
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask task = AddTask(board, "blocked promotion", touches: ["src/blocked.cs"]);
         SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Blocked;
@@ -297,12 +297,12 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var claimed = board.ClaimNext("worker");
+        FleetTask? claimed = board.ClaimNext("worker");
 
         // Assert
         Assert.Null(claimed);
         Assert.Empty(git.RunCalls);
-        var stored = board.GetTask(task.Id);
+        FleetTask stored = board.GetTask(task.Id);
         Assert.Equal(TaskStatus.Blocked, stored.Status);
         Assert.Equal(
             "automatic promotion failed 3 times: worktree creation failed",
@@ -316,8 +316,8 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var task = AddTask(board, "recover promotion", touches: ["src/recover.cs"]);
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask task = AddTask(board, "recover promotion", touches: ["src/recover.cs"]);
         SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Blocked;
@@ -326,7 +326,7 @@ public sealed class LifecycleCoverageTests
         _ = board.Unblock(task.Id);
 
         // Act
-        var claimed = board.ClaimNext("worker");
+        FleetTask? claimed = board.ClaimNext("worker");
 
         // Assert
         Assert.NotNull(claimed);
@@ -346,15 +346,15 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var task = AddReady(board, "stale directory");
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask task = AddReady(board, "stale directory");
         var stale = board.WorktreePath(task.Id);
         Directory.CreateDirectory(stale);
         var leftover = Path.Combine(stale, "leftover.txt");
         File.WriteAllText(leftover, "partial\n");
 
         // Act
-        var claimed = board.ClaimNext("worker");
+        FleetTask? claimed = board.ClaimNext("worker");
 
         // Assert
         Assert.NotNull(claimed);
@@ -378,14 +378,14 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var task = AddReady(board, "stale file");
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask task = AddReady(board, "stale file");
         var stale = board.WorktreePath(task.Id);
         Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
         File.WriteAllText(stale, "not a worktree\n");
 
         // Act
-        var claimed = board.ClaimNext("worker");
+        FleetTask? claimed = board.ClaimNext("worker");
 
         // Assert
         Assert.NotNull(claimed);
@@ -412,13 +412,13 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         Configure(repo.Root, config => config.Wip.Doing = 2);
-        var first = OpenClaimBoard(repo.Root, new ClaimGit(), new ClaimFileSystem());
+        FleetBoard first = OpenClaimBoard(repo.Root, new ClaimGit(), new ClaimFileSystem());
         _ = AddReady(first, "parallel one");
         _ = AddReady(first, "parallel two");
-        var second = OpenClaimBoard(repo.Root, new ClaimGit(), new ClaimFileSystem());
+        FleetBoard second = OpenClaimBoard(repo.Root, new ClaimGit(), new ClaimFileSystem());
 
         // Act
-        var claimed = await Task.WhenAll(
+        FleetTask?[] claimed = await Task.WhenAll(
             Task.Run(() => first.ClaimNext("worker-1")),
             Task.Run(() => second.ClaimNext("worker-2")));
 
@@ -444,20 +444,20 @@ public sealed class LifecycleCoverageTests
                 ? new UnauthorizedAccessException("denied")
                 : new IOException("busy"),
         };
-        var board = OpenClaimBoard(repo.Root, git, files);
-        var task = AddReady(board, "undeletable stale path");
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
+        FleetTask task = AddReady(board, "undeletable stale path");
         var stale = board.WorktreePath(task.Id);
         Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
         File.WriteAllText(stale, "not a worktree\n");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.ClaimTask(task.Id));
+        FleetException error = Assert.Throws<FleetException>(() => board.ClaimTask(task.Id));
 
         // Assert
         Assert.Equal("worktree_error", error.Code);
         Assert.Contains("cannot discard stale worktree path", error.Message, StringComparison.Ordinal);
         Assert.Contains(unauthorized ? "denied" : "busy", error.Message, StringComparison.Ordinal);
-        var reverted = board.GetTask(task.Id, includeReviews: true);
+        FleetTask reverted = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Ready, reverted.Status);
         Assert.Null(reverted.Owner);
         Assert.Null(reverted.LeaseUntil);
@@ -480,7 +480,7 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
         var path = board.WorktreePath("T-0001");
         Directory.CreateDirectory(Path.Combine(path, ".git"));
 
@@ -502,10 +502,10 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new ClaimGit();
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.EnsureWorktree("../outside"));
+        FleetException error = Assert.Throws<FleetException>(() => board.EnsureWorktree("../outside"));
 
         // Assert
         Assert.Equal("worktree_error", error.Code);
@@ -531,11 +531,11 @@ public sealed class LifecycleCoverageTests
                 : new GitResult(0, string.Empty, string.Empty),
         };
         var files = new ClaimFileSystem();
-        var board = OpenClaimBoard(repo.Root, git, files);
+        FleetBoard board = OpenClaimBoard(repo.Root, git, files);
         var path = board.WorktreePath("T-0001");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.EnsureWorktree("T-0001"));
+        FleetException error = Assert.Throws<FleetException>(() => board.EnsureWorktree("T-0001"));
 
         // Assert
         Assert.Equal("worktree_error", error.Code);
@@ -554,15 +554,15 @@ public sealed class LifecycleCoverageTests
     public void ClaimTaskUsesTheRequestedLease()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "claim directly");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "claim directly");
 
-        var claimed = board.ClaimTask(task.Id, "worker", "session-2", leaseMinutes: 15);
+        FleetTask claimed = board.ClaimTask(task.Id, "worker", "session-2", leaseMinutes: 15);
 
         Assert.Equal(TaskStatus.Doing, claimed.Status);
         Assert.Equal("worker", claimed.Owner);
         Assert.Equal("session-2", claimed.OwnerSession);
-        var lease = FleetTime.Parse(claimed.LeaseUntil);
+        DateTimeOffset? lease = FleetTime.Parse(claimed.LeaseUntil);
         Assert.NotNull(lease);
         Assert.InRange(
             lease.Value,
@@ -575,11 +575,11 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = AddTask(board, "promote me", touches: ["src/promote.cs"]);
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.Equal(1, status.ActionableBacklog);
@@ -595,13 +595,13 @@ public sealed class LifecycleCoverageTests
         // Arrange
         using var repo = new Repo();
         Configure(repo.Root, config => config.Wip.Doing = 1);
-        var board = TestBoards.Open(repo.Root);
-        var active = AddReady(board, "already doing");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask active = AddReady(board, "already doing");
         SetState(repo.Root, active.Id, entity => entity.Status = TaskStatus.Doing);
-        var waiting = AddReady(board, "waiting for capacity");
+        FleetTask waiting = AddReady(board, "waiting for capacity");
 
         // Act
-        var claimed = board.ClaimNext("worker");
+        FleetTask? claimed = board.ClaimNext("worker");
 
         // Assert
         Assert.Null(claimed);
@@ -614,12 +614,12 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = AddTask(board, "higher priority backlog", priority: 10);
         _ = AddTask(board, "lower priority ready", ready: true, priority: 20);
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.Equal(1, status.ActionableBacklog);
@@ -632,12 +632,12 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "held by user");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "held by user");
         SetState(repo.Root, task.Id, entity => entity.Owner = "human");
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.Equal(0, status.ActionableBacklog);
@@ -653,13 +653,13 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var cancelled = AddTask(board, "superseded prerequisite", acceptance: string.Empty);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask cancelled = AddTask(board, "superseded prerequisite", acceptance: string.Empty);
         SetState(repo.Root, cancelled.Id, entity => entity.Status = TaskStatus.Cancelled);
-        var dependent = AddTask(board, "dependent ready", ready: true, dependsOn: [cancelled.Id]);
+        FleetTask dependent = AddTask(board, "dependent ready", ready: true, dependsOn: [cancelled.Id]);
 
         // Act
-        var claimed = board.ClaimTask(dependent.Id, "worker");
+        FleetTask claimed = board.ClaimTask(dependent.Id, "worker");
 
         // Assert
         Assert.Equal(TaskStatus.Doing, claimed.Status);
@@ -671,12 +671,12 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var blocker = AddTask(board, "active prerequisite", acceptance: string.Empty);
-        var dependent = AddTask(board, "dependent ready", ready: true, dependsOn: [blocker.Id]);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask blocker = AddTask(board, "active prerequisite", acceptance: string.Empty);
+        FleetTask dependent = AddTask(board, "dependent ready", ready: true, dependsOn: [blocker.Id]);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.ClaimTask(dependent.Id, "worker"));
+        FleetException error = Assert.Throws<FleetException>(() => board.ClaimTask(dependent.Id, "worker"));
 
         // Assert
         Assert.Equal("not_claimable", error.Code);
@@ -689,12 +689,12 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var blocker = AddTask(board, "unrefined blocker", acceptance: string.Empty);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask blocker = AddTask(board, "unrefined blocker", acceptance: string.Empty);
         _ = AddTask(board, "ready but blocked", ready: true, dependsOn: [blocker.Id]);
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.True(status.Stalled);
@@ -707,7 +707,7 @@ public sealed class LifecycleCoverageTests
     public void ResolveBaseRefPrefersTheRemoteRefThenFallsBackToConfiguredRefs()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         GitRunner.Ensure(repo.Root, "remote", "add", "origin", repo.Root);
 
         // The remote exists but has no fetched base yet, so the configured
@@ -722,7 +722,7 @@ public sealed class LifecycleCoverageTests
     public void ResolveBaseRefFallsBackToHeadWhenNoCandidateExists()
     {
         using var repo = new Repo(commit: false);
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
 
         Assert.Equal("HEAD", board.ResolveBaseRef());
     }
@@ -733,10 +733,10 @@ public sealed class LifecycleCoverageTests
     public void AttachSessionStoresTheSessionAndLogsIt()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "attach session");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "attach session");
 
-        var attached = board.AttachSession(task.Id, "session-3", "worker");
+        FleetTask attached = board.AttachSession(task.Id, "session-3", "worker");
 
         Assert.Equal("session-3", attached.OwnerSession);
         Assert.Contains(
@@ -748,32 +748,32 @@ public sealed class LifecycleCoverageTests
     public void HeartbeatExtendsTheLeaseAndRejectsInactiveTasks()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "heartbeat");
-        var claimed = board.ClaimNext("worker", "session-4")!;
-        var idle = AddReady(board, "idle heartbeat");
+        FleetTask claimed = board.ClaimNext("worker", "session-4")!;
+        FleetTask idle = AddReady(board, "idle heartbeat");
 
-        var beat = board.Heartbeat(claimed.Id, 10);
-        var lease = FleetTime.Parse(beat.LeaseUntil);
+        FleetTask beat = board.Heartbeat(claimed.Id, 10);
+        DateTimeOffset? lease = FleetTime.Parse(beat.LeaseUntil);
         Assert.NotNull(lease);
         Assert.InRange(
             lease.Value,
             DateTimeOffset.UtcNow.AddMinutes(9),
             DateTimeOffset.UtcNow.AddMinutes(11));
 
-        var defaulted = board.Heartbeat(claimed.Id);
-        var defaultLease = FleetTime.Parse(defaulted.LeaseUntil);
+        FleetTask defaulted = board.Heartbeat(claimed.Id);
+        DateTimeOffset? defaultLease = FleetTime.Parse(defaulted.LeaseUntil);
         Assert.NotNull(defaultLease);
         Assert.InRange(
             defaultLease.Value,
             DateTimeOffset.UtcNow.AddMinutes(89),
             DateTimeOffset.UtcNow.AddMinutes(91));
 
-        var notInProgress = Assert.Throws<FleetException>(() => board.Heartbeat(idle.Id));
+        FleetException notInProgress = Assert.Throws<FleetException>(() => board.Heartbeat(idle.Id));
         Assert.Equal("not_in_progress", notInProgress.Code);
         Assert.Contains("task_not_in_progress", notInProgress.AlsoCodes);
 
-        var unknown = Assert.Throws<FleetException>(() => board.Heartbeat("T-9999"));
+        FleetException unknown = Assert.Throws<FleetException>(() => board.Heartbeat("T-9999"));
         Assert.Equal("unknown_task", unknown.Code);
     }
 
@@ -781,12 +781,12 @@ public sealed class LifecycleCoverageTests
     public void CheckpointAppendsNotesAndHonorsTheLeaseOption()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "checkpoint");
-        var claimed = board.ClaimNext("worker")!;
+        FleetTask claimed = board.ClaimNext("worker")!;
         var extended = board.Heartbeat(claimed.Id, 30).LeaseUntil;
 
-        var withoutLease = board.Checkpoint(
+        FleetTask withoutLease = board.Checkpoint(
             claimed.Id,
             "  first note  ",
             "  do next  ",
@@ -796,11 +796,11 @@ public sealed class LifecycleCoverageTests
         Assert.Contains("first note", withoutLease.Checkpoint, StringComparison.Ordinal);
         Assert.Contains("NEXT: do next", withoutLease.Checkpoint, StringComparison.Ordinal);
 
-        var noteOnly = board.Checkpoint(claimed.Id, "second note");
+        FleetTask noteOnly = board.Checkpoint(claimed.Id, "second note");
 
         Assert.Contains("second note", noteOnly.Checkpoint, StringComparison.Ordinal);
         Assert.Equal(1, CountOccurrences(noteOnly.Checkpoint, "NEXT:"));
-        var lease = FleetTime.Parse(noteOnly.LeaseUntil);
+        DateTimeOffset? lease = FleetTime.Parse(noteOnly.LeaseUntil);
         Assert.NotNull(lease);
         Assert.InRange(
             lease.Value,
@@ -808,14 +808,14 @@ public sealed class LifecycleCoverageTests
             DateTimeOffset.UtcNow.AddMinutes(91));
 
         _ = board.BlockTask(claimed.Id, "waiting");
-        var blockedNote = board.Checkpoint(claimed.Id, "blocked note");
+        FleetTask blockedNote = board.Checkpoint(claimed.Id, "blocked note");
         Assert.Contains("blocked note", blockedNote.Checkpoint, StringComparison.Ordinal);
 
-        var idle = AddReady(board, "idle checkpoint");
-        var invalid = Assert.Throws<FleetException>(() => board.Checkpoint(idle.Id, "nope"));
+        FleetTask idle = AddReady(board, "idle checkpoint");
+        FleetException invalid = Assert.Throws<FleetException>(() => board.Checkpoint(idle.Id, "nope"));
         Assert.Equal("invalid_state", invalid.Code);
 
-        var unknown = Assert.Throws<FleetException>(() => board.Checkpoint("T-9999", "nope"));
+        FleetException unknown = Assert.Throws<FleetException>(() => board.Checkpoint("T-9999", "nope"));
         Assert.Equal("unknown_task", unknown.Code);
     }
 
@@ -823,11 +823,11 @@ public sealed class LifecycleCoverageTests
     public void HandoffReturnsTheTaskToReadyWithACheckpoint()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "handoff");
-        var claimed = board.ClaimNext("worker", "session-5")!;
+        FleetTask claimed = board.ClaimNext("worker", "session-5")!;
 
-        var handed = board.Handoff(claimed.Id, "half done", "finish the rest");
+        FleetTask handed = board.Handoff(claimed.Id, "half done", "finish the rest");
 
         Assert.Equal(TaskStatus.Ready, handed.Status);
         Assert.Null(handed.Owner);
@@ -852,8 +852,8 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new SubmitGit { OutResult = "abc123" };
         var files = new SubmitFileSystem(directoryExists: true);
-        var board = OpenSubmitBoard(repo.Root, git, files);
-        var task = AddTask(board, "submit collaboration");
+        FleetBoard board = OpenSubmitBoard(repo.Root, git, files);
+        FleetTask task = AddTask(board, "submit collaboration");
         var worktree = board.WorktreePath(task.Id);
         SetState(repo.Root, task.Id, entity =>
         {
@@ -866,7 +866,7 @@ public sealed class LifecycleCoverageTests
         var eventsBefore = board.GetTask(task.Id, includeReviews: true).Events!.Count;
 
         // Act
-        var submitted = board.Submit(
+        FleetTask submitted = board.Submit(
             task.Id,
             "done",
             head: " abc123 ",
@@ -879,9 +879,9 @@ public sealed class LifecycleCoverageTests
         Assert.Null(submitted.Owner);
         Assert.Null(submitted.OwnerSession);
         Assert.Null(submitted.LeaseUntil);
-        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        IReadOnlyList<TaskEventRecord> events = board.GetTask(task.Id, includeReviews: true).Events!;
         Assert.Equal(eventsBefore + 1, events.Count);
-        var submittedEvent = Assert.Single(events, item => item.Kind == "submitted");
+        TaskEventRecord submittedEvent = Assert.Single(events, item => item.Kind == "submitted");
         Assert.Equal("worker", submittedEvent.Actor);
         Assert.Equal("done", submittedEvent.Data.GetProperty("summary").GetString());
         Assert.Equal("abc123", submittedEvent.Data.GetProperty("head_sha").GetString());
@@ -893,10 +893,10 @@ public sealed class LifecycleCoverageTests
                 .Select(item => item.GetString() ?? string.Empty)
                 .ToArray());
         Assert.Equal([worktree], files.DirectoryChecks);
-        var statusCall = Assert.Single(git.RunCalls);
+        (string Root, string[] Arguments) statusCall = Assert.Single(git.RunCalls);
         Assert.Equal(worktree, statusCall.Root);
         Assert.Equal(["status", "--porcelain"], statusCall.Arguments);
-        var headCall = Assert.Single(git.OutCalls);
+        (string Root, string[] Arguments) headCall = Assert.Single(git.OutCalls);
         Assert.Equal(worktree, headCall.Root);
         Assert.Equal(["rev-parse", "HEAD"], headCall.Arguments);
     }
@@ -915,8 +915,8 @@ public sealed class LifecycleCoverageTests
         config.TddEnabled = true;
         config.Save(repo.Root, TestFiles.FileSystem);
         var git = new SubmitGit();
-        var board = OpenSubmitBoard(repo.Root, git, new SubmitFileSystem(directoryExists: true));
-        var task = AddTask(board, "submit without worktree");
+        FleetBoard board = OpenSubmitBoard(repo.Root, git, new SubmitFileSystem(directoryExists: true));
+        FleetTask task = AddTask(board, "submit without worktree");
         SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Doing;
@@ -930,7 +930,7 @@ public sealed class LifecycleCoverageTests
         AddEvent(repo.Root, task.Id, "tdd_revert", new { command = "dotnet test", tests = ProvingTests, reason = string.Empty, head_sha = "rev0001" });
 
         // Act
-        var submitted = board.Submit(task.Id, "done", head: "tip0000", evidence: "tests pass");
+        FleetTask submitted = board.Submit(task.Id, "done", head: "tip0000", evidence: "tests pass");
 
         // Assert
         Assert.Equal(TaskStatus.Review, submitted.Status);
@@ -956,8 +956,8 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new SubmitGit { RunResult = new GitResult(0, "?? dirty.txt\n", string.Empty) };
         var files = new SubmitFileSystem(directoryExists: true);
-        var board = OpenSubmitBoard(repo.Root, git, files);
-        var task = AddTask(board, "submit rejection");
+        FleetBoard board = OpenSubmitBoard(repo.Root, git, files);
+        FleetTask task = AddTask(board, "submit rejection");
         var worktree = board.WorktreePath(task.Id);
         SetState(repo.Root, task.Id, entity =>
         {
@@ -971,17 +971,17 @@ public sealed class LifecycleCoverageTests
             entity.OwnerSession = "session-submit";
             entity.LeaseUntil = "2026-12-31T00:00:00Z";
         });
-        var before = board.GetTask(task.Id, includeReviews: true);
+        FleetTask before = board.GetTask(task.Id, includeReviews: true);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Submit(task.Id, head: null));
+        FleetException error = Assert.Throws<FleetException>(() => board.Submit(task.Id, head: null));
 
         // Assert
         Assert.Equal(expectedCode, error.Code);
         Assert.Equal(
             expectedMessage ?? $"worktree {worktree} has uncommitted changes; commit them before submitting",
             error.Message);
-        var after = board.GetTask(task.Id, includeReviews: true);
+        FleetTask after = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Doing, after.Status);
         Assert.Null(after.HeadSha);
         Assert.Equal("worker", after.Owner);
@@ -993,7 +993,7 @@ public sealed class LifecycleCoverageTests
         if (hasWorktree)
         {
             Assert.Equal([worktree], files.DirectoryChecks);
-            var statusCall = Assert.Single(git.RunCalls);
+            (string Root, string[] Arguments) statusCall = Assert.Single(git.RunCalls);
             Assert.Equal(worktree, statusCall.Root);
             Assert.Equal(["status", "--porcelain"], statusCall.Arguments);
         }
@@ -1013,8 +1013,8 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "dirty real worktree");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "dirty real worktree");
         var worktree = InitRepository(board.WorktreePath(task.Id));
         File.WriteAllText(Path.Combine(worktree, "dirty.txt"), "uncommitted\n");
         SetState(repo.Root, task.Id, entity =>
@@ -1024,7 +1024,7 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Submit(task.Id, head: "abc"));
+        FleetException error = Assert.Throws<FleetException>(() => board.Submit(task.Id, head: "abc"));
 
         // Assert
         Assert.Equal("dirty_worktree", error.Code);
@@ -1044,18 +1044,18 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "idle review");
-        var before = board.GetTask(task.Id, includeReviews: true);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "idle review");
+        FleetTask before = board.GetTask(task.Id, includeReviews: true);
 
         // Act
-        var invalid = Assert.Throws<FleetException>(
+        FleetException invalid = Assert.Throws<FleetException>(
             () => board.RecordReview(task.Id, "primary", ReviewVerdict.Approve));
 
         // Assert
         Assert.Equal("invalid_state", invalid.Code);
         Assert.Equal($"cannot review {task.Id} in status backlog", invalid.Message);
-        var after = board.GetTask(task.Id, includeReviews: true);
+        FleetTask after = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Backlog, after.Status);
         Assert.Empty(after.Reviews!);
         Assert.Empty(after.Verifications!);
@@ -1068,8 +1068,8 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "review block");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "review block");
         SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Review;
@@ -1080,7 +1080,7 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var blocked = board.RecordReview(
+        FleetTask blocked = board.RecordReview(
             task.Id,
             "fallback",
             ReviewVerdict.Block,
@@ -1096,19 +1096,19 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(
             $"\n[{blocked.UpdatedAt}] REVIEW BLOCK (fallback): needs work\n",
             blocked.Checkpoint);
-        var stored = board.GetTask(task.Id, includeReviews: true);
-        var review = Assert.Single(stored.Reviews!);
+        FleetTask stored = board.GetTask(task.Id, includeReviews: true);
+        ReviewRecord review = Assert.Single(stored.Reviews!);
         Assert.Equal("fallback", review.ModelFamily);
         Assert.Equal(ReviewVerdict.Block, review.Verdict);
         Assert.Equal("needs work", review.Summary);
         Assert.Empty(review.Findings);
         Assert.Equal("reviewer-session", review.Session);
         Assert.Equal("reviewed-head", review.HeadSha);
-        var reviewEvent = Assert.Single(stored.Events!, item => item.Kind == "review");
+        TaskEventRecord reviewEvent = Assert.Single(stored.Events!, item => item.Kind == "review");
         Assert.Equal("BLOCK", reviewEvent.Data.GetProperty("verdict").GetString());
         Assert.Equal("fallback", reviewEvent.Data.GetProperty("model").GetString());
         Assert.Equal("needs work", reviewEvent.Data.GetProperty("summary").GetString());
-        var blockedEvent = Assert.Single(stored.Events!, item => item.Kind == "review_blocked");
+        TaskEventRecord blockedEvent = Assert.Single(stored.Events!, item => item.Kind == "review_blocked");
         Assert.Equal("fallback", blockedEvent.Data.GetProperty("model").GetString());
     }
 
@@ -1117,8 +1117,8 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "review approval");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "review approval");
         SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Review;
@@ -1128,7 +1128,7 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var reviewed = board.RecordReview(
+        FleetTask reviewed = board.RecordReview(
             task.Id,
             "primary",
             ReviewVerdict.ApproveWithNotes,
@@ -1143,13 +1143,13 @@ public sealed class LifecycleCoverageTests
         Assert.Equal("2026-12-31T00:00:00Z", reviewed.LeaseUntil);
         Assert.Equal(string.Empty, reviewed.Checkpoint);
         Assert.Equal(1, reviewed.Approvals);
-        var stored = board.GetTask(task.Id, includeReviews: true);
-        var review = Assert.Single(stored.Reviews!);
+        FleetTask stored = board.GetTask(task.Id, includeReviews: true);
+        ReviewRecord review = Assert.Single(stored.Reviews!);
         Assert.Equal(ReviewVerdict.ApproveWithNotes, review.Verdict);
         Assert.Equal("good", review.Summary);
         Assert.Equal("minor note", review.Findings);
         Assert.Equal("supplied-head", review.HeadSha);
-        var reviewEvent = Assert.Single(stored.Events!, item => item.Kind == "review");
+        TaskEventRecord reviewEvent = Assert.Single(stored.Events!, item => item.Kind == "review");
         Assert.Equal("APPROVE_WITH_NOTES", reviewEvent.Data.GetProperty("verdict").GetString());
         Assert.DoesNotContain(stored.Events!, item => item.Kind == "review_blocked");
     }
@@ -1159,18 +1159,18 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "idle verify");
-        var before = board.GetTask(task.Id, includeReviews: true);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "idle verify");
+        FleetTask before = board.GetTask(task.Id, includeReviews: true);
 
         // Act
-        var invalid = Assert.Throws<FleetException>(
+        FleetException invalid = Assert.Throws<FleetException>(
             () => board.RecordVerification(task.Id, VerificationStatus.Pass));
 
         // Assert
         Assert.Equal("invalid_state", invalid.Code);
         Assert.Equal($"cannot verify {task.Id} in status backlog", invalid.Message);
-        var after = board.GetTask(task.Id, includeReviews: true);
+        FleetTask after = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Backlog, after.Status);
         Assert.Empty(after.Reviews!);
         Assert.Empty(after.Verifications!);
@@ -1183,8 +1183,8 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "verify pass");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "verify pass");
         SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Review;
@@ -1195,7 +1195,7 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var verified = board.RecordVerification(
+        FleetTask verified = board.RecordVerification(
             task.Id,
             VerificationStatus.Pass,
             "evidence",
@@ -1208,13 +1208,13 @@ public sealed class LifecycleCoverageTests
         Assert.Equal("session-verify", verified.OwnerSession);
         Assert.Equal("2026-12-31T00:00:00Z", verified.LeaseUntil);
         Assert.Equal(string.Empty, verified.Checkpoint);
-        var stored = board.GetTask(task.Id, includeReviews: true);
-        var verification = Assert.Single(stored.Verifications!);
+        FleetTask stored = board.GetTask(task.Id, includeReviews: true);
+        VerificationRecord verification = Assert.Single(stored.Verifications!);
         Assert.Equal(VerificationStatus.Pass, verification.Status);
         Assert.Equal("evidence", verification.Evidence);
         Assert.Equal("verifier-session", verification.Session);
         Assert.Equal("verified-head", verification.HeadSha);
-        var verificationEvent = Assert.Single(stored.Events!, item => item.Kind == "verification");
+        TaskEventRecord verificationEvent = Assert.Single(stored.Events!, item => item.Kind == "verification");
         Assert.Equal("PASS", verificationEvent.Data.GetProperty("status").GetString());
         Assert.Equal("verifier", verificationEvent.Actor);
     }
@@ -1224,8 +1224,8 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "verify fail");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "verify fail");
         SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Review;
@@ -1236,7 +1236,7 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var failed = board.RecordVerification(
+        FleetTask failed = board.RecordVerification(
             task.Id,
             VerificationStatus.Fail,
             "tests failed",
@@ -1251,12 +1251,12 @@ public sealed class LifecycleCoverageTests
         Assert.Equal(
             $"\n[{failed.UpdatedAt}] VERIFICATION FAIL: tests failed\n",
             failed.Checkpoint);
-        var stored = board.GetTask(task.Id, includeReviews: true);
-        var verification = Assert.Single(stored.Verifications!);
+        FleetTask stored = board.GetTask(task.Id, includeReviews: true);
+        VerificationRecord verification = Assert.Single(stored.Verifications!);
         Assert.Equal(VerificationStatus.Fail, verification.Status);
         Assert.Equal("tests failed", verification.Evidence);
         Assert.Equal("supplied-head", verification.HeadSha);
-        var verificationEvent = Assert.Single(stored.Events!, item => item.Kind == "verification");
+        TaskEventRecord verificationEvent = Assert.Single(stored.Events!, item => item.Kind == "verification");
         Assert.Equal("FAIL", verificationEvent.Data.GetProperty("status").GetString());
         Assert.Equal("verifier", verificationEvent.Actor);
     }
@@ -1266,11 +1266,11 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "idle finish", reviewCount: 0);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "idle finish", reviewCount: 0);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("invalid_state", error.Code);
@@ -1283,12 +1283,12 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "unapproved", reviewCount: 2);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "unapproved", reviewCount: 2);
         SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("review_incomplete", error.Code);
@@ -1303,13 +1303,13 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "partial", reviewCount: 2);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "partial", reviewCount: 2);
         SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
         _ = board.RecordReview(task.Id, "primary", ReviewVerdict.Approve, summary: "ok");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("review_incomplete", error.Code);
@@ -1324,13 +1324,13 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "degraded finish", reviewCount: 2);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "degraded finish", reviewCount: 2);
         SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
         _ = board.RecordReview(task.Id, "primary", ReviewVerdict.Approve, summary: "ok");
 
         // Act
-        var finished = board.Finish(task.Id, "done", degradedReason: "single reviewer");
+        FleetTask finished = board.Finish(task.Id, "done", degradedReason: "single reviewer");
 
         // Assert
         Assert.Equal(TaskStatus.Done, finished.Status);
@@ -1347,12 +1347,12 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "unverified", reviewCount: 0, verifyRequired: true);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "unverified", reviewCount: 0, verifyRequired: true);
         SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("verify_incomplete", error.Code);
@@ -1365,13 +1365,13 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "verified", reviewCount: 0, verifyRequired: true);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "verified", reviewCount: 0, verifyRequired: true);
         SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
         _ = board.RecordVerification(task.Id, VerificationStatus.Pass, "pass");
 
         // Act
-        var finished = board.Finish(task.Id);
+        FleetTask finished = board.Finish(task.Id);
 
         // Assert
         Assert.Equal(TaskStatus.Done, finished.Status);
@@ -1382,12 +1382,12 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "standard force", reviewCount: 0, risk: TaskRisk.Standard);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "standard force", reviewCount: 0, risk: TaskRisk.Standard);
         SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id, force: true));
+        FleetException error = Assert.Throws<FleetException>(() => board.Finish(task.Id, force: true));
 
         // Assert
         Assert.Equal("invalid_force", error.Code);
@@ -1400,12 +1400,12 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "trivial force", risk: TaskRisk.Trivial);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "trivial force", risk: TaskRisk.Trivial);
         SetState(repo.Root, task.Id, entity => entity.Status = TaskStatus.Review);
 
         // Act
-        var finished = board.Finish(task.Id, force: true);
+        FleetTask finished = board.Finish(task.Id, force: true);
 
         // Assert
         Assert.Equal(TaskStatus.Done, finished.Status);
@@ -1420,8 +1420,8 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "dirty worktree", reviewCount: 0);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "dirty worktree", reviewCount: 0);
         var worktree = InitRepository(board.WorktreePath(task.Id));
         File.WriteAllText(Path.Combine(worktree, "dirty.txt"), "x\n");
         SetState(repo.Root, task.Id, entity =>
@@ -1431,7 +1431,7 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("dirty_worktree", error.Code);
@@ -1446,8 +1446,8 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "moved worktree", reviewCount: 0);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "moved worktree", reviewCount: 0);
         var worktree = InitRepository(board.WorktreePath(task.Id));
         _ = Commit(worktree, "committed");
         SetState(repo.Root, task.Id, entity =>
@@ -1458,7 +1458,7 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException error = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("candidate_moved", error.Code);
@@ -1474,8 +1474,8 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "clean worktree", reviewCount: 0);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "clean worktree", reviewCount: 0);
         var worktree = InitRepository(board.WorktreePath(task.Id));
         SetState(repo.Root, task.Id, entity =>
         {
@@ -1484,7 +1484,7 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var finished = board.Finish(task.Id);
+        FleetTask finished = board.Finish(task.Id);
 
         // Assert
         Assert.Equal(TaskStatus.Done, finished.Status);
@@ -1506,8 +1506,8 @@ public sealed class LifecycleCoverageTests
             WorktreeHead = "reviewed-head",
         };
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "report only");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "report only");
         var worktree = board.WorktreePath(task.Id);
         var branch = FleetBoard.BranchName(task.Id);
         _ = new FleetDeliveries(repo.Root, TestClocks.Real(), files).Save(new DeliveryRecord
@@ -1520,20 +1520,20 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var finished = board.Finish(task.Id);
+        FleetTask finished = board.Finish(task.Id);
 
         // Assert
         Assert.Equal(TaskStatus.Done, finished.Status);
         Assert.NotNull(finished.IntegratedAt);
         Assert.NotNull(finished.CompletedAt);
         Assert.Equal(baseSha, finished.IntegrationSha);
-        var stored = board.GetTask(task.Id, includeReviews: true);
+        FleetTask stored = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Done, stored.Status);
         Assert.Equal(baseSha, stored.IntegrationSha);
-        var evidence = Assert.Single(stored.Events!, item => item.Kind == "finish_no_diff");
+        TaskEventRecord evidence = Assert.Single(stored.Events!, item => item.Kind == "finish_no_diff");
         Assert.Equal("origin/release", evidence.Data.GetProperty("base_ref").GetString());
         Assert.Equal(0, evidence.Data.GetProperty("ahead").GetInt32());
-        var finishedEvent = Assert.Single(stored.Events!, item => item.Kind == "finished");
+        TaskEventRecord finishedEvent = Assert.Single(stored.Events!, item => item.Kind == "finished");
         Assert.Equal("origin/release", finishedEvent.Data.GetProperty("no_diff_base").GetString());
         Assert.Contains("origin/release", git.RefChecks);
         Assert.Contains(
@@ -1556,19 +1556,19 @@ public sealed class LifecycleCoverageTests
         var baseSha = new string('b', 40);
         var git = new FinishGit { BaseHeadSha = baseSha, WorktreeHead = "reviewed-head" };
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "report only configured base");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "report only configured base");
         var worktree = board.WorktreePath(task.Id);
         var branch = FleetBoard.BranchName(task.Id);
 
         // Act
-        var finished = board.Finish(task.Id);
+        FleetTask finished = board.Finish(task.Id);
 
         // Assert
         Assert.Equal(TaskStatus.Done, finished.Status);
         Assert.Equal(baseSha, finished.IntegrationSha);
         Assert.NotNull(finished.IntegratedAt);
-        var evidence = Assert.Single(
+        TaskEventRecord evidence = Assert.Single(
             board.GetTask(task.Id, includeReviews: true).Events!,
             item => item.Kind == "finish_no_diff");
         Assert.Equal("origin/main", evidence.Data.GetProperty("base_ref").GetString());
@@ -1589,13 +1589,13 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit { BaseHeadSha = new string('c', 40) };
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "report only projection");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "report only projection");
         var worktree = board.WorktreePath(task.Id);
         var branch = FleetBoard.BranchName(task.Id);
 
         // Act
-        var shown = board.GetTask(task.Id);
+        FleetTask shown = board.GetTask(task.Id);
 
         // Assert
         Assert.True(shown.CanFinish);
@@ -1620,12 +1620,12 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit();
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "report only list");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "report only list");
         var worktree = board.WorktreePath(task.Id);
 
         // Act
-        var listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
+        FleetTask listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
 
         // Assert
         Assert.Equal(task.Id, listed.Id);
@@ -1641,13 +1641,13 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit { Ahead = "1" };
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "delivered change detail");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "delivered change detail");
         var worktree = board.WorktreePath(task.Id);
         var branch = FleetBoard.BranchName(task.Id);
 
         // Act
-        var shown = board.GetTask(task.Id);
+        FleetTask shown = board.GetTask(task.Id);
 
         // Assert
         Assert.False(shown.CanFinish);
@@ -1666,13 +1666,13 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit { Ahead = "1" };
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "delivered change list");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "delivered change list");
         var worktree = board.WorktreePath(task.Id);
         var branch = FleetBoard.BranchName(task.Id);
 
         // Act
-        var listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
+        FleetTask listed = Assert.Single(board.ListTasks(status: TaskStatus.Review));
 
         // Assert
         Assert.Equal(task.Id, listed.Id);
@@ -1691,9 +1691,9 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit();
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddTask(board, "integrated no-diff finish", reviewCount: 0);
-        var integratedAt = "2026-12-01T00:00:00Z";
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddTask(board, "integrated no-diff finish", reviewCount: 0);
+        const string integratedAt = "2026-12-01T00:00:00Z";
         SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Done;
@@ -1703,7 +1703,7 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.Empty(status.DoneUnintegrated);
@@ -1720,9 +1720,9 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit();
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddTask(board, "archived no-diff finish", reviewCount: 0);
-        var integratedAt = "2026-12-01T00:00:00Z";
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddTask(board, "archived no-diff finish", reviewCount: 0);
+        const string integratedAt = "2026-12-01T00:00:00Z";
         SetState(repo.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Done;
@@ -1732,14 +1732,14 @@ public sealed class LifecycleCoverageTests
         });
 
         // Act
-        var archived = board.ArchiveTask(task.Id, "cleanup");
+        FleetTask archived = board.ArchiveTask(task.Id, "cleanup");
 
         // Assert
         Assert.NotNull(archived.ArchivedAt);
-        var stored = board.GetTask(task.Id, includeReviews: true);
+        FleetTask stored = board.GetTask(task.Id, includeReviews: true);
         Assert.NotNull(stored.ArchivedAt);
         Assert.Equal(archived.ArchivedAt, stored.ArchivedAt);
-        var archivedEvent = Assert.Single(stored.Events!, item => item.Kind == "archived");
+        TaskEventRecord archivedEvent = Assert.Single(stored.Events!, item => item.Kind == "archived");
         Assert.Equal("cleanup", archivedEvent.Data.GetProperty("reason").GetString());
         Assert.Equal("done", archivedEvent.Data.GetProperty("previous_status").GetString());
         Assert.Empty(board.ListTasks());
@@ -1756,14 +1756,14 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit { Ahead = "1" };
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "delivered change");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "delivered change");
         var worktree = board.WorktreePath(task.Id);
         var branch = FleetBoard.BranchName(task.Id);
         var eventsBefore = board.GetTask(task.Id, includeReviews: true).Events!.Count;
 
         // Act
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
@@ -1771,7 +1771,7 @@ public sealed class LifecycleCoverageTests
             $"refs/heads/{branch} is 1 commit(s) ahead of origin/main",
             rejected.Message,
             StringComparison.Ordinal);
-        var stored = board.GetTask(task.Id, includeReviews: true);
+        FleetTask stored = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Review, stored.Status);
         Assert.Null(stored.IntegratedAt);
         Assert.Equal(eventsBefore, stored.Events!.Count);
@@ -1790,13 +1790,13 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit { Ahead = "1", WorktreeHead = "origin/main" };
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "report only detached");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "report only detached");
         var worktree = board.WorktreePath(task.Id);
         var branch = FleetBoard.BranchName(task.Id);
 
         // Act
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
@@ -1825,12 +1825,12 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit { Ahead = null };
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "report only", entity => entity.Branch = "missing-branch");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "report only", entity => entity.Branch = "missing-branch");
         var worktree = board.WorktreePath(task.Id);
 
         // Act
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
@@ -1853,12 +1853,12 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit();
         var files = new FinishFileSystem(static _ => false);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "missing worktree");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "missing worktree");
         var worktree = board.WorktreePath(task.Id);
 
         // Act
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
@@ -1879,11 +1879,11 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit { BaseExists = false };
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "locally merged");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "locally merged");
 
         // Act
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
@@ -1903,11 +1903,11 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit();
         var files = new FinishFileSystem(static _ => false);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "no worktree", entity => entity.Worktree = null);
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "no worktree", entity => entity.Worktree = null);
 
         // Act
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
+        FleetException rejected = Assert.Throws<FleetException>(() => board.Finish(task.Id));
 
         // Assert
         Assert.Equal("delivery_incomplete", rejected.Code);
@@ -1928,8 +1928,8 @@ public sealed class LifecycleCoverageTests
         using var repo = new Repo();
         var git = new FinishGit { Ahead = "1" };
         var files = new FinishFileSystem(static _ => true);
-        var board = OpenFinishBoard(repo.Root, git, files);
-        var task = AddReviewTask(board, "duplicate delivery");
+        FleetBoard board = OpenFinishBoard(repo.Root, git, files);
+        FleetTask task = AddReviewTask(board, "duplicate delivery");
         var worktree = board.WorktreePath(task.Id);
         var branch = FleetBoard.BranchName(task.Id);
         var path = FleetRoot.DeliveriesPath(repo.Root);
@@ -1945,10 +1945,10 @@ public sealed class LifecycleCoverageTests
             """);
 
         // Act
-        var listed = board.ListTasks();
+        IReadOnlyList<FleetTask> listed = board.ListTasks();
 
         // Assert
-        var projected = Assert.Single(listed);
+        FleetTask projected = Assert.Single(listed);
         Assert.Equal(task.Id, projected.Id);
         Assert.False(projected.CanFinish);
         Assert.Contains("origin/main", git.RefChecks);
@@ -1965,27 +1965,27 @@ public sealed class LifecycleCoverageTests
     public void CancelRejectsInProgressAndTerminalWork()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "doing cancel");
-        var doing = board.ClaimNext("worker")!;
-        var inProgress = Assert.Throws<FleetException>(() => board.CancelTask(doing.Id, "stop"));
+        FleetTask doing = board.ClaimNext("worker")!;
+        FleetException inProgress = Assert.Throws<FleetException>(() => board.CancelTask(doing.Id, "stop"));
         Assert.Equal("invalid_state", inProgress.Code);
 
-        var review = AddTask(board, "review cancel");
+        FleetTask review = AddTask(board, "review cancel");
         SetState(repo.Root, review.Id, entity => entity.Status = TaskStatus.Review);
-        var inReview = Assert.Throws<FleetException>(() => board.CancelTask(review.Id, "stop"));
+        FleetException inReview = Assert.Throws<FleetException>(() => board.CancelTask(review.Id, "stop"));
         Assert.Equal("invalid_state", inReview.Code);
 
-        var done = AddTask(board, "done cancel");
+        FleetTask done = AddTask(board, "done cancel");
         SetState(repo.Root, done.Id, entity => entity.Status = TaskStatus.Done);
-        var finished = Assert.Throws<FleetException>(() => board.CancelTask(done.Id, "stop"));
+        FleetException finished = Assert.Throws<FleetException>(() => board.CancelTask(done.Id, "stop"));
         Assert.Equal("invalid_state", finished.Code);
 
-        var unknown = Assert.Throws<FleetException>(() => board.CancelTask("T-9999", "stop"));
+        FleetException unknown = Assert.Throws<FleetException>(() => board.CancelTask("T-9999", "stop"));
         Assert.Equal("unknown_task", unknown.Code);
 
-        var idle = AddTask(board, "idle cancel");
-        var cancelled = board.CancelTask(idle.Id, "obsolete");
+        FleetTask idle = AddTask(board, "idle cancel");
+        FleetTask cancelled = board.CancelTask(idle.Id, "obsolete");
 
         Assert.Equal(TaskStatus.Cancelled, cancelled.Status);
         Assert.Equal("obsolete", cancelled.BlockedReason);
@@ -1999,12 +1999,12 @@ public sealed class LifecycleCoverageTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "terminal block");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "terminal block");
         SetState(repo.Root, task.Id, entity => entity.Status = status);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.BlockTask(task.Id, "again"));
+        FleetException error = Assert.Throws<FleetException>(() => board.BlockTask(task.Id, "again"));
 
         // Assert
         Assert.Equal("invalid_state", error.Code);
@@ -2017,12 +2017,12 @@ public sealed class LifecycleCoverageTests
     public void UnblockReturnsBlockedTasksToReadyWithAFreshRetryBudget()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "unblock");
-        var claimed = board.ClaimNext("worker")!;
+        FleetTask claimed = board.ClaimNext("worker")!;
         _ = board.BlockTask(claimed.Id, "waiting");
 
-        var unblocked = board.Unblock(claimed.Id);
+        FleetTask unblocked = board.Unblock(claimed.Id);
 
         Assert.Equal(TaskStatus.Ready, unblocked.Status);
         Assert.Equal(0, unblocked.Attempts);
@@ -2033,11 +2033,11 @@ public sealed class LifecycleCoverageTests
             board.GetTask(claimed.Id, includeReviews: true).Events!,
             item => item.Kind == "unblocked");
 
-        var unknown = Assert.Throws<FleetException>(() => board.Unblock("T-9999"));
+        FleetException unknown = Assert.Throws<FleetException>(() => board.Unblock("T-9999"));
         Assert.Equal("unknown_task", unknown.Code);
 
-        var idle = AddTask(board, "idle unblock");
-        var invalid = Assert.Throws<FleetException>(() => board.Unblock(idle.Id));
+        FleetTask idle = AddTask(board, "idle unblock");
+        FleetException invalid = Assert.Throws<FleetException>(() => board.Unblock(idle.Id));
         Assert.Equal("invalid_state", invalid.Code);
     }
 
@@ -2045,12 +2045,12 @@ public sealed class LifecycleCoverageTests
     public void RetryRequeuesUnfinishedTasksOnly()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var blocked = AddTask(board, "blocked retry");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask blocked = AddTask(board, "blocked retry");
         _ = board.BlockTask(blocked.Id, "waiting");
         SetState(repo.Root, blocked.Id, entity => entity.Attempts = 2);
 
-        var retried = board.Retry(blocked.Id);
+        FleetTask retried = board.Retry(blocked.Id);
 
         Assert.Equal(TaskStatus.Ready, retried.Status);
         Assert.Equal(0, retried.Attempts);
@@ -2060,17 +2060,17 @@ public sealed class LifecycleCoverageTests
             board.GetTask(blocked.Id, includeReviews: true).Events!,
             item => item.Kind == "retry");
 
-        var done = AddTask(board, "done retry");
+        FleetTask done = AddTask(board, "done retry");
         SetState(repo.Root, done.Id, entity => entity.Status = TaskStatus.Done);
-        var finished = Assert.Throws<FleetException>(() => board.Retry(done.Id));
+        FleetException finished = Assert.Throws<FleetException>(() => board.Retry(done.Id));
         Assert.Equal("invalid_state", finished.Code);
 
-        var cancelled = AddTask(board, "cancelled retry");
+        FleetTask cancelled = AddTask(board, "cancelled retry");
         SetState(repo.Root, cancelled.Id, entity => entity.Status = TaskStatus.Cancelled);
-        var cancelledError = Assert.Throws<FleetException>(() => board.Retry(cancelled.Id));
+        FleetException cancelledError = Assert.Throws<FleetException>(() => board.Retry(cancelled.Id));
         Assert.Equal("invalid_state", cancelledError.Code);
 
-        var unknown = Assert.Throws<FleetException>(() => board.Retry("T-9999"));
+        FleetException unknown = Assert.Throws<FleetException>(() => board.Retry("T-9999"));
         Assert.Equal("unknown_task", unknown.Code);
     }
 
@@ -2081,9 +2081,9 @@ public sealed class LifecycleCoverageTests
     {
         using var repo = new Repo();
         Configure(repo.Root, config => config.Wip.Doing = 8);
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
 
-        var noLease = AddTask(board, "no lease");
+        FleetTask noLease = AddTask(board, "no lease");
         SetState(repo.Root, noLease.Id, entity =>
         {
             entity.Status = TaskStatus.Doing;
@@ -2091,23 +2091,23 @@ public sealed class LifecycleCoverageTests
             entity.Attempts = 2;
         });
 
-        var expiredTask = AddReady(board, "expired lease");
-        var expired = board.ClaimTask(expiredTask.Id, "worker", null, leaseMinutes: -5);
+        FleetTask expiredTask = AddReady(board, "expired lease");
+        FleetTask expired = board.ClaimTask(expiredTask.Id, "worker", null, leaseMinutes: -5);
 
-        var liveTask = AddReady(board, "live lease");
-        var live = board.ClaimTask(liveTask.Id, "worker", null, leaseMinutes: 90);
+        FleetTask liveTask = AddReady(board, "live lease");
+        FleetTask live = board.ClaimTask(liveTask.Id, "worker", null, leaseMinutes: 90);
 
-        var recovered = board.Recover();
+        IReadOnlyList<RecoveredTask> recovered = board.Recover();
 
         Assert.Equal(2, recovered.Count);
-        var requeuedNoLease = Assert.Single(recovered, item => item.Id == noLease.Id);
+        RecoveredTask requeuedNoLease = Assert.Single(recovered, item => item.Id == noLease.Id);
         Assert.Equal(TaskStatus.Ready, requeuedNoLease.Status);
         Assert.Null(requeuedNoLease.Reason);
-        var requeuedExpired = Assert.Single(recovered, item => item.Id == expired.Id);
+        RecoveredTask requeuedExpired = Assert.Single(recovered, item => item.Id == expired.Id);
         Assert.Equal(TaskStatus.Ready, requeuedExpired.Status);
         Assert.Null(requeuedExpired.Reason);
 
-        var noLeaseState = board.GetTask(noLease.Id);
+        FleetTask noLeaseState = board.GetTask(noLease.Id);
         Assert.Equal(TaskStatus.Ready, noLeaseState.Status);
         Assert.Null(noLeaseState.Owner);
         Assert.Null(noLeaseState.LeaseUntil);
@@ -2131,18 +2131,18 @@ public sealed class LifecycleCoverageTests
             config.MaxAttempts = 1;
             config.Wip.Doing = 8;
         });
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "exhausted lease");
-        var claimed = board.ClaimTask(task.Id, "worker", null, leaseMinutes: -5);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "exhausted lease");
+        FleetTask claimed = board.ClaimTask(task.Id, "worker", null, leaseMinutes: -5);
         Assert.Equal(1, claimed.Attempts);
 
-        var recovered = board.Recover();
+        IReadOnlyList<RecoveredTask> recovered = board.Recover();
 
-        var entry = Assert.Single(recovered);
+        RecoveredTask entry = Assert.Single(recovered);
         Assert.Equal(task.Id, entry.Id);
         Assert.Equal(TaskStatus.Blocked, entry.Status);
         Assert.Equal("lease expired after 1 attempts", entry.Reason);
-        var blocked = board.GetTask(task.Id);
+        FleetTask blocked = board.GetTask(task.Id);
         Assert.Equal(TaskStatus.Blocked, blocked.Status);
         Assert.Equal("lease expired after 1 attempts", blocked.BlockedReason);
         Assert.Null(blocked.Owner);
@@ -2155,17 +2155,17 @@ public sealed class LifecycleCoverageTests
     public void LifecycleGuardsRejectMissingTasksAndUnexpectedStatuses()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddTask(board, "guards");
-        using var database = new FleetDbContextFactory(repo.Root).Create();
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddTask(board, "guards");
+        using FleetDbContext database = new FleetDbContextFactory(repo.Root).Create();
 
-        var unknown = Assert.Throws<FleetException>(() => FleetBoard.RequireTask(database, "T-9999"));
+        FleetException unknown = Assert.Throws<FleetException>(() => FleetBoard.RequireTask(database, "T-9999"));
         Assert.Equal("unknown_task", unknown.Code);
-        var entity = FleetBoard.RequireTask(database, task.Id);
+        TaskEntity entity = FleetBoard.RequireTask(database, task.Id);
         Assert.Equal(task.Id, entity.Id);
 
         FleetBoard.RequireStatus(entity, TaskStatus.Backlog, "unexpected");
-        var invalid = Assert.Throws<FleetException>(
+        FleetException invalid = Assert.Throws<FleetException>(
             () => FleetBoard.RequireStatus(entity, TaskStatus.Doing, "cannot move", "not_claimable"));
         Assert.Equal("not_claimable", invalid.Code);
         Assert.Equal("cannot move", invalid.Message);
@@ -2175,8 +2175,8 @@ public sealed class LifecycleCoverageTests
     public void RequeueExpiredLeavesTasksThatAreNoLongerInProgressAlone()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var idle = AddTask(board, "idle requeue");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask idle = AddTask(board, "idle requeue");
 
         var released = board.RequeueExpired(idle.Id, 1, TaskStatus.Ready, null, "fleetd");
 
@@ -2188,8 +2188,8 @@ public sealed class LifecycleCoverageTests
     public void RequeueExpiredReleasesExpiredDoingTasks()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var doing = AddTask(board, "doing requeue");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask doing = AddTask(board, "doing requeue");
         SetState(repo.Root, doing.Id, entity => entity.Status = TaskStatus.Doing);
 
         var released = board.RequeueExpired(doing.Id, 0, TaskStatus.Ready, null, "fleetd");
@@ -2202,9 +2202,9 @@ public sealed class LifecycleCoverageTests
     public void RequeueExpiredRejectsUnknownTasks()
     {
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
 
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => board.RequeueExpired("T-9999", 1, TaskStatus.Ready, null, "fleetd"));
 
         Assert.Equal("unknown_task", error.Code);
@@ -2217,9 +2217,9 @@ public sealed class LifecycleCoverageTests
     {
         using var repo = new Repo();
         Configure(repo.Root, config => config.Wip.Doing = 8);
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "renewed");
-        var claimed = board.ClaimTask(task.Id, "worker", null, leaseMinutes: leaseMinutesNow);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "renewed");
+        FleetTask claimed = board.ClaimTask(task.Id, "worker", null, leaseMinutes: leaseMinutesNow);
         Assert.Equal(1, claimed.Attempts);
 
         var released = board.RequeueExpired(task.Id, scannedAttempts, TaskStatus.Ready, null, "fleetd");
@@ -2243,7 +2243,7 @@ public sealed class LifecycleCoverageTests
         IReadOnlyList<string>? touches = null,
         IReadOnlyList<string>? dependsOn = null)
     {
-        var created = board.AddTask(new AddTaskRequest
+        FleetTask created = board.AddTask(new AddTaskRequest
         {
             Title = title,
             Acceptance = acceptance,
@@ -2285,7 +2285,7 @@ public sealed class LifecycleCoverageTests
         string title,
         Action<TaskEntity>? configure = null)
     {
-        var task = AddTask(board, title, reviewCount: 0);
+        FleetTask task = AddTask(board, title, reviewCount: 0);
         SetState(board.Root, task.Id, entity =>
         {
             entity.Status = TaskStatus.Review;
@@ -2306,8 +2306,8 @@ public sealed class LifecycleCoverageTests
 
     private static void SetState(string root, string taskId, Action<TaskEntity> mutate)
     {
-        using var database = new FleetDbContextFactory(root).Create();
-        var entity = database.Tasks.Single(task => task.Id == taskId);
+        using FleetDbContext database = new FleetDbContextFactory(root).Create();
+        TaskEntity entity = database.Tasks.Single(task => task.Id == taskId);
         mutate(entity);
         entity.UpdatedAt = FleetTime.Format(DateTimeOffset.UtcNow);
         database.SaveChanges();
@@ -2315,7 +2315,7 @@ public sealed class LifecycleCoverageTests
 
     private static void AddEvent(string root, string taskId, string kind, object data)
     {
-        using var database = new FleetDbContextFactory(root).Create();
+        using FleetDbContext database = new FleetDbContextFactory(root).Create();
         database.LogEvent(TestClocks.Real(), taskId, kind, "worker", data);
         database.SaveChanges();
     }
@@ -2341,17 +2341,8 @@ public sealed class LifecycleCoverageTests
     private static int CountOccurrences(string text, string value) =>
         text.Split(value, StringSplitOptions.None).Length - 1;
 
-    private static FleetBoard OpenSubmitBoard(string root, IGit git, IFleetFileSystem files)
-    {
-        var processes = new SystemProcessRunner();
-        return TestBoards.Open(
-            root,
-            new FileSystemAttachmentStore(root),
-            git,
-            new SystemDeliveryProcess(processes, git),
-            processes,
-            files);
-    }
+    private static FleetBoard OpenSubmitBoard(string root, IGit git, IFleetFileSystem files) =>
+        OpenClaimBoard(root, git, files);
 
     private static FleetBoard OpenClaimBoard(string root, IGit git, IFleetFileSystem files) =>
         OpenFinishBoard(root, git, files);
@@ -2493,35 +2484,48 @@ public sealed class LifecycleCoverageTests
         public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null)
         {
             OutCalls.Add((root, [.. arguments]));
-            if (arguments.Count == 3
-                && arguments[0] == "remote"
-                && arguments[1] == "get-url"
-                && arguments[2] == "origin")
+            return ResolveOut(arguments, fallback);
+        }
+
+        private string? ResolveOut(IReadOnlyList<string> arguments, string? fallback)
+        {
+            if (IsRemoteOrigin(arguments))
             {
                 return RemoteUrl ?? fallback;
             }
 
-            if (arguments.Count == 3
-                && arguments[0] == "rev-list"
-                && arguments[1] == "--count")
+            if (IsRevListCount(arguments))
             {
                 return Ahead ?? fallback;
             }
 
-            if (arguments.Count == 2
-                && arguments[0] == "rev-parse"
-                && arguments[1] == "HEAD")
+            if (IsWorktreeHead(arguments))
             {
                 return WorktreeHead ?? fallback;
             }
 
-            if (arguments.Count == 2 && arguments[0] == "rev-parse")
+            if (IsRevParse(arguments))
             {
                 return BaseHeadSha ?? fallback;
             }
 
             return fallback;
         }
+
+        private static bool IsRemoteOrigin(IReadOnlyList<string> arguments) =>
+            arguments.Count == 3
+            && arguments[0] == "remote"
+            && arguments[1] == "get-url"
+            && arguments[2] == "origin";
+
+        private static bool IsRevListCount(IReadOnlyList<string> arguments) =>
+            arguments.Count == 3 && arguments[0] == "rev-list" && arguments[1] == "--count";
+
+        private static bool IsWorktreeHead(IReadOnlyList<string> arguments) =>
+            arguments.Count == 2 && arguments[0] == "rev-parse" && arguments[1] == "HEAD";
+
+        private static bool IsRevParse(IReadOnlyList<string> arguments) =>
+            arguments.Count == 2 && arguments[0] == "rev-parse";
 
         public bool BranchExists(string root, string branch) => false;
 
@@ -2610,11 +2614,9 @@ public sealed class LifecycleCoverageTests
 
     private sealed class ClaimGit : IGit
     {
-        public string? RemoteUrl { get; init; }
+        public HashSet<string> Branches { get; } = [with(StringComparer.Ordinal)];
 
-        public HashSet<string> Branches { get; } = new(StringComparer.Ordinal);
-
-        public HashSet<string> Refs { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> Refs { get; } = [with(StringComparer.Ordinal)];
 
         public Func<string[], GitResult>? RunHandler { get; set; }
 
@@ -2640,7 +2642,7 @@ public sealed class LifecycleCoverageTests
                 && arguments[1] == "get-url"
                 && arguments[2] == "origin")
             {
-                return RemoteUrl ?? fallback;
+                return fallback;
             }
 
             if (arguments.Count == 2
@@ -2811,10 +2813,10 @@ public sealed class SubmitRulesTests
     public void RequireDoingAcceptsOnlyDoingTasks(TaskStatus status, string? expectedCode)
     {
         // Arrange
-        var taskId = "T-0001";
+        const string taskId = "T-0001";
 
         // Act
-        var error = Record.Exception(() => SubmitRules.RequireDoing(taskId, status));
+        Exception error = Record.Exception(() => SubmitRules.RequireDoing(taskId, status));
 
         // Assert
         if (expectedCode is null)
@@ -2823,7 +2825,7 @@ public sealed class SubmitRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal(expectedCode, fleetError.Code);
             Assert.Equal(["task_not_in_progress"], fleetError.AlsoCodes);
             Assert.Contains("T-0001 is not in progress", fleetError.Message, StringComparison.Ordinal);
@@ -2837,10 +2839,10 @@ public sealed class SubmitRulesTests
     public void RequireWorktreeAcceptsOnlyAnExistingDirectory(bool directoryExists, string? expectedCode)
     {
         // Arrange
-        var worktree = "wt";
+        const string worktree = "wt";
 
         // Act
-        var error = Record.Exception(() => SubmitRules.RequireWorktree(worktree, directoryExists));
+        Exception error = Record.Exception(() => SubmitRules.RequireWorktree(worktree, directoryExists));
 
         // Assert
         if (expectedCode is null)
@@ -2849,7 +2851,7 @@ public sealed class SubmitRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal(expectedCode, fleetError.Code);
             Assert.Equal("worktree wt is missing", fleetError.Message);
         }
@@ -2869,11 +2871,11 @@ public sealed class SubmitRulesTests
         string? expectedMessage)
     {
         // Arrange
-        var worktree = "wt";
+        const string worktree = "wt";
         var status = new GitResult(exitCode, stdOut, string.Empty);
 
         // Act
-        var error = Record.Exception(() => SubmitRules.RequireClean(worktree, status));
+        Exception error = Record.Exception(() => SubmitRules.RequireClean(worktree, status));
 
         // Assert
         if (expectedCode is null)
@@ -2882,7 +2884,7 @@ public sealed class SubmitRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal(expectedCode, fleetError.Code);
             Assert.Equal(expectedMessage, fleetError.Message);
         }
@@ -2932,7 +2934,7 @@ public sealed class SubmitRulesTests
         // from the table row.
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => SubmitRules.ResolveHead(worktree, suppliedHead, actualHead));
 
         // Assert
@@ -2955,10 +2957,10 @@ public sealed class FinishRulesTests
     public void RequireReviewAcceptsOnlyReviewTasks(TaskStatus status, string? expectedMessage)
     {
         // Arrange
-        var taskId = "T-0001";
+        const string taskId = "T-0001";
 
         // Act
-        var error = Record.Exception(() => FinishRules.RequireReview(taskId, status));
+        Exception error = Record.Exception(() => FinishRules.RequireReview(taskId, status));
 
         // Assert
         if (expectedMessage is null)
@@ -2967,7 +2969,7 @@ public sealed class FinishRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal("invalid_state", fleetError.Code);
             Assert.Equal(expectedMessage, fleetError.Message);
         }
@@ -2985,10 +2987,10 @@ public sealed class FinishRulesTests
         string? expectedCode)
     {
         // Arrange
-        var taskId = "T-0001";
+        const string taskId = "T-0001";
 
         // Act
-        var error = Record.Exception(
+        Exception error = Record.Exception(
             () => FinishRules.RequireMergedDeliveryOrNoDiff(
                 taskId,
                 remoteDeliveryMissing,
@@ -3002,7 +3004,7 @@ public sealed class FinishRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal(expectedCode, fleetError.Code);
             Assert.Equal(
                 "T-0001 has no merged remote delivery; origin/main cannot be resolved. "
@@ -3027,10 +3029,10 @@ public sealed class FinishRulesTests
         string? expectedCode)
     {
         // Arrange
-        var taskId = "T-0001";
+        const string taskId = "T-0001";
 
         // Act
-        var error = Record.Exception(
+        Exception error = Record.Exception(
             () => FinishRules.RequireReviews(taskId, reviewCount, approvals, degradedReason));
 
         // Assert
@@ -3040,7 +3042,7 @@ public sealed class FinishRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal(expectedCode, fleetError.Code);
             Assert.Equal(
                 $"T-0001 has {approvals}/{reviewCount} approving reviewers; "
@@ -3059,10 +3061,10 @@ public sealed class FinishRulesTests
         string? expectedCode)
     {
         // Arrange
-        var taskId = "T-0001";
+        const string taskId = "T-0001";
 
         // Act
-        var error = Record.Exception(
+        Exception error = Record.Exception(
             () => FinishRules.RequireVerification(taskId, verifyRequired, verified));
 
         // Assert
@@ -3072,7 +3074,7 @@ public sealed class FinishRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal(expectedCode, fleetError.Code);
             Assert.Equal("T-0001 requires a PASS verification", fleetError.Message);
         }
@@ -3093,7 +3095,7 @@ public sealed class FinishRulesTests
         // The force flag and risk come from the table row.
 
         // Act
-        var error = Record.Exception(() => FinishRules.RequireForce(force, risk));
+        Exception error = Record.Exception(() => FinishRules.RequireForce(force, risk));
 
         // Assert
         if (expectedCode is null)
@@ -3102,7 +3104,7 @@ public sealed class FinishRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal(expectedCode, fleetError.Code);
             Assert.Equal("--force is only allowed on trivial-risk tasks", fleetError.Message);
         }
@@ -3118,7 +3120,7 @@ public sealed class FinishRulesTests
         // The porcelain status comes from the table row.
 
         // Act
-        var error = Record.Exception(() => FinishRules.RequireCleanWorktree(porcelainStatus));
+        Exception error = Record.Exception(() => FinishRules.RequireCleanWorktree(porcelainStatus));
 
         // Assert
         Assert.Null(error);
@@ -3133,7 +3135,7 @@ public sealed class FinishRulesTests
         // The porcelain status comes from the table row.
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FinishRules.RequireCleanWorktree(porcelainStatus));
 
         // Assert
@@ -3158,7 +3160,7 @@ public sealed class FinishRulesTests
         // The reviewed and actual heads come from the table row.
 
         // Act
-        var error = Record.Exception(
+        Exception error = Record.Exception(
             () => FinishRules.RequireHeadUnmoved(reviewedHead, actualHead));
 
         // Assert
@@ -3168,7 +3170,7 @@ public sealed class FinishRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal(expectedCode, fleetError.Code);
             Assert.Equal("worktree moved after review", fleetError.Message);
         }
@@ -3190,10 +3192,10 @@ public sealed class ReviewRulesTests
     public void RequireReviewAcceptsOnlyReviewTasks(TaskStatus status, string? expectedMessage)
     {
         // Arrange
-        var taskId = "T-0001";
+        const string taskId = "T-0001";
 
         // Act
-        var error = Record.Exception(() => ReviewRules.RequireReview(taskId, status));
+        Exception error = Record.Exception(() => ReviewRules.RequireReview(taskId, status));
 
         // Assert
         if (expectedMessage is null)
@@ -3202,7 +3204,7 @@ public sealed class ReviewRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal("invalid_state", fleetError.Code);
             Assert.Equal(expectedMessage, fleetError.Message);
         }
@@ -3310,10 +3312,10 @@ public sealed class VerificationRulesTests
     public void RequireReviewAcceptsOnlyReviewTasks(TaskStatus status, string? expectedMessage)
     {
         // Arrange
-        var taskId = "T-0001";
+        const string taskId = "T-0001";
 
         // Act
-        var error = Record.Exception(() => VerificationRules.RequireReview(taskId, status));
+        Exception error = Record.Exception(() => VerificationRules.RequireReview(taskId, status));
 
         // Assert
         if (expectedMessage is null)
@@ -3322,7 +3324,7 @@ public sealed class VerificationRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal("invalid_state", fleetError.Code);
             Assert.Equal(expectedMessage, fleetError.Message);
         }
@@ -3411,7 +3413,7 @@ public sealed class ClaimRulesTests
         string? expectedReason)
     {
         // Arrange
-        var capacity = AllowCapacity();
+        CapacityPlan capacity = AllowCapacity();
 
         // Act
         var reason = ClaimRules.ReadyReason(
@@ -3457,7 +3459,7 @@ public sealed class ClaimRulesTests
             Reason = "capacity paused",
             Snapshot = Snapshot(),
         };
-        var active = Enumerable.Range(1, activeCount)
+        FleetBoard.ActiveWork[] active = Enumerable.Range(1, activeCount)
             .Select(index => new FleetBoard.ActiveWork(
                 $"T-{index + 100:0000}",
                 TaskSize.Xs,
@@ -3492,7 +3494,7 @@ public sealed class ClaimRulesTests
         string? expectedReason)
     {
         // Arrange
-        var active = hasActive
+        FleetBoard.ActiveWork[] active = hasActive
             ? [new FleetBoard.ActiveWork(activeId, TaskSize.Xs, [activeTouch])]
             : Array.Empty<FleetBoard.ActiveWork>();
 
@@ -3530,7 +3532,7 @@ public sealed class ClaimRulesTests
         string? expectedReason)
     {
         // Arrange
-        var capacity = AllowCapacity();
+        CapacityPlan capacity = AllowCapacity();
 
         // Act
         var reason = ClaimRules.BacklogReason(
@@ -3634,7 +3636,7 @@ public sealed class WorktreeRulesTests
 
         // Act
         string? resolved = null;
-        var error = Record.Exception(
+        Exception error = Record.Exception(
             () => resolved = WorktreeRules.ResolveManagedPath(root, worktreeDir, candidate));
 
         // Assert
@@ -3645,7 +3647,7 @@ public sealed class WorktreeRulesTests
         }
         else
         {
-            var fleetError = Assert.IsType<FleetException>(error);
+            FleetException fleetError = Assert.IsType<FleetException>(error);
             Assert.Equal("worktree_error", fleetError.Code);
             Assert.Contains(
                 "refusing to manage a path outside the worktree directory",
@@ -3689,7 +3691,7 @@ public sealed class WorktreeRulesTests
         // The observed path facts come from the table row.
 
         // Act
-        var plan = WorktreeRules.PlanFor(
+        WorktreePathPlan plan = WorktreeRules.PlanFor(
             gitDirectoryExists,
             gitFileExists,
             pathDirectoryExists,
@@ -3734,7 +3736,7 @@ public sealed class WorktreeRulesTests
         // The observed path facts come from the table row.
 
         // Act
-        var target = WorktreeRules.RemovalTarget(directoryExists, fileExists);
+        WorktreeRemovalTarget target = WorktreeRules.RemovalTarget(directoryExists, fileExists);
 
         // Assert
         Assert.Equal(expected, target.ToString());
@@ -3773,7 +3775,7 @@ public sealed class WorktreeRecoveryRulesTests
         // The recovery inputs and expected decision come from the table row.
 
         // Act
-        var decision = WorktreeRecoveryRules.Decide(
+        WorktreeRecoveryDecision decision = WorktreeRecoveryRules.Decide(
             promoteBacklog,
             internalRetry,
             priorPromotionFailures,

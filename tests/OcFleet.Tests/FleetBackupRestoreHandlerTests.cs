@@ -27,7 +27,7 @@ public sealed class FleetBackupRestoreHandlerTests
         var query = new RestoreFleetQuery { Root = "/repo", Replace = true };
 
         // Act
-        var result = handler.Execute("/exports/fleet.zip", query);
+        ImportFleetResult result = handler.Execute("/exports/fleet.zip", query);
 
         // Assert
         Assert.Equal(
@@ -40,7 +40,7 @@ public sealed class FleetBackupRestoreHandlerTests
         Assert.Equal(["read:/exports/fleet.zip"], reader.Reads);
         Assert.Equal(FleetRoot.BackupStagingPath("/repo"), reader.ExtractStaging[0]);
         Assert.Equal(FleetRoot.BackupStagingPath("/repo"), staged.StagingRoots[0]);
-        var apply = Assert.Single(target.Applied);
+        (string Root, string StagingRoot, BackupImportPlan Plan) apply = Assert.Single(target.Applied);
         Assert.Equal("/repo", apply.Root);
         Assert.Equal(FleetRoot.BackupStagingPath("/repo"), apply.StagingRoot);
         Assert.Equal(["board.sqlite3", "rules.json"], apply.Plan.Entries.Select(entry => entry.Path));
@@ -73,7 +73,7 @@ public sealed class FleetBackupRestoreHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new RestoreFleetQuery { Root = "/repo" }));
 
         // Assert
@@ -101,7 +101,7 @@ public sealed class FleetBackupRestoreHandlerTests
             lockPort);
 
         // Act
-        var result = handler.Execute(
+        ImportFleetResult result = handler.Execute(
             "/exports/fleet.zip",
             new RestoreFleetQuery { Root = "/repo", Replace = false });
 
@@ -127,7 +127,7 @@ public sealed class FleetBackupRestoreHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new RestoreFleetQuery { Root = "  ", Replace = true }));
 
         // Assert
@@ -156,7 +156,7 @@ public sealed class FleetBackupRestoreHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new RestoreFleetQuery { Root = "/repo", Replace = true }));
 
         // Assert
@@ -182,7 +182,7 @@ public sealed class FleetBackupRestoreHandlerTests
         var handler = new RestoreFleetHandler(reader, new BackupArchiveValidator(), staged, target, lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new RestoreFleetQuery { Root = "/repo", Replace = true }));
 
         // Assert
@@ -215,7 +215,7 @@ public sealed class FleetBackupRestoreHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new RestoreFleetQuery { Root = "/repo", Replace = true }));
 
         // Assert
@@ -247,7 +247,7 @@ public sealed class FleetBackupRestoreHandlerTests
             lockPort);
 
         // Act
-        var result = handler.Execute("/exports/fleet.zip", new RestoreFleetQuery { Root = "/repo", Replace = true });
+        ImportFleetResult result = handler.Execute("/exports/fleet.zip", new RestoreFleetQuery { Root = "/repo", Replace = true });
 
         // Assert
         Assert.Equal("/exports/fleet.zip", result.Archive);
@@ -274,7 +274,7 @@ public sealed class FleetBackupRestoreHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetBackupRestore.Execute("  ", new RestoreFleetQuery { Root = "/repo", Replace = true }, handler));
 
         // Assert
@@ -300,7 +300,7 @@ public sealed class FleetBackupRestoreHandlerTests
             lockPort);
 
         // Act
-        var result = FleetBackupRestore.Execute(
+        ImportFleetResult result = FleetBackupRestore.Execute(
             "/exports/fleet.zip",
             new RestoreFleetQuery { Root = "/repo", Replace = true },
             handler);
@@ -327,7 +327,7 @@ public sealed class FleetBackupRestoreHandlerTests
             lockPort);
 
         // Act
-        var result = handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" });
+        ImportFleetResult result = handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" });
 
         // Assert
         Assert.Equal(
@@ -359,7 +359,7 @@ public sealed class FleetBackupRestoreHandlerTests
             lockPort);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => handler.Execute("/exports/fleet.zip", new ImportFleetQuery { Root = "/repo" }));
 
         // Assert
