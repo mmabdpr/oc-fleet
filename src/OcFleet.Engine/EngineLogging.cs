@@ -77,7 +77,7 @@ internal static class EngineMethods
         }
 
         if (parameters.ValueKind == JsonValueKind.Object
-            && parameters.TryGetProperty("name", out var name)
+            && parameters.TryGetProperty("name", out JsonElement name)
             && name.ValueKind == JsonValueKind.String)
         {
             var toolName = name.GetString()!;
@@ -140,7 +140,7 @@ internal static class EngineMethods
     {
         if (string.Equals(method, "tool", StringComparison.Ordinal)
             && parameters.ValueKind == JsonValueKind.Object
-            && parameters.TryGetProperty("input", out var input)
+            && parameters.TryGetProperty("input", out JsonElement input)
             && input.ValueKind == JsonValueKind.Object)
         {
             return input;
@@ -171,7 +171,7 @@ internal static class EngineMethods
         JsonElement loggingParameters)
     {
         if (loggingParameters.ValueKind == JsonValueKind.Object
-            && loggingParameters.TryGetProperty("session", out var session))
+            && loggingParameters.TryGetProperty("session", out JsonElement session))
         {
             return session.ValueKind == JsonValueKind.String
                 ? NormalizeIdentifier(session.GetString())
@@ -186,7 +186,7 @@ internal static class EngineMethods
     private static string? ReadIdentifier(JsonElement element, string name)
     {
         return element.ValueKind == JsonValueKind.Object
-            && element.TryGetProperty(name, out var value)
+            && element.TryGetProperty(name, out JsonElement value)
             && value.ValueKind == JsonValueKind.String
                 ? NormalizeIdentifier(value.GetString())
                 : null;
@@ -425,7 +425,7 @@ internal sealed class EngineLog : IEngineLog
 
     public void RequestRejected(OperationContext operation, string? method, string reason)
     {
-        var fields = method is null
+        LogFields fields = method is null
             ? LogFields.From(("reason", LogValue.FromText(reason)))
             : LogFields.From(
                 ("reason", LogValue.FromText(reason)),
@@ -548,7 +548,7 @@ internal sealed class EngineLog : IEngineLog
     public void PeakHourDecision(OperationContext operation, bool active, string? window)
     {
         var state = active ? "paused" : "running";
-        var fields = window is null
+        LogFields fields = window is null
             ? LogFields.From(("state", LogValue.FromText(state)))
             : LogFields.From(("state", LogValue.FromText(state)), ("window", LogValue.FromText(window)));
         Emit(operation, "engine.peak_hours.decision", LogLevel.Info, fields: fields);
@@ -600,7 +600,7 @@ internal sealed class EngineLog : IEngineLog
     /// </summary>
     internal void ReportDrops(LogDropTelemetry drops)
     {
-        foreach (var reason in Enum.GetValues<LogDropReason>())
+        foreach (LogDropReason reason in Enum.GetValues<LogDropReason>())
         {
             var total = drops.Dropped(reason);
             var reported = reportedDrops[(int)reason];
@@ -621,10 +621,15 @@ internal sealed class EngineLog : IEngineLog
     internal static string ReasonText(LogDropReason reason) =>
         JsonNamingPolicy.SnakeCaseLower.ConvertName(reason.ToString());
 
-    internal static string? NormalizeDispatchError(string? errorCode) =>
-        errorCode is null
-            ? null
-            : DispatchErrors.Contains(errorCode) ? errorCode : "fleet_error";
+    internal static string? NormalizeDispatchError(string? errorCode)
+    {
+        if (errorCode is null)
+        {
+            return null;
+        }
+
+        return DispatchErrors.Contains(errorCode) ? errorCode : "fleet_error";
+    }
 
     internal static bool IsRejectionReason(string? errorCode) =>
         errorCode is not null && RejectionReasons.Contains(errorCode);
@@ -741,7 +746,7 @@ internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuota
         {
             var target = Path.Combine(root, FleetRoot.FleetDir, "logs", "loading.jsonl");
             files.CreateDirectory(Path.GetDirectoryName(target)!);
-            var excluded = diagnostics.Plan.ExcludedModels
+            Dictionary<string, object?>[] excluded = diagnostics.Plan.ExcludedModels
                 .Select(item => new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     ["family"] = item.Family,
@@ -750,7 +755,7 @@ internal sealed class EngineQuotaDiagnosticsLog(IFleetFileSystem files) : IQuota
                 })
                 .ToArray();
             var builder = new StringBuilder();
-            foreach (var selection in diagnostics.Selections)
+            foreach (RoleSelection selection in diagnostics.Selections)
             {
                 var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
@@ -959,7 +964,7 @@ internal sealed class NullEngineLogging : IEngineLogging
 /// instance, build, timestamp, and sequence; the request only supplies its
 /// closed origin, validated raw references, and client tracing fields.
 /// </summary>
-internal sealed class EngineLogIngress : IEngineLogIngress
+internal sealed partial class EngineLogIngress : IEngineLogIngress
 {
     private static readonly FrozenSet<string> RequestFields = new[]
     {
@@ -991,13 +996,11 @@ internal sealed class EngineLogIngress : IEngineLogIngress
             outcome => outcome,
             StringComparer.Ordinal);
 
-    private static readonly Regex TaskPattern = new(
-        @"\A[A-Za-z0-9._-]{1,32}\z",
-        RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\A[A-Za-z0-9._-]{1,32}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex TaskPattern();
 
-    private static readonly Regex SessionPattern = new(
-        @"\A[A-Za-z0-9._:-]{1,64}\z",
-        RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\A[A-Za-z0-9._:-]{1,64}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex SessionPattern();
 
     private readonly ILogWrite write;
     private readonly ILogRefHasher refHasher;
@@ -1024,13 +1027,13 @@ internal sealed class EngineLogIngress : IEngineLogIngress
     {
         ValidateBatch(parameters);
         var origin = RequiredOrigin(parameters);
-        var records = parameters.GetProperty("records");
+        JsonElement records = parameters.GetProperty("records");
         var accepted = 0;
         var filtered = 0;
         var dropped = 0;
-        foreach (var record in records.EnumerateArray())
+        foreach (JsonElement record in records.EnumerateArray())
         {
-            var admission = Admit(record, origin, workspaceRoot);
+            LogAdmission admission = Admit(record, origin, workspaceRoot);
             if (admission == LogAdmission.Accepted)
             {
                 accepted++;
@@ -1065,12 +1068,12 @@ internal sealed class EngineLogIngress : IEngineLogIngress
             throw Invalid("log_ingest parameters contain unknown or duplicate fields");
         }
 
-        if (parameters.TryGetProperty("root", out var root) && root.ValueKind != JsonValueKind.String)
+        if (parameters.TryGetProperty("root", out JsonElement root) && root.ValueKind != JsonValueKind.String)
         {
             throw Invalid("log_ingest root must be a string");
         }
 
-        if (!parameters.TryGetProperty("records", out var records)
+        if (!parameters.TryGetProperty("records", out JsonElement records)
             || records.ValueKind != JsonValueKind.Array)
         {
             throw Invalid("log_ingest records must be an array");
@@ -1084,7 +1087,7 @@ internal sealed class EngineLogIngress : IEngineLogIngress
 
     private static string RequiredOrigin(JsonElement parameters)
     {
-        if (!parameters.TryGetProperty("origin", out var origin)
+        if (!parameters.TryGetProperty("origin", out JsonElement origin)
             || origin.ValueKind != JsonValueKind.String)
         {
             throw Invalid("log_ingest origin must be a string");
@@ -1110,7 +1113,7 @@ internal sealed class EngineLogIngress : IEngineLogIngress
         if (!TryReadRecord(
                 record,
                 origin,
-                out var spec,
+                out LogEventSpec? spec,
                 out var correlationId,
                 out var spanId,
                 out var parentSpanId,
@@ -1120,7 +1123,7 @@ internal sealed class EngineLogIngress : IEngineLogIngress
             return LogAdmission.Dropped;
         }
 
-        var context = LogCorrelation.FromIngress(
+        OperationContext context = LogCorrelation.FromIngress(
             correlationId,
             spanId,
             parentSpanId,
@@ -1154,35 +1157,21 @@ internal sealed class EngineLogIngress : IEngineLogIngress
             return false;
         }
 
-        if (!record.TryGetProperty("event", out var eventValue)
-            || eventValue.ValueKind != JsonValueKind.String)
+        if (!TryReadEvent(record, out var code, out LogEventDefinition? definition))
         {
             return false;
         }
 
-        var code = eventValue.GetString()!;
-        if (!catalog.TryGet(code, out var definition))
+        if (!TryReadAttrs(record, origin, definition, out LogFields? fields))
         {
             return false;
         }
 
-        if (!record.TryGetProperty("attrs", out var attrs)
-            || attrs.ValueKind != JsonValueKind.Object)
-        {
-            return false;
-        }
-
-        if (!TryReadFields(attrs, origin, out var fields)
-            || !definition.AcceptsFields(fields))
-        {
-            return false;
-        }
-
-        if (!TryReadLevel(record, definition.DefaultLevel, out var level)
-            || !TryReadOutcome(record, definition, out var outcome)
+        if (!TryReadLevel(record, definition.DefaultLevel, out LogLevel level)
+            || !TryReadOutcome(record, definition, out LogOutcome? outcome)
             || !TryReadDuration(record, out var duration)
-            || !TryReadRawId(record, "task", TaskPattern, out task)
-            || !TryReadRawId(record, "session", SessionPattern, out session))
+            || !TryReadRawId(record, "task", TaskPattern(), out task)
+            || !TryReadRawId(record, "session", SessionPattern(), out session))
         {
             return false;
         }
@@ -1191,9 +1180,46 @@ internal sealed class EngineLogIngress : IEngineLogIngress
         return true;
     }
 
+    private bool TryReadEvent(JsonElement record, out string code, out LogEventDefinition definition)
+    {
+        code = string.Empty;
+        definition = null!;
+        if (!record.TryGetProperty("event", out JsonElement eventValue)
+            || eventValue.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        code = eventValue.GetString()!;
+        if (!catalog.TryGet(code, out LogEventDefinition? found))
+        {
+            return false;
+        }
+
+        definition = found;
+        return true;
+    }
+
+    private static bool TryReadAttrs(
+        JsonElement record,
+        string origin,
+        LogEventDefinition definition,
+        out LogFields fields)
+    {
+        fields = LogFields.Empty;
+        if (!record.TryGetProperty("attrs", out JsonElement attrs)
+            || attrs.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        return TryReadFields(attrs, origin, out fields)
+            && definition.AcceptsFields(fields);
+    }
+
     private static string? ReadTraceField(JsonElement record, string name)
     {
-        if (!record.TryGetProperty(name, out var value))
+        if (!record.TryGetProperty(name, out JsonElement value))
         {
             return null;
         }
@@ -1205,14 +1231,14 @@ internal sealed class EngineLogIngress : IEngineLogIngress
     {
         fields = LogFields.Empty;
         var pairs = new List<KeyValuePair<string, LogValue>>();
-        foreach (var property in attrs.EnumerateObject())
+        foreach (JsonProperty property in attrs.EnumerateObject())
         {
             if (string.Equals(property.Name, "origin", StringComparison.Ordinal))
             {
                 return false;
             }
 
-            var value = ReadValue(property.Value);
+            LogValue? value = ReadValue(property.Value);
             if (value is null)
             {
                 return false;
@@ -1252,13 +1278,13 @@ internal sealed class EngineLogIngress : IEngineLogIngress
     private static bool TryReadLevel(JsonElement record, LogLevel defaultLevel, out LogLevel level)
     {
         level = defaultLevel;
-        if (!record.TryGetProperty("level", out var value))
+        if (!record.TryGetProperty("level", out JsonElement value))
         {
             return true;
         }
 
         if (value.ValueKind != JsonValueKind.String
-            || !Levels.TryGetValue(value.GetString()!, out var parsed))
+            || !Levels.TryGetValue(value.GetString()!, out LogLevel parsed))
         {
             return false;
         }
@@ -1273,13 +1299,13 @@ internal sealed class EngineLogIngress : IEngineLogIngress
         out LogOutcome? outcome)
     {
         outcome = null;
-        if (!record.TryGetProperty("outcome", out var value))
+        if (!record.TryGetProperty("outcome", out JsonElement value))
         {
             return true;
         }
 
         if (value.ValueKind != JsonValueKind.String
-            || !Outcomes.TryGetValue(value.GetString()!, out var parsed)
+            || !Outcomes.TryGetValue(value.GetString()!, out LogOutcome parsed)
             || !definition.AllowsOutcome(parsed))
         {
             return false;
@@ -1292,7 +1318,7 @@ internal sealed class EngineLogIngress : IEngineLogIngress
     private static bool TryReadDuration(JsonElement record, out long? duration)
     {
         duration = null;
-        if (!record.TryGetProperty("dur_us", out var value))
+        if (!record.TryGetProperty("dur_us", out JsonElement value))
         {
             return true;
         }
@@ -1315,7 +1341,7 @@ internal sealed class EngineLogIngress : IEngineLogIngress
         out string? identifier)
     {
         identifier = null;
-        if (!record.TryGetProperty(name, out var value))
+        if (!record.TryGetProperty(name, out JsonElement value))
         {
             return true;
         }
@@ -1338,9 +1364,9 @@ internal sealed class EngineLogIngress : IEngineLogIngress
     private static bool HasOnlyAllowedFields(JsonElement element, FrozenSet<string> allowed)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var property in element.EnumerateObject())
+        foreach (var name in element.EnumerateObject().Select(static property => property.Name))
         {
-            if (!allowed.Contains(property.Name) || !seen.Add(property.Name))
+            if (!allowed.Contains(name) || !seen.Add(name))
             {
                 return false;
             }
@@ -1351,15 +1377,8 @@ internal sealed class EngineLogIngress : IEngineLogIngress
 
     private string MinimumLevel()
     {
-        foreach (var level in Enum.GetValues<LogLevel>())
-        {
-            if (write.IsEnabled(level))
-            {
-                return LevelText(level);
-            }
-        }
-
-        return LevelText(LogLevel.Fatal);
+        LogLevel enabled = Enum.GetValues<LogLevel>().FirstOrDefault(write.IsEnabled, LogLevel.Fatal);
+        return LevelText(enabled);
     }
 
     private static string LevelText(LogLevel level) =>
@@ -1378,11 +1397,21 @@ internal sealed class MissingLogRefHasher : ILogRefHasher
 }
 
 /// <summary>Backend opened by the engine composition root at host start.</summary>
-internal sealed record EngineLoggingBackend(
-    LogPipeline Pipeline,
-    IDisposable? Store,
-    string? FallbackReason)
+internal sealed record EngineLoggingBackend
 {
+    public EngineLoggingBackend(LogPipeline pipeline, IDisposable? store, string? fallbackReason)
+    {
+        Pipeline = pipeline;
+        Store = store;
+        FallbackReason = fallbackReason;
+    }
+
+    public LogPipeline Pipeline { get; init; }
+
+    public IDisposable? Store { get; init; }
+
+    public string? FallbackReason { get; init; }
+
     public ILogRefHasher RefHasher { get; init; } = new MissingLogRefHasher();
 
     public LogCatalog Catalog { get; init; } = LogCatalog.CreateCore();
@@ -1465,7 +1494,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging, IEngineLoggingHealt
 
     public EngineLogIngressResult Ingest(JsonElement parameters, string workspaceRoot)
     {
-        var activeIngress = ingress
+        EngineLogIngress activeIngress = ingress
             ?? throw new InvalidOperationException("engine logging has not started");
         return activeIngress.Ingest(parameters, workspaceRoot);
     }
@@ -1477,7 +1506,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging, IEngineLoggingHealt
             throw new InvalidOperationException("engine logging is already started");
         }
 
-        var backend = open(layout);
+        EngineLoggingBackend backend = open(layout);
         pipeline = backend.Pipeline;
         store = backend.Store;
         FallbackReason = backend.FallbackReason;
@@ -1501,16 +1530,16 @@ internal sealed class EngineLoggingRuntime : IEngineLogging, IEngineLoggingHealt
                 pipeline.FlushAsync,
                 query,
                 "engine");
-            var verified = await probe.RunAsync().ConfigureAwait(false);
+            LogWriteProbeResult verified = await probe.RunAsync().ConfigureAwait(false);
             StartupProbeFailure = verified.Ok ? null : verified.Detail;
         }
     }
 
     public async ValueTask StopAsync(int protocol, TimeSpan uptime)
     {
-        var activePipeline = pipeline
+        LogPipeline activePipeline = pipeline
             ?? throw new InvalidOperationException("engine logging has not started");
-        var activeLog = engineLog!;
+        EngineLog activeLog = engineLog!;
         await FlushQuietlyAsync(activePipeline).ConfigureAwait(false);
         activeLog.HostStopped(protocol, uptime);
         await FlushQuietlyAsync(activePipeline).ConfigureAwait(false);
@@ -1552,7 +1581,7 @@ internal sealed class EngineLoggingRuntime : IEngineLogging, IEngineLoggingHealt
         }
         catch (LogFlushException)
         {
-            // Shutdown and startup must continue even when a sink flush fails;
+            // Shutdown and startup must continue even when a sink flush fails
             // the pipeline already counted the bounded failure.
         }
     }
@@ -1574,10 +1603,11 @@ internal static class EngineLoggingComposition
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
         ILogSink sink;
-        ILogRefHasher refHasher = new MissingLogRefHasher();
-        IDisposable? store = null;
-        LogStoreComponents? components = null;
+        ILogRefHasher refHasher;
         string? fallbackReason = null;
+        LogStoreComponents? components = null;
+        ILogMaintenance? maintenance = null;
+        ILogQuery? query = null;
         try
         {
             components = LogStoreComposition.Create(
@@ -1595,15 +1625,16 @@ internal static class EngineLoggingComposition
             catch (Exception)
             {
                 components.Dispose();
-                components = null;
                 throw;
             }
 
             sink = components.Sink;
-            store = components;
+            maintenance = components.Maintenance;
+            query = components.Query;
         }
         catch (Exception exception) when (IsStoreUnavailable(exception))
         {
+            components = null;
             sink = new NullLogSink();
             fallbackReason = FallbackReason(exception);
             refHasher = new MissingLogRefHasher();
@@ -1615,14 +1646,14 @@ internal static class EngineLoggingComposition
             Build = FleetEngine.EngineVersion,
             Process = LogProcess.Engine,
         };
-        var pipeline = LoggingComposition.CreatePipeline(options, sink, clock, catalog, redactor);
-        return new EngineLoggingBackend(pipeline, store, fallbackReason)
+        LogPipeline pipeline = LoggingComposition.CreatePipeline(options, sink, clock, catalog, redactor);
+        return new EngineLoggingBackend(pipeline, components, fallbackReason)
         {
             RefHasher = refHasher,
             Catalog = catalog,
             Sink = sink,
-            Maintenance = components?.Maintenance,
-            Query = components?.Query,
+            Maintenance = maintenance,
+            Query = query,
         };
     }
 
