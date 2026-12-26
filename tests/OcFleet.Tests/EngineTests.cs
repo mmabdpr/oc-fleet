@@ -119,6 +119,68 @@ public sealed partial class EngineTests
         Assert.Equal(0, harness.Console.OpenCount);
     }
 
+    // Test kind: collaboration test.
+    [Fact]
+    public void Host_Dispose_WithInjectedGate_LeavesGateCallerOwned()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var gate = new TrackingGate();
+        var host = new EngineHost(
+            harness.Console,
+            harness.Environment,
+            harness.Paths,
+            harness.Factory,
+            harness.Logging,
+            gate);
+
+        // Act
+        host.Dispose();
+
+        // Assert
+        Assert.False(gate.Disposed);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
+    public void Host_Dispose_WithOwnedGate_DisposesGate()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var gate = new TrackingGate();
+        var host = new EngineHost(
+            harness.Console,
+            harness.Environment,
+            harness.Paths,
+            harness.Factory,
+            harness.Logging,
+            gate,
+            ownedGate: gate);
+
+        // Act
+        host.Dispose();
+
+        // Assert
+        Assert.True(gate.Disposed);
+    }
+
+    // Test kind: state-based unit test.
+    [Fact]
+    public async Task Host_RequestLoopFailureBeforeOutputOpened_StopsLogging()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        harness.Paths.Resolver = _ => throw new InvalidOperationException("bad root");
+
+        // Act
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => harness.Run("--root", "/bad"));
+
+        // Assert
+        Assert.Equal("bad root", error.Message);
+        Assert.Equal(0, harness.Console.OpenCount);
+    }
+
     [Fact]
     public async Task Host_RoutesEachRequestToItsRootEngineAndCachesPerRoot()
     {
@@ -7890,6 +7952,22 @@ public sealed partial class EngineTests
         public int ProcessId { get; set; } = 4242;
 
         public bool IsWindows { get; set; }
+    }
+
+    private sealed class TrackingGate : IRootGate, IDisposable
+    {
+        public bool Disposed { get; private set; }
+
+        public Task<T> RunQueryAsync<T>(string root, string method, Action prepare, Func<T> work) =>
+            throw new NotSupportedException();
+
+        public Task<T> RunCommandAsync<T>(string root, string method, Func<T> work) =>
+            throw new NotSupportedException();
+
+        public Task<T> RunExclusiveAsync<T>(string root, string method, Func<T> work) =>
+            throw new NotSupportedException();
+
+        public void Dispose() => Disposed = true;
     }
 
     private sealed class FakePaths : IEnginePaths
