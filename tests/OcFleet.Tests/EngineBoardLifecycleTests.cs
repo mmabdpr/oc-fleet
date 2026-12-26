@@ -30,10 +30,7 @@ public sealed partial class EngineTests
     public static TheoryData<string> ExemptRouteNames()
     {
         var data = new TheoryData<string>();
-        foreach (var route in ExemptRoutes)
-        {
-            data.Add(route);
-        }
+        data.AddRange(ExemptRoutes);
 
         return data;
     }
