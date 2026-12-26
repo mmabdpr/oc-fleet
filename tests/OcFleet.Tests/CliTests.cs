@@ -990,6 +990,23 @@ public sealed class CliTests
         Assert.Contains("not promoted: dirty", harness.Console.Output);
     }
 
+    [Theory]
+    [InlineData("--no-promote", "--promote")]
+    [InlineData("--promote", "--no-promote")]
+    public void Integrate_BothPromotionFlags_DisablesPromotionRegardlessOfOrder(string first, string second)
+    {
+        // Test kind: collaboration test for CLI flag precedence.
+        // Arrange
+        var harness = new Harness();
+
+        // Act
+        var code = harness.Run("integrate", first, second);
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.False(harness.Board.LastPromote);
+    }
+
     [Fact]
     public void Integrate_Json_EmitsResult()
     {
@@ -1381,6 +1398,26 @@ public sealed class CliTests
         Assert.Contains("FAIL opencode:", harness.Console.Output);
         Assert.Contains("FAIL fleet agent:", harness.Console.Output);
         Assert.DoesNotContain("capacity", harness.Console.Output);
+    }
+
+    [Fact]
+    public void Doctor_RelativeCwdWithFleetDirectory_UsesAbsoluteRoot()
+    {
+        // Test kind: collaboration test for relative root normalization.
+        // Arrange
+        var harness = new Harness();
+        var relativeDirectory = Path.Combine("relative", "doctor-cwd");
+        harness.Environment.CurrentDirectory = relativeDirectory;
+        harness.Environment.ExistingDirectories.Add(Path.Combine(relativeDirectory, FleetRoot.FleetDir));
+        var expectedRoot = Path.GetFullPath(relativeDirectory);
+
+        // Act
+        var code = harness.Run("doctor");
+
+        // Assert
+        Assert.Equal(0, code);
+        Assert.Equal(expectedRoot, harness.Doctor.LastConfigRoot);
+        Assert.Equal(expectedRoot, harness.Doctor.LastCapacityRoot);
     }
 
     [Fact]
