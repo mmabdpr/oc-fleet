@@ -16,7 +16,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Roslynator.Analyzers" PrivateAssets="all" />
     <AssemblyAttribute Include="System.CLSCompliantAttribute">
       <_Parameter1>false</_Parameter1>
     </AssemblyAttribute>
@@ -42,4 +41,6 @@
     <CoverletOutput>$(MSBuildThisFileDirectory)artifacts/coverage/dotnet/</CoverletOutput>
     <ExcludeByFile>**/CompiledModels/*.cs</ExcludeByFile>
   </PropertyGroup>
+
+  <Import Project="Directory.Analyzers.props" />
 </Project>

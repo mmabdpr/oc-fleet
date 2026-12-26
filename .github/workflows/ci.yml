@@ -67,6 +67,13 @@ jobs:
         run: |
           dotnet restore OcFleet.slnx --locked-mode
           dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
+          for project in \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton/BoundarySkeleton.csproj \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton.Tests/BoundarySkeleton.Tests.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton/CqrsSkeleton.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton.Tests/CqrsSkeleton.Tests.csproj; do
+            dotnet restore "$project" --locked-mode
+          done
 
       - name: Verify formatting
         run: |
@@ -77,6 +84,13 @@ jobs:
         run: |
           dotnet build OcFleet.slnx -c Release --no-restore -warnaserror
           dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore -warnaserror
+          for project in \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton/BoundarySkeleton.csproj \
+            docs/examples/boundary-skeleton/csharp/BoundarySkeleton.Tests/BoundarySkeleton.Tests.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton/CqrsSkeleton.csproj \
+            docs/examples/cqrs-skeleton/csharp/CqrsSkeleton.Tests/CqrsSkeleton.Tests.csproj; do
+            dotnet build "$project" -c Release --no-restore -warnaserror
+          done
 
       - name: Run architecture guardrails
         shell: bash
