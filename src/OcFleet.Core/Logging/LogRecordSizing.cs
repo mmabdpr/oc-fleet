@@ -46,7 +46,7 @@ public static class LogRecordSizing
             + WireText(record.SessionRef)
             + WireText(record.ErrorCode);
 
-        foreach (var pair in record.Attributes.Values)
+        foreach (KeyValuePair<string, LogValue> pair in record.Attributes.Values)
         {
             total += FieldWireOverheadBytes + WireText(pair.Key) + WireValue(pair.Value);
         }
@@ -69,7 +69,7 @@ public static class LogRecordSizing
             + RetainedText(record.SessionRef)
             + RetainedText(record.ErrorCode);
 
-        foreach (var pair in record.Attributes.Values)
+        foreach (KeyValuePair<string, LogValue> pair in record.Attributes.Values)
         {
             total += FieldEntryOverheadBytes + RetainedText(pair.Key) + Value(pair.Value);
         }
@@ -81,13 +81,13 @@ public static class LogRecordSizing
     {
         if (value.Kind == LogValueKind.Text)
         {
-            return WireText(value.Text!);
+            return WireText(value.Text);
         }
 
         if (value.Kind == LogValueKind.Array)
         {
             var total = 2 + (ArrayItemWireOverheadBytes * value.Items!.Count);
-            foreach (var item in value.Items)
+            foreach (LogValue item in value.Items)
             {
                 total += WireValue(item);
             }
@@ -107,7 +107,7 @@ public static class LogRecordSizing
     {
         if (value.Kind == LogValueKind.Text)
         {
-            return ValueOverheadBytes + RetainedText(value.Text!);
+            return ValueOverheadBytes + RetainedText(value.Text);
         }
 
         if (value.Kind != LogValueKind.Array)
@@ -116,7 +116,7 @@ public static class LogRecordSizing
         }
 
         var total = ValueOverheadBytes + (ArrayItemOverheadBytes * value.Items!.Count);
-        foreach (var item in value.Items)
+        foreach (LogValue item in value.Items)
         {
             total += Value(item);
         }

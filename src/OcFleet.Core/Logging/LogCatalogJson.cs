@@ -25,7 +25,7 @@ public static class LogCatalogJson
     public static LogCatalog Load(string json)
     {
         ArgumentNullException.ThrowIfNull(json);
-        var manifest = JsonSerializer.Deserialize<CatalogManifest>(json, SerializerOptions)
+        CatalogManifest manifest = JsonSerializer.Deserialize<CatalogManifest>(json, SerializerOptions)
             ?? throw new JsonException("log catalog manifest is empty");
         return ToCatalog(manifest);
     }
@@ -65,7 +65,7 @@ public static class LogCatalogJson
 
         var code = source.Code ?? throw new JsonException("log catalog event needs a code");
         var fields = new List<LogFieldDefinition>(source.Fields.Count);
-        foreach (var field in source.Fields)
+        foreach (CatalogField field in source.Fields)
         {
             fields.Add(ToField(field));
         }
@@ -99,44 +99,24 @@ public static class LogCatalogJson
         };
     }
 
-    private sealed class CatalogManifest
-    {
-        public int SchemaVersion { get; set; }
+    private sealed record CatalogManifest(int SchemaVersion, List<CatalogEvent>? Events);
 
-        public List<CatalogEvent>? Events { get; set; }
-    }
+    private sealed record CatalogEvent(
+        string? Code,
+        string? AliasOf,
+        LogLevel DefaultLevel,
+        LogSubsystem Subsystem,
+        List<CatalogField>? Fields,
+        List<string>? AllowedErrors,
+        List<LogOutcome>? Outcomes);
 
-    private sealed class CatalogEvent
-    {
-        public string? Code { get; set; }
-
-        public string? AliasOf { get; set; }
-
-        public LogLevel DefaultLevel { get; set; }
-
-        public LogSubsystem Subsystem { get; set; }
-
-        public List<CatalogField>? Fields { get; set; }
-
-        public List<string>? AllowedErrors { get; set; }
-
-        public List<LogOutcome>? Outcomes { get; set; }
-    }
-
-    private sealed class CatalogField
-    {
-        public string? Name { get; set; }
-
-        public CatalogFieldKind Kind { get; set; }
-
-        public long? Minimum { get; set; }
-
-        public long? Maximum { get; set; }
-
-        public int? MaxLength { get; set; }
-
-        public List<string>? AllowedValues { get; set; }
-    }
+    private sealed record CatalogField(
+        string? Name,
+        CatalogFieldKind Kind,
+        long? Minimum,
+        long? Maximum,
+        int? MaxLength,
+        List<string>? AllowedValues);
 
     private enum CatalogFieldKind
     {

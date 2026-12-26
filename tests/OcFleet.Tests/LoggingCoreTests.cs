@@ -567,6 +567,31 @@ public sealed class LoggingCoreTests
         Assert.NotNull(exception);
     }
 
+    // Test kind: state-based unit test. Pins the exception type, parameter name,
+    // actual value, and message of a negative duration before validation is refactored.
+    [Fact]
+    public void EventSpecRejectsANegativeDurationWithItsPinnedExceptionShape()
+    {
+        // Arrange
+        const long durationMicroseconds = -1;
+
+        // Act
+        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+            () => new LogEventSpec(
+                "logging.pipeline.flush",
+                LogLevel.Info,
+                durationMicroseconds: durationMicroseconds));
+
+        // Assert
+        Assert.Equal("durationMicroseconds", exception.ParamName);
+        Assert.Equal(durationMicroseconds, Assert.IsType<long>(exception.ActualValue));
+        Assert.Equal(
+            "durationMicroseconds ('-1') must be a non-negative value. (Parameter 'durationMicroseconds')"
+                + Environment.NewLine
+                + "Actual value was -1.",
+            exception.Message);
+    }
+
     [Fact]
     public void CatalogFindsAKnownEventAndItsRules()
     {
@@ -1015,6 +1040,41 @@ public sealed class LoggingCoreTests
 
         // Assert
         Assert.NotNull(exception);
+    }
+
+    // Test kind: state-based unit test. A late validation failure after the
+    // catalog lookup still reports the matched definition.
+    [Fact]
+    public void RecordValidatorKeepsTheMatchedDefinitionAfterALateFailure()
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+        var record = LoggingFixtures.CatalogRecord() with { CorrelationId = "xyz" };
+
+        // Act
+        var valid = LogRecordValidator.IsValid(record, catalog, out var definition);
+
+        // Assert
+        Assert.False(valid);
+        Assert.NotNull(definition);
+        Assert.Equal("logging.pipeline.dropped", definition.Code);
+    }
+
+    // Test kind: state-based unit test. An early validation failure before the
+    // catalog lookup leaves the definition unset.
+    [Fact]
+    public void RecordValidatorLeavesTheDefinitionUnsetAfterAnEarlyFailure()
+    {
+        // Arrange
+        var catalog = LogCatalog.CreateCore();
+        var record = LoggingFixtures.CatalogRecord() with { Version = 2 };
+
+        // Act
+        var valid = LogRecordValidator.IsValid(record, catalog, out var definition);
+
+        // Assert
+        Assert.False(valid);
+        Assert.Null(definition);
     }
 
     [Fact]

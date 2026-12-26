@@ -19,11 +19,31 @@ public sealed record LogEventSpec
         string? errorCode = null,
         LogFields? fields = null)
     {
+        ValidateEventCode(eventCode);
+        ValidateLevelAndOutcome(level, outcome);
+        ValidateDuration(durationMicroseconds);
+        ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
+        ValidateErrorCode(errorCode);
+
+        EventCode = eventCode;
+        Level = level;
+        Outcome = outcome;
+        DurationMicroseconds = durationMicroseconds;
+        Attempt = attempt;
+        ErrorCode = errorCode;
+        Fields = fields ?? LogFields.Empty;
+    }
+
+    private static void ValidateEventCode(string eventCode)
+    {
         if (string.IsNullOrWhiteSpace(eventCode) || eventCode.Length > 120)
         {
             throw new ArgumentException("event code must be a non-empty catalog identifier", nameof(eventCode));
         }
+    }
 
+    private static void ValidateLevelAndOutcome(LogLevel level, LogOutcome? outcome)
+    {
         if (!Enum.IsDefined(level))
         {
             throw new ArgumentOutOfRangeException(nameof(level));
@@ -33,26 +53,25 @@ public sealed record LogEventSpec
         {
             throw new ArgumentOutOfRangeException(nameof(outcome));
         }
+    }
 
-        if (durationMicroseconds is { } duration)
+    private static void ValidateDuration(long? durationMicroseconds)
+    {
+        if (durationMicroseconds is { } duration && duration < 0)
         {
-            ArgumentOutOfRangeException.ThrowIfNegative(duration, nameof(durationMicroseconds));
+            throw new ArgumentOutOfRangeException(
+                nameof(durationMicroseconds),
+                duration,
+                $"{nameof(durationMicroseconds)} ('{duration}') must be a non-negative value.");
         }
+    }
 
-        ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
-
+    private static void ValidateErrorCode(string? errorCode)
+    {
         if (errorCode is not null && (errorCode.Length == 0 || errorCode.Length > 64))
         {
             throw new ArgumentException("error code must be a non-empty catalog code", nameof(errorCode));
         }
-
-        EventCode = eventCode;
-        Level = level;
-        Outcome = outcome;
-        DurationMicroseconds = durationMicroseconds;
-        Attempt = attempt;
-        ErrorCode = errorCode;
-        Fields = fields ?? LogFields.Empty;
     }
 
     public string EventCode { get; }
@@ -76,15 +95,13 @@ public sealed record LogEventSpec
 /// text rule, so credentials, prompts, URLs, and other payloads cannot be
 /// admitted by the producer schema at all.
 /// </summary>
-public sealed record LogFieldDefinition
+public sealed partial record LogFieldDefinition
 {
-    private static readonly Regex NamePattern = new(
-        @"\A[a-z][a-z0-9_]{0,63}\z",
-        RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\A[a-z][a-z0-9_]{0,63}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex NamePattern();
 
-    private static readonly Regex TokenPattern = new(
-        @"\A[a-z0-9][a-z0-9_.:-]*\z",
-        RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\A[a-z0-9][a-z0-9_.:-]*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex TokenPattern();
 
     private LogFieldDefinition(
         string name,
@@ -218,12 +235,12 @@ public sealed record LogFieldDefinition
 
         return AllowedValues.Count > 0
             ? AllowedValues.Contains(text)
-            : TokenPattern.IsMatch(text);
+            : TokenPattern().IsMatch(text);
     }
 
     private static void ValidateName(string name)
     {
-        if (string.IsNullOrEmpty(name) || !NamePattern.IsMatch(name))
+        if (string.IsNullOrEmpty(name) || !NamePattern().IsMatch(name))
         {
             throw new ArgumentException("log field names are lower snake case", nameof(name));
         }
@@ -242,11 +259,31 @@ public sealed record LogEventDefinition
         IEnumerable<LogOutcome>? allowedOutcomes = null,
         string? aliasOf = null)
     {
+        ValidateCode(code);
+        ValidateLevelAndSubsystem(defaultLevel, subsystem);
+        Dictionary<string, LogFieldDefinition> map = BuildFieldMap(fields);
+        ValidateAlias(code, aliasOf);
+
+        Code = code;
+        AliasOf = aliasOf;
+        DefaultLevel = defaultLevel;
+        Subsystem = subsystem;
+        FieldRules = map.ToFrozenDictionary(StringComparer.Ordinal);
+        AllowedFields = map.Keys.ToFrozenSet(StringComparer.Ordinal);
+        AllowedErrors = (allowedErrors ?? []).ToFrozenSet(StringComparer.Ordinal);
+        AllowedOutcomes = (allowedOutcomes ?? []).ToFrozenSet();
+    }
+
+    private static void ValidateCode(string code)
+    {
         if (string.IsNullOrWhiteSpace(code) || code.Length > 120)
         {
             throw new ArgumentException("event code must be a non-empty catalog identifier", nameof(code));
         }
+    }
 
+    private static void ValidateLevelAndSubsystem(LogLevel defaultLevel, LogSubsystem subsystem)
+    {
         if (!Enum.IsDefined(defaultLevel))
         {
             throw new ArgumentOutOfRangeException(nameof(defaultLevel));
@@ -256,10 +293,13 @@ public sealed record LogEventDefinition
         {
             throw new ArgumentOutOfRangeException(nameof(subsystem));
         }
+    }
 
+    private static Dictionary<string, LogFieldDefinition> BuildFieldMap(IEnumerable<LogFieldDefinition> fields)
+    {
         ArgumentNullException.ThrowIfNull(fields);
         var map = new Dictionary<string, LogFieldDefinition>(StringComparer.Ordinal);
-        foreach (var field in fields)
+        foreach (LogFieldDefinition field in fields)
         {
             if (!map.TryAdd(field.Name, field))
             {
@@ -267,6 +307,11 @@ public sealed record LogEventDefinition
             }
         }
 
+        return map;
+    }
+
+    private static void ValidateAlias(string code, string? aliasOf)
+    {
         if (aliasOf is not null)
         {
             if (string.IsNullOrWhiteSpace(aliasOf) || aliasOf.Length > 120)
@@ -279,15 +324,6 @@ public sealed record LogEventDefinition
                 throw new ArgumentException($"log event '{code}' cannot alias itself", nameof(aliasOf));
             }
         }
-
-        Code = code;
-        AliasOf = aliasOf;
-        DefaultLevel = defaultLevel;
-        Subsystem = subsystem;
-        FieldRules = map.ToFrozenDictionary(StringComparer.Ordinal);
-        AllowedFields = map.Keys.ToFrozenSet(StringComparer.Ordinal);
-        AllowedErrors = (allowedErrors ?? []).ToFrozenSet(StringComparer.Ordinal);
-        AllowedOutcomes = (allowedOutcomes ?? []).ToFrozenSet();
     }
 
     public string Code { get; }
@@ -331,9 +367,9 @@ public sealed record LogEventDefinition
             return false;
         }
 
-        foreach (var pair in fields.Values)
+        foreach (KeyValuePair<string, LogValue> pair in fields.Values)
         {
-            if (!FieldRules.TryGetValue(pair.Key, out var rule) || !rule.Accepts(pair.Value))
+            if (!FieldRules.TryGetValue(pair.Key, out LogFieldDefinition? rule) || !rule.Accepts(pair.Value))
             {
                 return false;
             }
@@ -356,7 +392,7 @@ public sealed class LogCatalog
     {
         ArgumentNullException.ThrowIfNull(definitions);
         var map = new Dictionary<string, LogEventDefinition>(StringComparer.Ordinal);
-        foreach (var definition in definitions)
+        foreach (LogEventDefinition definition in definitions)
         {
             if (!map.TryAdd(definition.Code, definition))
             {
@@ -369,14 +405,14 @@ public sealed class LogCatalog
             throw new ArgumentException("log catalog cannot be empty", nameof(definitions));
         }
 
-        foreach (var definition in map.Values)
+        foreach (LogEventDefinition definition in map.Values)
         {
             if (definition.AliasOf is null)
             {
                 continue;
             }
 
-            if (!map.TryGetValue(definition.AliasOf, out var target))
+            if (!map.TryGetValue(definition.AliasOf, out LogEventDefinition? target))
             {
                 throw new ArgumentException(
                     $"log event '{definition.Code}' aliases unknown event '{definition.AliasOf}'",

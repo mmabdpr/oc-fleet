@@ -77,11 +77,10 @@ public sealed record LogValue
 /// unique; values carry their own type and bound.
 /// </summary>
 [JsonConverter(typeof(LogFieldsJsonConverter))]
-public sealed record LogFields
+public sealed partial record LogFields
 {
-    private static readonly Regex FieldName = new(
-        @"\A[a-z][a-z0-9_]{0,63}\z",
-        RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\A[a-z][a-z0-9_]{0,63}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex FieldName();
 
     private LogFields(IReadOnlyDictionary<string, LogValue> values)
     {
@@ -116,9 +115,9 @@ public sealed record LogFields
     {
         ArgumentNullException.ThrowIfNull(values);
         var map = new SortedDictionary<string, LogValue>(StringComparer.Ordinal);
-        foreach (var pair in values)
+        foreach (KeyValuePair<string, LogValue> pair in values)
         {
-            if (!FieldName.IsMatch(pair.Key))
+            if (!FieldName().IsMatch(pair.Key))
             {
                 throw new ArgumentException($"invalid log field name '{pair.Key}'", nameof(values));
             }
@@ -146,14 +145,14 @@ public sealed record LogFields
             return 1;
         }
 
-        var items = value.Items!;
+        IReadOnlyList<LogValue> items = value.Items!;
         if (items.Count == 0)
         {
             return 2;
         }
 
         var deepest = 0;
-        foreach (var item in items)
+        foreach (LogValue item in items)
         {
             var depth = Depth(item);
             if (depth > deepest)
@@ -214,7 +213,7 @@ public sealed class LogValueJsonConverter : JsonConverter<LogValue>
                 break;
             case LogValueKind.Array:
                 writer.WriteStartArray();
-                foreach (var item in value.Items!)
+                foreach (LogValue item in value.Items!)
                 {
                     Write(writer, item, options);
                 }
@@ -253,7 +252,7 @@ public sealed class LogFieldsJsonConverter : JsonConverter<LogFields>
     public override void Write(Utf8JsonWriter writer, LogFields value, JsonSerializerOptions options)
     {
         writer.WriteStartObject();
-        foreach (var pair in value.Values)
+        foreach (KeyValuePair<string, LogValue> pair in value.Values)
         {
             writer.WritePropertyName(pair.Key);
             JsonSerializer.Serialize(writer, pair.Value, options);

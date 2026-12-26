@@ -98,15 +98,8 @@ public sealed record LogPositionState(
             return false;
         }
 
-        foreach (var character in epoch)
-        {
-            if (character is not (>= '0' and <= '9') and not (>= 'a' and <= 'f'))
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return epoch.All(
+            character => character is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
     }
 }
 
@@ -160,13 +153,7 @@ public sealed record LogSegmentMeta(
     {
         get
         {
-            if (Version != LogLimits.SchemaVersion
-                || string.IsNullOrEmpty(File)
-                || Bytes < 0
-                || Records < 0
-                || PositionRuns is null
-                || (State != LogSegmentStates.Open && State != LogSegmentStates.Sealed)
-                || (!Sealed && Complete))
+            if (!HasValidHeader())
             {
                 return false;
             }
@@ -178,31 +165,52 @@ public sealed record LogSegmentMeta(
                     && LastPosition == 0;
             }
 
-            if (PositionRuns.Count == 0
-                || FirstPosition < 1
-                || FirstPosition != PositionRuns[0].FirstPosition
-                || LastPosition != PositionRuns[^1].LastPosition)
+            return HasValidRunMap();
+        }
+    }
+
+    private bool HasValidHeader()
+    {
+        return Version == LogLimits.SchemaVersion
+            && !string.IsNullOrEmpty(File)
+            && Bytes >= 0
+            && Records >= 0
+            && PositionRuns is not null
+            && (State == LogSegmentStates.Open || State == LogSegmentStates.Sealed)
+            && (Sealed || !Complete);
+    }
+
+    private bool HasValidRunMap()
+    {
+        if (!HasValidRunEndpoints())
+        {
+            return false;
+        }
+
+        var total = 0L;
+        var previousEnd = 0L;
+        foreach (LogPositionRun run in PositionRuns)
+        {
+            if (run.Count <= 0
+                || run.FirstPosition < 1
+                || (previousEnd != 0 && run.FirstPosition <= previousEnd))
             {
                 return false;
             }
 
-            var total = 0L;
-            var previousEnd = 0L;
-            foreach (var run in PositionRuns)
-            {
-                if (run.Count <= 0
-                    || run.FirstPosition < 1
-                    || (previousEnd != 0 && run.FirstPosition <= previousEnd))
-                {
-                    return false;
-                }
-
-                previousEnd = run.LastPosition;
-                total += run.Count;
-            }
-
-            return total == Records;
+            previousEnd = run.LastPosition;
+            total += run.Count;
         }
+
+        return total == Records;
+    }
+
+    private bool HasValidRunEndpoints()
+    {
+        return PositionRuns.Count != 0
+            && FirstPosition >= 1
+            && FirstPosition == PositionRuns[0].FirstPosition
+            && LastPosition == PositionRuns[^1].LastPosition;
     }
 }
 
