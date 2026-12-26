@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
@@ -52,29 +53,114 @@ public sealed partial class NullableConfigurationTests
     [GeneratedRegex(@"^\s*#\s*nullable\s+disable\b", RegexOptions.Compiled)]
     private static partial Regex NullableDisableDirective();
 
-    private static readonly Regex NullablePragmaSuppression = new(
-        @"^\s*#\s*pragma\s+warning\s+disable\b.*\b(?:CS)?8[6-8]\d\d\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private const string NullablePragmaSuppressionPattern =
+        @"^\s*#\s*pragma\s+warning\s+disable\b.*\b(?:CS)?8[6-8]\d\d\b";
 
-    private static readonly Regex BarePragmaSuppression = new(
-        @"^\s*#\s*pragma\s+warning\s+disable\s*(?:(?://|/\*).*)?$",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private const string BarePragmaSuppressionPattern =
+        @"^\s*#\s*pragma\s+warning\s+disable\s*(?:(?://|/\*).*)?$";
 
     // Applied to whole-file text, not one line at a time, so an attribute
     // whose arguments span several lines is still detected. A negated
     // character class already matches newlines.
-    private static readonly Regex NullableSuppressMessage = new(
-        @"\[\s*(?:assembly\s*:\s*)?(?:global\s*::\s*)?(?:System\s*\.\s*Diagnostics\s*\.\s*CodeAnalysis\s*\.\s*)?SuppressMessage(?:Attribute)?\s*\([^)]*\b(?:CS)?8[6-8]\d\d\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-    private static readonly Regex NullableWarningCode = new(
-        @"\b(?:CS)?8[6-8]\d\d\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private const string NullableSuppressMessagePattern =
+        @"\[\s*(?:assembly\s*:\s*)?(?:global\s*::\s*)?(?:System\s*\.\s*Diagnostics\s*\.\s*CodeAnalysis\s*\.\s*)?SuppressMessage(?:Attribute)?\s*\([^)]*\b(?:CS)?8[6-8]\d\d\b";
 
     // Every severity below warning weakens the nullable diagnostic: none and
     // silent hide it, and suggestion demotes it below the warning baseline.
-    private static readonly Regex EditorConfigNullableSeverity = new(
-        @"^\s*dotnet_diagnostic\.(?:CS)?8[6-8]\d\d\.severity\s*=\s*(?:none|silent|suggestion)\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private const string EditorConfigNullableSeverityPattern =
+        @"^\s*dotnet_diagnostic\.(?:CS)?8[6-8]\d\d\.severity\s*=\s*(?:none|silent|suggestion)\b";
+
+    // Case-insensitive .NET regex casing depends on the culture captured when
+    // the expression is constructed: the Turkic I family folds differently from
+    // other cultures. Select one generated variant once at static initialization,
+    // matching the original regexes that captured the current culture.
+    //
+    // The source generator deduplicates identical patterns and options across
+    // cultures and would reuse the first casing table. ExplicitCapture is
+    // behavior-neutral for these patterns because every group is non-capturing,
+    // and it keeps the Turkic variant distinct so its casing table is generated.
+    [GeneratedRegex(NullablePragmaSuppressionPattern, RegexOptions.Compiled | RegexOptions.IgnoreCase, "en-US")]
+    private static partial Regex NullablePragmaSuppressionEnUsRegex();
+
+    [GeneratedRegex(NullablePragmaSuppressionPattern, RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, "tr-TR")]
+    private static partial Regex NullablePragmaSuppressionTurkicRegex();
+
+    [GeneratedRegex(NullablePragmaSuppressionPattern, RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NullablePragmaSuppressionInvariantRegex();
+
+    private static readonly Regex NullablePragmaSuppression = SelectIgnoreCaseRegex(
+        CultureInfo.CurrentCulture.Name,
+        NullablePragmaSuppressionInvariantRegex(),
+        NullablePragmaSuppressionEnUsRegex(),
+        NullablePragmaSuppressionTurkicRegex());
+
+    [GeneratedRegex(BarePragmaSuppressionPattern, RegexOptions.Compiled | RegexOptions.IgnoreCase, "en-US")]
+    private static partial Regex BarePragmaSuppressionEnUsRegex();
+
+    [GeneratedRegex(BarePragmaSuppressionPattern, RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, "tr-TR")]
+    private static partial Regex BarePragmaSuppressionTurkicRegex();
+
+    [GeneratedRegex(BarePragmaSuppressionPattern, RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex BarePragmaSuppressionInvariantRegex();
+
+    private static readonly Regex BarePragmaSuppression = SelectIgnoreCaseRegex(
+        CultureInfo.CurrentCulture.Name,
+        BarePragmaSuppressionInvariantRegex(),
+        BarePragmaSuppressionEnUsRegex(),
+        BarePragmaSuppressionTurkicRegex());
+
+    [GeneratedRegex(NullableSuppressMessagePattern, RegexOptions.Compiled | RegexOptions.IgnoreCase, "en-US")]
+    private static partial Regex NullableSuppressMessageEnUsRegex();
+
+    [GeneratedRegex(NullableSuppressMessagePattern, RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, "tr-TR")]
+    private static partial Regex NullableSuppressMessageTurkicRegex();
+
+    [GeneratedRegex(NullableSuppressMessagePattern, RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NullableSuppressMessageInvariantRegex();
+
+    private static readonly Regex NullableSuppressMessage = SelectIgnoreCaseRegex(
+        CultureInfo.CurrentCulture.Name,
+        NullableSuppressMessageInvariantRegex(),
+        NullableSuppressMessageEnUsRegex(),
+        NullableSuppressMessageTurkicRegex());
+
+    // Warning codes contain only ASCII letters outside the Turkic I family, so
+    // invariant ignore-case matching is equivalent for every runtime culture.
+    [GeneratedRegex(@"\b(?:CS)?8[6-8]\d\d\b", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NullableWarningCodeRegex();
+
+    private static readonly Regex NullableWarningCode = NullableWarningCodeRegex();
+
+    [GeneratedRegex(EditorConfigNullableSeverityPattern, RegexOptions.Compiled | RegexOptions.IgnoreCase, "en-US")]
+    private static partial Regex EditorConfigNullableSeverityEnUsRegex();
+
+    [GeneratedRegex(EditorConfigNullableSeverityPattern, RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, "tr-TR")]
+    private static partial Regex EditorConfigNullableSeverityTurkicRegex();
+
+    [GeneratedRegex(EditorConfigNullableSeverityPattern, RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex EditorConfigNullableSeverityInvariantRegex();
+
+    private static readonly Regex EditorConfigNullableSeverity = SelectIgnoreCaseRegex(
+        CultureInfo.CurrentCulture.Name,
+        EditorConfigNullableSeverityInvariantRegex(),
+        EditorConfigNullableSeverityEnUsRegex(),
+        EditorConfigNullableSeverityTurkicRegex());
+
+    private static Regex SelectIgnoreCaseRegex(
+        string cultureName, Regex invariant, Regex nonTurkic, Regex turkic)
+    {
+        if (cultureName.Length == 0)
+        {
+            return invariant;
+        }
+
+        return cultureName.Equals("tr", StringComparison.OrdinalIgnoreCase)
+            || cultureName.Equals("az", StringComparison.OrdinalIgnoreCase)
+            || cultureName.StartsWith("tr-", StringComparison.OrdinalIgnoreCase)
+            || cultureName.StartsWith("az-", StringComparison.OrdinalIgnoreCase)
+            ? turkic
+            : nonTurkic;
+    }
 
     // The guard scans this file too, so suppression text is assembled from a
     // constant and never appears as a literal attribute in the test source.
@@ -643,12 +729,25 @@ public sealed partial class NullableConfigurationTests
     {
         // Arrange
         var editorConfigLine = line;
+        const string uppercaseProbe = "DOTNET_DIAGNOSTIC.cs8600.SEVERITY = NONE";
 
         // Act
         var detected = SuppressesNullableSeverity(editorConfigLine);
+        var nonTurkicDetected = SelectIgnoreCaseRegex(
+            "en-US",
+            EditorConfigNullableSeverityInvariantRegex(),
+            EditorConfigNullableSeverityEnUsRegex(),
+            EditorConfigNullableSeverityTurkicRegex()).IsMatch(uppercaseProbe);
+        var turkicDetected = SelectIgnoreCaseRegex(
+            "tr-TR",
+            EditorConfigNullableSeverityInvariantRegex(),
+            EditorConfigNullableSeverityEnUsRegex(),
+            EditorConfigNullableSeverityTurkicRegex()).IsMatch(uppercaseProbe);
 
         // Assert
         Assert.True(detected);
+        Assert.True(nonTurkicDetected);
+        Assert.False(turkicDetected);
     }
 
     [Theory]
