@@ -1,0 +1,43 @@
+                                                                                                                                [ host panel: panel ]
+ Fleet board  [ view: panel ]  [ close ]  /repo
+
+
+ [ tick ]  [ pause ]  [ restart loop ]
+
+ distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
+   Ready     ██████░░░░░░ 3
+   Review    ░░░░░░░░░░░░ 0
+   Blocked   ░░░░░░░░░░░░ 0
+   Cancelled ░░░░░░░░░░░░ 0
+ quota healthy
+ capacity unknown
+ needs tick: no
+
+ [ refresh ] [ actions ] [ filter ] [ tags: #docs ] [ fleet actions ] [ Link sorts: on ]
+
+ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌────────────────────────────────┐ ┌───────
+ │ Backlog  Desc ↓ Last changed 1 │ │ Ready    Desc ↓ Last changed 1 │ │ Doing    Desc ↓ Last changed 0 │ │ Review   Desc ↓ Last changed 0 │ │ Blocke
+ │┌──────────────────────────────┐│ │┌──────────────────────────────┐│ │ —                              │ │ —                              │ │ —
+ ││ T-0103  Backlog gamma with … ││ ││ T-0203  Ready gamma          ││ │                                │ │                                │ │
+ ││ P20 · S · standard · @coord… ││ ││ P20 · S · standard           ││ │                                │ │                                │ │
+ ││ #ui #core #docs #release +3  ││ ││ #docs #ui                    ││ │                                │ │                                │ │
+ ││ #42-with-a-very-long-sync-r… ││ ││ ready                        ││ │                                │ │                                │ │
+ ││ owner coordinator-with-a-lo… ││ │└──────────────────────────────┘│ │                                │ │                                │ │
+ │└──────────────────────────────┘│ │                                │ │                                │ │                                │ │
+ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └───────
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ██████████████████████████████████████████████████████████████████████████████▌
+
+ ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync

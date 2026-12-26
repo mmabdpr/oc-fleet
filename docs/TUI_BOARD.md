@@ -31,3 +31,16 @@ value to clear the filter, or cancel the prompt to keep the current one.
   active board tags.
 
 The footer lists the keys (`g board tags · f lane tags`).
+
+## Visual checks
+
+The terminal visual suite keeps reviewed text and screenshot baselines of a
+tagged board at 150x45: the tag chips with a `+N` summary, the board-wide tag
+filter, and the lane tag filter. The suite runs only in the selected test VM:
+
+```sh
+bash scripts/oc-fleet-vm.sh run --suite visual
+```
+
+See [the visual regression guide](testing-visual-regression.md) for how to
+review and update baselines.

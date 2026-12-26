@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Reviewed side and Inbox task-detail screenshots after the dialog body became scrollable. Popup footer keeps the tag shortcuts in two hint rows with the close action clear of the bottom border",
+  "note": "Add terminal baselines for tag chips, +N overflow, board-wide and lane tag filters",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -180,6 +180,18 @@
       "sha256": "d0064775baae243831cbaeffe43dc9ed853ffd7682b2c3a30039775f11401b33"
     },
     {
+      "path": "screenshots/tui/tui-tags-board-filter.svg",
+      "sha256": "05703d1985aaafbb6e2addd7d522e589c22d23656e0da834dc8c2f35e25a65ef"
+    },
+    {
+      "path": "screenshots/tui/tui-tags-lane-filter.svg",
+      "sha256": "447ef3c399ce4059f28b72d28264776b251954836cc1ef867d02490d0d7a7f8f"
+    },
+    {
+      "path": "screenshots/tui/tui-tags.svg",
+      "sha256": "24bf8e9575cd65c8789267dd7b39baf9f26f96422e532a73b21e902adb502100"
+    },
+    {
       "path": "tui/tui-blocked.txt",
       "sha256": "d4146311286422ea32fe34c1e7ee9da9f6c71f2935a2d904ddaa480dbeb0e36e"
     },
@@ -214,6 +226,18 @@
     {
       "path": "tui/tui-sort-dialog.txt",
       "sha256": "5de8a2d14cdcce3efc8afba944684a9c17b0b05ac67c801d5581d0035f128941"
+    },
+    {
+      "path": "tui/tui-tags-board-filter.txt",
+      "sha256": "a1cdfe7d7d4df18ecb964490271f1ece4a8f75f7f497cf83441a4eabeee45836"
+    },
+    {
+      "path": "tui/tui-tags-lane-filter.txt",
+      "sha256": "d0cb6d04afc2c904f59078eca2c4c45197bf7fa8495a0afd554245e13f620ae3"
+    },
+    {
+      "path": "tui/tui-tags.txt",
+      "sha256": "02d9b83544bd4356d7ad7b7a323a0f8a988a2cd6d3672548ff1f2da8e175ad27"
     }
   ]
 }
