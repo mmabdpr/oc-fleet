@@ -18,14 +18,14 @@ public sealed class FleetGlossaryTests : IDisposable
     public void AddThenListReturnsNormalizedTerm()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
 
         // Act
         store.Add("  Work   Order ", " a job ", ["  Ticket ", "ticket", ""], ["src/"]);
-        var listed = store.List();
+        IReadOnlyList<GlossaryTerm> listed = store.List();
 
         // Assert
-        var term = Assert.Single(listed);
+        GlossaryTerm term = Assert.Single(listed);
         Assert.Equal("Work Order", term.Term);
         Assert.Equal("a job", term.Definition);
         Assert.Equal(["Ticket"], term.Aliases);
@@ -36,11 +36,11 @@ public sealed class FleetGlossaryTests : IDisposable
     public void GetIsCaseAndSpaceInsensitive()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Work Order", "a job");
 
         // Act
-        var found = store.Get(" work  ORDER ");
+        GlossaryTerm found = store.Get(" work  ORDER ");
 
         // Assert
         Assert.Equal("Work Order", found.Term);
@@ -50,10 +50,10 @@ public sealed class FleetGlossaryTests : IDisposable
     public void GetUnknownTermThrows()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => store.Get("nope"));
+        FleetException error = Assert.Throws<FleetException>(() => store.Get("nope"));
 
         // Assert
         Assert.Equal("term_not_found", error.Code);
@@ -65,10 +65,10 @@ public sealed class FleetGlossaryTests : IDisposable
     public void AddRequiresTermAndDefinition(string term, string definition)
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => store.Add(term, definition));
+        FleetException error = Assert.Throws<FleetException>(() => store.Add(term, definition));
 
         // Assert
         Assert.Equal("validation", error.Code);
@@ -78,12 +78,12 @@ public sealed class FleetGlossaryTests : IDisposable
     public void AddDuplicateTermIsRejectedEvenWhenArchived()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Order", "d");
         store.Archive("Order");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => store.Add("order", "again"));
+        FleetException error = Assert.Throws<FleetException>(() => store.Add("order", "again"));
 
         // Assert
         Assert.Equal("term_exists", error.Code);
@@ -96,11 +96,11 @@ public sealed class FleetGlossaryTests : IDisposable
     public void AddAliasCollidingWithActiveTermOrAliasIsRejected(string newTerm, string alias)
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Order", "d", ["cart"]);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => store.Add(newTerm, "d2", [alias]));
+        FleetException error = Assert.Throws<FleetException>(() => store.Add(newTerm, "d2", [alias]));
 
         // Assert
         Assert.Equal("alias_collision", error.Code);
@@ -110,10 +110,10 @@ public sealed class FleetGlossaryTests : IDisposable
     public void AddAliasEqualToOwnTermIsRejected()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => store.Add("Order", "d", ["order"]));
+        FleetException error = Assert.Throws<FleetException>(() => store.Add("Order", "d", ["order"]));
 
         // Assert
         Assert.Equal("alias_collision", error.Code);
@@ -123,12 +123,12 @@ public sealed class FleetGlossaryTests : IDisposable
     public void AddAliasMatchingArchivedTermIsAllowed()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Order", "d", ["cart"]);
         store.Archive("Order");
 
         // Act
-        var added = store.Add("Basket", "d2", ["cart"]);
+        GlossaryTerm added = store.Add("Basket", "d2", ["cart"]);
 
         // Assert
         Assert.Equal(["cart"], added.Aliases);
@@ -138,11 +138,11 @@ public sealed class FleetGlossaryTests : IDisposable
     public void UpdateChangesFieldsAndKeepsOthers()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Order", "d", ["cart"], ["src"]);
 
         // Act
-        var updated = store.Update("order", new GlossaryUpdate { Definition = " new ", Aliases = ["basket"], Scope = ["docs"] });
+        GlossaryTerm updated = store.Update("order", new GlossaryUpdate { Definition = " new ", Aliases = ["basket"], Scope = ["docs"] });
 
         // Assert
         Assert.Equal("new", updated.Definition);
@@ -155,11 +155,11 @@ public sealed class FleetGlossaryTests : IDisposable
     public void UpdateWithEmptyPatchChangesNothingButTimestamp()
     {
         // Arrange
-        var store = Store();
-        var original = store.Add("Order", "d", ["cart"], ["src"]);
+        FleetGlossary store = Store();
+        GlossaryTerm original = store.Add("Order", "d", ["cart"], ["src"]);
 
         // Act
-        var updated = store.Update("Order", new GlossaryUpdate());
+        GlossaryTerm updated = store.Update("Order", new GlossaryUpdate());
 
         // Assert
         Assert.Equal(original.Definition, updated.Definition);
@@ -171,7 +171,7 @@ public sealed class FleetGlossaryTests : IDisposable
     public void UpdateLeavesOtherTermsUntouched()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Order", "d");
         store.Add("Basket", "b");
 
@@ -191,8 +191,8 @@ public sealed class FleetGlossaryTests : IDisposable
         // Act
         port.Add("Order", "d", ["cart"], ["src"]);
         port.Update("Order", new GlossaryUpdate { Definition = "new" });
-        var shown = port.Get("Order");
-        var listed = port.List(includeArchived: false, touches: null);
+        GlossaryTerm shown = port.Get("Order");
+        IReadOnlyList<GlossaryTerm> listed = port.List(includeArchived: false, touches: null);
         port.Archive("Order");
 
         // Assert
@@ -205,11 +205,11 @@ public sealed class FleetGlossaryTests : IDisposable
     public void UpdateBlankDefinitionThrows()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Order", "d");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => store.Update("Order", new GlossaryUpdate { Definition = " " }));
+        FleetException error = Assert.Throws<FleetException>(() => store.Update("Order", new GlossaryUpdate { Definition = " " }));
 
         // Assert
         Assert.Equal("validation", error.Code);
@@ -219,10 +219,10 @@ public sealed class FleetGlossaryTests : IDisposable
     public void UpdateUnknownTermThrows()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => store.Update("nope", new GlossaryUpdate()));
+        FleetException error = Assert.Throws<FleetException>(() => store.Update("nope", new GlossaryUpdate()));
 
         // Assert
         Assert.Equal("term_not_found", error.Code);
@@ -232,12 +232,12 @@ public sealed class FleetGlossaryTests : IDisposable
     public void UpdateAliasCollisionThrows()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Order", "d");
         store.Add("Basket", "d");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => store.Update("Basket", new GlossaryUpdate { Aliases = ["Order"] }));
+        FleetException error = Assert.Throws<FleetException>(() => store.Update("Basket", new GlossaryUpdate { Aliases = ["Order"] }));
 
         // Assert
         Assert.Equal("alias_collision", error.Code);
@@ -247,11 +247,11 @@ public sealed class FleetGlossaryTests : IDisposable
     public void ArchiveHidesTermFromDefaultListButKeepsIt()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Order", "d");
 
         // Act
-        var archived = store.Archive("Order");
+        GlossaryTerm archived = store.Archive("Order");
 
         // Assert
         Assert.Equal("archived", archived.Status);
@@ -263,12 +263,12 @@ public sealed class FleetGlossaryTests : IDisposable
     public void UpdateActiveTrueRestoresArchivedTerm()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Order", "d");
         store.Archive("Order");
 
         // Act
-        var restored = store.Update("Order", new GlossaryUpdate { Active = true });
+        GlossaryTerm restored = store.Update("Order", new GlossaryUpdate { Active = true });
 
         // Assert
         Assert.Equal("active", restored.Status);
@@ -278,13 +278,13 @@ public sealed class FleetGlossaryTests : IDisposable
     public void ListWithTouchesReturnsGlobalAndOverlappingTermsOnly()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Zeta", "global");
         store.Add("Alpha", "scoped", scope: ["src/a"]);
         store.Add("Beta", "other", scope: ["docs"]);
 
         // Act
-        var listed = store.List(touches: ["src/a/file.cs"]);
+        IReadOnlyList<GlossaryTerm> listed = store.List(touches: ["src/a/file.cs"]);
 
         // Assert
         Assert.Equal(["Alpha", "Zeta"], listed.Select(item => item.Term));
@@ -294,11 +294,11 @@ public sealed class FleetGlossaryTests : IDisposable
     public void ListWithEmptyTouchesReturnsEveryActiveTerm()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Alpha", "scoped", scope: ["src/a"]);
 
         // Act
-        var listed = store.List(touches: []);
+        IReadOnlyList<GlossaryTerm> listed = store.List(touches: []);
 
         // Assert
         Assert.Single(listed);
@@ -308,7 +308,7 @@ public sealed class FleetGlossaryTests : IDisposable
     public void SeedCreatesEmptyGlossaryOnlyWhenMissing()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
 
         // Act
         var first = store.Seed();
@@ -325,7 +325,7 @@ public sealed class FleetGlossaryTests : IDisposable
     public void ReadsNeverCreateTheFile()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
 
         // Act
         _ = store.List();
@@ -343,7 +343,7 @@ public sealed class FleetGlossaryTests : IDisposable
         File.WriteAllText(FleetRoot.GlossaryPath(_root), "{ nope");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => Store().Load());
+        FleetException error = Assert.Throws<FleetException>(() => Store().Load());
 
         // Assert
         Assert.Equal("invalid_glossary", error.Code);
@@ -357,7 +357,7 @@ public sealed class FleetGlossaryTests : IDisposable
         File.WriteAllText(FleetRoot.GlossaryPath(_root), "null");
 
         // Act
-        var book = Store().Load();
+        GlossaryBook book = Store().Load();
 
         // Assert
         Assert.Empty(book.Terms);
@@ -381,7 +381,7 @@ public sealed class FleetGlossaryTests : IDisposable
     {
         // Arrange
         Directory.CreateDirectory(Path.Combine(_root, ".fleet"));
-        var held = TestFiles.FileSystem.OpenExclusive(Path.Combine(_root, ".fleet", FleetRoot.GlossaryLockName));
+        Stream held = TestFiles.FileSystem.OpenExclusive(Path.Combine(_root, ".fleet", FleetRoot.GlossaryLockName));
         var clock = new ReleasingClock(held);
 
         // Act
@@ -397,14 +397,14 @@ public sealed class FleetGlossaryTests : IDisposable
     {
         // Arrange
         Directory.CreateDirectory(Path.Combine(_root, ".fleet"));
-        using var held = TestFiles.FileSystem.OpenExclusive(Path.Combine(_root, ".fleet", FleetRoot.GlossaryLockName));
-        var clock = TestClocks.Fixed("2026-01-02T03:04:05Z");
+        using Stream held = TestFiles.FileSystem.OpenExclusive(Path.Combine(_root, ".fleet", FleetRoot.GlossaryLockName));
+        TestClock clock = TestClocks.Fixed("2026-01-02T03:04:05Z");
 
         // Act
-        var error = Record.Exception(() => Store(clock).Add("Order", "d"));
+        Exception error = Record.Exception(() => Store(clock).Add("Order", "d"));
 
         // Assert
-        Assert.IsAssignableFrom<IOException>(error);
+        Assert.IsType<IOException>(error, exactMatch: false);
         Assert.Equal(59, clock.Sleeps.Count);
     }
 
@@ -425,7 +425,7 @@ public sealed class FleetGlossaryTests : IDisposable
     public void BriefRendersGlobalAndInScopeActiveTermsOnly()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Zeta", "global term");
         store.Add("Alpha", "in scope", ["a1"], ["src/"]);
         store.Add("Beta", "out of scope", [], ["docs/"]);
@@ -443,7 +443,7 @@ public sealed class FleetGlossaryTests : IDisposable
     public void BriefWithoutTermsReturnsNoneDefinedLine()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
 
         // Act
         var brief = store.Brief(null);
@@ -456,7 +456,7 @@ public sealed class FleetGlossaryTests : IDisposable
     public void BriefLeavesTheGlossaryFileByteIdentical()
     {
         // Arrange
-        var store = Store();
+        FleetGlossary store = Store();
         store.Add("Order", "d", ["basket"], ["src/"]);
         var before = File.ReadAllBytes(FleetRoot.GlossaryPath(_root));
 
@@ -489,7 +489,7 @@ public sealed class FleetGlossaryTests : IDisposable
         var store = new FleetGlossary(_root, TestClocks.Fixed("2026-01-02T03:04:05Z"), new FailingMoveFileSystem(failure));
 
         // Act
-        var error = Record.Exception(() => store.Add("Order", "d"));
+        Exception error = Record.Exception(() => store.Add("Order", "d"));
 
         // Assert
         Assert.Same(failure, error);
@@ -502,11 +502,11 @@ public sealed class FleetGlossaryTests : IDisposable
         // Arrange
         var failure = new IOException("move failed");
         var fileSystem = new FailingMoveFileSystem(failure);
-        var clock = TestClocks.Fixed("2026-01-02T03:04:05Z");
+        TestClock clock = TestClocks.Fixed("2026-01-02T03:04:05Z");
         var store = new FleetGlossary(_root, clock, fileSystem);
 
         // Act
-        var error = Record.Exception(() => store.Add("Order", "d"));
+        Exception error = Record.Exception(() => store.Add("Order", "d"));
 
         // Assert
         Assert.Same(failure, error);
@@ -523,7 +523,7 @@ public sealed class FleetGlossaryTests : IDisposable
         var store = new FleetGlossary(_root, TestClocks.Fixed("2026-01-02T03:04:05Z"), fileSystem);
 
         // Act
-        var error = Record.Exception(() => store.Add("Order", "d"));
+        Exception error = Record.Exception(() => store.Add("Order", "d"));
 
         // Assert
         Assert.Same(failure, error);

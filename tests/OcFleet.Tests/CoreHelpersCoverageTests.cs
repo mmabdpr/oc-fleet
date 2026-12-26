@@ -70,7 +70,7 @@ public sealed class FleetRootCoverageTests
         using (var connection = new SqliteConnection($"Data Source={board}"))
         {
             connection.Open();
-            using var command = connection.CreateCommand();
+            using SqliteCommand command = connection.CreateCommand();
             command.CommandText = "CREATE TABLE other (id INTEGER)";
             _ = command.ExecuteNonQuery();
         }
@@ -111,7 +111,7 @@ public sealed class FleetRootCoverageTests
         Assert.Equal(board.Root, FleetRoot.Find(board.Root, new SystemGitProbe(), TestFiles.FileSystem));
 
         using var empty = new TempDirectory();
-        var error = Assert.Throws<FleetException>(() => FleetRoot.Find(empty.Root, new SystemGitProbe(), TestFiles.FileSystem));
+        FleetException error = Assert.Throws<FleetException>(() => FleetRoot.Find(empty.Root, new SystemGitProbe(), TestFiles.FileSystem));
         Assert.Equal("not_initialized", error.Code);
     }
 
@@ -164,7 +164,7 @@ public sealed class FleetRootCoverageTests
         using var current = new TempDirectory();
         using var other = new TempDirectory();
 
-        var error = Assert.Throws<FleetException>(() => FleetRoot.Find(
+        FleetException error = Assert.Throws<FleetException>(() => FleetRoot.Find(
             null,
             null,
             current.Root,
@@ -179,7 +179,7 @@ public sealed class FleetRootCoverageTests
     {
         using var current = new TempDirectory();
 
-        var error = Assert.Throws<FleetException>(() => FleetRoot.Find(
+        FleetException error = Assert.Throws<FleetException>(() => FleetRoot.Find(
             null,
             null,
             current.Root,
@@ -259,7 +259,7 @@ public sealed class FleetConfigCoverageTests
     public void LoadTreatsNullDocumentAsDefaults()
     {
         // Arrange
-        var files = InMemoryConfig("null");
+        RecordingFileSystem files = InMemoryConfig("null");
 
         // Act
         var config = FleetConfig.Load(FakeRoot, files);
@@ -305,7 +305,7 @@ public sealed class FleetConfigCoverageTests
     public void LoadAddsTheDefaultQuotaProbeWhenThePropertyIsAbsent()
     {
         // Arrange
-        var files = InMemoryConfig("""{"schema": 2}""");
+        RecordingFileSystem files = InMemoryConfig("""{"schema": 2}""");
 
         // Act
         var config = FleetConfig.Load(FakeRoot, files);
@@ -321,7 +321,7 @@ public sealed class FleetConfigCoverageTests
         using var temp = new TempDirectory();
         File.WriteAllText(FleetConfigPath(temp.Root), "{broken");
 
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root, TestFiles.FileSystem));
+        FleetException error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root, TestFiles.FileSystem));
 
         Assert.Equal("invalid_config", error.Code);
     }
@@ -361,7 +361,7 @@ public sealed class FleetConfigCoverageTests
         };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(FakeRoot, files));
+        FleetException error = Assert.Throws<FleetException>(() => FleetConfig.Load(FakeRoot, files));
 
         // Assert
         Assert.Equal("invalid_config", error.Code);
@@ -410,7 +410,7 @@ public sealed class FleetConfigCoverageTests
             BeforeReadAllText = _ => throw new IOException("simulated read failure"),
         };
 
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root, files));
+        FleetException error = Assert.Throws<FleetException>(() => FleetConfig.Load(temp.Root, files));
 
         Assert.Equal("invalid_config", error.Code);
         Assert.Contains("simulated read failure", error.Message, StringComparison.Ordinal);
@@ -433,7 +433,7 @@ public sealed class FleetConfigCoverageTests
     public void LoadMigratesLegacyScriptProbesToTheBuiltInProbeInMemory(string json)
     {
         // Arrange
-        var files = InMemoryConfig(json);
+        RecordingFileSystem files = InMemoryConfig(json);
 
         // Act
         var config = FleetConfig.Load(FakeRoot, files);
@@ -485,8 +485,8 @@ public sealed class FleetConfigCoverageTests
     public void LoadKeepsCustomProbeArgvUnchanged(string json)
     {
         // Arrange
-        var files = InMemoryConfig(json);
-        var expected = JsonSerializer.Deserialize<FleetConfig>(json, FleetJson.ConfigOptions)!.QuotaProbe;
+        RecordingFileSystem files = InMemoryConfig(json);
+        List<string> expected = JsonSerializer.Deserialize<FleetConfig>(json, FleetJson.ConfigOptions)!.QuotaProbe;
 
         // Act
         var config = FleetConfig.Load(FakeRoot, files);
@@ -501,10 +501,10 @@ public sealed class FleetConfigCoverageTests
     public void LoadRejectsNullProbeElementsAsInvalidConfig()
     {
         // Arrange
-        var files = InMemoryConfig("""{"quota_probe": ["probe", null]}""");
+        RecordingFileSystem files = InMemoryConfig("""{"quota_probe": ["probe", null]}""");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(FakeRoot, files));
+        FleetException error = Assert.Throws<FleetException>(() => FleetConfig.Load(FakeRoot, files));
 
         // Assert
         Assert.Equal("invalid_config", error.Code);
@@ -517,7 +517,7 @@ public sealed class FleetConfigCoverageTests
     public void LoadTreatsAnEmptyProbeListAsDisabled()
     {
         // Arrange
-        var files = InMemoryConfig("""{"quota_probe": []}""");
+        RecordingFileSystem files = InMemoryConfig("""{"quota_probe": []}""");
 
         // Act
         var config = FleetConfig.Load(FakeRoot, files);
@@ -546,7 +546,7 @@ public sealed class FleetInitializerCoverageTests
     {
         using var temp = new TempDirectory();
 
-        var error = Assert.Throws<FleetException>(() => FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem));
+        FleetException error = Assert.Throws<FleetException>(() => FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem));
 
         Assert.Equal("not_git", error.Code);
     }
@@ -556,7 +556,7 @@ public sealed class FleetInitializerCoverageTests
     {
         using var repo = new TestRepository();
 
-        var result = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
+        InitResult result = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
 
         Assert.Equal(FleetRoot.BoardPath(result.Root), result.Board);
         Assert.True(File.Exists(result.Board));
@@ -575,7 +575,7 @@ public sealed class FleetInitializerCoverageTests
         Assert.Equal("main", config.BaseBranch);
         Assert.Equal(0, config.Wip.Doing);
 
-        using var database = new FleetDbContextFactory(result.Root).Create();
+        using FleetDbContext database = new FleetDbContextFactory(result.Root).Create();
         Assert.Equal("1", database.GetMeta("schema"));
         Assert.Equal("main", database.GetMeta("base_branch"));
         Assert.Equal("1", database.GetMeta("next_task"));
@@ -595,7 +595,7 @@ public sealed class FleetInitializerCoverageTests
     {
         using var repo = new TestRepository();
 
-        var result = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem, "release", 4);
+        InitResult result = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem, "release", 4);
 
         Assert.Equal("release", result.BaseBranch);
         Assert.Equal(4, result.WipDoing);
@@ -603,7 +603,7 @@ public sealed class FleetInitializerCoverageTests
         Assert.Equal("release", config.BaseBranch);
         Assert.Equal(4, config.Wip.Doing);
 
-        var forced = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem, "release", -3, force: true);
+        InitResult forced = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem, "release", -3, force: true);
         Assert.Equal(0, forced.WipDoing);
         Assert.Equal(0, FleetConfig.Load(result.Root, TestFiles.FileSystem).Wip.Doing);
     }
@@ -614,7 +614,7 @@ public sealed class FleetInitializerCoverageTests
         using var repo = new TestRepository();
         new FleetConfig { BaseBranch = "develop" }.Save(repo.Root, TestFiles.FileSystem);
 
-        var result = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
+        InitResult result = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
 
         Assert.Equal("develop", result.BaseBranch);
     }
@@ -625,7 +625,7 @@ public sealed class FleetInitializerCoverageTests
         using var repo = new TestRepository();
         GitRunner.Ensure(repo.Root, "checkout", "-q", "--detach");
 
-        var result = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
+        InitResult result = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
 
         Assert.Equal("main", result.BaseBranch);
     }
@@ -642,7 +642,7 @@ public sealed class FleetInitializerCoverageTests
         _ = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), git, TestFiles.FileSystem, force: true);
 
         // Assert
-        var rule = Assert.Single(
+        ProjectRule rule = Assert.Single(
             new FleetRules(repo.Root, TestClocks.Real(), TestFiles.FileSystem).List(),
             static r => r.Text.Contains("only a list of changed files", StringComparison.Ordinal));
         Assert.Equal("prevention", rule.Kind);
@@ -654,10 +654,10 @@ public sealed class FleetInitializerCoverageTests
         using var repo = new TestRepository();
         _ = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
 
-        var error = Assert.Throws<FleetException>(() => FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem));
+        FleetException error = Assert.Throws<FleetException>(() => FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem));
         Assert.Equal("already_initialized", error.Code);
 
-        var forced = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem, force: true);
+        InitResult forced = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem, force: true);
         Assert.Equal("main", forced.BaseBranch);
     }
 
@@ -718,7 +718,7 @@ public sealed class FleetInitializerCoverageTests
         using var repo = new TestRepository();
         var probe = new FakeGitProbe { CommonDir = null, InsideWorkTree = true, Branch = "main" };
 
-        var result = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), probe, TestFiles.FileSystem, null, null, false);
+        InitResult result = FleetInitializer.Initialize(repo.Root, TestClocks.Real(), probe, TestFiles.FileSystem, null, null, false);
 
         Assert.True(File.Exists(result.Board));
         Assert.DoesNotContain(".fleet/", File.ReadAllText(ExcludePath(repo.Root)), StringComparison.Ordinal);
@@ -734,7 +734,7 @@ public sealed class FleetDbContextDesignFactoryTests
     {
         var factory = new FleetDbContextDesignFactory();
 
-        using var context = factory.CreateDbContext([]);
+        using FleetDbContext context = factory.CreateDbContext([]);
 
         Assert.Equal("Microsoft.EntityFrameworkCore.Sqlite", context.Database.ProviderName);
     }
@@ -751,7 +751,7 @@ public sealed class FleetArchivesCoverageTests
         Assert.Empty(archives.Ids());
         Assert.Null(archives.Find("T-0001"));
 
-        var record = archives.Archive("T-0001", TaskStatus.Done, "  cleanup  ", "tester");
+        ArchiveRecord record = archives.Archive("T-0001", TaskStatus.Done, "  cleanup  ", "tester");
 
         Assert.Equal("T-0001", record.Id);
         Assert.Equal("cleanup", record.Reason);
@@ -761,7 +761,7 @@ public sealed class FleetArchivesCoverageTests
         Assert.Contains("T-0001", archives.Ids());
         Assert.Equal(record, archives.Find("T-0001"));
 
-        var again = archives.Archive("T-0001", TaskStatus.Cancelled, "other", "other");
+        ArchiveRecord again = archives.Archive("T-0001", TaskStatus.Cancelled, "other", "other");
 
         Assert.Equal(record, again);
         Assert.Single(archives.Ids());
@@ -773,7 +773,7 @@ public sealed class FleetArchivesCoverageTests
         using var temp = new TempDirectory();
         var archives = new FleetArchives(temp.Root, TestClocks.Real(), TestFiles.FileSystem);
 
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => archives.Archive("T-0001", TaskStatus.Done, "   ", "tester"));
 
         Assert.Equal("invalid_archive", error.Code);
@@ -787,7 +787,7 @@ public sealed class FleetArchivesCoverageTests
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "{broken");
 
-        var error = Assert.Throws<FleetException>(() => new FleetArchives(temp.Root, TestClocks.Real(), TestFiles.FileSystem).Ids());
+        FleetException error = Assert.Throws<FleetException>(() => new FleetArchives(temp.Root, TestClocks.Real(), TestFiles.FileSystem).Ids());
 
         Assert.Equal("invalid_archives", error.Code);
     }
@@ -822,12 +822,12 @@ public sealed class FleetArchivesCoverageTests
         using var temp = new TempDirectory();
         var lockPath = Path.Combine(temp.Root, FleetRoot.FleetDir, "archives.lock");
         Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
-        var now = DateTimeOffset.UnixEpoch;
+        DateTimeOffset now = DateTimeOffset.UnixEpoch;
         var archives = new FleetArchives(temp.Root, new FakeClock(now, now, now.AddMinutes(1)), TestFiles.FileSystem);
 
         using (var held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         {
-            var error = Assert.Throws<FleetException>(
+            FleetException error = Assert.Throws<FleetException>(
                 () => archives.Archive("T-0001", TaskStatus.Done, "cleanup", "tester"));
 
             Assert.Equal("archive_locked", error.Code);
@@ -844,27 +844,27 @@ public sealed class FleetBoardArchiveCoverageTests
     {
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
-        var board = TestBoards.Open(temp.Root);
-        var task = CoreTestHelpers.AddReadyTask(temp.Root, "cancelled");
+        FleetBoard board = TestBoards.Open(temp.Root);
+        FleetTask task = CoreTestHelpers.AddReadyTask(temp.Root, "cancelled");
         _ = board.CancelTask(task.Id, "obsolete");
 
-        var archived = board.ArchiveTask(task.Id, "cleanup");
+        FleetTask archived = board.ArchiveTask(task.Id, "cleanup");
 
         Assert.NotNull(archived.ArchivedAt);
         Assert.Empty(board.BoardTasks());
 
-        var again = board.ArchiveTask(task.Id, "again");
+        FleetTask again = board.ArchiveTask(task.Id, "again");
         Assert.Equal(archived.ArchivedAt, again.ArchivedAt);
 
-        var record = new FleetArchives(temp.Root, TestClocks.Real(), TestFiles.FileSystem).Find(task.Id);
+        ArchiveRecord? record = new FleetArchives(temp.Root, TestClocks.Real(), TestFiles.FileSystem).Find(task.Id);
         Assert.NotNull(record);
         Assert.Equal("cancelled", record.PreviousStatus);
         Assert.Equal("cleanup", record.Reason);
 
-        var restored = board.RestoreTask(task.Id);
+        FleetTask restored = board.RestoreTask(task.Id);
         Assert.Null(restored.ArchivedAt);
 
-        var missing = board.RestoreTask(task.Id);
+        FleetTask missing = board.RestoreTask(task.Id);
         Assert.Null(missing.ArchivedAt);
     }
 
@@ -873,11 +873,11 @@ public sealed class FleetBoardArchiveCoverageTests
     {
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
-        var board = TestBoards.Open(temp.Root);
-        var task = CoreTestHelpers.AddReadyTask(temp.Root, "done");
+        FleetBoard board = TestBoards.Open(temp.Root);
+        FleetTask task = CoreTestHelpers.AddReadyTask(temp.Root, "done");
         CoreTestHelpers.SetTaskState(temp.Root, task.Id, TaskStatus.Done, integratedAt: null);
 
-        var error = Assert.Throws<FleetException>(() => board.ArchiveTask(task.Id, "cleanup"));
+        FleetException error = Assert.Throws<FleetException>(() => board.ArchiveTask(task.Id, "cleanup"));
 
         Assert.Equal("not_integrated", error.Code);
     }
@@ -887,18 +887,18 @@ public sealed class FleetBoardArchiveCoverageTests
     {
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
-        var board = TestBoards.Open(temp.Root);
-        var task = CoreTestHelpers.AddReadyTask(temp.Root, "done");
+        FleetBoard board = TestBoards.Open(temp.Root);
+        FleetTask task = CoreTestHelpers.AddReadyTask(temp.Root, "done");
         CoreTestHelpers.SetTaskState(
             temp.Root,
             task.Id,
             TaskStatus.Done,
             integratedAt: "2026-01-01T00:00:00Z");
 
-        var archived = board.ArchiveTask(task.Id, "cleanup");
+        FleetTask archived = board.ArchiveTask(task.Id, "cleanup");
 
         Assert.NotNull(archived.ArchivedAt);
-        var record = new FleetArchives(temp.Root, TestClocks.Real(), TestFiles.FileSystem).Find(task.Id);
+        ArchiveRecord? record = new FleetArchives(temp.Root, TestClocks.Real(), TestFiles.FileSystem).Find(task.Id);
         Assert.NotNull(record);
         Assert.Equal("done", record.PreviousStatus);
     }
@@ -908,10 +908,10 @@ public sealed class FleetBoardArchiveCoverageTests
     {
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
-        var board = TestBoards.Open(temp.Root);
-        var task = CoreTestHelpers.AddReadyTask(temp.Root, "active");
+        FleetBoard board = TestBoards.Open(temp.Root);
+        FleetTask task = CoreTestHelpers.AddReadyTask(temp.Root, "active");
 
-        var error = Assert.Throws<FleetException>(() => board.ArchiveTask(task.Id, "cleanup"));
+        FleetException error = Assert.Throws<FleetException>(() => board.ArchiveTask(task.Id, "cleanup"));
 
         Assert.Equal("invalid_archive", error.Code);
     }
@@ -928,7 +928,7 @@ public sealed class FleetBoardReviewsCoverageTests
         using var temp = new TempDirectory();
         var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        var status = reviews.Status();
+        BoardReviewStatus status = reviews.Status();
 
         Assert.False(status.Due);
         Assert.Equal(7, status.IntervalDays);
@@ -944,7 +944,7 @@ public sealed class FleetBoardReviewsCoverageTests
             FleetRoot.BoardReviewsPath(temp.Root),
             new BoardReviewState { TaskId = "T-0001" });
 
-        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).Status();
+        BoardReviewStatus status = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).Status();
 
         Assert.False(status.Due);
         Assert.Equal("T-0001", status.TaskId);
@@ -956,7 +956,7 @@ public sealed class FleetBoardReviewsCoverageTests
         using var temp = new TempDirectory();
         CoreTestHelpers.CreateBoard(temp.Root);
 
-        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).Status();
+        BoardReviewStatus status = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).Status();
 
         Assert.False(status.Due);
         Assert.Null(status.NextReviewAt);
@@ -969,7 +969,7 @@ public sealed class FleetBoardReviewsCoverageTests
         CoreTestHelpers.CreateBoard(temp.Root);
         _ = CoreTestHelpers.AddReadyTask(temp.Root, "work");
 
-        var status = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).Status();
+        BoardReviewStatus status = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).Status();
 
         Assert.True(status.Due);
         Assert.Null(status.LastReviewedAt);
@@ -994,7 +994,7 @@ public sealed class FleetBoardReviewsCoverageTests
                 IntervalDays = 3,
                 TaskId = "T-0001",
             });
-        var past = reviews.Status();
+        BoardReviewStatus past = reviews.Status();
         Assert.True(past.Due);
         Assert.Equal("2026-05-01T00:00:00Z", past.LastReviewedAt);
         Assert.Equal("2026-05-04T00:00:00Z", past.NextReviewAt);
@@ -1004,14 +1004,14 @@ public sealed class FleetBoardReviewsCoverageTests
         CoreTestHelpers.WriteJson(
             path,
             new BoardReviewState { LastReviewedAt = "2026-07-01T00:00:00Z", IntervalDays = 3 });
-        var future = reviews.Status();
+        BoardReviewStatus future = reviews.Status();
         Assert.False(future.Due);
         Assert.Equal("2026-07-04T00:00:00Z", future.NextReviewAt);
 
         CoreTestHelpers.WriteJson(
             path,
             new BoardReviewState { LastReviewedAt = "not-a-date", IntervalDays = 0 });
-        var invalid = reviews.Status();
+        BoardReviewStatus invalid = reviews.Status();
         Assert.True(invalid.Due);
         Assert.Equal(7, invalid.IntervalDays);
         Assert.Equal("2026-06-01T00:00:00Z", invalid.NextReviewAt);
@@ -1020,7 +1020,7 @@ public sealed class FleetBoardReviewsCoverageTests
         CoreTestHelpers.WriteJson(
             path,
             new BoardReviewState { LastReviewedAt = "   ", IntervalDays = -1 });
-        var blank = reviews.Status();
+        BoardReviewStatus blank = reviews.Status();
         Assert.True(blank.Due);
         Assert.Equal(7, blank.IntervalDays);
     }
@@ -1034,7 +1034,7 @@ public sealed class FleetBoardReviewsCoverageTests
         var reviews = new FleetBoardReviews(temp.Root, new FakeClock(Now), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
         _ = reviews.SetTask("T-0001");
 
-        var first = reviews.MarkReviewed();
+        BoardReviewStatus first = reviews.MarkReviewed();
 
         Assert.Equal("2026-06-01T00:00:00Z", first.LastReviewedAt);
         Assert.Equal(7, first.IntervalDays);
@@ -1066,12 +1066,12 @@ public sealed class FleetBoardReviewsCoverageTests
         var path = FleetRoot.BoardReviewsPath(temp.Root);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "null");
-        var empty = reviews.Load();
+        BoardReviewState empty = reviews.Load();
         Assert.Equal(7, empty.IntervalDays);
         Assert.Null(empty.TaskId);
 
         File.WriteAllText(path, "{broken");
-        var error = Assert.Throws<FleetException>(() => reviews.Load());
+        FleetException error = Assert.Throws<FleetException>(() => reviews.Load());
         Assert.Equal("invalid_board_reviews", error.Code);
     }
 
@@ -1085,7 +1085,7 @@ public sealed class FleetBoardReviewsCoverageTests
 
         using (var held = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         {
-            var error = Assert.Throws<FleetException>(() => reviews.MarkReviewed());
+            FleetException error = Assert.Throws<FleetException>(() => reviews.MarkReviewed());
 
             Assert.Equal("board_review_locked", error.Code);
         }
@@ -1105,7 +1105,7 @@ public sealed class FleetRuleReviewsCoverageTests
         using var temp = new TempDirectory();
         var reviews = new FleetRuleReviews(temp.Root, new FakeClock(Now), TestFiles.FileSystem);
 
-        var status = reviews.Status();
+        RuleReviewStatus status = reviews.Status();
 
         Assert.False(status.Due);
         Assert.Equal(30, status.IntervalDays);
@@ -1121,7 +1121,7 @@ public sealed class FleetRuleReviewsCoverageTests
             FleetRoot.RuleReviewsPath(temp.Root),
             new RuleReviewState { TaskId = "T-0001" });
 
-        var status = new FleetRuleReviews(temp.Root, new FakeClock(Now), TestFiles.FileSystem).Status();
+        RuleReviewStatus status = new FleetRuleReviews(temp.Root, new FakeClock(Now), TestFiles.FileSystem).Status();
 
         Assert.False(status.Due);
         Assert.Equal("T-0001", status.TaskId);
@@ -1133,7 +1133,7 @@ public sealed class FleetRuleReviewsCoverageTests
         using var temp = new TempDirectory();
         _ = new FleetRules(temp.Root, TestClocks.Real(), TestFiles.FileSystem).Add("Rule", "Text");
 
-        var status = new FleetRuleReviews(temp.Root, new FakeClock(Now), TestFiles.FileSystem).Status();
+        RuleReviewStatus status = new FleetRuleReviews(temp.Root, new FakeClock(Now), TestFiles.FileSystem).Status();
 
         Assert.True(status.Due);
         Assert.Null(status.LastReviewedAt);
@@ -1146,10 +1146,10 @@ public sealed class FleetRuleReviewsCoverageTests
     {
         using var temp = new TempDirectory();
         var rules = new FleetRules(temp.Root, TestClocks.Real(), TestFiles.FileSystem);
-        var rule = rules.Add("Rule", "Text");
+        ProjectRule rule = rules.Add("Rule", "Text");
         _ = rules.Archive(rule.Id);
 
-        var status = new FleetRuleReviews(temp.Root, new FakeClock(Now), TestFiles.FileSystem).Status();
+        RuleReviewStatus status = new FleetRuleReviews(temp.Root, new FakeClock(Now), TestFiles.FileSystem).Status();
 
         Assert.True(status.Due);
     }
@@ -1170,7 +1170,7 @@ public sealed class FleetRuleReviewsCoverageTests
                 IntervalDays = 3,
                 TaskId = "T-0001",
             });
-        var past = reviews.Status();
+        RuleReviewStatus past = reviews.Status();
         Assert.True(past.Due);
         Assert.Equal("2026-05-01T00:00:00Z", past.LastReviewedAt);
         Assert.Equal("2026-05-04T00:00:00Z", past.NextReviewAt);
@@ -1180,14 +1180,14 @@ public sealed class FleetRuleReviewsCoverageTests
         CoreTestHelpers.WriteJson(
             path,
             new RuleReviewState { LastReviewedAt = "2026-07-01T00:00:00Z", IntervalDays = 3 });
-        var future = reviews.Status();
+        RuleReviewStatus future = reviews.Status();
         Assert.False(future.Due);
         Assert.Equal("2026-07-04T00:00:00Z", future.NextReviewAt);
 
         CoreTestHelpers.WriteJson(
             path,
             new RuleReviewState { LastReviewedAt = "not-a-date", IntervalDays = 0 });
-        var invalid = reviews.Status();
+        RuleReviewStatus invalid = reviews.Status();
         Assert.True(invalid.Due);
         Assert.Equal(30, invalid.IntervalDays);
         Assert.Equal("2026-06-01T00:00:00Z", invalid.NextReviewAt);
@@ -1196,7 +1196,7 @@ public sealed class FleetRuleReviewsCoverageTests
         CoreTestHelpers.WriteJson(
             path,
             new RuleReviewState { LastReviewedAt = "   ", IntervalDays = -1 });
-        var blank = reviews.Status();
+        RuleReviewStatus blank = reviews.Status();
         Assert.True(blank.Due);
         Assert.Equal(30, blank.IntervalDays);
     }
@@ -1209,7 +1209,7 @@ public sealed class FleetRuleReviewsCoverageTests
         var reviews = new FleetRuleReviews(temp.Root, new FakeClock(Now), TestFiles.FileSystem);
         _ = reviews.SetTask("T-0001");
 
-        var first = reviews.MarkReviewed();
+        RuleReviewStatus first = reviews.MarkReviewed();
 
         Assert.Equal("2026-06-01T00:00:00Z", first.LastReviewedAt);
         Assert.Equal(30, first.IntervalDays);
@@ -1241,12 +1241,12 @@ public sealed class FleetRuleReviewsCoverageTests
         var path = FleetRoot.RuleReviewsPath(temp.Root);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "null");
-        var empty = reviews.Load();
+        RuleReviewState empty = reviews.Load();
         Assert.Equal(30, empty.IntervalDays);
         Assert.Null(empty.TaskId);
 
         File.WriteAllText(path, "{broken");
-        var error = Assert.Throws<FleetException>(() => reviews.Load());
+        FleetException error = Assert.Throws<FleetException>(() => reviews.Load());
         Assert.Equal("invalid_rule_reviews", error.Code);
     }
 
@@ -1375,8 +1375,8 @@ file static class CoreTestHelpers
 
     public static void SetTaskState(string root, string taskId, TaskStatus status, string? integratedAt)
     {
-        using var database = new FleetDbContextFactory(root).Create();
-        var entity = database.Tasks.Single(task => task.Id == taskId);
+        using FleetDbContext database = new FleetDbContextFactory(root).Create();
+        TaskEntity entity = database.Tasks.Single(task => task.Id == taskId);
         entity.Status = status;
         entity.IntegratedAt = integratedAt;
         entity.UpdatedAt = FleetTime.Format(DateTimeOffset.UtcNow);

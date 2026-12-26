@@ -16,13 +16,13 @@ public sealed class PublicDeliveryTests
     public void ComposePublishesStructuredSectionsAndNeverCopiesBodyOrAcceptance()
     {
         // Arrange
-        var task = MakeTask(
+        FleetTask task = MakeTask(
             body: "internal body with ses_synthetic1234 and [redacted]",
             acceptance: "internal acceptance with T-0042 and Intended touches (not a final diff)",
             touches: ["src/feature.cs"]);
 
         // Act
-        var text = PublicDelivery.Compose(task);
+        PublicDeliveryText text = PublicDelivery.Compose(task);
 
         // Assert
         Assert.Contains("## Summary", text.Body, StringComparison.Ordinal);
@@ -50,12 +50,12 @@ public sealed class PublicDeliveryTests
     public void ComposeRemovesLiteralPlaceholdersFromTheTitleAndBody(string placeholder)
     {
         // Arrange
-        var task = MakeTask(
+        FleetTask task = MakeTask(
             title: "T-0001: Find and fix the source of " + placeholder
                     + " artifacts in commit messages and PR text");
 
         // Act
-        var text = PublicDelivery.Compose(task);
+        PublicDeliveryText text = PublicDelivery.Compose(task);
 
         // Assert
         Assert.Equal(
@@ -78,10 +78,10 @@ public sealed class PublicDeliveryTests
     public void ComposeRemovesTheLegacyTemplateInstructionFromTheTitle(string title)
     {
         // Arrange
-        var task = MakeTask(title: title);
+        FleetTask task = MakeTask(title: title);
 
         // Act
-        var text = PublicDelivery.Compose(task);
+        PublicDeliveryText text = PublicDelivery.Compose(task);
 
         // Assert
         Assert.Equal("chore: fix delivery text", text.Title);
@@ -102,10 +102,10 @@ public sealed class PublicDeliveryTests
     public void ComposeRemovesDeferredDetailsPlaceholderFromTheTitle(string placeholder)
     {
         // Arrange
-        var task = MakeTask(title: "fix(delivery): add guard " + placeholder);
+        FleetTask task = MakeTask(title: "fix(delivery): add guard " + placeholder);
 
         // Act
-        var text = PublicDelivery.Compose(task);
+        PublicDeliveryText text = PublicDelivery.Compose(task);
 
         // Assert
         Assert.Equal("fix(delivery): add guard", text.Title);
@@ -119,7 +119,7 @@ public sealed class PublicDeliveryTests
     public void ComposeBodyUsesStructuredTaskFieldsWithTheSuppliedTitle()
     {
         // Arrange
-        var task = MakeTask(title: "original title", touches: ["src/feature.cs"]);
+        FleetTask task = MakeTask(title: "original title", touches: ["src/feature.cs"]);
         const string title = "fix(delivery): preserved maintainer title";
 
         // Act
@@ -139,15 +139,15 @@ public sealed class PublicDeliveryTests
     public void ComposeBodyRejectsInternalMetadataInTheSuppliedTitle()
     {
         // Arrange
-        var task = MakeTask();
+        FleetTask task = MakeTask();
         const string title = "fix(delivery): mention T-0042";
 
         // Act
-        var exception = Xunit.Record.Exception(
+        Exception exception = Xunit.Record.Exception(
             () => PublicDelivery.ComposeBody(task, title));
 
         // Assert
-        var error = Assert.IsType<FleetException>(exception);
+        FleetException error = Assert.IsType<FleetException>(exception);
         Assert.Equal("delivery_unsafe", error.Code);
     }
 
@@ -207,10 +207,10 @@ public sealed class PublicDeliveryTests
     public void ComposeRemovesInternalMetadataFromTheTitleAndKeepsRepositoryPaths()
     {
         // Arrange
-        var task = MakeTask(title: "T-0001: update src/feature without T-0042");
+        FleetTask task = MakeTask(title: "T-0001: update src/feature without T-0042");
 
         // Act
-        var text = PublicDelivery.Compose(task);
+        PublicDeliveryText text = PublicDelivery.Compose(task);
 
         // Assert
         Assert.Contains("src/feature", text.Title, StringComparison.Ordinal);
@@ -260,12 +260,12 @@ public sealed class PublicDeliveryTests
     [InlineData("provider-alpha/team-beta/model-gamma/artifact-42")]
     [InlineData("Provider-Alpha/Team-Beta/Model-Gamma/Artifact-42")]
     [InlineData(@"C:\Users\researcher\project\file.cs")]
-    [InlineData(@"/Users/researcher/project/file.cs")]
-    [InlineData(@"/workspace/researcher/project/file.cs")]
-    [InlineData(@"/Applications/Example.app/Contents/Info.plist")]
-    [InlineData(@"/Library/Frameworks/Example.framework")]
-    [InlineData(@"/usr/local/share/example.conf")]
-    [InlineData(@"/etc/example.conf")]
+    [InlineData("/Users/researcher/project/file.cs")]
+    [InlineData("/workspace/researcher/project/file.cs")]
+    [InlineData("/Applications/Example.app/Contents/Info.plist")]
+    [InlineData("/Library/Frameworks/Example.framework")]
+    [InlineData("/usr/local/share/example.conf")]
+    [InlineData("/etc/example.conf")]
     [InlineData(@"\\server\share\file.cs")]
     [InlineData("ses_synthetic1234")]
     [InlineData("session id: synthetic-value")]
@@ -313,10 +313,10 @@ public sealed class PublicDeliveryTests
     public void ComposeKeepsOrdinaryProductWordsInTheTitle(string title)
     {
         // Arrange
-        var task = MakeTask(title: title);
+        FleetTask task = MakeTask(title: title);
 
         // Act
-        var text = PublicDelivery.Compose(task);
+        PublicDeliveryText text = PublicDelivery.Compose(task);
 
         // Assert
         Assert.Equal(title, text.Title);
@@ -328,11 +328,11 @@ public sealed class PublicDeliveryTests
     public void ComposeDoesNotRedactHyphenatedSessionProseInTheTitle()
     {
         // Arrange
-        var task = MakeTask(
+        FleetTask task = MakeTask(
             title: "chore: extract plugin server, session-state, and loop ports");
 
         // Act
-        var text = PublicDelivery.Compose(task);
+        PublicDeliveryText text = PublicDelivery.Compose(task);
 
         // Assert
         Assert.Equal(
@@ -353,7 +353,7 @@ public sealed class PublicDeliveryTests
         var text = input;
 
         // Act
-        var redacted = PublicDelivery.Redact(text);
+        var redacted = PublicDelivery.Redact(input);
 
         // Assert
         Assert.Equal(text, redacted);
@@ -385,7 +385,7 @@ public sealed class PublicDeliveryTests
     public void ComposeOmitsUnsafeTouchesInsteadOfEmittingPlaceholders()
     {
         // Arrange
-        var task = MakeTask(
+        FleetTask task = MakeTask(
             touches:
             [
                 "src/feature.cs",
@@ -401,7 +401,7 @@ public sealed class PublicDeliveryTests
             ]);
 
         // Act
-        var text = PublicDelivery.Compose(task);
+        PublicDeliveryText text = PublicDelivery.Compose(task);
 
         // Assert
         Assert.Contains("- src/feature.cs", text.Body, StringComparison.Ordinal);
@@ -419,10 +419,10 @@ public sealed class PublicDeliveryTests
     public void ComposeListsTouchesWithoutTemplateInstructions()
     {
         // Arrange
-        var task = MakeTask(touches: ["src/feature.cs"]);
+        FleetTask task = MakeTask(touches: ["src/feature.cs"]);
 
         // Act
-        var text = PublicDelivery.Compose(task);
+        PublicDeliveryText text = PublicDelivery.Compose(task);
 
         // Assert
         Assert.Contains("## Changes", text.Body, StringComparison.Ordinal);
@@ -436,10 +436,10 @@ public sealed class PublicDeliveryTests
     public void ComposeLabelsAnEmptyChangesListCleanly()
     {
         // Arrange
-        var task = MakeTask();
+        FleetTask task = MakeTask();
 
         // Act
-        var text = PublicDelivery.Compose(task);
+        PublicDeliveryText text = PublicDelivery.Compose(task);
 
         // Assert
         Assert.Contains("## Changes", text.Body, StringComparison.Ordinal);
@@ -461,7 +461,7 @@ public sealed class PublicDeliveryTests
             "config/fleet.example.json",
         ];
 
-        var text = PublicDelivery.Compose(MakeTask(touches: paths));
+        PublicDeliveryText text = PublicDelivery.Compose(MakeTask(touches: paths));
 
         foreach (var path in paths)
         {
@@ -540,7 +540,7 @@ public sealed class PublicDeliveryTests
             """;
 
         // Act
-        var text = PublicDelivery.Compose(
+        PublicDeliveryText text = PublicDelivery.Compose(
             MakeTask(
                 title: "raise model-two and artifact-name and worker-model",
                 body: "internal body leaks vendor-beta/model-two#tag-b"),
@@ -560,7 +560,7 @@ public sealed class PublicDeliveryTests
         Assert.DoesNotContain(PublicDelivery.Redaction, text.Body, StringComparison.OrdinalIgnoreCase);
         Assert.NotEmpty(text.Title);
 
-        var sensitive = PublicDelivery.SensitiveValues(new FleetConfig(), legacy);
+        IReadOnlyList<string> sensitive = PublicDelivery.SensitiveValues(new FleetConfig(), legacy);
         Assert.Contains("model-two", sensitive);
         Assert.Contains("artifact-name", sensitive);
         Assert.DoesNotContain("tag-b", sensitive);
@@ -573,7 +573,7 @@ public sealed class PublicDeliveryTests
         var title = new string('a', FleetValues.CommitSubjectWidth - 18) + " artifact-name";
 
         // Act
-        var text = PublicDelivery.Compose(
+        PublicDeliveryText text = PublicDelivery.Compose(
             MakeTask(title: title),
             new FleetConfig(),
             """{"review_models":{"alpha":"artifact-name"}}""");
@@ -588,10 +588,10 @@ public sealed class PublicDeliveryTests
     public void ComposeStripsALeadingTaskPrefixBeforeRedactingAndSanitizing()
     {
         // Arrange
-        var task = MakeTask(title: "T-0042: raise artifact-name for delivery");
+        FleetTask task = MakeTask(title: "T-0042: raise artifact-name for delivery");
 
         // Act
-        var text = PublicDelivery.Compose(
+        PublicDeliveryText text = PublicDelivery.Compose(
             task,
             new FleetConfig(),
             """{"review_models":{"alpha":"artifact-name"}}""");
@@ -607,7 +607,7 @@ public sealed class PublicDeliveryTests
     [Fact]
     public void ComposeKeepsAConventionalSubjectAfterStrippingTheTaskPrefix()
     {
-        var text = PublicDelivery.Compose(
+        PublicDeliveryText text = PublicDelivery.Compose(
             MakeTask(title: "T-0042: fix(delivery): sanitize reused request text"));
 
         Assert.Equal("fix(delivery): sanitize reused request text", text.Title);
@@ -623,7 +623,7 @@ public sealed class PublicDeliveryTests
         Assert.Empty(PublicDelivery.ConfigValues("[]"));
         Assert.Empty(PublicDelivery.ConfigValues("""{"base_branch":"dev"}"""));
 
-        var values = PublicDelivery.ConfigValues(
+        IReadOnlyList<string> values = PublicDelivery.ConfigValues(
             """
             {
               "review_models": { "alpha": "one-model", "beta": ["two-model"] },
@@ -636,7 +636,7 @@ public sealed class PublicDeliveryTests
         Assert.Contains("two-model", values);
         Assert.Contains("three-model", values);
 
-        var error = Assert.Throws<FleetException>(() => PublicDelivery.ConfigValues("{ not json"));
+        FleetException error = Assert.Throws<FleetException>(() => PublicDelivery.ConfigValues("{ not json"));
         Assert.Equal("delivery_unsafe", error.Code);
     }
 
@@ -649,7 +649,7 @@ public sealed class PublicDeliveryTests
         config.AgentModels.Scout = "scout-runner";
 
         // Act
-        var text = PublicDelivery.Compose(
+        PublicDeliveryText text = PublicDelivery.Compose(
             MakeTask(
                 title: "raise provider-alpha/artifact-42 and scout-runner",
                 body: "provider-alpha/artifact-42 and scout-runner"),
@@ -679,7 +679,7 @@ public sealed class PublicDeliveryTests
     [Fact]
     public void MatchesReportsStructuralAndConfiguredValues()
     {
-        var matches = PublicDelivery.Matches(
+        IReadOnlyList<string> matches = PublicDelivery.Matches(
             "provider-alpha/artifact-42 and scout-runner",
             ["scout-runner", "absent"]);
 
@@ -697,7 +697,7 @@ public sealed class PublicDeliveryTests
         const string internalText = "fleet/T-0042";
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => PublicDelivery.RequireSafe("pull request body", internalText));
 
         // Assert

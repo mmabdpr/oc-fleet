@@ -14,15 +14,15 @@ public sealed class BehaviorTests
     {
         // Arrange
         using var repo = new TestRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "stale worktree", "src/stale.cs");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "stale worktree", "src/stale.cs");
         var partial = board.WorktreePath(task.Id);
         Directory.CreateDirectory(partial);
         var leftover = Path.Combine(partial, "leftover.txt");
         File.WriteAllText(leftover, "partial\n");
 
         // Act
-        var claimed = board.ClaimNext();
+        FleetTask? claimed = board.ClaimNext();
 
         // Assert
         Assert.NotNull(claimed);
@@ -56,10 +56,10 @@ public sealed class BehaviorTests
         };
         config.Save(repo.Root, TestFiles.FileSystem);
 
-        var plan = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
+        QuotaPlan plan = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
         Assert.True(plan.ProbeOk, plan.ProbeError);
         Assert.False(plan.Degraded);
-        var selected = FleetQuota.PickReviewers(plan, 2);
+        IReadOnlyList<ReviewerChoice> selected = FleetQuota.PickReviewers(plan, 2);
         Assert.Contains(selected, item => item.Family == "secondary");
         Assert.Contains(selected, item => item.Family == "fallback");
         Assert.True(File.Exists(Path.Combine(repo.Root, FleetRoot.FleetDir, "cache", "quota.json")));
@@ -74,6 +74,7 @@ public sealed class BehaviorTests
             return;
         }
 
+        // Arrange
         using var repo = new TestRepo();
         var marker = Path.Combine(repo.Root, "probe-ran");
         var script = WriteProbeScript(
@@ -90,20 +91,24 @@ public sealed class BehaviorTests
         };
         config.Save(repo.Root, TestFiles.FileSystem);
 
-        var unprobed = FleetQuota.Cached(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
-        Assert.False(File.Exists(marker));
+        // Act
+        QuotaPlan unprobed = FleetQuota.Cached(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
+        var markerBeforeProbe = File.Exists(marker);
+        QuotaPlan fresh = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
+        var markerAfterProbe = File.Exists(marker);
+        File.Delete(marker);
+        QuotaPlan cached = FleetQuota.Cached(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
+        var markerAfterCached = File.Exists(marker);
+
+        // Assert
+        Assert.False(markerBeforeProbe);
         Assert.False(unprobed.Cached);
         Assert.Equal("quota has not been probed yet", unprobed.Reason);
-
-        var fresh = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
         Assert.True(fresh.ProbeOk, fresh.ProbeError);
-        Assert.True(File.Exists(marker));
-        File.Delete(marker);
-
-        var cached = FleetQuota.Cached(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
+        Assert.True(markerAfterProbe);
         Assert.True(cached.Cached);
         Assert.True(cached.ProbeOk);
-        Assert.False(File.Exists(marker));
+        Assert.False(markerAfterCached);
     }
 
     [Fact]
@@ -127,7 +132,7 @@ public sealed class BehaviorTests
         };
         config.Save(repo.Root, TestFiles.FileSystem);
 
-        var plan = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
+        QuotaPlan plan = FleetQuota.Probe(repo.Root, TestClocks.Real(), TestProcesses.Runner(), TestFiles.FileSystem, refresh: true);
 
         Assert.True(plan.ProbeOk, plan.ProbeError);
         Assert.Equal(["primary"], plan.Healthy.Select(item => item.Family));
@@ -138,7 +143,7 @@ public sealed class BehaviorTests
     public void RenderedBoardIsSelfContained()
     {
         using var repo = new TestRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = AddReady(board, "render me", "src/render.cs");
         var html = FleetBoardRenderer.Render(board, "html");
         Assert.Contains("render me", html, StringComparison.Ordinal);
@@ -150,13 +155,13 @@ public sealed class BehaviorTests
     public void ClaimedTasksExposeStartedAtInListAndDetail()
     {
         using var repo = new TestRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "start clock", "src/start.cs");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "start clock", "src/start.cs");
 
-        var claimed = board.ClaimTask(task.Id);
+        FleetTask claimed = board.ClaimTask(task.Id);
 
-        var listed = board.ListTasks().Single(item => item.Id == task.Id);
-        var detail = board.GetTask(task.Id);
+        FleetTask listed = board.ListTasks().Single(item => item.Id == task.Id);
+        FleetTask detail = board.GetTask(task.Id);
         Assert.NotNull(claimed.StartedAt);
         Assert.Equal(claimed.StartedAt, listed.StartedAt);
         Assert.Equal(listed.StartedAt, detail.StartedAt);
@@ -166,11 +171,11 @@ public sealed class BehaviorTests
     public void UnclaimedTasksHaveNoStartedAt()
     {
         using var repo = new TestRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "waiting", "src/wait.cs");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "waiting", "src/wait.cs");
 
-        var listed = board.ListTasks().Single(item => item.Id == task.Id);
-        var detail = board.GetTask(task.Id);
+        FleetTask listed = board.ListTasks().Single(item => item.Id == task.Id);
+        FleetTask detail = board.GetTask(task.Id);
 
         Assert.Null(listed.StartedAt);
         Assert.Null(detail.StartedAt);

@@ -38,7 +38,7 @@ public sealed class OpenCodeOverrideTests : IDisposable
         };
 
         // Act
-        var scan = Scan(Env);
+        OpenCodeOverrideScan scan = Scan(Env);
 
         // Assert
         Assert.Equal(
@@ -54,7 +54,7 @@ public sealed class OpenCodeOverrideTests : IDisposable
         var project = Write("project/opencode.json", "{ nope");
 
         // Act
-        var scan = Scan(_ => " ");
+        OpenCodeOverrideScan scan = Scan(_ => " ");
 
         // Assert
         Assert.Contains(scan.Unreadable, file => file.SourcePath == project);
@@ -69,7 +69,7 @@ public sealed class OpenCodeOverrideTests : IDisposable
         var reader = new OpenCodeOverrideReader(new ThrowingFiles(), _ => null);
 
         // Act
-        var scan = reader.Read(Path.Combine(_dir, "project"));
+        OpenCodeOverrideScan scan = reader.Read(Path.Combine(_dir, "project"));
 
         // Assert
         Assert.Equal("denied", scan.Unreadable[0].Error);
@@ -84,7 +84,7 @@ public sealed class OpenCodeOverrideTests : IDisposable
             _ => null);
 
         // Act
-        var scan = reader.Read(Path.Combine(_dir, "project"));
+        OpenCodeOverrideScan scan = reader.Read(Path.Combine(_dir, "project"));
 
         // Assert
         Assert.Equal("no access", scan.Unreadable[0].Error);
@@ -100,10 +100,10 @@ public sealed class OpenCodeOverrideTests : IDisposable
             []);
 
         // Act
-        var report = OpenCodeOverrideDetector.Detect(models, scan);
+        OverrideReport report = OpenCodeOverrideDetector.Detect(models, scan);
 
         // Assert
-        var conflict = Assert.Single(report.Conflicts);
+        ModelOverrideConflict conflict = Assert.Single(report.Conflicts);
         Assert.Equal(("/q", "fleet-loop", "x/y"), (conflict.SourcePath, conflict.Role, conflict.Model));
         Assert.False(report.Clean);
         Assert.Equal("fleet-worker", report.Roles.Single(role => role.Role == "worker").Agent);
@@ -121,10 +121,11 @@ public sealed class OpenCodeOverrideTests : IDisposable
 
         public string ReadAllText(string path) => throw failure;
 
+        public string ReadAllText(string path, System.Text.Encoding encoding) => _inner.ReadAllText(path, encoding);
+
         public string HomeDirectory => _inner.HomeDirectory;
 
         public bool DirectoryExists(string path) => _inner.DirectoryExists(path);
-        public string ReadAllText(string path, System.Text.Encoding encoding) => _inner.ReadAllText(path, encoding);
         public long GetFileLength(string path) => _inner.GetFileLength(path);
         public void WriteAllText(string path, string contents) => _inner.WriteAllText(path, contents);
         public void WriteAllText(string path, string contents, System.Text.Encoding encoding) => _inner.WriteAllText(path, contents, encoding);

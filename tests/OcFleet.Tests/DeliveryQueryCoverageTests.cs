@@ -1,4 +1,6 @@
+using System.Reflection;
 using OcFleet.Core;
+using OcFleet.Engine;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
 namespace OcFleet.Tests;
@@ -17,12 +19,12 @@ public sealed class DeliveryQueryCoverageTests
     public void StatusReturnsReadModelAndForwardsTaskId()
     {
         // Arrange
-        var record = DeliveryRecordFor("T-0001");
+        DeliveryRecord record = DeliveryRecordFor("T-0001");
         var port = new FakeReadPort { Delivery = record };
         var handler = new DeliveryQueryHandler(port);
 
         // Act
-        var model = handler.Status("T-0001");
+        DeliveryStatusReadModel model = handler.Status("T-0001");
 
         // Assert
         Assert.Same(record, model.Delivery);
@@ -33,12 +35,12 @@ public sealed class DeliveryQueryCoverageTests
     public void ListReturnsEveryPersistedDelivery()
     {
         // Arrange
-        var records = new[] { DeliveryRecordFor("T-0001"), DeliveryRecordFor("T-0002") };
+        DeliveryRecord[] records = new[] { DeliveryRecordFor("T-0001"), DeliveryRecordFor("T-0002") };
         var port = new FakeReadPort { Deliveries = records };
         var handler = new DeliveryQueryHandler(port);
 
         // Act
-        var model = handler.List();
+        DeliveryListReadModel model = handler.List();
 
         // Assert
         Assert.Same(records, model.Deliveries);
@@ -52,7 +54,7 @@ public sealed class DeliveryQueryCoverageTests
         var handler = new DeliveryQueryHandler(new FleetDeliveries(temp.Root, TestClocks.Real(), TestFiles.FileSystem));
 
         // Act
-        var model = handler.Status("T-0001");
+        DeliveryStatusReadModel model = handler.Status("T-0001");
 
         // Assert
         Assert.Null(model.Delivery);
@@ -63,10 +65,10 @@ public sealed class DeliveryQueryCoverageTests
     public void ReadPortExposesOnlyReadOperations()
     {
         // Arrange
-        var methods = typeof(IDeliveryReadPort).GetMethods();
+        MethodInfo[] methods = typeof(IDeliveryReadPort).GetMethods();
 
         // Act
-        var nonReadMethods = methods
+        MethodInfo[] nonReadMethods = methods
             .Where(method => !method.Name.StartsWith("Read", StringComparison.Ordinal))
             .ToArray();
 
@@ -79,10 +81,10 @@ public sealed class DeliveryQueryCoverageTests
     public void QueryHandlerDependsOnlyOnReadPort()
     {
         // Arrange
-        var constructor = typeof(DeliveryQueryHandler).GetConstructors().Single();
+        ConstructorInfo constructor = typeof(DeliveryQueryHandler).GetConstructors().Single();
 
         // Act
-        var parameterTypes = constructor.GetParameters()
+        Type[] parameterTypes = constructor.GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
@@ -94,12 +96,12 @@ public sealed class DeliveryQueryCoverageTests
     public void StateCommandHandlerSaveDelegatesToWritePort()
     {
         // Arrange
-        var record = DeliveryRecordFor("T-0004");
+        DeliveryRecord record = DeliveryRecordFor("T-0004");
         var port = new FakeWritePort();
         var handler = new DeliveryStateCommandHandler(port);
 
         // Act
-        var saved = handler.Save(record);
+        DeliveryRecord saved = handler.Save(record);
 
         // Assert
         Assert.Same(record, saved);
@@ -114,7 +116,7 @@ public sealed class DeliveryQueryCoverageTests
         var handler = new DeliveryStateCommandHandler(port);
 
         // Act
-        var updated = handler.Update("T-0005", record => record with { Branch = "renamed" });
+        DeliveryRecord updated = handler.Update("T-0005", record => record with { Branch = "renamed" });
 
         // Assert
         Assert.Equal("T-0005", port.UpdatedTaskId);
@@ -127,13 +129,13 @@ public sealed class DeliveryQueryCoverageTests
         // Arrange
         using var temp = new TempDir();
         var store = new FleetDeliveries(temp.Root, TestClocks.Real(), TestFiles.FileSystem);
-        var record = DeliveryRecordFor("T-0006");
+        DeliveryRecord record = DeliveryRecordFor("T-0006");
         _ = store.Save(record);
         var handler = new DeliveryQueryHandler(store);
 
         // Act
-        var status = handler.Status("T-0006");
-        var list = handler.List();
+        DeliveryStatusReadModel status = handler.Status("T-0006");
+        DeliveryListReadModel list = handler.List();
 
         // Assert
         Assert.Equal(record, status.Delivery);
@@ -149,7 +151,7 @@ public sealed class DeliveryQueryCoverageTests
         var handler = new DeliveryCommandHandler(port);
 
         // Act
-        var record = handler.Deliver("T-0001", "worker");
+        DeliveryRecord record = handler.Deliver("T-0001", "worker");
 
         // Assert
         Assert.Same(port.Delivered, record);
@@ -164,7 +166,7 @@ public sealed class DeliveryQueryCoverageTests
         var handler = new DeliveryCommandHandler(port);
 
         // Act
-        var record = handler.RefreshDelivery("T-0002", "worker");
+        DeliveryRecord record = handler.RefreshDelivery("T-0002", "worker");
 
         // Assert
         Assert.Same(port.Refreshed, record);
@@ -179,7 +181,7 @@ public sealed class DeliveryQueryCoverageTests
         var handler = new DeliveryCommandHandler(port);
 
         // Act
-        var record = handler.RecordDeliveryReview(
+        DeliveryRecord record = handler.RecordDeliveryReview(
             "T-0003",
             ReviewVerdict.Approve,
             "reviewer",
@@ -203,7 +205,7 @@ public sealed class DeliveryQueryCoverageTests
         var handler = new DeliveryCommandHandler(port);
 
         // Act
-        var task = handler.MergeDelivery("T-0004", "worker");
+        FleetTask task = handler.MergeDelivery("T-0004", "worker");
 
         // Assert
         Assert.Same(port.Merged, task);
@@ -214,10 +216,10 @@ public sealed class DeliveryQueryCoverageTests
     public void CommandHandlerDependsOnlyOnCommandPort()
     {
         // Arrange
-        var constructor = typeof(DeliveryCommandHandler).GetConstructors().Single();
+        ConstructorInfo constructor = typeof(DeliveryCommandHandler).GetConstructors().Single();
 
         // Act
-        var parameterTypes = constructor.GetParameters()
+        Type[] parameterTypes = constructor.GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
@@ -230,23 +232,6 @@ public sealed class DeliveryQueryCoverageTests
         TaskId = taskId,
         Branch = $"fleet/{taskId}",
         HeadSha = "head",
-        UpdatedAt = "2026-01-01T00:00:00Z",
-    };
-
-    private static FleetTask TaskFor(string taskId) => new()
-    {
-        Id = taskId,
-        Title = taskId,
-        Status = TaskStatus.Done,
-        Priority = 50,
-        Size = TaskSize.S,
-        Risk = TaskRisk.Standard,
-        ReviewCount = 1,
-        VerifyRequired = false,
-        Iteration = 1,
-        Acceptance = "done",
-        Touches = [],
-        CreatedAt = "2026-01-01T00:00:00Z",
         UpdatedAt = "2026-01-01T00:00:00Z",
     };
 
@@ -295,12 +280,12 @@ public sealed class DeliveryQueryCoverageTests
         // Arrange
         using var temp = new TempDir();
         _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
-        var board = TestBoards.Open(temp.Root);
+        FleetBoard board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
-        var adapter = EngineAdapter(board, port, new FakeReadPort());
+        FleetBoardAdapter adapter = EngineAdapter(board, port, new FakeReadPort());
 
         // Act
-        var record = adapter.Deliver("T-0001", "worker");
+        DeliveryRecord record = adapter.Deliver("T-0001", "worker");
 
         // Assert
         Assert.Same(port.Delivered, record);
@@ -314,9 +299,9 @@ public sealed class DeliveryQueryCoverageTests
         // Arrange
         using var temp = new TempDir();
         _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
-        var board = TestBoards.Open(temp.Root);
+        FleetBoard board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
-        var adapter = EngineAdapter(board, port, new FakeReadPort());
+        FleetBoardAdapter adapter = EngineAdapter(board, port, new FakeReadPort());
 
         // Act
         _ = adapter.Deliver("T-0001", "worker", null, "main");
@@ -331,12 +316,12 @@ public sealed class DeliveryQueryCoverageTests
         // Arrange
         using var temp = new TempDir();
         _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
-        var board = TestBoards.Open(temp.Root);
+        FleetBoard board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
-        var adapter = EngineAdapter(board, port, new FakeReadPort());
+        FleetBoardAdapter adapter = EngineAdapter(board, port, new FakeReadPort());
 
         // Act
-        var record = adapter.RefreshDelivery("T-0002", "worker");
+        DeliveryRecord record = adapter.RefreshDelivery("T-0002", "worker");
 
         // Assert
         Assert.Same(port.Refreshed, record);
@@ -349,12 +334,12 @@ public sealed class DeliveryQueryCoverageTests
         // Arrange
         using var temp = new TempDir();
         _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
-        var board = TestBoards.Open(temp.Root);
+        FleetBoard board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
-        var adapter = EngineAdapter(board, port, new FakeReadPort());
+        FleetBoardAdapter adapter = EngineAdapter(board, port, new FakeReadPort());
 
         // Act
-        var record = adapter.RecordDeliveryReview(
+        DeliveryRecord record = adapter.RecordDeliveryReview(
             "T-0003",
             ReviewVerdict.Block,
             "reviewer",
@@ -374,12 +359,12 @@ public sealed class DeliveryQueryCoverageTests
         // Arrange
         using var temp = new TempDir();
         _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
-        var board = TestBoards.Open(temp.Root);
+        FleetBoard board = TestBoards.Open(temp.Root);
         var port = new FakeCommandPort();
-        var adapter = EngineAdapter(board, port, new FakeReadPort());
+        FleetBoardAdapter adapter = EngineAdapter(board, port, new FakeReadPort());
 
         // Act
-        var task = adapter.MergeDelivery("T-0004", "worker");
+        FleetTask task = adapter.MergeDelivery("T-0004", "worker");
 
         // Assert
         Assert.Same(port.Merged, task);
@@ -392,13 +377,13 @@ public sealed class DeliveryQueryCoverageTests
         // Arrange
         using var temp = new TempDir();
         _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
-        var board = TestBoards.Open(temp.Root);
-        var record = DeliveryRecordFor("T-0001");
+        FleetBoard board = TestBoards.Open(temp.Root);
+        DeliveryRecord record = DeliveryRecordFor("T-0001");
         var reads = new FakeReadPort { Delivery = record };
-        var adapter = EngineAdapter(board, new FakeCommandPort(), reads);
+        FleetBoardAdapter adapter = EngineAdapter(board, new FakeCommandPort(), reads);
 
         // Act
-        var model = adapter.DeliveryStatus("T-0001");
+        DeliveryStatusReadModel model = adapter.DeliveryStatus("T-0001");
 
         // Assert
         Assert.Same(record, model.Delivery);
@@ -411,13 +396,13 @@ public sealed class DeliveryQueryCoverageTests
         // Arrange
         using var temp = new TempDir();
         _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
-        var board = TestBoards.Open(temp.Root);
-        var records = new[] { DeliveryRecordFor("T-0001"), DeliveryRecordFor("T-0002") };
+        FleetBoard board = TestBoards.Open(temp.Root);
+        DeliveryRecord[] records = new[] { DeliveryRecordFor("T-0001"), DeliveryRecordFor("T-0002") };
         var reads = new FakeReadPort { Deliveries = records };
-        var adapter = EngineAdapter(board, new FakeCommandPort(), reads);
+        FleetBoardAdapter adapter = EngineAdapter(board, new FakeCommandPort(), reads);
 
         // Act
-        var model = adapter.DeliveryList();
+        DeliveryListReadModel model = adapter.DeliveryList();
 
         // Assert
         Assert.Same(records, model.Deliveries);
@@ -429,7 +414,7 @@ public sealed class DeliveryQueryCoverageTests
         // Arrange
         using var temp = new TempDir();
         _ = FleetInitializer.Initialize(temp.Root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
-        var record = DeliveryRecordFor("T-0001");
+        DeliveryRecord record = DeliveryRecordFor("T-0001");
         var read = new FakeReadPort { Delivery = record };
         var board = new FleetBoard(
             temp.Root,
@@ -443,10 +428,10 @@ public sealed class DeliveryQueryCoverageTests
             new DeliveryStateCommandHandler(new FakeWritePort()),
             new SystemGitProbe(),
             TestFiles.FileSystem);
-        var task = board.AddTask(new AddTaskRequest { Title = "injected delivery" });
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "injected delivery" });
 
         // Act
-        var loaded = board.GetTask(task.Id);
+        FleetTask loaded = board.GetTask(task.Id);
 
         // Assert
         Assert.Same(record, loaded.Delivery);
@@ -474,6 +459,24 @@ public sealed class DeliveryQueryCoverageTests
         public DeliveryRecord Reviewed { get; } = DeliveryRecordFor("T-0003");
 
         public FleetTask Merged { get; } = TaskFor("T-0004");
+
+        private static FleetTask TaskFor(string taskId) => new()
+        {
+            Id = taskId,
+            Title = taskId,
+            Status = TaskStatus.Done,
+            Priority = 50,
+            Size = TaskSize.S,
+            Risk = TaskRisk.Standard,
+            ReviewCount = 1,
+            VerifyRequired = false,
+            Iteration = 1,
+            Acceptance = "done",
+            Touches = [],
+            CreatedAt = "2026-01-01T00:00:00Z",
+            UpdatedAt = "2026-01-01T00:00:00Z",
+        };
+
 
         public (string TaskId, string Actor) DeliverCall { get; private set; }
 

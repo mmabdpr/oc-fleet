@@ -20,7 +20,7 @@ public sealed class DeliveryBodyPolicyTests
         var options = new DeliveryBodyConfig();
 
         // Act
-        var verdict = DeliveryBodyPolicy.Validate(body, options);
+        DeliveryBodyVerdict verdict = DeliveryBodyPolicy.Validate(body, options);
 
         // Assert
         Assert.False(verdict.Ok);
@@ -38,7 +38,7 @@ public sealed class DeliveryBodyPolicyTests
         var options = new DeliveryBodyConfig();
 
         // Act
-        var verdict = DeliveryBodyPolicy.Validate(body, options);
+        DeliveryBodyVerdict verdict = DeliveryBodyPolicy.Validate(body, options);
 
         // Assert
         Assert.False(verdict.Ok);
@@ -55,7 +55,7 @@ public sealed class DeliveryBodyPolicyTests
         var options = new DeliveryBodyConfig();
 
         // Act
-        var verdict = DeliveryBodyPolicy.Validate(body, options);
+        DeliveryBodyVerdict verdict = DeliveryBodyPolicy.Validate(body, options);
 
         // Assert
         Assert.False(verdict.Ok);
@@ -80,7 +80,7 @@ public sealed class DeliveryBodyPolicyTests
         var body = EchoBody(echoed);
 
         // Act
-        var verdict = DeliveryBodyPolicy.Validate(body, new DeliveryBodyConfig(), [Title, null]);
+        DeliveryBodyVerdict verdict = DeliveryBodyPolicy.Validate(body, new DeliveryBodyConfig(), [Title, null]);
 
         // Assert
         Assert.False(verdict.Ok);
@@ -94,7 +94,7 @@ public sealed class DeliveryBodyPolicyTests
         var body = EchoBody("docs: edited request title");
 
         // Act
-        var verdict = DeliveryBodyPolicy.Validate(
+        DeliveryBodyVerdict verdict = DeliveryBodyPolicy.Validate(
             body,
             new DeliveryBodyConfig(),
             [Title, " ", "docs: edited request title"]);
@@ -107,10 +107,10 @@ public sealed class DeliveryBodyPolicyTests
     public void RealProseBesideTheTitleIsAccepted()
     {
         // Arrange
-        var body = "## Summary\n\n" + Title + "\n\n" + Valid;
+        const string body = "## Summary\n\n" + Title + "\n\n" + Valid;
 
         // Act
-        var verdict = DeliveryBodyPolicy.Validate(body, new DeliveryBodyConfig(), [Title]);
+        DeliveryBodyVerdict verdict = DeliveryBodyPolicy.Validate(body, new DeliveryBodyConfig(), [Title]);
 
         // Assert
         Assert.True(verdict.Ok);
@@ -123,7 +123,7 @@ public sealed class DeliveryBodyPolicyTests
         var options = new DeliveryBodyConfig();
 
         // Act
-        var verdict = DeliveryBodyPolicy.Validate("Fixes a bug.\n- src/a.cs", options);
+        DeliveryBodyVerdict verdict = DeliveryBodyPolicy.Validate("Fixes a bug.\n- src/a.cs", options);
 
         // Assert
         Assert.False(verdict.Ok);
@@ -137,7 +137,7 @@ public sealed class DeliveryBodyPolicyTests
         var options = new DeliveryBodyConfig();
 
         // Act
-        var verdict = DeliveryBodyPolicy.Validate(Valid, options);
+        DeliveryBodyVerdict verdict = DeliveryBodyPolicy.Validate(Valid, options);
 
         // Assert
         Assert.True(verdict.Ok);
@@ -148,11 +148,11 @@ public sealed class DeliveryBodyPolicyTests
     public void ProseWithShortPathMentionIsAccepted()
     {
         // Arrange
-        var body = "## Summary\n\nThe gate in `src/Gate.cs` now checks every outgoing body so a "
+        const string body = "## Summary\n\nThe gate in `src/Gate.cs` now checks every outgoing body so a "
             + "list of files can no longer be published as the explanation of a change.";
 
         // Act
-        var verdict = DeliveryBodyPolicy.Validate(body);
+        DeliveryBodyVerdict verdict = DeliveryBodyPolicy.Validate(body);
 
         // Assert
         Assert.True(verdict.Ok);
@@ -162,11 +162,11 @@ public sealed class DeliveryBodyPolicyTests
     public void VerificationAndRiskSectionsDoNotCountAsExplanation()
     {
         // Arrange
-        var body = "## Summary\n\nShort.\n\n## Verification\n\n" + Valid
+        const string body = "## Summary\n\nShort.\n\n## Verification\n\n" + Valid
             + "\n\n## Risk\n\n" + Valid;
 
         // Act
-        var verdict = DeliveryBodyPolicy.Validate(body);
+        DeliveryBodyVerdict verdict = DeliveryBodyPolicy.Validate(body);
 
         // Assert
         Assert.False(verdict.Ok);
@@ -179,7 +179,7 @@ public sealed class DeliveryBodyPolicyTests
         var options = new DeliveryBodyConfig { Enabled = false };
 
         // Act
-        var verdict = DeliveryBodyPolicy.Validate(string.Empty, options);
+        DeliveryBodyVerdict verdict = DeliveryBodyPolicy.Validate(string.Empty, options);
 
         // Assert
         Assert.True(verdict.Ok);
@@ -192,8 +192,8 @@ public sealed class DeliveryBodyPolicyTests
         var options = new DeliveryBodyConfig { PlaceholderPatterns = ["^forbidden"] };
 
         // Act
-        var custom = DeliveryBodyPolicy.Validate("forbidden " + Valid, options);
-        var builtIn = DeliveryBodyPolicy.Validate("TBD " + Valid, options);
+        DeliveryBodyVerdict custom = DeliveryBodyPolicy.Validate("forbidden " + Valid, options);
+        DeliveryBodyVerdict builtIn = DeliveryBodyPolicy.Validate("TBD " + Valid, options);
 
         // Assert
         Assert.False(custom.Ok);
@@ -207,8 +207,8 @@ public sealed class DeliveryBodyPolicyTests
         var options = new DeliveryBodyConfig { PathPatterns = ["^item-\\d+$"], MinProseChars = 5 };
 
         // Act
-        var list = DeliveryBodyPolicy.Validate("- item-1\n- item-2", options);
-        var prose = DeliveryBodyPolicy.Validate("tiny note", options);
+        DeliveryBodyVerdict list = DeliveryBodyPolicy.Validate("- item-1\n- item-2", options);
+        DeliveryBodyVerdict prose = DeliveryBodyPolicy.Validate("tiny note", options);
 
         // Assert
         Assert.False(list.Ok);
@@ -226,8 +226,8 @@ public sealed class DeliveryBodyPolicyTests
         };
 
         // Act
-        var placeholder = DeliveryBodyPolicy.Validate("TBD", options);
-        var files = DeliveryBodyPolicy.Validate("- src/a.cs", options);
+        DeliveryBodyVerdict placeholder = DeliveryBodyPolicy.Validate("TBD", options);
+        DeliveryBodyVerdict files = DeliveryBodyPolicy.Validate("- src/a.cs", options);
 
         // Assert
         Assert.StartsWith("body is a placeholder", placeholder.Reason, StringComparison.Ordinal);

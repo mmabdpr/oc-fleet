@@ -302,7 +302,7 @@ public sealed class CliTests
 
         Assert.Equal(0, harness.Run("add", "Write tests"));
 
-        var request = harness.Board.LastAdd!;
+        AddTaskRequest request = harness.Board.LastAdd!;
         Assert.Equal("Write tests", request.Title);
         Assert.Equal(string.Empty, request.Body);
         Assert.Equal(string.Empty, request.Acceptance);
@@ -341,7 +341,7 @@ public sealed class CliTests
             "--ready",
             "--json"));
 
-        var request = harness.Board.LastAdd!;
+        AddTaskRequest request = harness.Board.LastAdd!;
         Assert.Equal("body", request.Body);
         Assert.Equal("accept", request.Acceptance);
         Assert.Equal(["a", "b"], request.Touches);
@@ -376,7 +376,7 @@ public sealed class CliTests
 
         Assert.Equal("T-0001", harness.Board.LastId);
         Assert.True(harness.Board.LastReady);
-        var changes = harness.Board.LastUpdate!;
+        UpdateTaskRequest changes = harness.Board.LastUpdate!;
         Assert.Null(changes.Acceptance);
         Assert.Null(changes.Touches);
         Assert.Null(changes.Size);
@@ -409,7 +409,7 @@ public sealed class CliTests
             "--json"));
 
         Assert.False(harness.Board.LastReady);
-        var changes = harness.Board.LastUpdate!;
+        UpdateTaskRequest changes = harness.Board.LastUpdate!;
         Assert.Equal("accept", changes.Acceptance);
         Assert.Equal(["a", "b"], changes.Touches);
         Assert.Equal(TaskSize.L, changes.Size);
@@ -450,8 +450,8 @@ public sealed class CliTests
         var harness = new Harness();
         harness.Board.Tasks =
         [
-            MakeTask(id: "T-0001", status: TaskStatus.Ready, title: "First"),
-            MakeTask(id: "T-0002", status: TaskStatus.Doing, title: "Second"),
+            MakeTask(id: "T-0001", title: "First", status: TaskStatus.Ready),
+            MakeTask(id: "T-0002", title: "Second", status: TaskStatus.Doing),
         ];
 
         Assert.Equal(0, harness.Run("list"));
@@ -467,7 +467,7 @@ public sealed class CliTests
     public void List_JsonWithFilters_AreForwarded()
     {
         var harness = new Harness();
-        harness.Board.Tasks = [MakeTask(id: "T-0001", status: TaskStatus.Ready, title: "First")];
+        harness.Board.Tasks = [MakeTask(id: "T-0001", title: "First", status: TaskStatus.Ready)];
 
         Assert.Equal(0, harness.Run("list", "--status", "ready", "--ready", "--limit", "5", "--json"));
 
@@ -1481,7 +1481,7 @@ public sealed class CliTests
 
         // Assert
         Assert.Equal(0, code);
-        var call = Assert.Single(harness.BackupQueries.Exports);
+        (string Root, string Archive, bool IncludeConfig) call = Assert.Single(harness.BackupQueries.Exports);
         Assert.Equal(("/resolved", "/tmp/out.zip", true), call);
         Assert.Equal("/repo", Assert.Single(harness.Roots.Calls));
         Assert.Empty(harness.BackupCommands.Imports);
@@ -1712,7 +1712,9 @@ public sealed class CliTests
     [Fact]
     public void ProgramMain_Version_WritesToStandardOutput()
     {
-        var (code, output, _) = RunMain("--version");
+        int code;
+        string output;
+        (code, output, _) = RunMain("--version");
 
         Assert.Equal(0, code);
         Assert.Equal("fleetctl 0.2.0" + Environment.NewLine, output);
@@ -1721,7 +1723,9 @@ public sealed class CliTests
     [Fact]
     public void ProgramMain_Help_WritesUsage()
     {
-        var (code, output, _) = RunMain("--help");
+        int code;
+        string output;
+        (code, output, _) = RunMain("--help");
 
         Assert.Equal(0, code);
         Assert.Contains("usage: fleetctl", output);
@@ -1730,7 +1734,9 @@ public sealed class CliTests
     [Fact]
     public void ProgramMain_UnknownCommand_WritesToStandardError()
     {
-        var (code, _, error) = RunMain("nope");
+        int code;
+        string error;
+        (code, _, error) = RunMain("nope");
 
         Assert.Equal(1, code);
         Assert.Equal("fleetctl: unknown command nope" + Environment.NewLine, error);
@@ -1760,8 +1766,8 @@ public sealed class CliTests
         {
             var quota = new FleetQuotaProbe(TestProcesses.Runner(), TestClocks.Real(), TestFiles.FileSystem);
 
-            var plan = quota.Probe(root, refresh: false, maxAgeSeconds: null);
-            var picked = quota.PickReviewers(plan, 1);
+            QuotaPlan plan = quota.Probe(root, refresh: false, maxAgeSeconds: null);
+            IReadOnlyList<ReviewerChoice> picked = quota.PickReviewers(plan, 1);
 
             Assert.False(plan.ProbeOk);
             Assert.NotNull(picked);
@@ -1861,7 +1867,7 @@ public sealed class CliTests
         var root = NewTempDirectory();
         try
         {
-            var result = NewDoctor().LoadConfig(root);
+            FleetConfig result = NewDoctor().LoadConfig(root);
 
             Assert.NotNull(result);
         }
@@ -1877,7 +1883,7 @@ public sealed class CliTests
         var root = NewTempDirectory();
         try
         {
-            var result = NewDoctor().PlanCapacity(root, new FleetConfig());
+            CapacityPlan result = NewDoctor().PlanCapacity(root, new FleetConfig());
 
             Assert.NotNull(result);
         }
@@ -1892,7 +1898,7 @@ public sealed class CliTests
     {
         using var repo = new TempRepo();
 
-        var result = new FleetInitializerAdapter(
+        InitResult result = new FleetInitializerAdapter(
             new SystemGitProbe(),
             TestFiles.FileSystem,
             TestClocks.Real()).Initialize(repo.Root, "main", 1, false);
@@ -1910,10 +1916,10 @@ public sealed class CliTests
             new SystemGitProbe(),
             TestFiles.FileSystem,
             TestClocks.Real()).Initialize(repo.Root, "main", null, false);
-        var board = new FleetBoardSource(new FleetRootLocator(new SystemGitProbe(), TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe())).Open(repo.Root);
+        IBoard board = new FleetBoardSource(new FleetRootLocator(new SystemGitProbe(), TestFiles.FileSystem), TestBoards.Source(new SystemGitProbe())).Open(repo.Root);
 
         Assert.Equal(repo.Root, board.Root);
-        var added = board.AddTask(new AddTaskRequest { Title = "First" });
+        FleetTask added = board.AddTask(new AddTaskRequest { Title = "First" });
         Assert.Equal("First", added.Title);
 
         Assert.Equal("unknown_task", Assert.Throws<FleetException>(
@@ -1974,8 +1980,8 @@ public sealed class CliTests
     {
         lock (ConsoleGate)
         {
-            var originalOutput = Console.Out;
-            var originalError = Console.Error;
+            TextWriter originalOutput = Console.Out;
+            TextWriter originalError = Console.Error;
             using var output = new StringWriter();
             using var error = new StringWriter();
             try
@@ -2209,9 +2215,9 @@ public sealed class CliTests
 
         public string HomeDirectory { get; set; } = "/home/test";
 
-        public Dictionary<string, string?> Variables { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string?> Variables { get; } = [with(StringComparer.Ordinal)];
 
-        public HashSet<string> ExistingDirectories { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> ExistingDirectories { get; } = [with(StringComparer.Ordinal)];
 
         public List<string?> DirectoryChecks { get; } = [];
 
@@ -2242,12 +2248,10 @@ public sealed class CliTests
     {
         public List<string?> Calls { get; } = [];
 
-        public Func<string?, IBoard>? Handler { get; set; }
-
         public IBoard Open(string? explicitRoot)
         {
             Calls.Add(explicitRoot);
-            return Handler is null ? board : Handler(explicitRoot);
+            return board;
         }
     }
 

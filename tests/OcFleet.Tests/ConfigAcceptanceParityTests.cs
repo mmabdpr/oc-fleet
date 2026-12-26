@@ -21,9 +21,9 @@ public sealed class ConfigAcceptanceParityTests
     public static TheoryData<string, string, string> RoutingVectors()
     {
         var data = new TheoryData<string, string, string>();
-        foreach (var entry in Cases().EnumerateArray())
+        foreach (JsonElement entry in Cases().EnumerateArray())
         {
-            if (entry.TryGetProperty("routing", out var routing))
+            if (entry.TryGetProperty("routing", out JsonElement routing))
             {
                 data.Add(entry.GetProperty("name").GetString()!, entry.GetProperty("text").GetString()!, routing.GetString()!);
             }
@@ -37,7 +37,7 @@ public sealed class ConfigAcceptanceParityTests
         var path = Path.Combine(RepositoryRoot(), "spec/config/acceptance.v1.json");
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         var data = new TheoryData<string, string, bool>();
-        foreach (var entry in document.RootElement.GetProperty("cases").EnumerateArray())
+        foreach (JsonElement entry in document.RootElement.GetProperty("cases").EnumerateArray())
         {
             data.Add(
                 entry.GetProperty("name").GetString()!,
@@ -51,7 +51,7 @@ public sealed class ConfigAcceptanceParityTests
     public static TheoryData<string, string, bool> FileVectors()
     {
         var data = new TheoryData<string, string, bool>();
-        foreach (var entry in Document().GetProperty("fileCases").EnumerateArray())
+        foreach (JsonElement entry in Document().GetProperty("fileCases").EnumerateArray())
         {
             data.Add(
                 entry.GetProperty("name").GetString()!,
@@ -114,7 +114,7 @@ public sealed class ConfigAcceptanceParityTests
     public void EngineRoutingMatchesTheSharedVector(string name, string text, string routing)
     {
         // Act
-        var models = FleetConfig.Parse(text, "config.json", TestFiles.FileSystem).AgentModels;
+        AgentModels models = FleetConfig.Parse(text, "config.json", TestFiles.FileSystem).AgentModels;
         var actual = Describe(models, text);
 
         // Assert
@@ -127,7 +127,7 @@ public sealed class ConfigAcceptanceParityTests
         using var document = JsonDocument.Parse(
             text,
             new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-        var last = document.RootElement.EnumerateObject()
+        JsonProperty last = document.RootElement.EnumerateObject()
             .LastOrDefault(property => string.Equals(property.Name, "agent_models", StringComparison.OrdinalIgnoreCase));
         if (last.Value.ValueKind != JsonValueKind.Object)
         {

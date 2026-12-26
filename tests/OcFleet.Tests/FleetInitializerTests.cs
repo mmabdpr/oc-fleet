@@ -24,13 +24,13 @@ public sealed class FleetInitializerTests : IDisposable
     public void FreshInitSeedsTheTestFirstRule()
     {
         // Arrange
-        var rules = Rules();
+        FleetRules rules = Rules();
 
         // Act
         Init();
 
         // Assert
-        var rule = Assert.Single(rules.List(), static r => r.Title.Contains("red/green", StringComparison.Ordinal));
+        ProjectRule rule = Assert.Single(rules.List(), static r => r.Title.Contains("red/green", StringComparison.Ordinal));
         Assert.Equal("prevention", rule.Kind);
         Assert.Equal("must", rule.Severity);
         Assert.Contains("failing test (red)", rule.Text, StringComparison.Ordinal);
@@ -44,13 +44,13 @@ public sealed class FleetInitializerTests : IDisposable
     public void FreshInitSeedsARuleRequiringOutcomeBasedTestsMappedToEveryAcceptanceCriterion()
     {
         // Arrange
-        var rules = Rules();
+        FleetRules rules = Rules();
 
         // Act
         Init();
 
         // Assert
-        var rule = Assert.Single(rules.List(), static r => r.Title.Contains("red/green", StringComparison.Ordinal));
+        ProjectRule rule = Assert.Single(rules.List(), static r => r.Title.Contains("red/green", StringComparison.Ordinal));
         Assert.Equal("prevention", rule.Kind);
         Assert.Equal("must", rule.Severity);
         Assert.Contains("black-box", rule.Text, StringComparison.Ordinal);
@@ -65,7 +65,7 @@ public sealed class FleetInitializerTests : IDisposable
     public void FreshInitSeedsBothDefaultRules()
     {
         // Arrange
-        var rules = Rules();
+        FleetRules rules = Rules();
 
         // Act
         Init();
@@ -93,8 +93,8 @@ public sealed class FleetInitializerTests : IDisposable
     {
         // Arrange
         Init();
-        var rules = Rules();
-        foreach (var seeded in rules.List())
+        FleetRules rules = Rules();
+        foreach (ProjectRule seeded in rules.List())
         {
             _ = rules.Archive(seeded.Id);
         }

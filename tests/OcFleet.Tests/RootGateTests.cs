@@ -28,8 +28,8 @@ public sealed class RootGateTests
         string method,
         TaskCompletionSource release)
     {
-        var started = NewSignal();
-        var running = Task.Factory.StartNew(
+        TaskCompletionSource started = NewSignal();
+        Task<int> running = Task.Factory.StartNew(
             () => gate.RunCommandAsync(
                 root,
                 method,
@@ -50,8 +50,8 @@ public sealed class RootGateTests
         string root,
         TaskCompletionSource release)
     {
-        var started = NewSignal();
-        var running = Task.Factory.StartNew(
+        TaskCompletionSource started = NewSignal();
+        Task<int> running = Task.Factory.StartNew(
             () => gate.RunQueryAsync(
                 root,
                 "status",
@@ -72,13 +72,13 @@ public sealed class RootGateTests
     public async Task RunCommandAsync_WhileAnotherCommandRunsOnTheRoot_FailsBusyNamingTheRunningMethod()
     {
         // Arrange
-        using var gate = Gate(Impatient);
-        var release = NewSignal();
-        var (running, started) = HoldCommand(gate, "/r", "tick", release);
+        using RootGate gate = Gate(Impatient);
+        TaskCompletionSource release = NewSignal();
+        (Task? running, TaskCompletionSource? started) = HoldCommand(gate, "/r", "tick", release);
         await started.Task.WaitAsync(Patient);
 
         // Act
-        var error = await Assert.ThrowsAsync<FleetException>(
+        FleetException error = await Assert.ThrowsAsync<FleetException>(
             () => gate.RunCommandAsync("/r", "add", () => 0));
         release.SetResult();
         await running;
@@ -92,12 +92,12 @@ public sealed class RootGateTests
     public async Task RunCommandAsync_WhileTheLockIsHeld_RunsAfterItIsReleased()
     {
         // Arrange
-        using var gate = Gate(Patient);
-        var release = NewSignal();
+        using RootGate gate = Gate(Patient);
+        TaskCompletionSource release = NewSignal();
         var order = new ConcurrentQueue<string>();
-        var (first, started) = HoldCommand(gate, "/r", "tick", release);
+        (Task? first, TaskCompletionSource? started) = HoldCommand(gate, "/r", "tick", release);
         await started.Task.WaitAsync(Patient);
-        var second = gate.RunCommandAsync("/r", "add", () =>
+        Task<int> second = gate.RunCommandAsync("/r", "add", () =>
         {
             order.Enqueue("second");
             return 0;
@@ -116,9 +116,9 @@ public sealed class RootGateTests
     public async Task RunCommandAsync_OnDifferentRoots_RunsTogether()
     {
         // Arrange
-        using var gate = Gate(Impatient);
-        var release = NewSignal();
-        var (running, started) = HoldCommand(gate, "/one", "tick", release);
+        using RootGate gate = Gate(Impatient);
+        TaskCompletionSource release = NewSignal();
+        (Task? running, TaskCompletionSource? started) = HoldCommand(gate, "/one", "tick", release);
         await started.Task.WaitAsync(Patient);
 
         // Act
@@ -134,10 +134,10 @@ public sealed class RootGateTests
     public async Task RunQueryAsync_WhileACommandRunsOnTheRoot_NeverWaitsForIt()
     {
         // Arrange
-        using var gate = Gate(Impatient);
+        using RootGate gate = Gate(Impatient);
         await gate.RunQueryAsync("/r", "status", () => { }, () => 0);
-        var release = NewSignal();
-        var (running, started) = HoldCommand(gate, "/r", "tick", release);
+        TaskCompletionSource release = NewSignal();
+        (Task? running, TaskCompletionSource? started) = HoldCommand(gate, "/r", "tick", release);
         await started.Task.WaitAsync(Patient);
 
         // Act
@@ -153,12 +153,12 @@ public sealed class RootGateTests
     public async Task RunQueryAsync_OnAFreshRoot_PreparesItOnceThroughTheRootLock()
     {
         // Arrange
-        using var gate = Gate(Patient);
+        using RootGate gate = Gate(Patient);
         var prepared = 0;
-        var release = NewSignal();
-        var (running, started) = HoldCommand(gate, "/r", "tick", release);
+        TaskCompletionSource release = NewSignal();
+        (Task? running, TaskCompletionSource? started) = HoldCommand(gate, "/r", "tick", release);
         await started.Task.WaitAsync(Patient);
-        var queries = Enumerable.Range(0, 3)
+        Task<int>[] queries = Enumerable.Range(0, 3)
             .Select(_ => gate.RunQueryAsync("/r", "status", () => Interlocked.Increment(ref prepared), () => 0))
             .ToArray();
 
@@ -175,7 +175,7 @@ public sealed class RootGateTests
     public async Task RunQueryAsync_WhenPreparingFails_RetriesOnTheNextQuery()
     {
         // Arrange
-        using var gate = Gate(Patient);
+        using RootGate gate = Gate(Patient);
         var attempts = 0;
         void Prepare()
         {
@@ -199,13 +199,13 @@ public sealed class RootGateTests
     public async Task RunQueryAsync_WhilePreparingIsBlockedByACommand_FailsBusyNamingIt()
     {
         // Arrange
-        using var gate = Gate(Impatient);
-        var release = NewSignal();
-        var (running, started) = HoldCommand(gate, "/r", "tick", release);
+        using RootGate gate = Gate(Impatient);
+        TaskCompletionSource release = NewSignal();
+        (Task? running, TaskCompletionSource? started) = HoldCommand(gate, "/r", "tick", release);
         await started.Task.WaitAsync(Patient);
 
         // Act
-        var error = await Assert.ThrowsAsync<FleetException>(
+        FleetException error = await Assert.ThrowsAsync<FleetException>(
             () => gate.RunQueryAsync("/r", "status", () => { }, () => 0));
         release.SetResult();
         await running;
@@ -218,12 +218,12 @@ public sealed class RootGateTests
     public async Task RunExclusiveAsync_WhileAQueryRuns_WaitsForItToFinish()
     {
         // Arrange
-        using var gate = Gate(Patient);
-        var release = NewSignal();
+        using RootGate gate = Gate(Patient);
+        TaskCompletionSource release = NewSignal();
         var order = new ConcurrentQueue<string>();
-        var (query, started) = HoldQuery(gate, "/r", release);
+        (Task? query, TaskCompletionSource? started) = HoldQuery(gate, "/r", release);
         await started.Task.WaitAsync(Patient);
-        var exclusive = gate.RunExclusiveAsync("/r", "restore", () =>
+        Task<int> exclusive = gate.RunExclusiveAsync("/r", "restore", () =>
         {
             order.Enqueue("exclusive");
             return 0;
@@ -242,17 +242,17 @@ public sealed class RootGateTests
     public async Task RunQueryAsync_WhileExclusiveWaitsOrRuns_StartsOnlyAfterIt()
     {
         // Arrange
-        using var gate = Gate(Patient);
-        var releaseFirst = NewSignal();
+        using RootGate gate = Gate(Patient);
+        TaskCompletionSource releaseFirst = NewSignal();
         var order = new ConcurrentQueue<string>();
-        var (first, started) = HoldQuery(gate, "/r", releaseFirst);
+        (Task? first, TaskCompletionSource? started) = HoldQuery(gate, "/r", releaseFirst);
         await started.Task.WaitAsync(Patient);
-        var exclusive = gate.RunExclusiveAsync("/r", "import", () =>
+        Task<int> exclusive = gate.RunExclusiveAsync("/r", "import", () =>
         {
             order.Enqueue("exclusive");
             return 0;
         });
-        var late = gate.RunQueryAsync("/r", "status", () => { }, () =>
+        Task<int> late = gate.RunQueryAsync("/r", "status", () => { }, () =>
         {
             order.Enqueue("late query");
             return 0;
@@ -270,10 +270,10 @@ public sealed class RootGateTests
     public async Task RunCommandAsync_WhileExclusiveRuns_FailsBusyNamingTheExclusiveMethod()
     {
         // Arrange
-        using var gate = Gate(Impatient);
-        var release = NewSignal();
-        var started = NewSignal();
-        var exclusive = Task.Run(() => gate.RunExclusiveAsync("/r", "restore", () =>
+        using RootGate gate = Gate(Impatient);
+        TaskCompletionSource release = NewSignal();
+        TaskCompletionSource started = NewSignal();
+        Task<int> exclusive = Task.Run(() => gate.RunExclusiveAsync("/r", "restore", () =>
         {
             started.SetResult();
             release.Task.Wait(Patient);
@@ -282,7 +282,7 @@ public sealed class RootGateTests
         await started.Task.WaitAsync(Patient);
 
         // Act
-        var error = await Assert.ThrowsAsync<FleetException>(
+        FleetException error = await Assert.ThrowsAsync<FleetException>(
             () => gate.RunCommandAsync("/r", "add", () => 0));
         release.SetResult();
         await exclusive;
@@ -295,10 +295,10 @@ public sealed class RootGateTests
     public async Task RunExclusiveAsync_WhileAnotherExclusiveRuns_FailsBusyNamingIt()
     {
         // Arrange
-        using var gate = Gate(Impatient);
-        var release = NewSignal();
-        var started = NewSignal();
-        var first = Task.Run(() => gate.RunExclusiveAsync("/r", "restore", () =>
+        using RootGate gate = Gate(Impatient);
+        TaskCompletionSource release = NewSignal();
+        TaskCompletionSource started = NewSignal();
+        Task<int> first = Task.Run(() => gate.RunExclusiveAsync("/r", "restore", () =>
         {
             started.SetResult();
             release.Task.Wait(Patient);
@@ -307,7 +307,7 @@ public sealed class RootGateTests
         await started.Task.WaitAsync(Patient);
 
         // Act
-        var error = await Assert.ThrowsAsync<FleetException>(
+        FleetException error = await Assert.ThrowsAsync<FleetException>(
             () => gate.RunExclusiveAsync("/r", "import", () => 0));
         release.SetResult();
         await first;
@@ -320,13 +320,13 @@ public sealed class RootGateTests
     public async Task RunExclusiveAsync_WhenAQueryOutlastsTheWait_FailsBusyNamingTheQuery()
     {
         // Arrange
-        using var gate = Gate(Impatient);
-        var release = NewSignal();
-        var (query, started) = HoldQuery(gate, "/r", release);
+        using RootGate gate = Gate(Impatient);
+        TaskCompletionSource release = NewSignal();
+        (Task? query, TaskCompletionSource? started) = HoldQuery(gate, "/r", release);
         await started.Task.WaitAsync(Patient);
 
         // Act
-        var error = await Assert.ThrowsAsync<FleetException>(
+        FleetException error = await Assert.ThrowsAsync<FleetException>(
             () => gate.RunExclusiveAsync("/r", "restore", () => 0));
         release.SetResult();
         await query;
@@ -339,9 +339,9 @@ public sealed class RootGateTests
     public async Task RunExclusiveAsync_AfterAnAdmissionFailure_RunsOnceTheQueryFinishes()
     {
         // Arrange
-        using var gate = Gate(Impatient);
-        var release = NewSignal();
-        var (query, started) = HoldQuery(gate, "/r", release);
+        using RootGate gate = Gate(Impatient);
+        TaskCompletionSource release = NewSignal();
+        (Task? query, TaskCompletionSource? started) = HoldQuery(gate, "/r", release);
         await started.Task.WaitAsync(Patient);
         await Assert.ThrowsAsync<FleetException>(() => gate.RunExclusiveAsync("/r", "restore", () => 0));
         release.SetResult();
@@ -360,14 +360,14 @@ public sealed class RootGateTests
         // Arrange
         var time = new ManualTimeProvider();
         using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
-        var release = NewSignal();
-        var (query, started) = HoldQuery(gate, "/r", release);
+        TaskCompletionSource release = NewSignal();
+        (Task? query, TaskCompletionSource? started) = HoldQuery(gate, "/r", release);
         await started.Task.WaitAsync(Patient);
-        var exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
+        Task<int> exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
 
         // Act
         time.FireAll();
-        var error = await Assert.ThrowsAsync<FleetException>(() => exclusive);
+        FleetException error = await Assert.ThrowsAsync<FleetException>(() => exclusive);
         release.SetResult();
         await query;
 
@@ -381,16 +381,16 @@ public sealed class RootGateTests
         // Arrange
         var time = new ManualTimeProvider();
         using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
-        var release = NewSignal();
-        var held = Enumerable.Range(0, RootGate.SharedPermits)
+        TaskCompletionSource release = NewSignal();
+        (Task Running, TaskCompletionSource Started)[] held = Enumerable.Range(0, RootGate.SharedPermits)
             .Select(_ => HoldQuery(gate, "/r", release))
             .ToArray();
         await Task.WhenAll(held.Select(item => item.Started.Task.WaitAsync(Patient)));
 
         // Act
-        var error = await Assert.ThrowsAsync<FleetException>(async () =>
+        FleetException error = await Assert.ThrowsAsync<FleetException>(async () =>
         {
-            var probe = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
+            Task<int> probe = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
             time.FireAll();
             await probe;
         });
@@ -408,14 +408,14 @@ public sealed class RootGateTests
         // Arrange
         var time = new ManualTimeProvider();
         using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
-        var release = NewSignal();
-        var (running, started) = HoldCommand(gate, "/r", "tick", release);
+        TaskCompletionSource release = NewSignal();
+        (Task? running, TaskCompletionSource? started) = HoldCommand(gate, "/r", "tick", release);
         await started.Task.WaitAsync(Patient);
 
         // Act
-        var error = await Assert.ThrowsAsync<FleetException>(async () =>
+        FleetException error = await Assert.ThrowsAsync<FleetException>(async () =>
         {
-            var blocked = gate.RunCommandAsync("/r", "add", () => 0);
+            Task<int> blocked = gate.RunCommandAsync("/r", "add", () => 0);
             time.FireAll();
             await blocked;
         });
@@ -432,24 +432,24 @@ public sealed class RootGateTests
         // Arrange
         var time = new ManualTimeProvider();
         using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
-        var release = NewSignal();
-        var (query, started) = HoldQuery(gate, "/r", release);
+        TaskCompletionSource release = NewSignal();
+        (Task? query, TaskCompletionSource? started) = HoldQuery(gate, "/r", release);
         await started.Task.WaitAsync(Patient);
-        var exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
+        Task<int> exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
         time.Mark();
-        var late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
+        Task<int> late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
 
         // Act
         // Only the late query's deadline fires, so the exclusive request keeps
         // the turn and the late query can only fail busy.
         var fired = time.FireSinceMark();
-        var error = await Record.ExceptionAsync(() => late);
+        Exception error = await Record.ExceptionAsync(() => late);
         release.SetResult();
         await query;
         var exclusiveResult = await exclusive;
 
         // Assert
-        var busy = Assert.IsType<FleetException>(error);
+        FleetException busy = Assert.IsType<FleetException>(error);
         Assert.Equal(
             (true, "busy", true, 0),
             (fired >= 1, busy.Code, busy.Message.StartsWith("engine busy running status", StringComparison.Ordinal), exclusiveResult));
@@ -461,23 +461,23 @@ public sealed class RootGateTests
         // Arrange
         var time = new ManualTimeProvider();
         using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
-        var release = NewSignal();
-        var (query, started) = HoldQuery(gate, "/r", release);
+        TaskCompletionSource release = NewSignal();
+        (Task? query, TaskCompletionSource? started) = HoldQuery(gate, "/r", release);
         await started.Task.WaitAsync(Patient);
-        var exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
+        Task<int> exclusive = gate.RunExclusiveAsync("/r", "restore", () => 0);
         time.Mark();
-        var late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
+        Task<int> late = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
         time.FireSinceMark();
         await Record.ExceptionAsync(() => late);
 
         // Act
         time.FireAll();
-        var error = await Record.ExceptionAsync(() => exclusive);
+        Exception error = await Record.ExceptionAsync(() => exclusive);
         release.SetResult();
         await query;
 
         // Assert
-        var busy = Assert.IsType<FleetException>(error);
+        FleetException busy = Assert.IsType<FleetException>(error);
         Assert.Equal(("busy", "engine busy running status"), (busy.Code, busy.Message));
     }
 
@@ -487,14 +487,14 @@ public sealed class RootGateTests
         // Arrange
         var time = new ManualTimeProvider();
         using var gate = new RootGate(StringComparer.Ordinal, Patient, time);
-        var release = NewSignal();
-        var held = Enumerable.Range(0, RootGate.SharedPermits)
+        TaskCompletionSource release = NewSignal();
+        (Task Running, TaskCompletionSource Started)[] held = Enumerable.Range(0, RootGate.SharedPermits)
             .Select(_ => HoldQuery(gate, "/r", release))
             .ToArray();
         await Task.WhenAll(held.Select(item => item.Started.Task.WaitAsync(Patient)));
         await Assert.ThrowsAsync<FleetException>(async () =>
         {
-            var probe = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
+            Task<int> probe = gate.RunQueryAsync("/r", "status", () => { }, () => 0);
             time.FireAll();
             await probe;
         });
@@ -512,9 +512,9 @@ public sealed class RootGateTests
     public async Task ActiveMethods_WhileRequestsRun_ListsThemAndForgetsThemAfterwards()
     {
         // Arrange
-        using var gate = Gate(Patient);
-        var release = NewSignal();
-        var (query, started) = HoldQuery(gate, "/r", release);
+        using RootGate gate = Gate(Patient);
+        TaskCompletionSource release = NewSignal();
+        (Task? query, TaskCompletionSource? started) = HoldQuery(gate, "/r", release);
         await started.Task.WaitAsync(Patient);
 
         // Act
@@ -530,7 +530,7 @@ public sealed class RootGateTests
     public async Task RunQueryAsync_OnADifferentRootThanTheOneBeingPrepared_PreparesItIndependently()
     {
         // Arrange
-        using var gate = Gate(Patient);
+        using RootGate gate = Gate(Patient);
         var roots = new ConcurrentQueue<string>();
         await gate.RunQueryAsync("/one", "status", () => roots.Enqueue("/one"), () => 0);
 
@@ -545,7 +545,7 @@ public sealed class RootGateTests
     public async Task RunQueryAsync_AfterAnExclusiveRequest_PreparesTheRootAgain()
     {
         // Arrange
-        using var gate = Gate(Patient);
+        using RootGate gate = Gate(Patient);
         var prepared = 0;
         await gate.RunQueryAsync("/r", "status", () => prepared++, () => 0);
         await gate.RunExclusiveAsync("/r", "restore", () => 0);
@@ -586,7 +586,7 @@ public sealed class RootGateTests
                 live = timers.Skip(mark).Where(timer => !timer.Disposed).ToArray();
             }
 
-            foreach (var timer in live)
+            foreach (NoopTimer timer in live)
             {
                 timer.Fire();
             }
@@ -602,7 +602,7 @@ public sealed class RootGateTests
                 live = timers.Where(timer => !timer.Disposed).ToArray();
             }
 
-            foreach (var timer in live)
+            foreach (NoopTimer timer in live)
             {
                 timer.Fire();
             }

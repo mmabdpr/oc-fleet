@@ -8,21 +8,21 @@ public sealed class IntegrationTests
     public void UnrelatedDirtyFilesDoNotBlockPromotion()
     {
         using var repo = new TestRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         File.WriteAllText(Path.Combine(repo.Root, "notes.txt"), "base\n");
         GitRunner.Ensure(repo.Root, "add", "notes.txt");
         GitRunner.Ensure(repo.Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "notes");
         File.WriteAllText(Path.Combine(repo.Root, "notes.txt"), "local\n");
 
-        var task = AddReady(board, "promote");
-        var claimed = board.ClaimNext()!;
-        Commit(repo.Root, claimed.Worktree!, "candidate");
+        FleetTask task = AddReady(board, "promote");
+        FleetTask claimed = board.ClaimNext()!;
+        Commit(claimed.Worktree!, "candidate");
         var head = GitRunner.Out(claimed.Worktree!, ["rev-parse", "HEAD"]);
         _ = board.Submit(claimed.Id, "candidate", head);
         _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve);
         _ = board.Finish(claimed.Id);
 
-        var result = board.Integrate([task.Id], promote: true);
+        IntegrationResult result = board.Integrate([task.Id], promote: true);
 
         Assert.NotNull(result.Promoted);
         Assert.True(result.Promoted!.Ok, result.Promoted.Reason);
@@ -34,10 +34,10 @@ public sealed class IntegrationTests
     public void OverlappingDirtyFilesBlockPromotionWithoutDataLoss()
     {
         using var repo = new TestRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "overlap");
-        var claimed = board.ClaimNext()!;
-        Commit(repo.Root, claimed.Worktree!, "candidate");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "overlap");
+        FleetTask claimed = board.ClaimNext()!;
+        Commit(claimed.Worktree!, "candidate");
         var head = GitRunner.Out(claimed.Worktree!, ["rev-parse", "HEAD"]);
         _ = board.Submit(claimed.Id, "candidate", head);
         _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve);
@@ -45,7 +45,7 @@ public sealed class IntegrationTests
         var before = GitRunner.Out(repo.Root, ["rev-parse", "HEAD"]);
         File.WriteAllText(Path.Combine(repo.Root, "README.md"), "local\n");
 
-        var result = board.Integrate([task.Id], promote: true);
+        IntegrationResult result = board.Integrate([task.Id], promote: true);
 
         Assert.NotNull(result.Promoted);
         Assert.False(result.Promoted!.Ok);
@@ -63,7 +63,7 @@ public sealed class IntegrationTests
             Ready = true,
         });
 
-    private static void Commit(string root, string worktree, string text)
+    private static void Commit(string worktree, string text)
     {
         File.WriteAllText(Path.Combine(worktree, "README.md"), text + "\n");
         GitRunner.Ensure(worktree, "add", "README.md");

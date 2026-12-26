@@ -47,10 +47,10 @@ namespace OcFleet.Tests;
 /// microtests of those rules. The filesystem reads are the fixture source, not
 /// a mocked third-party boundary, and no unowned types are mocked.
 /// </remarks>
-public sealed class NullableConfigurationTests
+public sealed partial class NullableConfigurationTests
 {
-    private static readonly Regex NullableDisableDirective = new(
-        @"^\s*#\s*nullable\s+disable\b", RegexOptions.Compiled);
+    [GeneratedRegex(@"^\s*#\s*nullable\s+disable\b", RegexOptions.Compiled)]
+    private static partial Regex NullableDisableDirective();
 
     private static readonly Regex NullablePragmaSuppression = new(
         @"^\s*#\s*pragma\s+warning\s+disable\b.*\b(?:CS)?8[6-8]\d\d\b",
@@ -589,7 +589,7 @@ public sealed class NullableConfigurationTests
     public void SuppressMessageAttributeAllowsNonNullableDiagnostics()
     {
         // Arrange
-        var sourceLine = "[SuppressMessage(\"Design\", \"CS0168\", Justification = \"test\")]";
+        const string sourceLine = "[SuppressMessage(\"Design\", \"CS0168\", Justification = \"test\")]";
 
         // Act
         var detected = ContainsNullableSuppressMessage(sourceLine);
@@ -718,7 +718,7 @@ public sealed class NullableConfigurationTests
 
     private static bool DisablesNullable(string line)
     {
-        return NullableDisableDirective.IsMatch(line);
+        return NullableDisableDirective().IsMatch(line);
     }
 
     private static bool SuppressesNullablePragma(string line)
@@ -740,7 +740,7 @@ public sealed class NullableConfigurationTests
     private static string[] SourceDisableViolations(string root)
     {
         return HandWrittenSourceFiles(root)
-            .SelectMany(path => MatchingLines(root, path, NullableDisableDirective))
+            .SelectMany(path => MatchingLines(root, path, NullableDisableDirective()))
             .ToArray();
     }
 
@@ -800,7 +800,7 @@ public sealed class NullableConfigurationTests
     private static IEnumerable<string> SuppressedWarningCodes(XDocument document, string label)
     {
         return document.Descendants()
-            .Where(element => SuppressiblePropertyNames.Any(name =>
+            .Where(element => Array.Exists(SuppressiblePropertyNames, name =>
                 element.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase)))
             .SelectMany(element => NullableWarningCode.Matches(element.Value)
                 .Select(match => $"{label}: {element.Name.LocalName} suppresses {match.Value}"));
@@ -848,11 +848,11 @@ public sealed class NullableConfigurationTests
     private static string[] BuildFiles(string root)
     {
         var projectDirectories = ProjectDirectories(root);
-        var scanDirectories = projectDirectories
+        IEnumerable<string> scanDirectories = projectDirectories
             .SelectMany(directory => AncestorDirectories(root, directory))
             .Where(directory => !string.Equals(directory, root, StringComparison.Ordinal))
             .Distinct(StringComparer.Ordinal);
-        var rootBuildFiles = Directory.EnumerateFiles(root, "Directory.*", SearchOption.TopDirectoryOnly)
+        IEnumerable<string> rootBuildFiles = Directory.EnumerateFiles(root, "Directory.*", SearchOption.TopDirectoryOnly)
             .Concat(Directory.EnumerateFiles(root, "*.props", SearchOption.TopDirectoryOnly))
             .Concat(Directory.EnumerateFiles(root, "*.targets", SearchOption.TopDirectoryOnly))
             .Concat(Directory.EnumerateFiles(root, "*.csproj", SearchOption.TopDirectoryOnly));
@@ -966,9 +966,9 @@ public sealed class NullableConfigurationTests
     private static string[] EditorConfigFiles(string root)
     {
         var projectDirectories = ProjectDirectories(root);
-        var rootEditorConfigs = Directory.EnumerateFiles(
+        IEnumerable<string> rootEditorConfigs = Directory.EnumerateFiles(
             root, ".editorconfig", SearchOption.TopDirectoryOnly);
-        var nestedEditorConfigs = projectDirectories
+        IEnumerable<string> nestedEditorConfigs = projectDirectories
             .SelectMany(directory => AncestorDirectories(root, directory))
             .Where(directory => !string.Equals(directory, root, StringComparison.Ordinal))
             .Distinct(StringComparer.Ordinal)
@@ -985,7 +985,7 @@ public sealed class NullableConfigurationTests
 
     private static bool IsBuildFile(string path)
     {
-        return BuildFileExtensions.Any(extension =>
+        return Array.Exists(BuildFileExtensions, extension =>
             path.EndsWith(extension, StringComparison.Ordinal));
     }
 
