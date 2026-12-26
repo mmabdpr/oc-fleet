@@ -7,9 +7,9 @@ internal sealed class SystemProcessPort : IProcessPort
 {
     public ProcessResult Run(ProcessRequest request)
     {
-        using var process = StartProcess(request, redirectInput: request.StandardInput is not null);
-        var output = ReadAllBytesAsync(process.StandardOutput.BaseStream);
-        var error = ReadAllBytesAsync(process.StandardError.BaseStream);
+        using Process process = StartProcess(request, redirectInput: request.StandardInput is not null);
+        Task<byte[]> output = ReadAllBytesAsync(process.StandardOutput.BaseStream);
+        Task<byte[]> error = ReadAllBytesAsync(process.StandardError.BaseStream);
         if (request.StandardInput is not null)
         {
             process.StandardInput.BaseStream.Write(request.StandardInput, 0, request.StandardInput.Length);
@@ -35,13 +35,13 @@ internal sealed class SystemProcessPort : IProcessPort
 
     public IProcessHandle Start(ProcessRequest request)
     {
-        var process = StartProcess(request, redirectInput: request.StandardInput is not null);
+        Process process = StartProcess(request, redirectInput: request.StandardInput is not null);
         return new SystemProcessHandle(process);
     }
 
     private static async Task<byte[]> ReadAllBytesAsync(Stream stream)
     {
-        using var buffer = new MemoryStream();
+        await using var buffer = new MemoryStream();
         await stream.CopyToAsync(buffer);
         return buffer.ToArray();
     }
@@ -65,7 +65,7 @@ internal sealed class SystemProcessPort : IProcessPort
 
         if (request.Environment is not null)
         {
-            foreach (var pair in request.Environment)
+            foreach (KeyValuePair<string, string> pair in request.Environment)
             {
                 startInfo.Environment[pair.Key] = pair.Value;
             }

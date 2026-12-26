@@ -149,8 +149,9 @@ internal static class ProvisionCatalog
     public static bool NodeSatisfies(string reportedVersion)
     {
         var text = reportedVersion.Trim().TrimStart('v');
-        var core = text.Split('-', '+')[0];
-        return System.Version.TryParse(core, out var parsed)
+        char[] separators = ['-', '+'];
+        var core = text.Split(separators)[0];
+        return System.Version.TryParse(core, out System.Version? parsed)
             && parsed >= new System.Version(RequiredNode.Major, RequiredNode.Minor);
     }
 
@@ -183,10 +184,10 @@ internal sealed partial class GuestProvisioner(
         output.WriteLine(
             $"provision {(apply ? "apply" : "plan")}: selected VM '{vm}', guest user '{user}', catalog v{ProvisionCatalog.Version.ToString(CultureInfo.InvariantCulture)}");
         var pending = 0;
-        foreach (var step in ProvisionCatalog.Steps)
+        foreach (ProvisionStep step in ProvisionCatalog.Steps)
         {
-            var started = DateTimeOffset.UtcNow;
-            var probe = driver.Execute(step.Probe);
+            DateTimeOffset started = DateTimeOffset.UtcNow;
+            ProcessResult probe = driver.Execute(step.Probe);
             if (probe.Succeeded)
             {
                 Record(step, "satisfied", step.Probe, probe, started, failure: null);
@@ -194,7 +195,7 @@ internal sealed partial class GuestProvisioner(
                 continue;
             }
 
-            var action = step.Action(user);
+            ExecCommand action = step.Action(user);
             if (!apply)
             {
                 pending++;
@@ -203,13 +204,13 @@ internal sealed partial class GuestProvisioner(
                 continue;
             }
 
-            var result = driver.ExecuteAsRoot(action);
+            ProcessResult result = driver.ExecuteAsRoot(action);
             if (!result.Succeeded)
             {
                 return Fail(step, action, result, started, $"action failed with exit {result.ExitCode}");
             }
 
-            var reprobe = driver.Execute(step.Probe);
+            ProcessResult reprobe = driver.Execute(step.Probe);
             if (!reprobe.Succeeded)
             {
                 return Fail(step, step.Probe, reprobe, started, "re-probe still fails after the action");
@@ -227,7 +228,7 @@ internal sealed partial class GuestProvisioner(
 
     private string ResolveUser()
     {
-        var result = driver.Execute(new ExecCommand(
+        ProcessResult result = driver.Execute(new ExecCommand(
             ["id", "-un"],
             string.Empty,
             TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
@@ -256,7 +257,7 @@ internal sealed partial class GuestProvisioner(
         DateTimeOffset started,
         string? failure)
     {
-        var finished = DateTimeOffset.UtcNow;
+        DateTimeOffset finished = DateTimeOffset.UtcNow;
         audit.Append(new AuditRecord(
             finished.ToString("O", CultureInfo.InvariantCulture),
             runId,

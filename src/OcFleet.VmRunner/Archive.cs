@@ -1,6 +1,3 @@
-// The VM runner host and guests are POSIX (macOS/Linux); Unix mode calls are
-// only reached on those platforms.
-#pragma warning disable CA1416
 using System.Formats.Tar;
 using System.IO.Compression;
 
@@ -66,7 +63,7 @@ internal sealed class WorkspaceTar
         _excludes = excludes;
     }
 
-    public byte[] Create(string directory, string? excludeRelativePrefix = null)
+    public byte[] Create(string directory, string? excludeRelativePrefix = null, bool isWindows = false)
     {
         if (!Directory.Exists(directory))
         {
@@ -83,7 +80,7 @@ internal sealed class WorkspaceTar
                 var entry = new UstarTarEntry(TarEntryType.RegularFile, relative)
                 {
                     DataStream = new MemoryStream(ReadFile(path)),
-                    Mode = (UnixFileMode)Convert.ToInt32(GetMode(path), 8),
+                    Mode = (UnixFileMode)Convert.ToInt32(GetMode(path, isWindows), 8),
                     ModificationTime = DateTimeOffset.UnixEpoch,
                     Uid = 0,
                     Gid = 0,
@@ -97,7 +94,7 @@ internal sealed class WorkspaceTar
         return output.ToArray();
     }
 
-    public static void Extract(byte[] payload, string approvedRoot, string destination, bool skipModes)
+    public static void Extract(byte[] payload, string approvedRoot, string destination, bool skipModes, bool isWindows = false)
     {
         using var input = new MemoryStream(payload, writable: false);
         ValidateTar(input);
@@ -106,7 +103,7 @@ internal sealed class WorkspaceTar
         try
         {
             input.Position = 0;
-            WriteTarToStaging(input, staging, skipModes);
+            WriteTarToStaging(input, staging, skipModes, isWindows);
             PublishStaging(staging, fullDestination);
         }
         finally
@@ -115,7 +112,7 @@ internal sealed class WorkspaceTar
         }
     }
 
-    public static void ExtractZip(byte[] payload, string approvedRoot, string destination, bool skipModes)
+    public static void ExtractZip(byte[] payload, string approvedRoot, string destination, bool skipModes, bool isWindows = false)
     {
         using var input = new MemoryStream(payload, writable: false);
         ValidateZip(input);
@@ -124,7 +121,7 @@ internal sealed class WorkspaceTar
         try
         {
             input.Position = 0;
-            WriteZipToStaging(input, staging, skipModes);
+            WriteZipToStaging(input, staging, skipModes, isWindows);
             PublishStaging(staging, fullDestination);
         }
         finally
@@ -161,7 +158,7 @@ internal sealed class WorkspaceTar
         try
         {
             using var archive = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
-            foreach (var entry in archive.Entries)
+            foreach (ZipArchiveEntry entry in archive.Entries)
             {
                 _ = ValidateEntry(entry.FullName, IsZipDirectory(entry), true);
             }
@@ -172,7 +169,7 @@ internal sealed class WorkspaceTar
         }
     }
 
-    private static void WriteTarToStaging(Stream input, string staging, bool skipModes)
+    private static void WriteTarToStaging(Stream input, string staging, bool skipModes, bool isWindows)
     {
         using var reader = new TarReader(input, leaveOpen: true);
         while (reader.GetNextEntry(copyData: false) is { } entry)
@@ -196,25 +193,22 @@ internal sealed class WorkspaceTar
 
             var parent = Path.GetDirectoryName(target)!;
             Directory.CreateDirectory(parent);
-            using (var file = File.Create(target))
+            using (FileStream file = File.Create(target))
             {
-                if (entry.DataStream is not null)
-                {
-                    entry.DataStream.CopyTo(file);
-                }
+                entry.DataStream?.CopyTo(file);
             }
 
             if (!skipModes)
             {
-                File.SetUnixFileMode(target, entry.Mode);
+                ApplyUnixMode(target, entry.Mode, isWindows);
             }
         }
     }
 
-    private static void WriteZipToStaging(Stream input, string staging, bool skipModes)
+    private static void WriteZipToStaging(Stream input, string staging, bool skipModes, bool isWindows)
     {
         using var archive = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
-        foreach (var entry in archive.Entries)
+        foreach (ZipArchiveEntry entry in archive.Entries)
         {
             var isDirectory = IsZipDirectory(entry);
             var relative = ValidateEntry(entry.FullName, isDirectory, true);
@@ -232,15 +226,15 @@ internal sealed class WorkspaceTar
 
             var parent = Path.GetDirectoryName(target)!;
             Directory.CreateDirectory(parent);
-            using (var source = entry.Open())
-            using (var file = File.Create(target))
+            using (Stream source = entry.Open())
+            using (FileStream file = File.Create(target))
             {
                 source.CopyTo(file);
             }
 
             if (!skipModes)
             {
-                File.SetUnixFileMode(target, ToUnixMode(entry.ExternalAttributes));
+                ApplyUnixMode(target, ToUnixMode(entry.ExternalAttributes), isWindows);
             }
         }
     }
@@ -360,7 +354,7 @@ internal sealed class WorkspaceTar
     private static bool IsLink(string path) =>
         new FileInfo(path).LinkTarget is not null;
 
-    public static int ToExternalAttributes(UnixFileMode mode) => (int)((0x8000 | (int)mode) << 16);
+    public static int ToExternalAttributes(UnixFileMode mode) => (0x8000 | (int)mode) << 16;
 
     public static UnixFileMode ToUnixMode(int externalAttributes)
     {
@@ -372,7 +366,7 @@ internal sealed class WorkspaceTar
 
     private IEnumerable<string> EnumerateFiles(string root, string? excludePrefix)
     {
-        var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+        IEnumerable<string> files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
             .Where(path => !IsExcluded(root, path, excludePrefix))
             .OrderBy(path => Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/'), StringComparer.Ordinal);
         return files;
@@ -399,9 +393,24 @@ internal sealed class WorkspaceTar
 
     private static byte[] ReadFile(string path) => File.ReadAllBytes(path);
 
-    private static string GetMode(string path)
+    private static string GetMode(string path, bool isWindows)
     {
-        var mode = File.GetUnixFileMode(path);
+        if (OperatingSystem.IsWindows() || isWindows)
+        {
+            throw new PlatformNotSupportedException("Unix file modes are not supported on this platform.");
+        }
+
+        UnixFileMode mode = File.GetUnixFileMode(path);
         return Convert.ToString((int)mode, 8);
+    }
+
+    private static void ApplyUnixMode(string path, UnixFileMode mode, bool isWindows)
+    {
+        if (OperatingSystem.IsWindows() || isWindows)
+        {
+            throw new PlatformNotSupportedException("Unix file modes are not supported on this platform.");
+        }
+
+        File.SetUnixFileMode(path, mode);
     }
 }

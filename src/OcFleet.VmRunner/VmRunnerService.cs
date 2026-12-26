@@ -13,7 +13,7 @@ internal sealed class MainRootLocator(IProcessPort process)
 {
     public string Find(string startDirectory)
     {
-        var result = process.Run(new ProcessRequest(
+        ProcessResult result = process.Run(new ProcessRequest(
             "git",
             ["worktree", "list", "--porcelain"],
             startDirectory,
@@ -23,23 +23,20 @@ internal sealed class MainRootLocator(IProcessPort process)
             throw new PolicyDeniedException("cannot determine the main project root for the VM policy");
         }
 
-        foreach (var line in result.StdOut.Split('\n'))
+        var root = result.StdOut.Split('\n')
+            .Where(line => line.StartsWith("worktree ", StringComparison.Ordinal))
+            .Select(line => line["worktree ".Length..].Trim())
+            .FirstOrDefault(candidate => candidate.Length > 0);
+        if (root is not null)
         {
-            if (line.StartsWith("worktree ", StringComparison.Ordinal))
-            {
-                var root = line["worktree ".Length..].Trim();
-                if (root.Length > 0)
-                {
-                    return Path.GetFullPath(root);
-                }
-            }
+            return Path.GetFullPath(root);
         }
 
         throw new PolicyDeniedException("cannot determine the main project root for the VM policy");
     }
 }
 
-internal sealed class VmRunnerService(
+internal sealed partial class VmRunnerService(
     PolicyGuard policyGuard,
     Func<VmPolicy, string, IAuditLog, IVmDriver> driverFactory,
     Func<string, IAuditLog> auditFactory,
@@ -67,6 +64,12 @@ internal sealed class VmRunnerService(
     private const string ChannelReady = ChannelDirectory + "/ready";
     private const string AgentRelativePath = "plugin/test/e2e/harness/isolation-agent.ts";
     private const string BaselinesRelativePath = "plugin/test/e2e/visual/baselines";
+
+    [GeneratedRegex("^[A-Za-z0-9_-]+$", RegexOptions.CultureInvariant)]
+    private static partial Regex RunIdPattern();
+
+    [GeneratedRegex("[^a-z0-9]+", RegexOptions.CultureInvariant)]
+    private static partial Regex EvidenceSlugSeparator();
 
     private static readonly string[] CopyExcludes =
     [
@@ -96,11 +99,11 @@ internal sealed class VmRunnerService(
 
     public int Check(string root)
     {
-        var policy = policyGuard.Require(root);
-        var driver = Prepare(root, policy);
+        VmPolicy policy = policyGuard.Require(root);
+        IVmDriver driver = Prepare(root, policy);
         driver.Check();
         driver.VerifyIsolation();
-        foreach (var candidate in runLock.Inspect(policy.SelectedId))
+        foreach (RunCandidate candidate in runLock.Inspect(policy.SelectedId))
         {
             if (candidate.Active)
             {
@@ -115,15 +118,15 @@ internal sealed class VmRunnerService(
                 continue;
             }
 
-            var state = driver.QueryState();
+            VmPowerState state = driver.QueryState();
             if (state != VmPowerState.Running)
             {
                 output.WriteLine($"ui-vm: stale run {candidate.RunId} cannot be verified while the VM power state is {state}.");
                 continue;
             }
 
-            var paths = PathsFor(candidate);
-            var result = driver.Execute(new ExecCommand(
+            GuestPaths paths = PathsFor(candidate);
+            ProcessResult result = driver.Execute(new ExecCommand(
                 ["sh", "-c", AgentScripts.Verify(paths.PidPath, candidate.RunId)],
                 "/",
                 AsRoot: true,
@@ -141,12 +144,12 @@ internal sealed class VmRunnerService(
 
     public int Exec(VmExecRequest request)
     {
-        var policy = policyGuard.Require(request.Root);
-        var driver = Prepare(request.Root, policy);
+        VmPolicy policy = policyGuard.Require(request.Root);
+        IVmDriver driver = Prepare(request.Root, policy);
         driver.Check();
         driver.VerifyIsolation();
         // Arbitrary exec is not proven idempotent and stays fail-closed with no transient retry.
-        var result = driver.Execute(new ExecCommand(
+        ProcessResult result = driver.Execute(new ExecCommand(
             request.Arguments,
             request.WorkingDirectory,
             Environment: null,
@@ -166,8 +169,8 @@ internal sealed class VmRunnerService(
     /// </summary>
     public int Recover(string root)
     {
-        var policy = policyGuard.Require(root);
-        var candidates = runLock.Inspect(policy.SelectedId);
+        VmPolicy policy = policyGuard.Require(root);
+        IReadOnlyList<RunCandidate> candidates = runLock.Inspect(policy.SelectedId);
         if (candidates.Count == 0)
         {
             output.WriteLine("ui-vm: no run ownership records exist for the selected VM; nothing to recover");
@@ -175,12 +178,12 @@ internal sealed class VmRunnerService(
         }
 
         var auditRunId = runIds.Next();
-        var audit = auditFactory(Path.Combine(root, ".fleet", "vm-audit", auditRunId + ".jsonl"));
-        var driver = driverFactory(policy, auditRunId, audit);
+        IAuditLog audit = auditFactory(Path.Combine(root, ".fleet", "vm-audit", auditRunId + ".jsonl"));
+        IVmDriver driver = driverFactory(policy, auditRunId, audit);
         driver.Check();
         driver.VerifyIsolation();
         var failed = false;
-        foreach (var candidate in candidates)
+        foreach (RunCandidate candidate in candidates)
         {
             if (candidate.Active)
             {
@@ -196,7 +199,7 @@ internal sealed class VmRunnerService(
                 continue;
             }
 
-            using var lease = runLock.AcquireStale(policy.SelectedId, candidate);
+            using IRunLease? lease = runLock.AcquireStale(policy.SelectedId, candidate);
             if (lease is null)
             {
                 SkipActiveRun(candidate.RunId, policy, audit, auditRunId, output);
@@ -247,8 +250,8 @@ internal sealed class VmRunnerService(
         TextWriter error)
     {
         var runId = candidate.RunId;
-        var paths = PathsFor(candidate);
-        var state = driver.QueryState();
+        GuestPaths paths = PathsFor(candidate);
+        VmPowerState state = driver.QueryState();
         string verdict;
         var clearRecord = true;
         switch (state)
@@ -258,62 +261,20 @@ internal sealed class VmRunnerService(
                 clearRecord = false;
                 break;
             case VmPowerState.Running:
-                var guestRoot = RecordedGuestRoot(candidate, lease);
-                if (guestRoot is null)
+                StaleRecoveryOutcome? early = VerifyRunningStaleRun(
+                    driver,
+                    candidate,
+                    paths,
+                    runId,
+                    lease,
+                    error,
+                    out var runningVerdict);
+                if (early is not null)
                 {
-                    return KeepRecord(
-                        error,
-                        $"the ownership record for run {runId} does not name a valid guest root; inspect the guest before removing the record manually");
+                    return early.Value;
                 }
 
-                var verify = driver.Execute(new ExecCommand(
-                    ["sh", "-c", AgentScripts.Verify(paths.PidPath, runId)],
-                    "/",
-                    AsRoot: true,
-                    TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
-                    AuditAction: RecoveryActions.AgentVerify,
-                    ReadOnlyProbe: true));
-                if (verify.Succeeded)
-                {
-                    if (!RemoveStaleGuestState(driver, guestRoot, runId, out var cleanupFailure))
-                    {
-                        return KeepRecord(error, cleanupFailure);
-                    }
-
-                    verdict = $"verified: no agent for run {runId} is alive";
-                }
-                else if (!verify.TimedOut && verify.ExitCode == 1)
-                {
-                    var stop = driver.Execute(new ExecCommand(
-                        ["sh", "-c", AgentScripts.Stop(paths.SocketPath, paths.ReadyPath, paths.PidPath, runId)],
-                        "/",
-                        AsRoot: true,
-                        AuditAction: RecoveryActions.AgentStop,
-                        RetryTransient: true));
-                    if (!stop.Succeeded)
-                    {
-                        return KeepRecord(
-                            error,
-                            $"the guest agent for run {runId} could not be stopped (exit {stop.ExitCode}); the ownership record is kept");
-                    }
-
-                    if (!RemoveStaleGuestState(driver, guestRoot, runId, out var cleanupFailure))
-                    {
-                        return KeepRecord(error, cleanupFailure);
-                    }
-
-                    verdict = $"verified: the guest agent for run {runId} was stopped and its guest state was removed";
-                }
-                else
-                {
-                    var detail = verify.TimedOut
-                        ? $"exit {verify.ExitCode}, timed out"
-                        : $"exit {verify.ExitCode}";
-                    return KeepRecord(
-                        error,
-                        $"the guest agent state for run {runId} could not be verified ({detail})");
-                }
-
+                verdict = runningVerdict;
                 break;
             default:
                 return KeepRecord(error, $"the VM power state is {state}, so the guest for run {runId} cannot be verified");
@@ -341,6 +302,74 @@ internal sealed class VmRunnerService(
         return StaleRecoveryOutcome.Cleared;
     }
 
+    private static StaleRecoveryOutcome? VerifyRunningStaleRun(
+        IVmDriver driver,
+        RunCandidate candidate,
+        GuestPaths paths,
+        string runId,
+        IRunLease lease,
+        TextWriter error,
+        out string verdict)
+    {
+        verdict = string.Empty;
+        var guestRoot = RecordedGuestRoot(candidate, lease);
+        if (guestRoot is null)
+        {
+            return KeepRecord(
+                error,
+                $"the ownership record for run {runId} does not name a valid guest root; inspect the guest before removing the record manually");
+        }
+
+        ProcessResult verify = driver.Execute(new ExecCommand(
+            ["sh", "-c", AgentScripts.Verify(paths.PidPath, runId)],
+            "/",
+            AsRoot: true,
+            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+            AuditAction: RecoveryActions.AgentVerify,
+            ReadOnlyProbe: true));
+        if (verify.Succeeded)
+        {
+            if (!RemoveStaleGuestState(driver, guestRoot, runId, out var cleanupFailure))
+            {
+                return KeepRecord(error, cleanupFailure);
+            }
+
+            verdict = $"verified: no agent for run {runId} is alive";
+            return null;
+        }
+
+        if (!verify.TimedOut && verify.ExitCode == 1)
+        {
+            ProcessResult stop = driver.Execute(new ExecCommand(
+                ["sh", "-c", AgentScripts.Stop(paths.SocketPath, paths.ReadyPath, paths.PidPath, runId)],
+                "/",
+                AsRoot: true,
+                AuditAction: RecoveryActions.AgentStop,
+                RetryTransient: true));
+            if (!stop.Succeeded)
+            {
+                return KeepRecord(
+                    error,
+                    $"the guest agent for run {runId} could not be stopped (exit {stop.ExitCode}); the ownership record is kept");
+            }
+
+            if (!RemoveStaleGuestState(driver, guestRoot, runId, out var cleanupFailure))
+            {
+                return KeepRecord(error, cleanupFailure);
+            }
+
+            verdict = $"verified: the guest agent for run {runId} was stopped and its guest state was removed";
+            return null;
+        }
+
+        var detail = verify.TimedOut
+            ? $"exit {verify.ExitCode}, timed out"
+            : $"exit {verify.ExitCode}";
+        return KeepRecord(
+            error,
+            $"the guest agent state for run {runId} could not be verified ({detail})");
+    }
+
     private static void CleanStaleRuns(
         IVmDriver driver,
         VmPolicy policy,
@@ -351,7 +380,7 @@ internal sealed class VmRunnerService(
         TextWriter output,
         TextWriter error)
     {
-        foreach (var candidate in runLock.Inspect(policy.SelectedId))
+        foreach (RunCandidate candidate in runLock.Inspect(policy.SelectedId))
         {
             if (candidate.Active
                 || string.Equals(candidate.RunId, ownRunId, StringComparison.Ordinal)
@@ -360,13 +389,13 @@ internal sealed class VmRunnerService(
                 continue;
             }
 
-            using var staleLease = runLock.AcquireStale(policy.SelectedId, candidate);
+            using IRunLease? staleLease = runLock.AcquireStale(policy.SelectedId, candidate);
             if (staleLease is null)
             {
                 continue;
             }
 
-            var outcome = RecoverStaleRun(driver, policy, audit, ownRunId, candidate, staleLease, output, error);
+            StaleRecoveryOutcome outcome = RecoverStaleRun(driver, policy, audit, ownRunId, candidate, staleLease, output, error);
             logLines.Add(outcome == StaleRecoveryOutcome.Cleared
                 ? $"stale_cleanup=cleared:{candidate.RunId}"
                 : $"stale_cleanup=pending:{candidate.RunId}");
@@ -386,7 +415,7 @@ internal sealed class VmRunnerService(
 
     private static bool RemoveStaleGuestState(IVmDriver driver, string guestRoot, string runId, out string failure)
     {
-        var result = driver.Execute(new ExecCommand(
+        ProcessResult result = driver.Execute(new ExecCommand(
             ["sh", "-c", AgentScripts.RemoveStaleRun(guestRoot, AgentScripts.ChannelRoot, "/tmp", runId)],
             "/",
             AsRoot: true,
@@ -421,7 +450,7 @@ internal sealed class VmRunnerService(
     }
 
     private static bool IsValidRunId(string runId) =>
-        runId.Length > 0 && Regex.IsMatch(runId, "^[A-Za-z0-9_-]+$", RegexOptions.CultureInvariant);
+        runId.Length > 0 && RunIdPattern().IsMatch(runId);
 
     private static GuestPaths PathsFor(RunCandidate candidate) =>
         candidate.Legacy
@@ -438,10 +467,10 @@ internal sealed class VmRunnerService(
 
     public int Provision(VmProvisionRequest request)
     {
-        var policy = policyGuard.Require(request.Root);
+        VmPolicy policy = policyGuard.Require(request.Root);
         var runId = runIds.Next();
-        var audit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
-        var driver = driverFactory(policy, runId, audit);
+        IAuditLog audit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
+        IVmDriver driver = driverFactory(policy, runId, audit);
         driver.Check();
         driver.VerifyIsolation();
         return new GuestProvisioner(driver, audit, policy.Selected, runId, output, error).Run(request.Apply);
@@ -449,7 +478,7 @@ internal sealed class VmRunnerService(
 
     public int Run(VmRunRequest request)
     {
-        var policy = policyGuard.Require(request.Root);
+        VmPolicy policy = policyGuard.Require(request.Root);
         var guestRoot = NormalizeGuestRoot(request.GuestRoot);
         var runId = runIds.Next();
         var runDirectory = Path.Combine(request.ArtifactsRoot, runId);
@@ -458,15 +487,15 @@ internal sealed class VmRunnerService(
             throw new EvidenceException($"evidence directory already exists: {runDirectory}");
         }
 
-        using var lease = runLock.Acquire(policy.SelectedId, runId, guestRoot);
-        var primaryAudit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
-        var recoveryAudit = auditFactory(Path.Combine(runDirectory, "recovery-audit.jsonl"));
+        using IRunLease lease = runLock.Acquire(policy.SelectedId, runId, guestRoot);
+        IAuditLog primaryAudit = auditFactory(Path.Combine(request.Root, ".fleet", "vm-audit", runId + ".jsonl"));
+        IAuditLog recoveryAudit = auditFactory(Path.Combine(runDirectory, "recovery-audit.jsonl"));
         var runAudit = new RecoveryAuditLog(primaryAudit, recoveryAudit);
-        var driver = driverFactory(policy, runId, runAudit);
+        IVmDriver driver = driverFactory(policy, runId, runAudit);
 
         var workspace = Path.GetFullPath(request.Workspace);
         var repo = $"{guestRoot}/{runId}/repo";
-        var guestEnvironment = GuestEnvironment(runId);
+        Dictionary<string, string> guestEnvironment = GuestEnvironment(runId);
         var commandsDirectory = Path.Combine(runDirectory, "commands");
         Directory.CreateDirectory(commandsDirectory);
 
@@ -505,7 +534,7 @@ internal sealed class VmRunnerService(
             logLines.Add("recovery=reserved");
             using (runLock.AcquirePowerGate(policy.SelectedId))
             {
-                var state = driver.QueryState();
+                VmPowerState state = driver.QueryState();
                 logLines.Add($"vm_state={state}");
                 switch (state)
                 {
@@ -554,90 +583,49 @@ internal sealed class VmRunnerService(
         }
         finally
         {
-            try
-            {
-                if (verified && started)
-                {
-                    try
-                    {
-                        CollectArtifacts(driver, repo, runDirectory, request.Suite, logLines);
-                    }
-                    catch (VmRunnerException exception)
-                    {
-                        collectError = exception.Message;
-                    }
-                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                    {
-                        collectError = exception.Message;
-                    }
-                }
-            }
-            finally
-            {
-                try
-                {
-                    if (agentLaunched)
-                    {
-                        // The ownership record stays in place unless the agent exit is verified and
-                        // this run's guest state is removed, so any failure here keeps the record.
-                        StopChannelAgent(driver, runId, launchOutcomeKnown);
-                    }
-
-                    if (verified && guestTouched)
-                    {
-                        RemoveOwnGuestState(driver, guestRoot, runId);
-                    }
-
-                    lease.Clear();
-                    ownCleared = true;
-                }
-                catch (VmRunnerException exception)
-                {
-                    teardownError = exception.Message;
-                }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                {
-                    teardownError = exception.Message;
-                }
-                finally
-                {
-                    if (startDispatched && !request.Keep)
-                    {
-                        if (!ownCleared)
-                        {
-                            logLines.Add("cleanup=stop_skipped_uncleared_record");
-                        }
-                        else
-                        {
-                            try
-                            {
-                                using (runLock.AcquirePowerGate(policy.SelectedId))
-                                {
-                                    if (runLock.HasOtherActiveRuns(policy.SelectedId, runId))
-                                    {
-                                        logLines.Add("cleanup=stop_skipped_other_active_run");
-                                    }
-                                    else
-                                    {
-                                        logLines.Add("cleanup=stop");
-                                        driver.Stop();
-                                    }
-                                }
-                            }
-                            catch (VmRunnerException exception)
-                            {
-                                teardownError = exception.Message;
-                            }
-                            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                            {
-                                teardownError = exception.Message;
-                            }
-                        }
-                    }
-                }
-            }
+            FinishRun(
+                driver,
+                policy,
+                runLock,
+                lease,
+                request,
+                repo,
+                runDirectory,
+                guestRoot,
+                runId,
+                verified,
+                started,
+                guestTouched,
+                agentLaunched,
+                launchOutcomeKnown,
+                startDispatched,
+                ref ownCleared,
+                ref collectError,
+                ref teardownError,
+                logLines);
         }
 
+        return CompleteRun(
+            runId,
+            runDirectory,
+            logLines,
+            primaryError,
+            teardownError,
+            collectError,
+            output,
+            error);
+    }
+
+    private static int CompleteRun(
+        string runId,
+        string runDirectory,
+        List<string> logLines,
+        string? primaryError,
+        string? teardownError,
+        string? collectError,
+        TextWriter output,
+        TextWriter error)
+    {
         logLines.Add($"primary_error={primaryError ?? "none"}");
         if (teardownError is not null)
         {
@@ -668,6 +656,218 @@ internal sealed class VmRunnerService(
 
         output.WriteLine($"ui-vm: run {runId} completed; evidence is in {runDirectory}");
         return 0;
+    }
+
+    private static void FinishRun(
+        IVmDriver driver,
+        VmPolicy policy,
+        IRunLock runLock,
+        IRunLease lease,
+        VmRunRequest request,
+        string repo,
+        string runDirectory,
+        string guestRoot,
+        string runId,
+        bool verified,
+        bool started,
+        bool guestTouched,
+        bool agentLaunched,
+        bool launchOutcomeKnown,
+        bool startDispatched,
+        ref bool ownCleared,
+        ref string? collectError,
+        ref string? teardownError,
+        List<string> logLines)
+    {
+        try
+        {
+            collectError = CollectRunArtifacts(
+                driver,
+                repo,
+                runDirectory,
+                request.Suite,
+                verified,
+                started,
+                logLines);
+        }
+        finally
+        {
+            FinishTeardown(
+                driver,
+                policy,
+                runLock,
+                lease,
+                request,
+                guestRoot,
+                runId,
+                verified,
+                guestTouched,
+                agentLaunched,
+                launchOutcomeKnown,
+                startDispatched,
+                ref ownCleared,
+                ref teardownError,
+                logLines);
+        }
+    }
+
+    private static string? CollectRunArtifacts(
+        IVmDriver driver,
+        string repo,
+        string runDirectory,
+        string suite,
+        bool verified,
+        bool started,
+        List<string> logLines)
+    {
+        if (!verified || !started)
+        {
+            return null;
+        }
+
+        try
+        {
+            CollectArtifacts(driver, repo, runDirectory, suite, logLines);
+            return null;
+        }
+        catch (VmRunnerException exception)
+        {
+            return exception.Message;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return exception.Message;
+        }
+    }
+
+    private static void FinishTeardown(
+        IVmDriver driver,
+        VmPolicy policy,
+        IRunLock runLock,
+        IRunLease lease,
+        VmRunRequest request,
+        string guestRoot,
+        string runId,
+        bool verified,
+        bool guestTouched,
+        bool agentLaunched,
+        bool launchOutcomeKnown,
+        bool startDispatched,
+        ref bool ownCleared,
+        ref string? teardownError,
+        List<string> logLines)
+    {
+        try
+        {
+            TeardownOwnedRun(
+                driver,
+                lease,
+                guestRoot,
+                runId,
+                verified,
+                guestTouched,
+                agentLaunched,
+                launchOutcomeKnown,
+                ref ownCleared,
+                ref teardownError);
+        }
+        finally
+        {
+            StopRunVm(
+                driver,
+                policy,
+                runLock,
+                request,
+                runId,
+                startDispatched,
+                ownCleared,
+                ref teardownError,
+                logLines);
+        }
+    }
+
+    private static void TeardownOwnedRun(
+        IVmDriver driver,
+        IRunLease lease,
+        string guestRoot,
+        string runId,
+        bool verified,
+        bool guestTouched,
+        bool agentLaunched,
+        bool launchOutcomeKnown,
+        ref bool ownCleared,
+        ref string? teardownError)
+    {
+        try
+        {
+            if (agentLaunched)
+            {
+                // The ownership record stays in place unless the agent exit is verified and
+                // this run's guest state is removed, so any failure here keeps the record.
+                StopChannelAgent(driver, runId, launchOutcomeKnown);
+            }
+
+            if (verified && guestTouched)
+            {
+                RemoveOwnGuestState(driver, guestRoot, runId);
+            }
+
+            lease.Clear();
+            ownCleared = true;
+        }
+        catch (VmRunnerException exception)
+        {
+            teardownError = exception.Message;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            teardownError = exception.Message;
+        }
+    }
+
+    private static void StopRunVm(
+        IVmDriver driver,
+        VmPolicy policy,
+        IRunLock runLock,
+        VmRunRequest request,
+        string runId,
+        bool startDispatched,
+        bool ownCleared,
+        ref string? teardownError,
+        List<string> logLines)
+    {
+        if (!startDispatched || request.Keep)
+        {
+            return;
+        }
+
+        if (!ownCleared)
+        {
+            logLines.Add("cleanup=stop_skipped_uncleared_record");
+            return;
+        }
+
+        try
+        {
+            using IPowerGateLease gate = runLock.AcquirePowerGate(policy.SelectedId);
+            if (runLock.HasOtherActiveRuns(policy.SelectedId, runId))
+            {
+                logLines.Add("cleanup=stop_skipped_other_active_run");
+            }
+            else
+            {
+                logLines.Add("cleanup=stop");
+                driver.Stop();
+            }
+        }
+        catch (VmRunnerException exception)
+        {
+            teardownError = exception.Message;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            teardownError = exception.Message;
+        }
     }
 
     /// <summary>
@@ -722,7 +922,7 @@ internal sealed class VmRunnerService(
         ProcessResult? last = null;
         for (var attempt = 0; attempt < readyAttempts; attempt++)
         {
-            var result = driver.Execute(new ExecCommand(
+            ProcessResult result = driver.Execute(new ExecCommand(
                 ["true"],
                 "/",
                 TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds));
@@ -766,7 +966,7 @@ internal sealed class VmRunnerService(
     {
         try
         {
-            var result = driver.ExecuteAsRoot(new ExecCommand(
+            ProcessResult result = driver.ExecuteAsRoot(new ExecCommand(
                 ["true"],
                 "/",
                 AsRoot: true,
@@ -790,7 +990,7 @@ internal sealed class VmRunnerService(
     private static bool IsTransientLaunchFailure(ProcessResult launch) =>
         launch.ExitCode == 255
         && !launch.TimedOut
-        && TransientLaunchMessages.Any(message => launch.StdErr.Contains(message, StringComparison.Ordinal));
+        && Array.Exists(TransientLaunchMessages, message => launch.StdErr.Contains(message, StringComparison.Ordinal));
 
     private bool NoAgentAlive(IVmDriver driver, string runId)
     {
@@ -809,7 +1009,7 @@ internal sealed class VmRunnerService(
         // Removing stale run directories and logs is idempotent and the caller holds the run lock,
         // so the identical root cleanup is retried on a transient guest-exec failure. The current
         // run's files are preserved on every attempt.
-        var result = driver.Execute(new ExecCommand(
+        ProcessResult result = driver.Execute(new ExecCommand(
             ["sh", "-c", AgentScripts.RemoveStaleRun(guestRoot, AgentScripts.ChannelRoot, "/tmp", runId)],
             "/",
             AsRoot: true,
@@ -832,7 +1032,7 @@ internal sealed class VmRunnerService(
             launchOutcomeKnown);
         // A stop lost to a transient guest-exec failure would leave the agent alive and block every
         // later run, so it is retried; the script probes ownership before each signal.
-        var result = driver.Execute(new ExecCommand(
+        ProcessResult result = driver.Execute(new ExecCommand(
             ["sh", "-c", script],
             "/",
             AsRoot: true,
@@ -853,156 +1053,204 @@ internal sealed class VmRunnerService(
         Action launchResolved,
         List<string> logLines)
     {
-        var (rootId, rootAttempts) = ProbeRoot(driver, repo);
+        ProcessResult rootId = ProbeRoot(driver, repo, out var rootAttempts);
         if (rootId.Succeeded && rootId.StdOut.Trim() == "0")
         {
-            var userId = driver.Execute(new ExecCommand(
-                ["id", "-u"],
-                repo,
-                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
-                ReadOnlyProbe: true));
-            if (!userId.Succeeded || userId.StdOut.Trim().Length == 0 || userId.StdOut.Trim() == "0")
-            {
-                throw new DriverUnavailableException("the guest test user must be non-root");
-            }
-
-            var node = driver.Execute(new ExecCommand(
-                ["sh", "-c", "command -v node"],
-                repo,
-                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
-                ReadOnlyProbe: true));
-            var nodePath = node.StdOut.Trim();
-            if (!node.Succeeded || !nodePath.StartsWith('/', StringComparison.Ordinal))
-            {
-                throw new DriverUnavailableException("the guest does not provide a node executable");
-            }
-
-            var nodeVersion = driver.Execute(new ExecCommand(
-                [nodePath, "--version"],
-                repo,
-                TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
-                ReadOnlyProbe: true));
-            if (!nodeVersion.Succeeded || !ProvisionCatalog.NodeSatisfies(nodeVersion.StdOut))
-            {
-                throw new DriverUnavailableException(
-                    $"guest node {nodeVersion.StdOut.Trim()} is older than required {ProvisionCatalog.RequiredNodeVersion}; run provision");
-            }
-
-            var channelDirectory = AgentScripts.ChannelDirectory(runId);
-            var socketPath = AgentScripts.SocketPath(runId);
-            var readyPath = AgentScripts.ReadyPath(runId);
-            var pidPath = AgentScripts.RunPidPath(runId);
-            var logPath = AgentScripts.LogPath(runId);
-            var launchScript = AgentScripts.Launch(
-                AgentScripts.ChannelRoot,
-                channelDirectory,
-                AgentScripts.TempPath(runId),
-                socketPath,
-                readyPath,
-                pidPath,
-                logPath,
-                [
-                    nodePath,
-                    "--experimental-strip-types",
-                    $"{repo}/{AgentRelativePath}",
-                    "--socket",
-                    socketPath,
-                    "--run",
-                    runId,
-                    "--repo",
-                    repo,
-                    "--ready",
-                    readyPath,
-                ]);
-            agentLaunching();
-            var launch = driver.Execute(new ExecCommand(["sh", "-c", launchScript], repo, AsRoot: true));
-            for (var attempt = 1;
-                attempt < MaxLaunchAttempts && IsTransientLaunchFailure(launch) && NoAgentAlive(driver, runId);
-                attempt++)
-            {
-                launch = driver.Execute(new ExecCommand(["sh", "-c", launchScript], repo, AsRoot: true));
-            }
-
-            if (!launch.Succeeded)
-            {
-                if (!launch.TimedOut && launch.StdErr.Contains(AgentScripts.RegistrationFailedMessage, StringComparison.Ordinal))
-                {
-                    launchResolved();
-                }
-
-                throw new DriverUnavailableException($"cannot start the guest isolation channel: exit {launch.ExitCode}");
-            }
-
-            // The agent is registered: from here a missing pid record means a stop removed it.
-            launchResolved();
-
-            var ready = false;
-            for (var attempt = 0; attempt < channelAttempts; attempt++)
-            {
-                var probe = driver.Execute(new ExecCommand(
-                    ["sh", "-c", $"test -S {ShellQuote.Quote(socketPath)} && test -f {ShellQuote.Quote(readyPath)}"],
-                    repo));
-                if (probe.Succeeded)
-                {
-                    ready = true;
-                    break;
-                }
-
-                waiter.Sleep(TimeSpan.FromSeconds(1));
-            }
-
-            if (!ready)
-            {
-                throw new DriverUnavailableException(
-                    "the guest isolation channel did not become ready; agent output: "
-                    + DescribeAgentLog(driver, repo, logPath, logLines));
-            }
-
-            var proof = driver.Execute(new ExecCommand(
-                [
-                    "dotnet",
-                    "run",
-                    "--project",
-                    "src/OcFleet.VmRunner/OcFleet.VmRunner.csproj",
-                    "-c",
-                    "Release",
-                    "--",
-                    "guard",
-                    "--surface",
-                    "vm-run",
-                ],
-                repo,
-                environment));
-            if (!proof.Succeeded)
-            {
-                throw new DriverUnavailableException(
-                    $"the guest isolation channel proof failed: {proof.StdErr.Trim()}");
-            }
-
+            StartVerifiedChannel(driver, repo, runId, environment, agentLaunching, launchResolved, logLines);
             return;
         }
 
+        throw RootAccessFailure(rootId, rootAttempts);
+    }
+
+    private static DriverUnavailableException RootAccessFailure(ProcessResult rootId, int rootAttempts)
+    {
         if (rootId.Succeeded)
         {
-            throw new DriverUnavailableException("the guest runner requires root access for the isolation channel");
+            return new DriverUnavailableException("the guest runner requires root access for the isolation channel");
         }
 
-        throw new DriverUnavailableException(
+        return new DriverUnavailableException(
             "cannot verify guest root access"
             + (rootAttempts > 1 ? $" after {rootAttempts.ToString(CultureInfo.InvariantCulture)} attempts" : string.Empty)
             + $": exit {rootId.ExitCode.ToString(CultureInfo.InvariantCulture)}: {SecretRedactor.Redact(rootId.StdErr.Trim())}");
+    }
+
+    private void StartVerifiedChannel(
+        IVmDriver driver,
+        string repo,
+        string runId,
+        IReadOnlyDictionary<string, string> environment,
+        Action agentLaunching,
+        Action launchResolved,
+        List<string> logLines)
+    {
+        var nodePath = ValidateGuestUserAndNode(driver, repo);
+        var channelDirectory = AgentScripts.ChannelDirectory(runId);
+        var socketPath = AgentScripts.SocketPath(runId);
+        var readyPath = AgentScripts.ReadyPath(runId);
+        var pidPath = AgentScripts.RunPidPath(runId);
+        var logPath = AgentScripts.LogPath(runId);
+        var launchScript = AgentScripts.Launch(
+            AgentScripts.ChannelRoot,
+            channelDirectory,
+            AgentScripts.TempPath(runId),
+            socketPath,
+            readyPath,
+            pidPath,
+            logPath,
+            [
+                nodePath,
+                "--experimental-strip-types",
+                $"{repo}/{AgentRelativePath}",
+                "--socket",
+                socketPath,
+                "--run",
+                runId,
+                "--repo",
+                repo,
+                "--ready",
+                readyPath,
+            ]);
+        agentLaunching();
+        ExecuteLaunch(driver, repo, runId, launchScript, launchResolved);
+        // The agent is registered: from here a missing pid record means a stop removed it.
+        launchResolved();
+        WaitForChannel(driver, repo, socketPath, readyPath, logPath, logLines);
+        VerifyChannelProof(driver, repo, environment);
+    }
+
+    private static string ValidateGuestUserAndNode(IVmDriver driver, string repo)
+    {
+        ProcessResult userId = driver.Execute(new ExecCommand(
+            ["id", "-u"],
+            repo,
+            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+            ReadOnlyProbe: true));
+        if (!userId.Succeeded || userId.StdOut.Trim().Length == 0 || userId.StdOut.Trim() == "0")
+        {
+            throw new DriverUnavailableException("the guest test user must be non-root");
+        }
+
+        ProcessResult node = driver.Execute(new ExecCommand(
+            ["sh", "-c", "command -v node"],
+            repo,
+            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+            ReadOnlyProbe: true));
+        var nodePath = node.StdOut.Trim();
+        if (!node.Succeeded || !nodePath.StartsWith('/', StringComparison.Ordinal))
+        {
+            throw new DriverUnavailableException("the guest does not provide a node executable");
+        }
+
+        ProcessResult nodeVersion = driver.Execute(new ExecCommand(
+            [nodePath, "--version"],
+            repo,
+            TimeoutMilliseconds: ProcessTimeouts.ProbeMilliseconds,
+            ReadOnlyProbe: true));
+        if (!nodeVersion.Succeeded || !ProvisionCatalog.NodeSatisfies(nodeVersion.StdOut))
+        {
+            throw new DriverUnavailableException(
+                $"guest node {nodeVersion.StdOut.Trim()} is older than required {ProvisionCatalog.RequiredNodeVersion}; run provision");
+        }
+
+        return nodePath;
+    }
+
+    private void ExecuteLaunch(
+        IVmDriver driver,
+        string repo,
+        string runId,
+        string launchScript,
+        Action launchResolved)
+    {
+        ProcessResult launch = driver.Execute(new ExecCommand(["sh", "-c", launchScript], repo, AsRoot: true));
+        for (var attempt = 1;
+            attempt < MaxLaunchAttempts && IsTransientLaunchFailure(launch) && NoAgentAlive(driver, runId);
+            attempt++)
+        {
+            launch = driver.Execute(new ExecCommand(["sh", "-c", launchScript], repo, AsRoot: true));
+        }
+
+        if (!launch.Succeeded)
+        {
+            if (!launch.TimedOut && launch.StdErr.Contains(AgentScripts.RegistrationFailedMessage, StringComparison.Ordinal))
+            {
+                launchResolved();
+            }
+
+            throw new DriverUnavailableException($"cannot start the guest isolation channel: exit {launch.ExitCode}");
+        }
+    }
+
+    private void WaitForChannel(
+        IVmDriver driver,
+        string repo,
+        string socketPath,
+        string readyPath,
+        string logPath,
+        List<string> logLines)
+    {
+        var ready = false;
+        for (var attempt = 0; attempt < channelAttempts; attempt++)
+        {
+            ProcessResult probe = driver.Execute(new ExecCommand(
+                ["sh", "-c", $"test -S {ShellQuote.Quote(socketPath)} && test -f {ShellQuote.Quote(readyPath)}"],
+                repo));
+            if (probe.Succeeded)
+            {
+                ready = true;
+                break;
+            }
+
+            waiter.Sleep(TimeSpan.FromSeconds(1));
+        }
+
+        if (!ready)
+        {
+            throw new DriverUnavailableException(
+                "the guest isolation channel did not become ready; agent output: "
+                + DescribeAgentLog(driver, repo, logPath, logLines));
+        }
+    }
+
+    private static void VerifyChannelProof(
+        IVmDriver driver,
+        string repo,
+        IReadOnlyDictionary<string, string> environment)
+    {
+        ProcessResult proof = driver.Execute(new ExecCommand(
+            [
+                "dotnet",
+                "run",
+                "--project",
+                "src/OcFleet.VmRunner/OcFleet.VmRunner.csproj",
+                "-c",
+                "Release",
+                "--",
+                "guard",
+                "--surface",
+                "vm-run",
+            ],
+            repo,
+            environment));
+        if (!proof.Succeeded)
+        {
+            throw new DriverUnavailableException(
+                $"the guest isolation channel proof failed: {proof.StdErr.Trim()}");
+        }
     }
 
     /// <summary>
     /// Probes root access, retrying only a transport failure (exit 255 or a timeout) so a transient
     /// guest-exec error is never reported as lost privilege. A definite result is returned at once.
     /// </summary>
-    private (ProcessResult Result, int Attempts) ProbeRoot(IVmDriver driver, string repo)
+    private ProcessResult ProbeRoot(IVmDriver driver, string repo, out int attempts)
     {
         var attempt = 1;
         while (true)
         {
-            var result = driver.Execute(new ExecCommand(
+            ProcessResult result = driver.Execute(new ExecCommand(
                 ["id", "-u"],
                 repo,
                 AsRoot: true,
@@ -1010,7 +1258,8 @@ internal sealed class VmRunnerService(
                 ReadOnlyProbe: true));
             if (result.Succeeded || !(result.TimedOut || result.ExitCode == 255) || attempt == MaxRootProbeAttempts)
             {
-                return (result, attempt);
+                attempts = attempt;
+                return result;
             }
 
             attempt++;
@@ -1027,7 +1276,7 @@ internal sealed class VmRunnerService(
     private static string DescribeAgentLog(IVmDriver driver, string repo, string logPath, List<string> logLines)
     {
         const string NoOutput = "no agent output";
-        var result = driver.Execute(new ExecCommand(
+        ProcessResult result = driver.Execute(new ExecCommand(
             ["sh", "-c", AgentScripts.ReadLogTail(logPath)],
             repo,
             AsRoot: true,
@@ -1074,6 +1323,25 @@ internal sealed class VmRunnerService(
         List<string> logLines)
     {
         var steps = new List<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)>();
+        AddSuiteSteps(request, steps);
+        var index = 0;
+        foreach ((string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment) step in steps)
+        {
+            index++;
+            var failure = RunSuiteStep(driver, repo, environment, commandsDirectory, step, index, logLines);
+            if (failure is not null)
+            {
+                return failure;
+            }
+        }
+
+        return null;
+    }
+
+    private static void AddSuiteSteps(
+        VmRunRequest request,
+        List<(string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment)> steps)
+    {
         if (!request.SkipSetup && request.Suite != "board")
         {
             steps.Add((InstallDependenciesLabel, "plugin", ["npm", "ci"], null));
@@ -1089,43 +1357,45 @@ internal sealed class VmRunnerService(
         }
         else
         {
-            foreach (var suite in Suites(request.Suite))
+            steps.AddRange(Suites(request.Suite));
+        }
+    }
+
+    private static string? RunSuiteStep(
+        IVmDriver driver,
+        string repo,
+        IReadOnlyDictionary<string, string> environment,
+        string commandsDirectory,
+        (string Label, string RelativeDirectory, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string>? ExtraEnvironment) step,
+        int index,
+        List<string> logLines)
+    {
+        var stepEnvironment = new Dictionary<string, string>(environment, StringComparer.Ordinal);
+        if (step.ExtraEnvironment is not null)
+        {
+            foreach (KeyValuePair<string, string> pair in step.ExtraEnvironment)
             {
-                steps.Add(suite);
+                stepEnvironment[pair.Key] = pair.Value;
             }
         }
 
-        var index = 0;
-        foreach (var step in steps)
+        var workingDirectory = step.RelativeDirectory == "."
+            ? repo
+            : $"{repo}/{step.RelativeDirectory}";
+        // Only dependency installation is idempotent enough to retry on a transient
+        // guest-exec failure; suite commands can have side effects and stay fail-closed.
+        ProcessResult result = driver.Execute(new ExecCommand(
+            step.Arguments,
+            workingDirectory,
+            stepEnvironment,
+            RetryTransient: step.Label == InstallDependenciesLabel));
+        WriteCommandEvidence(commandsDirectory, index, step.Label, result);
+        logLines.Add($"command={step.Label} exit={result.ExitCode} timed_out={result.TimedOut}");
+        if (result.ExitCode != 0 || result.TimedOut)
         {
-            index++;
-            var stepEnvironment = new Dictionary<string, string>(environment, StringComparer.Ordinal);
-            if (step.ExtraEnvironment is not null)
-            {
-                foreach (var pair in step.ExtraEnvironment)
-                {
-                    stepEnvironment[pair.Key] = pair.Value;
-                }
-            }
-
-            var workingDirectory = step.RelativeDirectory == "."
-                ? repo
-                : $"{repo}/{step.RelativeDirectory}";
-            // Only dependency installation is idempotent enough to retry on a transient
-            // guest-exec failure; suite commands can have side effects and stay fail-closed.
-            var result = driver.Execute(new ExecCommand(
-                step.Arguments,
-                workingDirectory,
-                stepEnvironment,
-                RetryTransient: step.Label == InstallDependenciesLabel));
-            WriteCommandEvidence(commandsDirectory, index, step.Label, result);
-            logLines.Add($"command={step.Label} exit={result.ExitCode} timed_out={result.TimedOut}");
-            if (result.ExitCode != 0 || result.TimedOut)
-            {
-                return $"command '{step.Label}' failed with exit {result.ExitCode}"
-                    + (result.TimedOut ? " (timed out)" : string.Empty)
-                    + StderrTail(result);
-            }
+            return $"command '{step.Label}' failed with exit {result.ExitCode}"
+                + (result.TimedOut ? " (timed out)" : string.Empty)
+                + StderrTail(result);
         }
 
         return null;
@@ -1172,7 +1442,7 @@ internal sealed class VmRunnerService(
         string suite,
         List<string> logLines)
     {
-        var paths = suite == "board"
+        IEnumerable<string> paths = suite == "board"
             ? PluginArtifacts.Concat(BoardArtifacts)
             : PluginArtifacts;
         foreach (var relative in paths)
@@ -1197,7 +1467,8 @@ internal sealed class VmRunnerService(
     /// </summary>
     private static bool GuestPathExists(IVmDriver driver, string guestPath)
     {
-        for (var attempt = 1; ; attempt++)
+        var attempt = 1;
+        while (true)
         {
             try
             {
@@ -1205,13 +1476,14 @@ internal sealed class VmRunnerService(
             }
             catch (CommandPolicyException) when (attempt < MaxPathProbeAttempts)
             {
+                attempt++;
             }
         }
     }
 
     private static void WriteCommandEvidence(string commandsDirectory, int index, string label, ProcessResult result)
     {
-        var slug = Regex.Replace(label.ToLowerInvariant(), "[^a-z0-9]+", "-", RegexOptions.CultureInvariant).Trim('-');
+        var slug = EvidenceSlugSeparator().Replace(label.ToLowerInvariant(), "-").Trim('-');
         var prefix = Path.Combine(commandsDirectory, $"{index.ToString("D2", CultureInfo.InvariantCulture)}-{slug}");
         File.WriteAllBytes(prefix + ".stdout.txt", result.StandardOutput);
         File.WriteAllText(prefix + ".stderr.txt", SecretRedactor.Redact(result.StdErr), new UTF8Encoding(false));

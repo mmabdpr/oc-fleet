@@ -79,7 +79,7 @@ internal enum VmPowerState
     Paused,
 }
 
-internal abstract class VmRunnerException(string code, string message) : Exception(message)
+public abstract class VmRunnerException(string code, string message) : Exception(message)
 {
     public string Code { get; } = code;
 }

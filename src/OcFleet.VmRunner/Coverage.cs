@@ -24,7 +24,7 @@ internal sealed class CoverageCounts
     }
 }
 
-internal static class CoverageChecker
+internal static partial class CoverageChecker
 {
     internal static readonly string[] ExpectedPackages =
     [
@@ -39,18 +39,13 @@ internal static class CoverageChecker
         "OcFleet.VmRunner",
     ];
 
-    private static readonly Regex ConditionPattern = new(
-        @"^\s*(\d+)%\s*\((\d+)\s*/\s*(\d+)\)\s*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"^\s*(\d+)%\s*\((\d+)\s*/\s*(\d+)\)\s*$", RegexOptions.CultureInvariant)]
+    private static partial Regex ConditionPattern();
 
     public static int Run(string directory, TextWriter output, TextWriter error)
     {
         var failures = new List<string>();
-        var reports = Directory.Exists(directory)
-            ? Directory.EnumerateFiles(directory, "*.cobertura.xml", SearchOption.AllDirectories)
-                .OrderBy(path => path, StringComparer.Ordinal)
-                .ToArray()
-            : [];
+        var reports = DiscoverReports(directory);
         if (reports.Length == 0)
         {
             error.WriteLine($"Coverage check failed: no *.cobertura.xml reports found under {directory}");
@@ -58,54 +53,10 @@ internal static class CoverageChecker
         }
 
         var packages = new SortedDictionary<string, CoverageCounts>(StringComparer.Ordinal);
-        var classesSeen = 0;
-        foreach (var report in reports)
-        {
-            ReadReport(report, packages, failures, ref classesSeen);
-        }
-
-        if (classesSeen == 0)
-        {
-            failures.Add("no packages or classes parsed from coverage reports");
-        }
-
-        var measured = packages.Count == 0 ? "none" : string.Join(", ", packages.Keys);
-        foreach (var expected in ExpectedPackages)
-        {
-            if (!packages.ContainsKey(expected))
-            {
-                failures.Add(
-                    $"expected package {expected} missing from coverage reports; "
-                    + $"the collector did not measure this assembly (measured: {measured})");
-            }
-        }
-
-        foreach (var (name, counts) in packages)
-        {
-            var problems = new List<string>();
-            if (counts.LinesCovered < counts.LinesTotal)
-            {
-                problems.Add($"line coverage {counts.LinesCovered}/{counts.LinesTotal}");
-            }
-
-            if (counts.BranchesCovered < counts.BranchesTotal)
-            {
-                problems.Add($"branch coverage {counts.BranchesCovered}/{counts.BranchesTotal}");
-            }
-
-            if (counts.MethodsCovered < counts.MethodsTotal)
-            {
-                problems.Add($"method coverage {counts.MethodsCovered}/{counts.MethodsTotal}");
-            }
-
-            if (problems.Count > 0)
-            {
-                failures.Add($"package {name}: {string.Join("; ", problems)}");
-            }
-        }
-
+        ReadReports(reports, packages, failures);
+        CollectPackageFailures(packages, failures);
         var totals = new CoverageCounts();
-        foreach (var counts in packages.Values)
+        foreach (CoverageCounts counts in packages.Values)
         {
             totals.Add(counts);
         }
@@ -129,6 +80,71 @@ internal static class CoverageChecker
         return 0;
     }
 
+    private static string[] DiscoverReports(string directory) =>
+        Directory.Exists(directory)
+            ? Directory.EnumerateFiles(directory, "*.cobertura.xml", SearchOption.AllDirectories)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .ToArray()
+            : [];
+
+    private static void ReadReports(
+        string[] reports,
+        SortedDictionary<string, CoverageCounts> packages,
+        List<string> failures)
+    {
+        var classesSeen = 0;
+        foreach (var report in reports)
+        {
+            ReadReport(report, packages, failures, ref classesSeen);
+        }
+
+        if (classesSeen == 0)
+        {
+            failures.Add("no packages or classes parsed from coverage reports");
+        }
+    }
+
+    private static void CollectPackageFailures(
+        SortedDictionary<string, CoverageCounts> packages,
+        List<string> failures)
+    {
+        var measured = packages.Count == 0 ? "none" : string.Join(", ", packages.Keys);
+        foreach (var expected in ExpectedPackages)
+        {
+            if (!packages.ContainsKey(expected))
+            {
+                failures.Add(
+                    $"expected package {expected} missing from coverage reports; "
+                    + $"the collector did not measure this assembly (measured: {measured})");
+            }
+        }
+
+        foreach (var name in packages.Keys)
+        {
+            CoverageCounts counts = packages[name];
+            var problems = new List<string>();
+            if (counts.LinesCovered < counts.LinesTotal)
+            {
+                problems.Add($"line coverage {counts.LinesCovered}/{counts.LinesTotal}");
+            }
+
+            if (counts.BranchesCovered < counts.BranchesTotal)
+            {
+                problems.Add($"branch coverage {counts.BranchesCovered}/{counts.BranchesTotal}");
+            }
+
+            if (counts.MethodsCovered < counts.MethodsTotal)
+            {
+                problems.Add($"method coverage {counts.MethodsCovered}/{counts.MethodsTotal}");
+            }
+
+            if (problems.Count > 0)
+            {
+                failures.Add($"package {name}: {string.Join("; ", problems)}");
+            }
+        }
+    }
+
     private static void ReadReport(
         string report,
         SortedDictionary<string, CoverageCounts> packages,
@@ -146,27 +162,27 @@ internal static class CoverageChecker
             return;
         }
 
-        foreach (var package in document.Root!.Elements("packages").Elements("package"))
+        foreach (XElement package in document.Root!.Elements("packages").Elements("package"))
         {
             var name = Attribute(package, "name", "<unnamed>");
-            if (!packages.TryGetValue(name, out var counts))
+            if (!packages.TryGetValue(name, out CoverageCounts? counts))
             {
                 counts = new CoverageCounts();
                 packages[name] = counts;
             }
 
-            var classes = package.Elements("classes").Elements("class").ToArray();
+            XElement[] classes = package.Elements("classes").Elements("class").ToArray();
             classesSeen += classes.Length;
-            if (!classes.Any(cls => IsGenerated(Attribute(cls, "filename", string.Empty))))
+            if (!Array.Exists(classes, cls => IsGenerated(Attribute(cls, "filename", string.Empty))))
             {
-                var packageProblems = DeclaredProblems(package);
+                List<string> packageProblems = DeclaredProblems(package);
                 if (packageProblems.Count > 0)
                 {
                     failures.Add($"package {name}: {string.Join("; ", packageProblems)}");
                 }
             }
 
-            foreach (var cls in classes)
+            foreach (XElement cls in classes)
             {
                 counts.Add(CheckClass(cls, failures));
             }
@@ -183,8 +199,8 @@ internal static class CoverageChecker
         }
 
         var name = Attribute(cls, "name", "<unnamed>");
-        var lines = cls.Elements("lines").Elements("line").ToArray();
-        var lineCounts = LineCounts(lines);
+        XElement[] lines = cls.Elements("lines").Elements("line").ToArray();
+        LineTally lineCounts = LineCounts(lines);
         counts.LinesCovered = lineCounts.LinesCovered;
         counts.LinesTotal = lineCounts.LinesTotal;
         counts.BranchesCovered = lineCounts.BranchesCovered;
@@ -202,14 +218,11 @@ internal static class CoverageChecker
         }
 
         problems.AddRange(DeclaredProblems(cls));
-        if (problems.Count > 0)
-        {
-            failures.Add($"class {name} ({filename}): {string.Join("; ", problems)}");
-        }
+        AddProblems(failures, $"class {name} ({filename})", problems);
 
-        foreach (var method in cls.Elements("methods").Elements("method"))
+        foreach (XElement method in cls.Elements("methods").Elements("method"))
         {
-            var methodLines = method.Elements("lines").Elements("line").ToArray();
+            XElement[] methodLines = method.Elements("lines").Elements("line").ToArray();
             if (methodLines.Length == 0)
             {
                 continue;
@@ -231,7 +244,7 @@ internal static class CoverageChecker
         XElement[] lines,
         List<string> failures)
     {
-        var lineCounts = LineCounts(lines);
+        LineTally lineCounts = LineCounts(lines);
         var uncovered = lines
             .Where(line => IntAttribute(line, "hits", 0) == 0)
             .Select(line => Attribute(line, "number", "?"))
@@ -248,15 +261,20 @@ internal static class CoverageChecker
         }
 
         problems.AddRange(DeclaredProblems(method));
-        if (problems.Count > 0)
-        {
-            var className = Attribute(cls, "name", "<unnamed>");
-            var methodName = Attribute(method, "name", "<unnamed>");
-            var filename = Attribute(cls, "filename", "<unknown>");
-            failures.Add($"method {className}.{methodName} ({filename}): {string.Join("; ", problems)}");
-        }
+        var className = Attribute(cls, "name", "<unnamed>");
+        var methodName = Attribute(method, "name", "<unnamed>");
+        var filename = Attribute(cls, "filename", "<unknown>");
+        AddProblems(failures, $"method {className}.{methodName} ({filename})", problems);
 
         return lineCounts.LinesCovered == lineCounts.LinesTotal;
+    }
+
+    private static void AddProblems(List<string> failures, string prefix, List<string> problems)
+    {
+        if (problems.Count > 0)
+        {
+            failures.Add($"{prefix}: {string.Join("; ", problems)}");
+        }
     }
 
     private static List<string> DeclaredProblems(XElement element)
@@ -278,7 +296,7 @@ internal static class CoverageChecker
     private static LineTally LineCounts(XElement[] lines)
     {
         var result = new LineTally();
-        foreach (var line in lines)
+        foreach (XElement line in lines)
         {
             result.LinesTotal++;
             if (IntAttribute(line, "hits", 0) > 0)
@@ -292,7 +310,7 @@ internal static class CoverageChecker
                 continue;
             }
 
-            var match = ConditionPattern.Match(line.Attribute("condition-coverage")?.Value ?? string.Empty);
+            Match match = ConditionPattern().Match(line.Attribute("condition-coverage")?.Value ?? string.Empty);
             if (match.Success)
             {
                 result.BranchesCovered += int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
@@ -322,7 +340,7 @@ internal static class CoverageChecker
     {
         var path = filename.Replace('\\', '/');
         var parts = path.Split('/');
-        return parts.Length > 1 && HasCompiledModelsSegment(parts)
+        return (parts.Length > 1 && HasCompiledModelsSegment(parts))
             || path.Contains("/obj/", StringComparison.Ordinal)
             || path.StartsWith("obj/", StringComparison.Ordinal);
     }
@@ -355,8 +373,9 @@ internal static class CoverageChecker
     {
         output.WriteLine($"{"Package",-24}{"Line",22}{"Branch",22}{"Method",22}");
         output.WriteLine(new string('-', 90));
-        foreach (var (name, counts) in packages)
+        foreach (var name in packages.Keys)
         {
+            CoverageCounts counts = packages[name];
             output.WriteLine(
                 $"{name,-24}{FormatMetric(counts.LinesCovered, counts.LinesTotal),22}"
                 + $"{FormatMetric(counts.BranchesCovered, counts.BranchesTotal),22}"
@@ -408,7 +427,7 @@ internal static class TrxCounter
         foreach (var report in reports)
         {
             var document = XDocument.Load(report);
-            var counters = document.Descendants(TrxNamespace + "Counters").FirstOrDefault();
+            XElement? counters = document.Descendants(TrxNamespace + "Counters").FirstOrDefault();
             var total = counters?.Attribute("total")?.Value;
             if (total is null || !int.TryParse(total, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
             {

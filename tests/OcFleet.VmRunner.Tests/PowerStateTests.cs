@@ -1369,6 +1369,26 @@ public sealed class PowerStateTests
         Assert.True(File.Exists(state.PathFor($"vm-{SelectedId}/run-run-a.lock")));
     }
 
+    // Test kind: true external-boundary test; an unexpected guest-root write failure propagates and releases the record handle.
+    [Fact]
+    public void FileRunLockAcquireDisposesTheRecordHandleWhenWritingTheGuestRootThrowsUnexpectedly()
+    {
+        // Arrange
+        using var state = new TestWorkspace();
+        var gate = new FileRunLock(
+            state.Root,
+            writeGuestRoot: (_, _) => throw new InvalidOperationException("unexpected"));
+
+        // Act
+        var error = Assert.Throws<InvalidOperationException>(
+            () => gate.Acquire(SelectedId, "run-a", AgentScripts.DefaultGuestRoot));
+
+        // Assert
+        Assert.Equal("unexpected", error.Message);
+        var candidate = Assert.Single(gate.Inspect(SelectedId));
+        Assert.False(candidate.Active);
+    }
+
     // Test kind: true external-boundary test; a guest-root read failure returns null.
     [Theory]
     [InlineData(false)]

@@ -666,6 +666,121 @@ public sealed class ArchiveTests
         Assert.Equal("unsafe_archive", error.Code);
     }
 
+    // Test kind: contract test at the archive boundary; Windows mode reads fail per entry, not at archive open.
+    [Fact]
+    public void WorkspaceTarCreateReportsWindowsUnsupportedModeAtEntry()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var source = workspace.PathFor("win-source");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "file.txt"), "content");
+        var tar = new WorkspaceTar([]);
+
+        // Act
+        var error = Assert.Throws<PlatformNotSupportedException>(() => tar.Create(source, isWindows: true));
+
+        // Assert
+        Assert.Equal("Unix file modes are not supported on this platform.", error.Message);
+    }
+
+    // Test kind: contract test at the archive boundary; an empty source never reads a Unix mode.
+    [Fact]
+    public void WorkspaceTarCreateSkipsWindowsModeReadWhenThereAreNoFiles()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var source = workspace.PathFor("win-empty");
+        Directory.CreateDirectory(source);
+        var tar = new WorkspaceTar([]);
+
+        // Act
+        var bytes = tar.Create(source, isWindows: true);
+
+        // Assert
+        Assert.Empty(ReadEntries(bytes));
+    }
+
+    // Test kind: contract test at the archive boundary; directory validation precedes Windows mode reads.
+    [Fact]
+    public void WorkspaceTarCreateValidatesDirectoryBeforeWindowsModeRead()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tar = new WorkspaceTar([]);
+
+        // Act
+        var error = Assert.Throws<ArchiveException>(
+            () => tar.Create(workspace.PathFor("win-missing"), isWindows: true));
+
+        // Assert
+        Assert.Equal("archive_missing", error.Code);
+    }
+
+    // Test kind: contract test at the archive extraction boundary; Windows mode application fails per entry and cleans staging.
+    [Fact]
+    public void WorkspaceTarExtractReportsWindowsUnsupportedModeAndCleansStaging()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tar = BuildTar(
+            new UstarTarEntry(TarEntryType.RegularFile, "file.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("payload")),
+                Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            });
+        var destination = workspace.PathFor("win-tar-dest");
+
+        // Act
+        var error = Assert.Throws<PlatformNotSupportedException>(() =>
+            WorkspaceTar.Extract(tar, workspace.Root, destination, skipModes: false, isWindows: true));
+
+        // Assert
+        Assert.Equal("Unix file modes are not supported on this platform.", error.Message);
+        Assert.False(File.Exists(Path.Combine(destination, "file.txt")));
+        Assert.Empty(Directory.EnumerateDirectories(destination, ".oc-fleet-staging-*"));
+    }
+
+    // Test kind: contract test at the archive extraction boundary; skipModes bypasses Windows mode application.
+    [Fact]
+    public void WorkspaceTarExtractSkipsWindowsModeApplicationWhenSkipModesIsTrue()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var tar = BuildTar(
+            new UstarTarEntry(TarEntryType.RegularFile, "file.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("payload")),
+                Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            });
+        var destination = workspace.PathFor("win-skip-dest");
+
+        // Act
+        WorkspaceTar.Extract(tar, workspace.Root, destination, skipModes: true, isWindows: true);
+
+        // Assert
+        Assert.Equal("payload", File.ReadAllText(Path.Combine(destination, "file.txt")));
+    }
+
+    // Test kind: contract test at the zip extraction boundary; Windows mode application fails per entry and cleans staging.
+    [Fact]
+    public void WorkspaceTarExtractZipReportsWindowsUnsupportedModeAndCleansStaging()
+    {
+        // Arrange
+        using var workspace = new TestWorkspace();
+        var zip = BuildZip(("file.txt", "content"));
+        var destination = workspace.PathFor("win-zip-dest");
+
+        // Act
+        var error = Assert.Throws<PlatformNotSupportedException>(() =>
+            WorkspaceTar.ExtractZip(zip, workspace.Root, destination, skipModes: false, isWindows: true));
+
+        // Assert
+        Assert.Equal("Unix file modes are not supported on this platform.", error.Message);
+        Assert.False(File.Exists(Path.Combine(destination, "file.txt")));
+        Assert.Empty(Directory.EnumerateDirectories(destination, ".oc-fleet-staging-*"));
+    }
+
     private static Dictionary<string, (byte[] Data, UnixFileMode Mode)> ReadEntries(byte[] bytes)
     {
         var result = new Dictionary<string, (byte[], UnixFileMode)>(StringComparer.Ordinal);

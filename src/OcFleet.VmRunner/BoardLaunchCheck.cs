@@ -16,7 +16,7 @@ internal sealed class BoardLaunchCheck(
 
     public int Run(string? evidenceDirectory)
     {
-        var guardResult = guard.Verify("launch-check");
+        GuardResult guardResult = guard.Verify("launch-check");
         if (guardResult.ExitCode != 0)
         {
             throw new BoardException(
@@ -60,8 +60,6 @@ internal sealed class BoardLaunchCheck(
             var defaultReady = Path.Combine(runDirectory, "ready.json");
             var defaultScreenshot = Path.Combine(runDirectory, "board.png");
             LaunchAndValidate(
-                app,
-                root,
                 defaultReady,
                 defaultScreenshot,
                 [app, "--root", root, "--ready-file", defaultReady, "--screenshot", defaultScreenshot, "--exit-after-ms", "900"],
@@ -71,8 +69,6 @@ internal sealed class BoardLaunchCheck(
             var detailReady = Path.Combine(runDirectory, "ready-detail.json");
             var detailScreenshot = Path.Combine(runDirectory, "board-detail.png");
             LaunchAndValidate(
-                app,
-                root,
                 detailReady,
                 detailScreenshot,
                 [
@@ -130,15 +126,13 @@ internal sealed class BoardLaunchCheck(
     }
 
     private void LaunchAndValidate(
-        string app,
-        string root,
         string readyFile,
         string screenshot,
         IReadOnlyList<string> arguments,
         ReadyExpectation expectation,
         bool detail)
     {
-        using var handle = launcher.Start(arguments[0], arguments.Skip(1).ToArray(), repoRoot);
+        using IProcessHandle handle = launcher.Start(arguments[0], arguments.Skip(1).ToArray(), repoRoot);
         _ = launcher.WaitForReady(handle, readyFile, expectation);
         BoardAppLauncher.WaitForExit(handle, 20_000, "native host");
         var screenshotBytes = File.ReadAllBytes(screenshot);
@@ -150,7 +144,7 @@ internal sealed class BoardLaunchCheck(
         var root = Path.Combine(tempRoot, "refresh-root");
         SeedBoard(fixture, root);
         var readyFile = Path.Combine(tempRoot, "refresh-ready.json");
-        using var handle = launcher.Start(
+        using IProcessHandle handle = launcher.Start(
             app,
             [
                 "--root",
@@ -163,7 +157,7 @@ internal sealed class BoardLaunchCheck(
                 "150",
             ],
             repoRoot);
-        var initial = launcher.WaitForReady(handle, readyFile, ReadyExpectation.DefaultPayload);
+        ReadyState initial = launcher.WaitForReady(handle, readyFile, ReadyExpectation.DefaultPayload);
         var initialBytes = File.ReadAllBytes(readyFile);
         launcher.Sleep(800);
         if (!initialBytes.AsSpan().SequenceEqual(File.ReadAllBytes(readyFile)))
@@ -188,7 +182,7 @@ internal sealed class BoardLaunchCheck(
     {
         using var connection = new SqliteConnection($"Data Source={databasePath}");
         connection.Open();
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "DELETE FROM tasks WHERE id = $id";
         command.Parameters.AddWithValue("$id", "example-task-08");
         var deleted = command.ExecuteNonQuery();

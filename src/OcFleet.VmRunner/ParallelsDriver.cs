@@ -4,15 +4,14 @@ using System.Text.RegularExpressions;
 
 namespace OcFleet.VmRunner;
 
-internal static class ShellQuote
+internal static partial class ShellQuote
 {
-    private static readonly Regex SafeToken = new(
-        @"^[A-Za-z0-9_@%+=:,./-]+$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex("^[A-Za-z0-9_@%+=:,./-]+$", RegexOptions.CultureInvariant)]
+    private static partial Regex SafeToken();
 
     public static string Quote(string value)
     {
-        if (value.Length > 0 && SafeToken.IsMatch(value))
+        if (value.Length > 0 && SafeToken().IsMatch(value))
         {
             return value;
         }
@@ -44,7 +43,7 @@ internal static class GuestCommandFormatter
             if (hasEnvironment)
             {
                 wrapped.Add("env");
-                foreach (var pair in command.Environment!.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                foreach (KeyValuePair<string, string> pair in command.Environment!.OrderBy(pair => pair.Key, StringComparer.Ordinal))
                 {
                     wrapped.Add($"{pair.Key}={pair.Value}");
                 }
@@ -66,7 +65,6 @@ internal static class GuestCommandFormatter
 internal static class ParallelsIsolation
 {
     private const string Off = "off";
-    private const string False = "false";
 
     public static IReadOnlyList<string> Problems(string json, string expectedName, string expectedId)
     {
@@ -94,7 +92,7 @@ internal static class ParallelsIsolation
                 return ["the VM information lists more than one VM"];
             }
 
-            var root = document.RootElement[0];
+            JsonElement root = document.RootElement[0];
             var problems = new List<string>();
             RequireString(root, "Name", expectedName, "the VM identity does not match the selected VM", problems, StringComparison.Ordinal);
             RequireIdentityId(root, expectedId, problems);
@@ -113,7 +111,7 @@ internal static class ParallelsIsolation
 
     private static void RequireIdentityId(JsonElement root, string expectedId, List<string> problems)
     {
-        if (!root.TryGetProperty("ID", out var value)
+        if (!root.TryGetProperty("ID", out JsonElement value)
             || value.ValueKind != JsonValueKind.String
             || string.IsNullOrWhiteSpace(value.GetString()))
         {
@@ -121,7 +119,7 @@ internal static class ParallelsIsolation
             return;
         }
 
-        if (!Guid.TryParse(value.GetString(), out var actualId)
+        if (!Guid.TryParse(value.GetString(), out Guid actualId)
             || !string.Equals(actualId.ToString("D"), expectedId, StringComparison.Ordinal))
         {
             problems.Add("the VM identity does not match the assigned VM UUID");
@@ -130,7 +128,7 @@ internal static class ParallelsIsolation
 
     private static void CheckGuestSharedFolders(JsonElement root, List<string> problems)
     {
-        if (!root.TryGetProperty("Guest Shared Folders", out var section))
+        if (!root.TryGetProperty("Guest Shared Folders", out JsonElement section))
         {
             return;
         }
@@ -146,20 +144,20 @@ internal static class ParallelsIsolation
 
     private static void CheckSharedApplications(JsonElement root, List<string> problems)
     {
-        var section = GetSection(root, "Shared Applications");
+        JsonElement section = GetSection(root, "Shared Applications");
         RequireString(section, "Host-to-guest apps sharing", Off, "host-to-guest application sharing is enabled", problems);
         RequireString(section, "Guest-to-host apps sharing", Off, "guest-to-host application sharing is enabled", problems);
     }
 
     private static void CheckMiscellaneousSharing(JsonElement root, List<string> problems)
     {
-        var section = GetSection(root, "Miscellaneous Sharing");
+        JsonElement section = GetSection(root, "Miscellaneous Sharing");
         RequireString(section, "Shared clipboard mode", Off, "shared clipboard is enabled", problems);
         RequireString(section, "Shared cloud", Off, "shared cloud is enabled", problems);
     }
 
     private static JsonElement GetSection(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var section) && section.ValueKind == JsonValueKind.Object
+        root.TryGetProperty(name, out JsonElement section) && section.ValueKind == JsonValueKind.Object
             ? section
             : default;
 
@@ -172,7 +170,7 @@ internal static class ParallelsIsolation
         StringComparison comparison = StringComparison.OrdinalIgnoreCase)
     {
         var valid = parent.ValueKind == JsonValueKind.Object
-            && parent.TryGetProperty(name, out var value)
+            && parent.TryGetProperty(name, out JsonElement value)
             && value.ValueKind == JsonValueKind.String
             && string.Equals(value.GetString(), expected, comparison);
         if (!valid)
@@ -189,7 +187,7 @@ internal static class ParallelsIsolation
         List<string> problems)
     {
         var valid = parent.ValueKind == JsonValueKind.Object
-            && parent.TryGetProperty(name, out var value)
+            && parent.TryGetProperty(name, out JsonElement value)
             && value.ValueKind is JsonValueKind.True or JsonValueKind.False
             && value.GetBoolean() == expected;
         if (!valid)
@@ -216,7 +214,7 @@ internal static class ParallelsState
         try
         {
             using var document = JsonDocument.Parse(json);
-            var root = document.RootElement;
+            JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Array
                 || root.GetArrayLength() != 1
                 || root[0].ValueKind != JsonValueKind.Object
@@ -250,7 +248,7 @@ internal static class ParallelsState
         text = string.Empty;
         foreach (var key in new[] { "State", "Status" })
         {
-            if (!vm.TryGetProperty(key, out var value))
+            if (!vm.TryGetProperty(key, out JsonElement value))
             {
                 continue;
             }
@@ -315,12 +313,12 @@ internal sealed class ParallelsDriver(
     public void VerifyIsolation()
     {
         _pinnedIdentity = null;
-        var info = RunChecked(
+        ProcessResult info = RunChecked(
             "isolation",
             ["list", "--info", "--json", policy.SelectedId],
             workingDirectory,
             ProcessTimeouts.ProbeMilliseconds);
-        var problems = ParallelsIsolation.Problems(info.StdOut, policy.Selected, policy.SelectedId);
+        IReadOnlyList<string> problems = ParallelsIsolation.Problems(info.StdOut, policy.Selected, policy.SelectedId);
         if (problems.Count > 0)
         {
             throw new DriverUnavailableException(
@@ -332,17 +330,20 @@ internal sealed class ParallelsDriver(
 
     public VmPowerState QueryState()
     {
-        var info = RunChecked(
+        ProcessResult info = RunChecked(
             "state",
             ["list", "--info", "--json", Target()],
             workingDirectory,
             ProcessTimeouts.ProbeMilliseconds);
-        var reading = ParallelsState.Read(info.StdOut);
-        return reading.State == VmPowerState.Unknown
-            ? throw new DriverUnavailableException(reading.Status is null
-                ? "the selected VM power state output is malformed"
-                : $"the selected VM reports an unsupported status '{reading.Status}'")
-            : reading.State;
+        StateReading reading = ParallelsState.Read(info.StdOut);
+        if (reading.State != VmPowerState.Unknown)
+        {
+            return reading.State;
+        }
+
+        throw new DriverUnavailableException(reading.Status is null
+            ? "the selected VM power state output is malformed"
+            : $"the selected VM reports an unsupported status '{reading.Status}'");
     }
 
     public void Start()
@@ -383,7 +384,7 @@ internal sealed class ParallelsDriver(
     {
         var tar = new WorkspaceTar(excludes).Create(hostDirectory);
         var script = $"mkdir -p {ShellQuote.Quote(guestDirectory)} && tar -C {ShellQuote.Quote(guestDirectory)} -x -f -";
-        var result = RunGuest("copy-in", ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]), tar);
+        ProcessResult result = RunGuest("copy-in", ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]), tar);
         if (!result.Succeeded)
         {
             throw new CommandPolicyException($"copy into the selected VM failed with exit {result.ExitCode}");
@@ -393,7 +394,7 @@ internal sealed class ParallelsDriver(
     public void CopyOut(string guestDirectory, string hostDirectory, string approvedRoot)
     {
         var script = $"tar -C {ShellQuote.Quote(guestDirectory)} -c -f - .";
-        var result = RunGuest("copy-out", ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]), standardInput: null);
+        ProcessResult result = RunGuest("copy-out", ShellQuote.Join(["sh", "-c", script, "oc-fleet-copy"]), standardInput: null);
         if (!result.Succeeded)
         {
             throw new CommandPolicyException($"copy from the selected VM failed with exit {result.ExitCode}");
@@ -405,7 +406,7 @@ internal sealed class ParallelsDriver(
     public bool PathExists(string guestPath)
     {
         var line = GuestCommandFormatter.Format(new ExecCommand(["test", "-e", guestPath], string.Empty));
-        var result = RunGuest("path-exists", line, standardInput: null);
+        ProcessResult result = RunGuest("path-exists", line, standardInput: null);
         if (result.ExitCode == 0)
         {
             return true;
@@ -429,7 +430,7 @@ internal sealed class ParallelsDriver(
         string cwd,
         int timeoutMilliseconds = ProcessTimeouts.CommandMilliseconds)
     {
-        var result = process.Run(new ProcessRequest(
+        ProcessResult result = process.Run(new ProcessRequest(
             prlctl,
             arguments,
             cwd,
@@ -485,7 +486,7 @@ internal sealed class ParallelsDriver(
     // can never execute twice.
     private ProcessResult RunWithProbeRetry(ProcessRequest request, bool retryable)
     {
-        var result = process.Run(request);
+        ProcessResult result = process.Run(request);
         for (var attempt = 1; retryable && attempt < MaxProbeAttempts && IsTransientExecFailure(result); attempt++)
         {
             _delay(ProbeRetryDelay);
@@ -498,5 +499,5 @@ internal sealed class ParallelsDriver(
     private static bool IsTransientExecFailure(ProcessResult result) =>
         result.ExitCode == TransientExecExitCode
         && !result.TimedOut
-        && TransientExecMessages.Any(message => result.StdErr.Contains(message, StringComparison.Ordinal));
+        && Array.Exists(TransientExecMessages, message => result.StdErr.Contains(message, StringComparison.Ordinal));
 }
