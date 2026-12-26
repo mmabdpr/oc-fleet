@@ -37,10 +37,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void ValidateAcceptsKnownModelWithVariantAndKnownEffort()
     {
         // Arrange
-        var request = Request(new() { ["worker"] = "prov/model-a#high", ["primary"] = "prov/model-b" }, new() { ["architect"] = "high" });
+        ModelSelectionRequest request = Request(new() { ["worker"] = "prov/model-a#high", ["primary"] = "prov/model-b" }, new() { ["architect"] = "high" });
 
         // Act
-        var problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
+        IReadOnlyList<ModelSelectionProblem> problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
 
         // Assert
         Assert.Empty(problems);
@@ -56,10 +56,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void ValidateRejectsMalformedReferenceNamingTheRole(string reference)
     {
         // Arrange
-        var request = Request(new() { ["fleet"] = reference });
+        ModelSelectionRequest request = Request(new() { ["fleet"] = reference });
 
         // Act
-        var problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
+        IReadOnlyList<ModelSelectionProblem> problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
 
         // Assert
         Assert.Equal("fleet", Assert.Single(problems).Role);
@@ -69,13 +69,13 @@ public sealed class ModelSelectionTests : IDisposable
     public void ValidateRejectsModelOutsideTheCatalog()
     {
         // Arrange
-        var request = Request(new() { ["scout"] = "prov/model-z" });
+        ModelSelectionRequest request = Request(new() { ["scout"] = "prov/model-z" });
 
         // Act
-        var problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
+        IReadOnlyList<ModelSelectionProblem> problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
 
         // Assert
-        var problem = Assert.Single(problems);
+        ModelSelectionProblem problem = Assert.Single(problems);
         Assert.Equal(("scout", "model prov/model-z is not in the model catalog"), (problem.Role, problem.Reason));
     }
 
@@ -83,10 +83,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void ValidateRejectsEveryModelWhenTheCatalogIsEmpty()
     {
         // Arrange
-        var request = Request(new() { ["scout"] = "prov/model-a" });
+        ModelSelectionRequest request = Request(new() { ["scout"] = "prov/model-a" });
 
         // Act
-        var problems = ModelSelectionValidator.Validate(request, [], Levels);
+        IReadOnlyList<ModelSelectionProblem> problems = ModelSelectionValidator.Validate(request, [], Levels);
 
         // Assert
         Assert.Contains("catalog is empty", Assert.Single(problems).Reason, StringComparison.Ordinal);
@@ -96,10 +96,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void ValidateRejectsUnknownRole()
     {
         // Arrange
-        var request = Request(new() { ["host-default"] = "prov/model-a" });
+        ModelSelectionRequest request = Request(new() { ["host-default"] = "prov/model-a" });
 
         // Act
-        var problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
+        IReadOnlyList<ModelSelectionProblem> problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
 
         // Assert
         Assert.Equal(("host-default", "is not a selectable role"), (Assert.Single(problems).Role, Assert.Single(problems).Reason));
@@ -109,13 +109,13 @@ public sealed class ModelSelectionTests : IDisposable
     public void ValidateRejectsUnknownEffortLevel()
     {
         // Arrange
-        var request = Request(efforts: new() { ["primary"] = "extreme" });
+        ModelSelectionRequest request = Request(efforts: new() { ["primary"] = "extreme" });
 
         // Act
-        var problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
+        IReadOnlyList<ModelSelectionProblem> problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
 
         // Assert
-        var problem = Assert.Single(problems);
+        ModelSelectionProblem problem = Assert.Single(problems);
         Assert.Equal(("primary", "effort extreme is not one of low, medium, high"), (problem.Role, problem.Reason));
     }
 
@@ -123,10 +123,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void ValidateRejectsEffortForARoleWithoutEffortPins()
     {
         // Arrange
-        var request = Request(efforts: new() { ["worker"] = "low" });
+        ModelSelectionRequest request = Request(efforts: new() { ["worker"] = "low" });
 
         // Act
-        var problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
+        IReadOnlyList<ModelSelectionProblem> problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
 
         // Assert
         Assert.Equal(("worker", "does not support an effort selection"), (Assert.Single(problems).Role, Assert.Single(problems).Reason));
@@ -136,10 +136,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void ValidateRejectsAnEmptyRequest()
     {
         // Arrange
-        var request = Request();
+        ModelSelectionRequest request = Request();
 
         // Act
-        var problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
+        IReadOnlyList<ModelSelectionProblem> problems = ModelSelectionValidator.Validate(request, Catalog, Levels);
 
         // Assert
         Assert.Equal("request", Assert.Single(problems).Role);
@@ -151,7 +151,7 @@ public sealed class ModelSelectionTests : IDisposable
     public void EditReadsOnlySetValuesFromTheConfig()
     {
         // Arrange
-        var config = Config();
+        FleetConfig config = Config();
 
         // Act
         var edit = ModelSelectionEdit.From(config);
@@ -168,10 +168,10 @@ public sealed class ModelSelectionTests : IDisposable
     {
         // Arrange
         var edit = ModelSelectionEdit.From(Config());
-        var request = Request(new() { ["worker"] = "prov/model-a", ["fallback"] = "prov/model-b" }, new() { ["architect"] = "high", ["primary"] = "medium" });
+        ModelSelectionRequest request = Request(new() { ["worker"] = "prov/model-a", ["fallback"] = "prov/model-b" }, new() { ["architect"] = "high", ["primary"] = "medium" });
 
         // Act
-        var applied = edit.Apply(request);
+        ModelSelectionEdit applied = edit.Apply(request);
 
         // Assert
         Assert.Equal(
@@ -200,7 +200,7 @@ public sealed class ModelSelectionTests : IDisposable
         var edit = ModelSelectionEdit.From(Config());
 
         // Act
-        var view = ModelSelectionResolver.Resolve(edit, Levels, null, null);
+        ModelSelectionsView view = ModelSelectionResolver.Resolve(edit, Levels, null, null);
 
         // Assert
         Assert.Equal(10, view.Roles.Count);
@@ -216,13 +216,13 @@ public sealed class ModelSelectionTests : IDisposable
         // Arrange
         var edit = ModelSelectionEdit.From(Config());
         var scan = new OpenCodeOverrideScan([new AgentModelPin("worker", "prov/model-z", "/cfg/opencode.json")], []);
-        var report = OpenCodeOverrideDetector.Detect(edit.ToAgentModels(), scan);
+        OverrideReport report = OpenCodeOverrideDetector.Detect(edit.ToAgentModels(), scan);
 
         // Act
-        var view = ModelSelectionResolver.Resolve(edit, Levels, report, null);
+        ModelSelectionsView view = ModelSelectionResolver.Resolve(edit, Levels, report, null);
 
         // Assert
-        var worker = view.Roles.Single(r => r.Role == "worker");
+        RoleSelectionView worker = view.Roles.Single(r => r.Role == "worker");
         Assert.Equal("prov/model-b", worker.Model);
         Assert.Equal("/cfg/opencode.json", Assert.Single(worker.Conflicts).SourcePath);
         Assert.Single(view.Conflicts);
@@ -235,7 +235,7 @@ public sealed class ModelSelectionTests : IDisposable
         var edit = ModelSelectionEdit.From(Config());
 
         // Act
-        var view = ModelSelectionResolver.Resolve(edit, Levels, null, "prov/model-b");
+        ModelSelectionsView view = ModelSelectionResolver.Resolve(edit, Levels, null, "prov/model-b");
 
         // Assert
         Assert.True(view.NeedsRecovery);
@@ -249,7 +249,7 @@ public sealed class ModelSelectionTests : IDisposable
         var edit = ModelSelectionEdit.From(Config());
 
         // Act
-        var view = ModelSelectionResolver.Resolve(edit, Levels, null, "prov/model-a#low");
+        ModelSelectionsView view = ModelSelectionResolver.Resolve(edit, Levels, null, "prov/model-a#low");
 
         // Assert
         Assert.Equal((false, null), (view.NeedsRecovery, view.RecoveryHint));
@@ -262,7 +262,7 @@ public sealed class ModelSelectionTests : IDisposable
         var edit = ModelSelectionEdit.From(new FleetConfig());
 
         // Act
-        var view = ModelSelectionResolver.Resolve(edit, Levels, null, "prov/model-a");
+        ModelSelectionsView view = ModelSelectionResolver.Resolve(edit, Levels, null, "prov/model-a");
 
         // Assert
         Assert.Contains("fleet-loop is unset", view.RecoveryHint, StringComparison.Ordinal);
@@ -316,11 +316,11 @@ public sealed class ModelSelectionTests : IDisposable
     public void HandleRejectsUnknownModelBeforeAnyWrite()
     {
         // Arrange
-        var (handler, writer, _) = Handler();
-        var request = Request(new() { ["worker"] = "prov/model-z" });
+        (SetModelSelectionsHandler? handler, RecordingWriter? writer, StubCatalog _) = Handler();
+        ModelSelectionRequest request = Request(new() { ["worker"] = "prov/model-z" });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => handler.Handle("/root", request, null));
+        FleetException error = Assert.Throws<FleetException>(() => handler.Handle("/root", request, null));
 
         // Assert
         Assert.Equal("invalid_model_selection", error.Code);
@@ -332,11 +332,11 @@ public sealed class ModelSelectionTests : IDisposable
     public void HandleRejectsUnknownEffortBeforeAnyWrite()
     {
         // Arrange
-        var (handler, writer, _) = Handler();
-        var request = Request(efforts: new() { ["architect"] = "extreme" });
+        (SetModelSelectionsHandler? handler, RecordingWriter? writer, StubCatalog _) = Handler();
+        ModelSelectionRequest request = Request(efforts: new() { ["architect"] = "extreme" });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => handler.Handle("/root", request, null));
+        FleetException error = Assert.Throws<FleetException>(() => handler.Handle("/root", request, null));
 
         // Assert
         Assert.Equal("invalid_model_selection", error.Code);
@@ -347,11 +347,11 @@ public sealed class ModelSelectionTests : IDisposable
     public void HandleFailsClosedWhenTheCatalogIsUnavailable()
     {
         // Arrange
-        var (handler, writer, _) = Handler(catalogError: new FleetException("down", "model_catalog_unavailable"));
-        var request = Request(new() { ["worker"] = "prov/model-a" });
+        (SetModelSelectionsHandler? handler, RecordingWriter? writer, StubCatalog _) = Handler(catalogError: new FleetException("down", "model_catalog_unavailable"));
+        ModelSelectionRequest request = Request(new() { ["worker"] = "prov/model-a" });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => handler.Handle("/root", request, null));
+        FleetException error = Assert.Throws<FleetException>(() => handler.Handle("/root", request, null));
 
         // Assert
         Assert.Equal("model_catalog_unavailable", error.Code);
@@ -362,11 +362,11 @@ public sealed class ModelSelectionTests : IDisposable
     public void HandleFailsClosedWhenTheCatalogIsEmpty()
     {
         // Arrange
-        var (handler, writer, _) = Handler(catalog: []);
-        var request = Request(new() { ["worker"] = "prov/model-a" });
+        (SetModelSelectionsHandler? handler, RecordingWriter? writer, StubCatalog _) = Handler(catalog: []);
+        ModelSelectionRequest request = Request(new() { ["worker"] = "prov/model-a" });
 
         // Act
-        var error = Assert.Throws<FleetException>(() => handler.Handle("/root", request, null));
+        FleetException error = Assert.Throws<FleetException>(() => handler.Handle("/root", request, null));
 
         // Assert
         Assert.Contains("catalog is empty", error.Message, StringComparison.Ordinal);
@@ -377,14 +377,14 @@ public sealed class ModelSelectionTests : IDisposable
     public void HandleWritesOnceAndReturnsTheNewSelections()
     {
         // Arrange
-        var (handler, writer, _) = Handler();
-        var request = Request(new() { ["worker"] = "prov/model-a" }, new() { ["primary"] = "high" });
+        (SetModelSelectionsHandler? handler, RecordingWriter? writer, StubCatalog _) = Handler();
+        ModelSelectionRequest request = Request(new() { ["worker"] = "prov/model-a" }, new() { ["primary"] = "high" });
 
         // Act
-        var view = handler.Handle("/root", request, null);
+        ModelSelectionsView view = handler.Handle("/root", request, null);
 
         // Assert
-        var written = Assert.Single(writer.Calls);
+        ModelSelectionEdit written = Assert.Single(writer.Calls);
         Assert.Equal(("prov/model-a", "high"), (written.ModelOf("worker"), written.EffortOf("primary")));
         Assert.Equal("prov/model-a", view.Roles.Single(r => r.Role == "worker").Model);
     }
@@ -393,8 +393,8 @@ public sealed class ModelSelectionTests : IDisposable
     public void HandleEffortOnlyRequestNeverReadsTheCatalog()
     {
         // Arrange
-        var (handler, writer, catalog) = Handler();
-        var request = Request(efforts: new() { ["fallback"] = "low" });
+        (SetModelSelectionsHandler? handler, RecordingWriter? writer, StubCatalog? catalog) = Handler();
+        ModelSelectionRequest request = Request(efforts: new() { ["fallback"] = "low" });
 
         // Act
         _ = handler.Handle("/root", request, null);
@@ -411,7 +411,7 @@ public sealed class ModelSelectionTests : IDisposable
         var query = new ModelSelectionQuery(new StubConfigs(Config()), new StubOverrides(scan));
 
         // Act
-        var view = query.Read("/root", "prov/model-b");
+        ModelSelectionsView view = query.Read("/root", "prov/model-b");
 
         // Assert
         Assert.Equal((1, true), (view.Conflicts.Count, view.NeedsRecovery));
@@ -421,10 +421,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void QueryGuardrailHoldsNoWritePort()
     {
         // Arrange
-        var type = typeof(ModelSelectionQuery);
+        Type type = typeof(ModelSelectionQuery);
 
         // Act
-        var held = type.GetConstructors().SelectMany(c => c.GetParameters()).Select(p => p.ParameterType)
+        IEnumerable<Type> held = type.GetConstructors().SelectMany(c => c.GetParameters()).Select(p => p.ParameterType)
             .Concat(type.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Select(f => f.FieldType))
             .Where(t => t == typeof(IEngineConfigWritePort));
 
@@ -450,10 +450,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void OperationQueryReadsTheLoopModelParameter()
     {
         // Arrange
-        var operation = Operation(writable: false);
+        ModelSelectionOperation operation = Operation(writable: false);
 
         // Act
-        var view = operation.Query(Json("""{"loop_model":"prov/model-b"}"""));
+        ModelSelectionsView view = operation.Query(Json("""{"loop_model":"prov/model-b"}"""));
 
         // Assert
         Assert.True(view.NeedsRecovery);
@@ -463,10 +463,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void OperationQueryWithoutParametersReportsNoRecovery()
     {
         // Arrange
-        var operation = Operation(writable: false);
+        ModelSelectionOperation operation = Operation(writable: false);
 
         // Act
-        var view = operation.Query(default);
+        ModelSelectionsView view = operation.Query(default);
 
         // Assert
         Assert.False(view.NeedsRecovery);
@@ -477,7 +477,7 @@ public sealed class ModelSelectionTests : IDisposable
     {
         // Arrange
         var writer = new RecordingWriter();
-        var operation = Operation(writable: true, writer);
+        ModelSelectionOperation operation = Operation(writable: true, writer);
 
         // Act
         _ = operation.Set(Json("""{"models":{"scout":"prov/model-a"},"efforts":{"architect":"high"}}"""));
@@ -490,10 +490,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void OperationSetWithoutWiringReportsUnavailable()
     {
         // Arrange
-        var operation = Operation(writable: false);
+        ModelSelectionOperation operation = Operation(writable: false);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => operation.Set(Json("""{"models":{"scout":"prov/model-a"}}""")));
+        FleetException error = Assert.Throws<FleetException>(() => operation.Set(Json("""{"models":{"scout":"prov/model-a"}}""")));
 
         // Assert
         Assert.Equal("model_selection_unavailable", error.Code);
@@ -505,10 +505,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void OperationSetRejectsMalformedParameters(string parameters)
     {
         // Arrange
-        var operation = Operation(writable: true);
+        ModelSelectionOperation operation = Operation(writable: true);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => operation.Set(Json(parameters)));
+        FleetException error = Assert.Throws<FleetException>(() => operation.Set(Json(parameters)));
 
         // Assert
         Assert.Equal("invalid_params", error.Code);
@@ -518,10 +518,10 @@ public sealed class ModelSelectionTests : IDisposable
     public void OperationSetWithNoParametersIsRejectedAsEmpty()
     {
         // Arrange
-        var operation = Operation(writable: true);
+        ModelSelectionOperation operation = Operation(writable: true);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => operation.Set(default));
+        FleetException error = Assert.Throws<FleetException>(() => operation.Set(default));
 
         // Assert
         Assert.Equal("invalid_model_selection", error.Code);
@@ -548,11 +548,11 @@ public sealed class ModelSelectionTests : IDisposable
         var catalog = new OpenCodeModelCatalog(processes, new StubConfigs(new FleetConfig { OpencodeBin = "oc-bin" }));
 
         // Act
-        var models = catalog.Models("/root");
+        IReadOnlyCollection<string> models = catalog.Models("/root");
 
         // Assert
         Assert.Equal(["prov/model-a", "prov/model-b"], models);
-        var call = processes.Calls.Single();
+        (string File, string[] Arguments) call = processes.Calls.Single();
         Assert.Equal("oc-bin models", $"{call.File} {string.Join(' ', call.Arguments)}");
     }
 
@@ -566,7 +566,7 @@ public sealed class ModelSelectionTests : IDisposable
         var catalog = new OpenCodeModelCatalog(processes, new StubConfigs(new FleetConfig()));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => catalog.Models("/root"));
+        FleetException error = Assert.Throws<FleetException>(() => catalog.Models("/root"));
 
         // Assert
         Assert.Equal("model_catalog_unavailable", error.Code);
@@ -581,7 +581,7 @@ public sealed class ModelSelectionTests : IDisposable
         var catalog = new OpenCodeModelCatalog(processes, new StubConfigs(new FleetConfig()));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => catalog.Models("/root"));
+        FleetException error = Assert.Throws<FleetException>(() => catalog.Models("/root"));
 
         // Assert
         Assert.Equal("model_catalog_unavailable", error.Code);
@@ -717,7 +717,7 @@ public sealed class ModelSelectionTests : IDisposable
         var files = new HookedFileSystem(new SystemFleetFileSystem()) { OnMove = () => throw new IOException("rename failed") };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => new AtomicConfigWriter(files).Replace(_root, NewEdit()));
+        FleetException error = Assert.Throws<FleetException>(() => new AtomicConfigWriter(files).Replace(_root, NewEdit()));
 
         // Assert
         Assert.Equal("config_write_failed", error.Code);
@@ -737,7 +737,7 @@ public sealed class ModelSelectionTests : IDisposable
         };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => new AtomicConfigWriter(files).Replace(_root, NewEdit()));
+        FleetException error = Assert.Throws<FleetException>(() => new AtomicConfigWriter(files).Replace(_root, NewEdit()));
 
         // Assert
         Assert.Equal(("config_write_failed", original), (error.Code, File.ReadAllText(ConfigPath)));
@@ -752,7 +752,7 @@ public sealed class ModelSelectionTests : IDisposable
         WriteConfig(text);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => new AtomicConfigWriter(new SystemFleetFileSystem()).Replace(_root, NewEdit()));
+        FleetException error = Assert.Throws<FleetException>(() => new AtomicConfigWriter(new SystemFleetFileSystem()).Replace(_root, NewEdit()));
 
         // Assert
         Assert.Equal(("invalid_config", text), (error.Code, File.ReadAllText(ConfigPath)));
@@ -765,7 +765,7 @@ public sealed class ModelSelectionTests : IDisposable
         var files = new HookedFileSystem(new SystemFleetFileSystem()) { OnRead = _ => throw new IOException("locked") };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => new AtomicConfigWriter(files).Replace(_root, NewEdit()));
+        FleetException error = Assert.Throws<FleetException>(() => new AtomicConfigWriter(files).Replace(_root, NewEdit()));
 
         // Assert
         Assert.Equal("invalid_config", error.Code);

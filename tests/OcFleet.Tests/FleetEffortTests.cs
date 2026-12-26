@@ -33,10 +33,10 @@ public sealed class FleetEffortTests
     public void Decide_SimpleTaskPicksLowest()
     {
         // Arrange
-        var signals = Signals(TaskSize.Xs, TaskRisk.Standard);
+        EffortSignals signals = Signals(TaskSize.Xs, TaskRisk.Standard);
 
         // Act
-        var decision = EffortPolicy.Decide(EffortRoles.ReviewPrimary, signals, Levels, new EffortPins());
+        EffortDecision decision = EffortPolicy.Decide(EffortRoles.ReviewPrimary, signals, Levels, new EffortPins());
 
         // Assert
         Assert.Equal("low", decision.Level);
@@ -47,10 +47,10 @@ public sealed class FleetEffortTests
     public void Decide_MediumScorePicksMiddle()
     {
         // Arrange
-        var signals = Signals(TaskSize.M, TaskRisk.Standard);
+        EffortSignals signals = Signals(TaskSize.M, TaskRisk.Standard);
 
         // Act
-        var decision = EffortPolicy.Decide(EffortRoles.Architect, signals, Levels, new EffortPins());
+        EffortDecision decision = EffortPolicy.Decide(EffortRoles.Architect, signals, Levels, new EffortPins());
 
         // Assert
         Assert.Equal("medium", decision.Level);
@@ -60,10 +60,10 @@ public sealed class FleetEffortTests
     public void Decide_HighScorePicksHighest()
     {
         // Arrange
-        var signals = Signals(TaskSize.L, TaskRisk.Risky, 6, true);
+        EffortSignals signals = Signals(TaskSize.L, TaskRisk.Risky, 6, true);
 
         // Act
-        var decision = EffortPolicy.Decide(EffortRoles.Architect, signals, Levels, new EffortPins());
+        EffortDecision decision = EffortPolicy.Decide(EffortRoles.Architect, signals, Levels, new EffortPins());
 
         // Assert
         Assert.Equal("high", decision.Level);
@@ -73,11 +73,11 @@ public sealed class FleetEffortTests
     public void Decide_DiffCountsForReviewOnly()
     {
         // Arrange
-        var signals = Signals(TaskSize.L, TaskRisk.Standard, diff: 401);
+        EffortSignals signals = Signals(TaskSize.L, TaskRisk.Standard, diff: 401);
 
         // Act
-        var review = EffortPolicy.Decide(EffortRoles.ReviewPrimary, signals, Levels, new EffortPins());
-        var design = EffortPolicy.Decide(EffortRoles.Architect, signals, Levels, new EffortPins());
+        EffortDecision review = EffortPolicy.Decide(EffortRoles.ReviewPrimary, signals, Levels, new EffortPins());
+        EffortDecision design = EffortPolicy.Decide(EffortRoles.Architect, signals, Levels, new EffortPins());
 
         // Assert
         Assert.Equal(("high", "medium"), (review.Level, design.Level));
@@ -87,10 +87,10 @@ public sealed class FleetEffortTests
     public void Decide_ReworkEscalatesOneLevelPerBlock()
     {
         // Arrange
-        var signals = Signals(reworks: 1);
+        EffortSignals signals = Signals(reworks: 1);
 
         // Act
-        var decision = EffortPolicy.Decide(EffortRoles.ReviewFallback, signals, Levels, new EffortPins());
+        EffortDecision decision = EffortPolicy.Decide(EffortRoles.ReviewFallback, signals, Levels, new EffortPins());
 
         // Assert
         Assert.Equal("medium", decision.Level);
@@ -100,10 +100,10 @@ public sealed class FleetEffortTests
     public void Decide_ReworkIsCappedAtHighest()
     {
         // Arrange
-        var signals = Signals(reworks: 9);
+        EffortSignals signals = Signals(reworks: 9);
 
         // Act
-        var decision = EffortPolicy.Decide(EffortRoles.ReviewSecondary, signals, Levels, new EffortPins());
+        EffortDecision decision = EffortPolicy.Decide(EffortRoles.ReviewSecondary, signals, Levels, new EffortPins());
 
         // Assert
         Assert.Equal("high", decision.Level);
@@ -113,10 +113,10 @@ public sealed class FleetEffortTests
     public void Decide_NegativeReworkIsIgnored()
     {
         // Arrange
-        var signals = Signals(reworks: -3);
+        EffortSignals signals = Signals(reworks: -3);
 
         // Act
-        var decision = EffortPolicy.Decide(EffortRoles.ReviewSecondary, signals, Levels, new EffortPins());
+        EffortDecision decision = EffortPolicy.Decide(EffortRoles.ReviewSecondary, signals, Levels, new EffortPins());
 
         // Assert
         Assert.Equal("score=0;rework=0", decision.Reason);
@@ -127,10 +127,10 @@ public sealed class FleetEffortTests
     {
         // Arrange
         var pins = new EffortPins { ReviewPrimary = "low" };
-        var signals = Signals(TaskSize.L, TaskRisk.Risky, reworks: 2);
+        EffortSignals signals = Signals(TaskSize.L, TaskRisk.Risky, reworks: 2);
 
         // Act
-        var decision = EffortPolicy.Decide(EffortRoles.ReviewPrimary, signals, Levels, pins);
+        EffortDecision decision = EffortPolicy.Decide(EffortRoles.ReviewPrimary, signals, Levels, pins);
 
         // Assert
         Assert.Equal(("low", "pinned"), (decision.Level, decision.Reason));
@@ -141,10 +141,10 @@ public sealed class FleetEffortTests
     {
         // Arrange
         string[] custom = ["minimal", "low", "medium", "high", "xhigh"];
-        var signals = Signals(TaskSize.M, TaskRisk.Standard);
+        EffortSignals signals = Signals(TaskSize.M, TaskRisk.Standard);
 
         // Act
-        var decision = EffortPolicy.Decide(EffortRoles.Architect, signals, custom, new EffortPins());
+        EffortDecision decision = EffortPolicy.Decide(EffortRoles.Architect, signals, custom, new EffortPins());
 
         // Assert
         Assert.Equal("medium", decision.Level);
@@ -154,10 +154,10 @@ public sealed class FleetEffortTests
     public void Decide_SingleLevelListAlwaysUsesIt()
     {
         // Arrange
-        var signals = Signals(TaskSize.L, TaskRisk.Risky, reworks: 3);
+        EffortSignals signals = Signals(TaskSize.L, TaskRisk.Risky, reworks: 3);
 
         // Act
-        var decision = EffortPolicy.Decide(EffortRoles.Architect, signals, ["only"], new EffortPins());
+        EffortDecision decision = EffortPolicy.Decide(EffortRoles.Architect, signals, ["only"], new EffortPins());
 
         // Assert
         Assert.Equal("only", decision.Level);
@@ -180,7 +180,7 @@ public sealed class FleetEffortTests
     public void FromTask_ReadsSignalsAndDeclarations()
     {
         // Arrange
-        var task = Task("CQRS: read only", 2, ["a", "b"]);
+        FleetTask task = Task("CQRS: read only", 2, ["a", "b"]);
 
         // Act
         var signals = EffortSignals.FromTask(task, 12);
@@ -193,11 +193,11 @@ public sealed class FleetEffortTests
     public void FromTask_BoundaryMarkerCountsAndPlainBodyDoesNot()
     {
         // Arrange
-        var boundary = Task("Boundary: port", 0, []);
-        var plain = Task("nothing", 0, []);
+        FleetTask boundary = Task("Boundary: port", 0, []);
+        FleetTask plain = Task("nothing", 0, []);
 
         // Act
-        var results = (EffortSignals.FromTask(boundary).HasDeclaration, EffortSignals.FromTask(plain).HasDeclaration);
+        (bool, bool) results = (EffortSignals.FromTask(boundary).HasDeclaration, EffortSignals.FromTask(plain).HasDeclaration);
 
         // Assert
         Assert.Equal((true, false), results);
@@ -210,7 +210,7 @@ public sealed class FleetEffortTests
         var decision = new EffortDecision { Role = "architect", Level = "high", Reason = "r" };
 
         // Act
-        var (model, applied) = EffortPolicy.ApplyVariant("p/m#low", decision, Levels, new AnyEffortVariantSupport());
+        (var model, EffortDecision? applied) = EffortPolicy.ApplyVariant("p/m#low", decision, Levels, new AnyEffortVariantSupport());
 
         // Assert
         Assert.Equal(("p/m#high", "r"), (model, applied.Reason));
@@ -223,7 +223,7 @@ public sealed class FleetEffortTests
         var decision = new EffortDecision { Role = "architect", Level = "medium", Reason = "r" };
 
         // Act
-        var (model, applied) = EffortPolicy.ApplyVariant("p/m", decision, Levels, new FakeSupport("low", "high"));
+        (var model, EffortDecision? applied) = EffortPolicy.ApplyVariant("p/m", decision, Levels, new FakeSupport("low", "high"));
 
         // Assert
         Assert.Equal(("p/m#low", "low", "r;fallback"), (model, applied.Level, applied.Reason));
@@ -236,7 +236,7 @@ public sealed class FleetEffortTests
         var decision = new EffortDecision { Role = "architect", Level = "low", Reason = "r" };
 
         // Act
-        var (model, _) = EffortPolicy.ApplyVariant("p/m", decision, Levels, new FakeSupport("high"));
+        (var model, EffortDecision _) = EffortPolicy.ApplyVariant("p/m", decision, Levels, new FakeSupport("high"));
 
         // Assert
         Assert.Equal("p/m#high", model);
@@ -249,7 +249,7 @@ public sealed class FleetEffortTests
         var decision = new EffortDecision { Role = "architect", Level = "low", Reason = "r" };
 
         // Act
-        var (model, applied) = EffortPolicy.ApplyVariant("p/m#x", decision, Levels, new FakeSupport());
+        (var model, EffortDecision? applied) = EffortPolicy.ApplyVariant("p/m#x", decision, Levels, new FakeSupport());
 
         // Assert
         Assert.Equal(("p/m#x", "none", "r;unsupported"), (model, applied.Level, applied.Reason));
@@ -268,7 +268,7 @@ public sealed class FleetEffortTests
         };
 
         // Act
-        var dictionary = pins.ToDictionary();
+        IReadOnlyDictionary<string, string> dictionary = pins.ToDictionary();
 
         // Assert
         Assert.Equal(4, dictionary.Count);
@@ -278,7 +278,7 @@ public sealed class FleetEffortTests
     public void Pins_ToDictionaryIsEmptyByDefault()
     {
         // Arrange / Act
-        var dictionary = new EffortPins().ToDictionary();
+        IReadOnlyDictionary<string, string> dictionary = new EffortPins().ToDictionary();
 
         // Assert
         Assert.Empty(dictionary);
@@ -307,10 +307,10 @@ public sealed class FleetEffortTests
         var root = WriteConfig($"{{\"effort_levels\":{levels}}}");
 
         // Act
-        var exception = Record.Exception(() => FleetConfig.Load(root, TestFiles.FileSystem));
+        Exception exception = Record.Exception(() => FleetConfig.Load(root, TestFiles.FileSystem));
 
         // Assert
-        var fleet = Assert.IsType<FleetException>(exception);
+        FleetException fleet = Assert.IsType<FleetException>(exception);
         Assert.Contains(message, fleet.Message, StringComparison.Ordinal);
     }
 
@@ -321,7 +321,7 @@ public sealed class FleetEffortTests
         var root = WriteConfig("{\"effort_pins\":{\"architect\":\"extreme\"}}");
 
         // Act
-        var exception = Record.Exception(() => FleetConfig.Load(root, TestFiles.FileSystem));
+        Exception exception = Record.Exception(() => FleetConfig.Load(root, TestFiles.FileSystem));
 
         // Assert
         Assert.Contains("effort_pins.architect", Assert.IsType<FleetException>(exception).Message, StringComparison.Ordinal);
@@ -359,11 +359,11 @@ public sealed class FleetEffortTests
     public void EffortPolicy_HasNoWriterOrClockDependency()
     {
         // Arrange
-        var members = typeof(EffortPolicy).GetMethods()
+        IEnumerable<Type> members = typeof(EffortPolicy).GetMethods()
             .SelectMany(method => method.GetParameters().Select(parameter => parameter.ParameterType));
 
         // Act
-        var forbidden = members.Where(type =>
+        IEnumerable<Type> forbidden = members.Where(type =>
             type == typeof(IClock) || type == typeof(IFleetFileSystem) || type == typeof(IEffortDecisionLog));
 
         // Assert

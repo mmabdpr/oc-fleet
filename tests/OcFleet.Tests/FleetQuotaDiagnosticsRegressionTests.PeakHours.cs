@@ -38,10 +38,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void DefaultScheduleUsesHalfOpenUtcWeekdayWindows(string instant, bool active, string? window)
     {
         // Arrange
-        var schedule = DefaultSchedule();
+        PeakHourSchedule schedule = DefaultSchedule();
 
         // Act
-        var decision = schedule.Evaluate(Utc(instant));
+        PeakHourDecision decision = schedule.Evaluate(Utc(instant));
 
         // Assert
         Assert.Equal((active, window), (decision.Active, decision.Window));
@@ -62,10 +62,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void EvaluationIgnoresTheOffsetOfTheInstant(string instant, bool active)
     {
         // Arrange
-        var schedule = DefaultSchedule();
+        PeakHourSchedule schedule = DefaultSchedule();
 
         // Act
-        var decision = schedule.Evaluate(DateTimeOffset.Parse(instant, CultureInfo.InvariantCulture));
+        PeakHourDecision decision = schedule.Evaluate(DateTimeOffset.Parse(instant, CultureInfo.InvariantCulture));
 
         // Assert
         Assert.Equal(active, decision.Active);
@@ -76,10 +76,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void ActiveDecisionNamesTheWindowAndWhenAutoTicksResume()
     {
         // Arrange
-        var schedule = DefaultSchedule();
+        PeakHourSchedule schedule = DefaultSchedule();
 
         // Act
-        var decision = schedule.Evaluate(Utc("2026-12-23T06:30:00Z"));
+        PeakHourDecision decision = schedule.Evaluate(Utc("2026-12-23T06:30:00Z"));
 
         // Assert
         Assert.Equal(Utc("2026-12-23T10:00:00Z"), decision.ResumesAt);
@@ -91,10 +91,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void InactiveDecisionReportsOutsidePeakHours()
     {
         // Arrange
-        var schedule = DefaultSchedule();
+        PeakHourSchedule schedule = DefaultSchedule();
 
         // Act
-        var decision = schedule.Evaluate(Utc("2026-12-23T12:00:00Z"));
+        PeakHourDecision decision = schedule.Evaluate(Utc("2026-12-23T12:00:00Z"));
 
         // Assert
         Assert.Equal("outside peak hours", decision.Reason());
@@ -115,7 +115,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             "config");
 
         // Act
-        var decision = schedule.Evaluate(Utc("2026-12-26T23:59:59Z"));
+        PeakHourDecision decision = schedule.Evaluate(Utc("2026-12-26T23:59:59Z"));
 
         // Assert
         Assert.Equal((true, "22:30-24:00", Utc("2026-12-27T00:00:00Z")), (decision.Active, decision.Window, decision.ResumesAt));
@@ -157,7 +157,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             "config");
 
         // Act
-        var decision = schedule.Evaluate(Utc("2026-12-23T02:00:00Z"));
+        PeakHourDecision decision = schedule.Evaluate(Utc("2026-12-23T02:00:00Z"));
 
         // Assert
         Assert.False(decision.Active);
@@ -184,10 +184,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void InvalidScheduleFailsWithAClearDiagnostic(string scenario, string expected)
     {
         // Arrange
-        var config = InvalidConfig(scenario);
+        PeakHourPauseConfig config = InvalidConfig(scenario);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => PeakHourSchedule.FromConfig(config, "cfg.json"));
+        FleetException error = Assert.Throws<FleetException>(() => PeakHourSchedule.FromConfig(config, "cfg.json"));
 
         // Assert
         Assert.Equal("invalid_config", error.Code);
@@ -270,7 +270,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         repo.WriteConfig(json);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetConfig.Load(repo.Root, TestFiles.FileSystem).PeakHours("config"));
 
         // Assert
@@ -342,7 +342,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void ConverterWritesAMalformedValueVerbatim(string raw)
     {
         // Arrange
-        var holder = JsonSerializer.Deserialize<PeakHolder>($$"""{"value":{{raw}}}""", HolderOptions)!;
+        PeakHolder holder = JsonSerializer.Deserialize<PeakHolder>($$"""{"value":{{raw}}}""", HolderOptions)!;
 
         // Act
         var json = JsonSerializer.Serialize(holder, HolderOptions);
@@ -395,7 +395,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void ConverterIgnoresARawJsonPropertyInTheConfigText()
     {
         // Arrange
-        var holder = JsonSerializer.Deserialize<PeakHolder>(
+        PeakHolder holder = JsonSerializer.Deserialize<PeakHolder>(
             """{"value":{"enabled":false,"raw_json":"7","shape_error":"x"}}""",
             HolderOptions)!;
 
@@ -428,10 +428,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
-        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T02:00:00Z");
 
         // Act
-        var pause = loop.PauseState();
+        LoopPauseState pause = loop.PauseState();
 
         // Assert
         Assert.True(pause.Paused);
@@ -449,10 +449,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
-        var loop = repo.Loop("2026-12-23T04:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T04:00:00Z");
 
         // Act
-        var pause = loop.PauseState();
+        LoopPauseState pause = loop.PauseState();
 
         // Assert
         Assert.False(pause.Paused);
@@ -465,7 +465,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("{}");
-        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T02:00:00Z");
 
         // Act
         var paused = loop.Paused();
@@ -481,11 +481,11 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
-        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T02:00:00Z");
         _ = loop.Pause("maintenance");
 
         // Act
-        var pause = loop.PauseState();
+        LoopPauseState pause = loop.PauseState();
 
         // Assert
         Assert.Equal(("maintenance", null), (pause.Reason, pause.Source));
@@ -499,7 +499,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
-        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T02:00:00Z");
         _ = loop.Pause("maintenance");
 
         // Act
@@ -516,7 +516,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("""{"peak_hour_auto_pause":{"enabled":true,"days":[]}}""");
-        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T02:00:00Z");
 
         // Act
         var paused = loop.Paused();
@@ -532,10 +532,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig(AlwaysOnConfig);
-        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T02:00:00Z");
 
         // Act
-        var decision = loop.Decide(new LoopObservation());
+        LoopDecision decision = loop.Decide(new LoopObservation());
 
         // Assert
         Assert.Equal("wait", decision.Action);
@@ -551,10 +551,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig(AlwaysOnConfig);
-        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T02:00:00Z");
 
         // Act
-        var decision = loop.Decide(new LoopObservation { Force = true });
+        LoopDecision decision = loop.Decide(new LoopObservation { Force = true });
 
         // Assert
         Assert.Equal("tick", decision.Action);
@@ -567,10 +567,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig(AlwaysOnConfig);
-        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T02:00:00Z");
 
         // Act
-        var status = loop.Status();
+        BoardStatus status = loop.Status();
 
         // Assert
         Assert.True(status.Paused);
@@ -606,10 +606,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         string resumes)
     {
         // Arrange
-        var schedule = Custom(null, (firstStart, firstEnd), (secondStart, secondEnd));
+        PeakHourSchedule schedule = Custom(null, (firstStart, firstEnd), (secondStart, secondEnd));
 
         // Act
-        var decision = schedule.Evaluate(Utc(instant));
+        PeakHourDecision decision = schedule.Evaluate(Utc(instant));
 
         // Assert
         Assert.Equal((window, Utc(resumes)), (decision.Window, decision.ResumesAt));
@@ -623,10 +623,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void WindowsContinueAcrossMidnightOnlyWhileTheNextDayIsPaused(string instant, string resumes)
     {
         // Arrange
-        var schedule = Custom(["wed", "thu", "fri"], ("00:00", "06:00"), ("22:00", "24:00"));
+        PeakHourSchedule schedule = Custom(["wed", "thu", "fri"], ("00:00", "06:00"), ("22:00", "24:00"));
 
         // Act
-        var decision = schedule.Evaluate(Utc(instant));
+        PeakHourDecision decision = schedule.Evaluate(Utc(instant));
 
         // Assert
         Assert.Equal(Utc(resumes), decision.ResumesAt);
@@ -637,10 +637,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void WindowEndingAtMidnightResumesWhenTheNextDayHasNoMidnightWindow()
     {
         // Arrange
-        var schedule = Custom(null, ("22:00", "24:00"));
+        PeakHourSchedule schedule = Custom(null, ("22:00", "24:00"));
 
         // Act
-        var decision = schedule.Evaluate(Utc("2026-12-23T23:00:00Z"));
+        PeakHourDecision decision = schedule.Evaluate(Utc("2026-12-23T23:00:00Z"));
 
         // Assert
         Assert.Equal(Utc("2026-12-24T00:00:00Z"), decision.ResumesAt);
@@ -657,7 +657,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             "config");
 
         // Act
-        var decision = schedule.Evaluate(Utc("2026-12-23T12:00:00Z"));
+        PeakHourDecision decision = schedule.Evaluate(Utc("2026-12-23T12:00:00Z"));
 
         // Assert
         Assert.Null(decision.ResumesAt);
@@ -667,8 +667,8 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     }
 
     // Test kind: state-based unit test of named IANA zones across DST changes.
-    // The zone database only produces the local offset of the same UTC instant;
-    // the schedule must answer identically whatever the zone or season.
+    // The zone database only produces the local offset of the same UTC instant.
+    // The schedule must answer identically whatever the zone or season.
     [Theory]
     [InlineData("America/New_York", "2026-03-06T03:59:59Z", true)]
     [InlineData("America/New_York", "2026-03-09T01:00:00Z", true)]
@@ -690,11 +690,11 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         bool active)
     {
         // Arrange
-        var schedule = DefaultSchedule();
-        var local = TimeZoneInfo.ConvertTime(Utc(utcInstant), TimeZoneInfo.FindSystemTimeZoneById(zoneId));
+        PeakHourSchedule schedule = DefaultSchedule();
+        DateTimeOffset local = TimeZoneInfo.ConvertTime(Utc(utcInstant), TimeZoneInfo.FindSystemTimeZoneById(zoneId));
 
         // Act
-        var decision = schedule.Evaluate(local);
+        PeakHourDecision decision = schedule.Evaluate(local);
 
         // Assert
         Assert.Equal(active, decision.Active);
@@ -708,8 +708,8 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
-        var clock = TestClocks.Fixed("2026-12-23T03:59:59Z");
-        var loop = repo.Loop(clock, TestFiles.FileSystem);
+        TestClock clock = TestClocks.Fixed("2026-12-23T03:59:59Z");
+        FleetLoop loop = repo.Loop(clock, TestFiles.FileSystem);
 
         // Act
         var samples = new List<bool>();
@@ -731,10 +731,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
-        var loop = repo.Loop(new BoundaryCrossingClock(Utc("2026-12-23T03:59:59Z")), TestFiles.FileSystem);
+        FleetLoop loop = repo.Loop(new BoundaryCrossingClock(Utc("2026-12-23T03:59:59Z")), TestFiles.FileSystem);
 
         // Act
-        var decision = loop.Decide(new LoopObservation());
+        LoopDecision decision = loop.Decide(new LoopObservation());
 
         // Assert
         Assert.True(decision.Paused);
@@ -762,7 +762,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(repo.Root, files));
+        FleetException error = Assert.Throws<FleetException>(() => FleetConfig.Load(repo.Root, files));
 
         // Assert
         Assert.Equal("invalid_config", error.Code);
@@ -788,7 +788,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
                 }
             },
         };
-        var loop = repo.Loop(TestClocks.Fixed("2026-12-23T02:00:00Z"), files);
+        FleetLoop loop = repo.Loop(TestClocks.Fixed("2026-12-23T02:00:00Z"), files);
 
         // Act
         var paused = loop.Paused();
@@ -805,10 +805,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("""{"peak_hour_auto_pause":{"enabled":true,"days":["xyz"]}}""");
-        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T02:00:00Z");
 
         // Act
-        var pause = loop.PauseState();
+        LoopPauseState pause = loop.PauseState();
 
         // Assert
         Assert.False(pause.Paused);
@@ -822,10 +822,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("""{"peak_hour_auto_pause":{"enabled":true,"days":["xyz"]}}""");
-        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T02:00:00Z");
 
         // Act
-        var info = loop.StatusInfo(new LoopObservation());
+        LoopStatusInfo info = loop.StatusInfo(new LoopObservation());
 
         // Assert
         Assert.False(info.Paused);
@@ -838,11 +838,11 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     {
         // Arrange
         using var repo = new PeakHourRepo();
-        var loop = repo.Loop("2026-12-23T02:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T02:00:00Z");
         var snapshot = new LoopPauseState { ConfigDiagnostic = "unreadable config" };
 
         // Act
-        var decision = loop.Decide(new LoopObservation(), snapshot);
+        LoopDecision decision = loop.Decide(new LoopObservation(), snapshot);
 
         // Assert
         Assert.Equal("unreadable config", decision.ConfigDiagnostic);
@@ -855,10 +855,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
-        var loop = repo.Loop("2026-12-23T12:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T12:00:00Z");
 
         // Act
-        var pause = loop.PauseState();
+        LoopPauseState pause = loop.PauseState();
 
         // Assert
         Assert.Null(pause.ConfigDiagnostic);
@@ -872,12 +872,12 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         // Arrange
         using var repo = new PeakHourRepo();
         repo.WriteConfig("""{"peak_hour_auto_pause":true}""");
-        var loop = repo.Loop("2026-12-23T12:00:00Z");
+        FleetLoop loop = repo.Loop("2026-12-23T12:00:00Z");
         var snapshot = new LoopPauseState { Paused = true, Reason = "peak hours 01:00-04:00 UTC", Source = FleetLoop.PeakHourSource };
 
         // Act
-        var info = loop.StatusInfo(new LoopObservation(), snapshot);
-        var decision = loop.Decide(new LoopObservation(), snapshot);
+        LoopStatusInfo info = loop.StatusInfo(new LoopObservation(), snapshot);
+        LoopDecision decision = loop.Decide(new LoopObservation(), snapshot);
 
         // Assert
         Assert.Equal((true, true, "wait"), (info.Paused, decision.Paused, decision.Action));
@@ -896,7 +896,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(repo.Root, files));
+        FleetException error = Assert.Throws<FleetException>(() => FleetConfig.Load(repo.Root, files));
 
         // Assert
         Assert.Equal("invalid_config", error.Code);

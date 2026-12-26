@@ -13,7 +13,7 @@ public sealed class AllocationTests
         GitRunner.Ensure(repo.Root, "add", ".");
         GitRunner.Ensure(repo.Root, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "files");
 
-        var listing = GitRunner.ListPaths(repo.Root, 1);
+        PathListing listing = GitRunner.ListPaths(repo.Root, 1);
 
         Assert.Equal(3, listing.Count);
         Assert.Single(listing.Sample);
@@ -29,7 +29,7 @@ public sealed class AllocationTests
         }
 
         using var repo = new TempRepo();
-        var result = ProcessRunner.Run(
+        ProcessResult result = ProcessRunner.Run(
             "/bin/sh",
             ["-c", "yes x | head -c 3000000"],
             repo.Root,

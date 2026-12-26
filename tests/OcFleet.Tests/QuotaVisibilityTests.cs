@@ -8,18 +8,17 @@ public sealed class QuotaVisibilityTests
     [Fact]
     public void BoardStatusOmitsQuotaWhenNotProbed()
     {
-        var status = Status();
+        BoardStatus status = Status();
+        var json = JsonSerializer.Serialize(status, FleetJson.Options);
 
         Assert.Null(status.Quota);
-
-        var json = JsonSerializer.Serialize(status, FleetJson.Options);
         Assert.DoesNotContain("\"quota\"", json, StringComparison.Ordinal);
     }
 
     [Fact]
     public void BoardStatusSerializesDegradedQuotaWhenPresent()
     {
-        var status = Status() with
+        BoardStatus status = Status() with
         {
             Quota = new QuotaPlan
             {
@@ -34,7 +33,7 @@ public sealed class QuotaVisibilityTests
 
         var json = JsonSerializer.Serialize(status, FleetJson.Options);
         using var document = JsonDocument.Parse(json);
-        var quota = document.RootElement.GetProperty("quota");
+        JsonElement quota = document.RootElement.GetProperty("quota");
 
         Assert.True(quota.GetProperty("degraded").GetBoolean());
         Assert.True(quota.GetProperty("cached").GetBoolean());
@@ -47,7 +46,7 @@ public sealed class QuotaVisibilityTests
     public void BoardStatusSerializesQuotaModelDiagnosticsAndProbeAttempts()
     {
         // Arrange
-        var status = Status() with
+        BoardStatus status = Status() with
         {
             Quota = new QuotaPlan
             {
@@ -77,12 +76,12 @@ public sealed class QuotaVisibilityTests
 
         // Assert
         using var document = JsonDocument.Parse(json);
-        var quota = document.RootElement.GetProperty("quota");
+        JsonElement quota = document.RootElement.GetProperty("quota");
         Assert.Equal(2, quota.GetProperty("probe_attempts").GetInt32());
         Assert.Equal(
             "quota_status_keys.primary 'primary' is missing",
             Assert.Single(quota.GetProperty("config_errors").EnumerateArray()).GetString());
-        var choice = Assert.Single(quota.GetProperty("smart").EnumerateArray());
+        JsonElement choice = Assert.Single(quota.GetProperty("smart").EnumerateArray());
         Assert.Equal("claude_timeout", choice.GetProperty("error").GetString());
         Assert.Equal("slow window", Assert.Single(choice.GetProperty("warnings").EnumerateArray()).GetString());
     }

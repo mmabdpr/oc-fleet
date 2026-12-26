@@ -22,7 +22,7 @@ public sealed partial class DaemonDispatchCoverageTests
             new SystemClock());
 
         // Act
-        var status = source.Status(repo.Root);
+        BoardStatus status = source.Status(repo.Root);
 
         // Assert
         Assert.True(status.Paused);
@@ -47,7 +47,7 @@ public sealed partial class DaemonDispatchCoverageTests
             new SystemClock());
 
         // Act
-        var status = source.Status(repo.Root);
+        BoardStatus status = source.Status(repo.Root);
 
         // Assert
         Assert.False(status.Paused);
@@ -70,7 +70,7 @@ public sealed partial class DaemonDispatchCoverageTests
             new SystemClock());
 
         // Act
-        var status = source.Status(repo.Root);
+        BoardStatus status = source.Status(repo.Root);
 
         // Assert
         Assert.False(status.Paused);
@@ -94,7 +94,7 @@ public sealed partial class DaemonDispatchCoverageTests
             new SystemClock());
 
         // Act
-        var status = source.Status(repo.Root);
+        BoardStatus status = source.Status(repo.Root);
 
         // Assert
         Assert.DoesNotContain(status.Reasons, r => r.Contains("peak-hour config invalid", StringComparison.Ordinal));
@@ -119,7 +119,7 @@ public sealed partial class DaemonDispatchCoverageTests
             new SystemClock());
 
         // Act
-        var status = source.Status(repo.Root);
+        BoardStatus status = source.Status(repo.Root);
 
         // Assert
         Assert.Equal(["paused", "pause reason: maintenance"], status.Reasons);

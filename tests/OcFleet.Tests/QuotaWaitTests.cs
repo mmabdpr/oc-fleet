@@ -15,11 +15,11 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "wait");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "wait");
 
         // Act
-        var waiting = board.WaitForQuota(task.Id, "reviewer", "ready", "all models exhausted");
+        FleetTask waiting = board.WaitForQuota(task.Id, "reviewer", "ready", "all models exhausted");
 
         // Assert
         Assert.Equal(TaskStatus.Ready, waiting.Status);
@@ -32,15 +32,15 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "repeat");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "repeat");
         _ = board.WaitForQuota(task.Id, "reviewer", "ready", "first");
 
         // Act
         _ = board.WaitForQuota(task.Id, "reviewer", "ready", "again");
 
         // Assert
-        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        IReadOnlyList<TaskEventRecord> events = board.GetTask(task.Id, includeReviews: true).Events!;
         Assert.Single(events, item => item.Kind == "quota_wait");
     }
 
@@ -49,12 +49,12 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "role change");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "role change");
         _ = board.WaitForQuota(task.Id, "reviewer", "ready", "first");
 
         // Act
-        var changed = board.WaitForQuota(task.Id, "architect", "ready", "second");
+        FleetTask changed = board.WaitForQuota(task.Id, "architect", "ready", "second");
 
         // Assert
         Assert.Equal("architect", changed.QuotaWait!.Role);
@@ -68,11 +68,11 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "reject");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "reject");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.WaitForQuota(task.Id, role, stage, "why"));
+        FleetException error = Assert.Throws<FleetException>(() => board.WaitForQuota(task.Id, role, stage, "why"));
 
         // Assert
         Assert.Equal(code, error.Code);
@@ -84,10 +84,10 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.WaitForQuota("T-9999", "reviewer", "ready", "why"));
+        FleetException error = Assert.Throws<FleetException>(() => board.WaitForQuota("T-9999", "reviewer", "ready", "why"));
 
         // Assert
         Assert.Equal("unknown_task", error.Code);
@@ -98,14 +98,14 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "dispatch");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "dispatch");
         _ = board.WaitForQuota(task.Id, "architect", "ready", "exhausted");
 
         // Act
-        var whileWaiting = board.ClaimNext("worker", "session-1");
+        FleetTask? whileWaiting = board.ClaimNext("worker", "session-1");
         _ = board.ResumeFromQuota(task.Id);
-        var afterResume = board.ClaimNext("worker", "session-1");
+        FleetTask? afterResume = board.ClaimNext("worker", "session-1");
 
         // Assert
         Assert.Null(whileWaiting);
@@ -117,14 +117,14 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var dependency = AddReady(board, "dependency");
-        var dependent = AddReady(board, "dependent");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask dependency = AddReady(board, "dependency");
+        FleetTask dependent = AddReady(board, "dependent");
         _ = board.WaitForQuota(dependency.Id, "architect", "ready", "exhausted");
         _ = board.AddDependency(dependent.Id, dependency.Id);
 
         // Act
-        var claimed = board.ClaimNext("worker", "session-1");
+        FleetTask? claimed = board.ClaimNext("worker", "session-1");
 
         // Assert
         Assert.Null(claimed);
@@ -135,17 +135,17 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "resume");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "resume");
         _ = board.WaitForQuota(task.Id, "reviewer", "ready", "exhausted");
 
         // Act
         _ = board.ResumeFromQuota(task.Id);
-        var again = board.ResumeFromQuota(task.Id);
+        FleetTask again = board.ResumeFromQuota(task.Id);
 
         // Assert
         Assert.Null(again.QuotaWait);
-        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        IReadOnlyList<TaskEventRecord> events = board.GetTask(task.Id, includeReviews: true).Events!;
         Assert.Single(events, item => item.Kind == "quota_resumed");
     }
 
@@ -154,10 +154,10 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.ResumeFromQuota("T-9999"));
+        FleetException error = Assert.Throws<FleetException>(() => board.ResumeFromQuota("T-9999"));
 
         // Assert
         Assert.Equal("unknown_task", error.Code);
@@ -168,8 +168,8 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "moved");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "moved");
         _ = board.WaitForQuota(task.Id, "reviewer", "ready", "exhausted");
 
         // Act
@@ -185,14 +185,14 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var first = AddReady(board, "first");
-        var second = AddReady(board, "second");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask first = AddReady(board, "first");
+        FleetTask second = AddReady(board, "second");
         _ = board.WaitForQuota(first.Id, "architect", "ready", "none left");
         _ = board.WaitForQuota(second.Id, "reviewer", "ready", "exhausted");
 
         // Act
-        var waiting = board.QuotaWaiting();
+        IReadOnlyList<QuotaWaitingTask> waiting = board.QuotaWaiting();
 
         // Assert
         Assert.Equal([first.Id, second.Id], waiting.Select(item => item.Id).ToArray());
@@ -206,15 +206,15 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "adapter");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "adapter");
         var commands = new OcFleet.Engine.FleetBoardTaskCommandAdapter(board);
         var reads = new OcFleet.Engine.FleetBoardDetailReadAdapter(board);
         _ = commands.WaitForQuota(task.Id, "reviewer", "ready", "exhausted", "opencode");
         var whileWaiting = reads.ReadQuotaWaiting().Select(item => item.Id).ToArray();
 
         // Act
-        var resumed = commands.ResumeFromQuota(task.Id, "opencode");
+        FleetTask resumed = commands.ResumeFromQuota(task.Id, "opencode");
 
         // Assert
         Assert.Equal([task.Id], whileWaiting);
@@ -226,13 +226,13 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = AddReady(board, "reentered");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = AddReady(board, "reentered");
         _ = board.WaitForQuota(task.Id, "reviewer", "ready", "exhausted");
         _ = board.BlockTask(task.Id, "needs a fix");
 
         // Act
-        var reentered = board.Unblock(task.Id);
+        FleetTask reentered = board.Unblock(task.Id);
 
         // Assert
         Assert.Equal(TaskStatus.Ready, reentered.Status);
@@ -245,18 +245,18 @@ public sealed class QuotaWaitTests
     {
         // Arrange
         using var repo = new WaitRepo();
-        var board = TestBoards.Open(repo.Root);
-        var ready = AddReady(board, "ready wait");
-        var review = AddReady(board, "review wait");
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask ready = AddReady(board, "ready wait");
+        FleetTask review = AddReady(board, "review wait");
         SetStatus(repo.Root, review.Id, TaskStatus.Review);
         _ = board.WaitForQuota(ready.Id, "architect", "ready", "exhausted");
         _ = board.WaitForQuota(review.Id, "reviewer", "review", "exhausted");
 
         // Act
-        var reopened = TestBoards.Open(repo.Root);
-        var status = reopened.StatusSummary();
-        var cards = reopened.BoardTasks();
-        var listed = reopened.ListTasks();
+        FleetBoard reopened = TestBoards.Open(repo.Root);
+        BoardStatus status = reopened.StatusSummary();
+        IReadOnlyList<BoardTask> cards = reopened.BoardTasks();
+        IReadOnlyList<FleetTask> listed = reopened.ListTasks();
 
         // Assert
         Assert.Equal([ready.Id, review.Id], status.QuotaWaiting.Select(item => item.Id).Order().ToArray());
@@ -278,7 +278,7 @@ public sealed class QuotaWaitTests
 
     private static void SetStatus(string root, string id, TaskStatus status)
     {
-        using var database = new FleetDbContextFactory(root).Create();
+        using FleetDbContext database = new FleetDbContextFactory(root).Create();
         database.Tasks.Single(task => task.Id == id).Status = status;
         database.SaveChanges();
     }

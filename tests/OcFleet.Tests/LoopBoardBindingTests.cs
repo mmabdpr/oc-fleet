@@ -16,7 +16,7 @@ public sealed class LoopBoardBindingTests
         var boards = new UnboundBoards();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => boards.Open("/root"));
+        FleetException error = Assert.Throws<FleetException>(() => boards.Open("/root"));
 
         // Assert
         Assert.Equal("board_not_bound", error.Code);
@@ -30,7 +30,7 @@ public sealed class LoopBoardBindingTests
         var boards = new UnboundBoards();
 
         // Act
-        var error = Assert.Throws<FleetException>(() => boards.HasBoard("/root"));
+        FleetException error = Assert.Throws<FleetException>(() => boards.HasBoard("/root"));
 
         // Assert
         Assert.Equal("board_not_bound", error.Code);
@@ -44,7 +44,7 @@ public sealed class LoopBoardBindingTests
         var loop = new FleetLoop(Path.Combine(Path.GetTempPath(), "oc-fleet-unbound-" + Guid.NewGuid().ToString("N")), TestClocks.Real(), TestFiles.FileSystem);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => loop.Status());
+        FleetException error = Assert.Throws<FleetException>(() => loop.Status());
 
         // Assert
         Assert.Equal("board_not_bound", error.Code);

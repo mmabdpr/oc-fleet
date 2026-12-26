@@ -22,12 +22,15 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     public void QueryHandlerDependsOnlyOnReadPortsAndTheClock()
     {
         // Arrange
-        var constructor = Assert.Single(typeof(FleetQuotaQuery).GetConstructors());
+        ConstructorInfo[] constructors = typeof(FleetQuotaQuery).GetConstructors();
 
         // Act
-        var dependencies = constructor.GetParameters().Select(item => item.ParameterType).ToArray();
+        Type[] dependencies = constructors.Length == 1
+            ? constructors[0].GetParameters().Select(item => item.ParameterType).ToArray()
+            : [];
 
         // Assert
+        Assert.Single(constructors);
         Assert.Equal(
             [typeof(IClock), typeof(IQuotaConfigReader), typeof(IQuotaPlanCacheReader)],
             dependencies);
@@ -42,12 +45,15 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     public void ProbeCommandDeclaresTheProbeReadAndOwnedWritePorts()
     {
         // Arrange
-        var constructor = Assert.Single(typeof(FleetQuotaProbeCommand).GetConstructors());
+        ConstructorInfo[] constructors = typeof(FleetQuotaProbeCommand).GetConstructors();
 
         // Act
-        var dependencies = constructor.GetParameters().Select(item => item.ParameterType).ToArray();
+        Type[] dependencies = constructors.Length == 1
+            ? constructors[0].GetParameters().Select(item => item.ParameterType).ToArray()
+            : [];
 
         // Assert
+        Assert.Single(constructors);
         Assert.Equal(
             [
                 typeof(IClock),
@@ -67,7 +73,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     {
         // Arrange
         var source = Path.Combine(RepositoryRoot(), "src", "OcFleet.Core", "FleetQuota.cs");
-        var sections = QuotaSections(File.ReadLines(source));
+        (string Section, string Source)[] sections = QuotaSections(File.ReadLines(source));
 
         // Act
         var violations = QuotaBoundaryViolations(sections);
@@ -109,8 +115,8 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     public void ProbeCommandWritesCacheAndDiagnosticsOnlyThroughOwnedPorts()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
-        var config = ConfiguredConfig();
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        FleetConfig config = ConfiguredConfig();
         var configs = new FakeConfigReader(config);
         var probe = new FakeProbe(HealthyExecution());
         var cacheReader = new FakeCacheReader(null);
@@ -125,14 +131,14 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
             diagnostics);
 
         // Act
-        var plan = command.Execute(_root, refresh: true);
+        QuotaPlan plan = command.Execute(_root, refresh: true);
 
         // Assert
         Assert.Single(configs.Loads);
         Assert.Empty(cacheReader.Reads);
         Assert.Equal([45_000], probe.Timeouts);
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(1, entry.Attempts);
         Assert.Equal(["primary", "secondary"], plan.Healthy.Select(item => item.Family));
@@ -144,7 +150,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     public void ProbeCommandReturnsFreshCacheWithoutProbeWriteOrLogEffects()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeConfigReader(ConfiguredConfig());
         var cached = new QuotaPlan
         {
@@ -164,7 +170,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
             diagnostics);
 
         // Act
-        var plan = command.Execute(_root);
+        QuotaPlan plan = command.Execute(_root);
 
         // Assert
         Assert.True(plan.Cached);
@@ -195,7 +201,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
             diagnostics);
 
         // Act
-        var plan = command.Execute(_root, refresh: true);
+        QuotaPlan plan = command.Execute(_root, refresh: true);
 
         // Assert
         Assert.False(plan.ProbeOk);
@@ -212,7 +218,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     public void BuiltInProbeReachesModelListingOnlyThroughTheOwnedProcessPort()
     {
         // Arrange
-        var config = ConfiguredConfig();
+        FleetConfig config = ConfiguredConfig();
         config.QuotaProbe = [FleetConfig.BuiltInQuotaProbe];
         config.OpencodeBin = "agent-cli";
         var runner = new RecordingProcessRunner(new ProcessResult(0, "primary-model\nsecondary-model\n", string.Empty));
@@ -228,20 +234,20 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         command.Execute(_root, refresh: true);
 
         // Assert
-        var call = Assert.Single(runner.RunCalls);
+        ProcessRunCall call = Assert.Single(runner.RunCalls);
         Assert.Equal("agent-cli", call.FileName);
         Assert.Equal(["models"], call.Arguments);
         Assert.Empty(runner.ShellCalls);
     }
 
-    // Test kind: state-based guardrail test over production source sections;
-    // the query handler never launches the built-in listing.
+    // Test kind: state-based guardrail test over production source sections.
+    // The query handler never launches the built-in listing.
     [Fact]
     public void BuiltInModelListingLaunchExistsOnlyInTheProcessAdapterAndNeverInTheQuery()
     {
         // Arrange
         var source = Path.Combine(RepositoryRoot(), "src", "OcFleet.Core", "FleetQuota.cs");
-        var sections = QuotaSections(File.ReadLines(source));
+        (string Section, string Source)[] sections = QuotaSections(File.ReadLines(source));
 
         // Act
         var launching = sections
@@ -264,7 +270,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     public void QueryHandlerReadsCacheThroughItsReadPortOnly()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeConfigReader(ConfiguredConfig());
         var cached = new QuotaPlan
         {
@@ -275,7 +281,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         var query = new FleetQuotaQuery(clock, configs, cacheReader);
 
         // Act
-        var plan = query.Execute(_root);
+        QuotaPlan plan = query.Execute(_root);
 
         // Assert
         Assert.True(plan.Cached);
@@ -308,7 +314,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         var port = new FleetQuotaPort(command, query);
 
         // Act
-        var plan = port.Probe(_root, refresh: true, maxAgeSeconds: 10);
+        QuotaPlan plan = port.Probe(_root, refresh: true, maxAgeSeconds: 10);
 
         // Assert
         Assert.True(plan.ProbeOk);
@@ -323,7 +329,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     public void ExplicitEngineQuotaPortDelegatesCachedReadsToTheComposedQuery()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeConfigReader(ConfiguredConfig());
         var cached = new QuotaPlan
         {
@@ -343,7 +349,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
             new FleetQuotaQuery(clock, configs, cacheReader));
 
         // Act
-        var plan = port.Cached(_root);
+        QuotaPlan plan = port.Cached(_root);
 
         // Assert
         Assert.True(plan.Cached);
@@ -387,7 +393,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         string? current = null;
         foreach (var line in lines)
         {
-            var declaration = ClassDeclaration().Match(line);
+            Match declaration = ClassDeclaration().Match(line);
             if (declaration.Success)
             {
                 current = declaration.Groups[1].Value;
@@ -444,7 +450,7 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
         ];
 
         var violations = new List<string>();
-        foreach (var (section, source) in sections)
+        foreach ((var section, var source) in sections)
         {
             if (section != "QuotaProbeProcessSource" && source.Contains("JsonDocument", StringComparison.Ordinal))
             {

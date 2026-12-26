@@ -24,7 +24,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, "[]", string.Empty)));
 
         // Act
-        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
+        QuotaProbeExecution result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
@@ -45,7 +45,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
+        QuotaProbeExecution result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
@@ -53,11 +53,11 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         Assert.False(result.TransientFailure);
         Assert.Empty(result.Report!.Errors);
         Assert.Equal(2, result.Report.Models.Count);
-        var primary = result.Report.Models["primary"];
+        QuotaProbeModelSnapshot primary = result.Report.Models["primary"];
         Assert.Null(primary.Status);
         Assert.Null(primary.Error);
         Assert.Empty(primary.Warnings);
-        var secondary = result.Report.Models["secondary"];
+        QuotaProbeModelSnapshot secondary = result.Report.Models["secondary"];
         Assert.Null(secondary.Status);
         Assert.Null(secondary.Error);
         Assert.Empty(secondary.Warnings);
@@ -74,7 +74,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
+        QuotaProbeExecution result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
@@ -95,7 +95,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
+        QuotaProbeExecution result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
@@ -118,7 +118,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
+        QuotaProbeExecution result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.Equal(expectedTransient, result.TransientFailure);
@@ -135,7 +135,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
+        QuotaProbeExecution result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.False(result.TransientFailure);
@@ -155,12 +155,12 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
+        QuotaProbeExecution result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.Null(result.Error);
         Assert.True(result.TransientFailure);
-        var primary = result.Report!.Models["primary"];
+        QuotaProbeModelSnapshot primary = result.Report!.Models["primary"];
         Assert.Equal("unknown", primary.Status);
         Assert.Equal("claude_timeout", primary.Error);
         Assert.Equal(["slow window"], primary.Warnings);
@@ -178,13 +178,13 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
+        QuotaProbeExecution result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
         Assert.Null(result.Error);
         Assert.False(result.TransientFailure);
-        var primary = result.Report!.Models["primary"];
+        QuotaProbeModelSnapshot primary = result.Report!.Models["primary"];
         Assert.Equal("ok", primary.Status);
         Assert.Null(primary.Error);
         Assert.Equal(["reset_unparsed_zero_usage"], primary.Warnings);
@@ -201,10 +201,10 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         var source = new QuotaProbeProcessSource(runner);
 
         // Act
-        var result = source.Execute(_root, QuotaProbeRequest.Custom(["mock-probe", "--json"]), 45_000);
+        QuotaProbeExecution result = source.Execute(_root, QuotaProbeRequest.Custom(["mock-probe", "--json"]), 45_000);
 
         // Assert
-        var call = Assert.Single(runner.RunCalls);
+        ProcessRunCall call = Assert.Single(runner.RunCalls);
         Assert.Equal("mock-probe", call.FileName);
         Assert.Equal(["--json"], call.Arguments);
         Assert.Equal(_root, call.WorkingDirectory);
@@ -225,7 +225,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             new RecordingProcessRunner(new ProcessResult(0, report, string.Empty)));
 
         // Act
-        var result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
+        QuotaProbeExecution result = source.Execute(_root, QuotaProbeRequest.Custom(["probe"]), 1_000);
 
         // Assert
         Assert.NotNull(result.Report);
@@ -240,12 +240,12 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
     public void PlannerNormalizesWhitespaceModelErrorAndSkipsExhaustedSecondary()
     {
         // Arrange
-        var report = QuotaProbeTestData.Report(
+        QuotaProbeReport report = QuotaProbeTestData.Report(
             ("primary", new QuotaProbeModelSnapshot("ok", "   ", [])),
             ("secondary", new QuotaProbeModelSnapshot("exhausted", null, [])));
 
         // Act
-        var plan = QuotaPlanBuilder.BuildPlan(
+        QuotaPlan plan = QuotaPlanBuilder.BuildPlan(
             QuotaProbeTestData.ConfiguredConfig(),
             TestClocks.Fixed("2026-12-08T00:00:00Z"),
             report,
@@ -253,7 +253,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             1);
 
         // Assert
-        var primary = Assert.Single(plan.Smart);
+        ReviewerChoice primary = Assert.Single(plan.Smart);
         Assert.Equal("primary", primary.Family);
         Assert.Null(primary.Error);
         Assert.Empty(primary.Warnings);
@@ -269,7 +269,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
     public void FirstTimedOutAttemptWithoutReportRetriesAndUsesSecondReport()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(
             QuotaProbeTestData.TimedOutExecution(),
@@ -286,7 +286,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000, 45_000], probe.Timeouts);
@@ -297,7 +297,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         Assert.Null(plan.ProbeError);
         Assert.Equal(["primary", "secondary"], plan.Healthy.Select(item => item.Family));
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(2, entry.Attempts);
         Assert.Empty(cacheReader.Reads);
@@ -309,7 +309,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
     public void RetryWithoutReportKeepsFirstReportDiagnosticsAndRecordsBothAttempts()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(
             QuotaProbeTestData.TransientTimeoutExecution(),
@@ -325,18 +325,18 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000, 45_000], probe.Timeouts);
         Assert.Equal(2, plan.ProbeAttempts);
         Assert.Contains("claude_timeout", plan.Reason, StringComparison.Ordinal);
-        var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
+        ReviewerChoice primary = Assert.Single(plan.Smart, item => item.Family == "primary");
         Assert.Equal("claude_timeout", primary.Error);
         Assert.Equal(["slow window"], primary.Warnings);
         Assert.Null(plan.ProbeError);
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(2, entry.Attempts);
     }
@@ -347,7 +347,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
     public void ExhaustedSharedDeadlineSkipsTheRetry()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(QuotaProbeTestData.TransientTimeoutExecution())
         {
@@ -364,18 +364,18 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000], probe.Timeouts);
         Assert.Single(probe.Commands);
         Assert.Equal(1, plan.ProbeAttempts);
         Assert.Contains("claude_timeout", plan.Reason, StringComparison.Ordinal);
-        var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
+        ReviewerChoice primary = Assert.Single(plan.Smart, item => item.Family == "primary");
         Assert.Equal("unknown", primary.Status);
         Assert.Equal("claude_timeout", primary.Error);
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(1, entry.Attempts);
     }
@@ -386,7 +386,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
     public void PartialElapsedBudgetCapsTheSingleRetryTimeout()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(
             QuotaProbeTestData.TransientTimeoutExecution(),
@@ -405,7 +405,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000, 35_000], probe.Timeouts);
@@ -414,7 +414,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         Assert.Equal(["primary", "secondary"], plan.Healthy.Select(item => item.Family));
         Assert.Null(plan.Reason);
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(2, entry.Attempts);
     }
@@ -428,7 +428,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         var cache = new QuotaPlanFileCache(files);
 
         // Act
-        var plan = cache.Read(_root, "k");
+        QuotaPlan? plan = cache.Read(_root, "k");
 
         // Assert
         Assert.Null(plan);
@@ -451,7 +451,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         var cache = new QuotaPlanFileCache(files);
 
         // Act
-        var thrown = Record.Exception(() => cache.Read(_root, "k"));
+        Exception thrown = Record.Exception(() => cache.Read(_root, "k"));
 
         // Assert
         Assert.IsType(failure, thrown);
@@ -486,7 +486,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         cache.Write(_root, plan, "k");
 
         // Act
-        var read = cache.Read(_root, "k");
+        QuotaPlan? read = cache.Read(_root, "k");
 
         // Assert
         Assert.NotNull(read);
@@ -532,7 +532,7 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
             cacheReader);
 
         // Act
-        var plan = query.Execute(QuotaProbeTestData.Root);
+        QuotaPlan plan = query.Execute(QuotaProbeTestData.Root);
 
         // Assert
         Assert.True(plan.Cached);
@@ -540,11 +540,11 @@ public sealed class QuotaProbeAdapterContractTests : IDisposable
         Assert.Equal(1, json.RootElement.GetProperty("probe_attempts").GetInt32());
         Assert.Contains(
             json.RootElement.GetProperty("config_errors").EnumerateArray().Select(item => item.GetString()),
-            item => item is not null && item.Contains("quota_status_keys.primary", StringComparison.Ordinal));
+            item => item?.Contains("quota_status_keys.primary", StringComparison.Ordinal) == true);
         var reasonJson = json.RootElement.GetProperty("reason").GetString();
         Assert.NotNull(reasonJson);
         Assert.Contains("quota_status_keys.primary", reasonJson, StringComparison.Ordinal);
-        var primary = Assert.Single(
+        JsonElement primary = Assert.Single(
             json.RootElement.GetProperty("smart").EnumerateArray(),
             item => item.GetProperty("family").GetString() == "primary");
         Assert.Equal("probe_auth_failed", primary.GetProperty("error").GetString());

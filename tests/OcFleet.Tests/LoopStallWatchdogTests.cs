@@ -34,7 +34,7 @@ public sealed class LoopStallWatchdogTests
         var watchdog = new LoopStallWatchdog(new FakeClock(Start));
 
         // Act
-        var decision = watchdog.Observe(Busy(), 0);
+        LoopStallDecision decision = watchdog.Observe(Busy(), 0);
 
         // Assert
         Assert.False(decision.Restart);
@@ -54,7 +54,7 @@ public sealed class LoopStallWatchdogTests
         // Arrange
         var clock = new FakeClock(Start);
         var watchdog = new LoopStallWatchdog(clock);
-        var observation = reason switch
+        LoopStallObservation observation = reason switch
         {
             "no-work" => Busy(needsTick: false),
             "in-flight" => Busy(inFlight: 1),
@@ -67,7 +67,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddHours(1);
 
         // Act
-        var decision = watchdog.Observe(observation, Threshold);
+        LoopStallDecision decision = watchdog.Observe(observation, Threshold);
 
         // Assert
         Assert.False(decision.Restart);
@@ -83,7 +83,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddMinutes(Threshold).AddSeconds(-1);
 
         // Act
-        var decision = watchdog.Observe(Busy(activity: Start), Threshold);
+        LoopStallDecision decision = watchdog.Observe(Busy(activity: Start), Threshold);
 
         // Assert
         Assert.False(decision.Restart);
@@ -101,7 +101,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddMinutes(Threshold);
 
         // Act
-        var decision = watchdog.Observe(Busy(activity: Start), Threshold);
+        LoopStallDecision decision = watchdog.Observe(Busy(activity: Start), Threshold);
 
         // Assert
         Assert.True(decision.Restart);
@@ -122,7 +122,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddMinutes(Threshold + 1);
 
         // Act
-        var decision = watchdog.Observe(Busy(activity: Start), Threshold);
+        LoopStallDecision decision = watchdog.Observe(Busy(activity: Start), Threshold);
 
         // Assert
         Assert.False(decision.Restart);
@@ -141,7 +141,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddMinutes(Threshold * 2);
 
         // Act
-        var decision = watchdog.Observe(Busy(activity: Start), Threshold);
+        LoopStallDecision decision = watchdog.Observe(Busy(activity: Start), Threshold);
 
         // Assert
         Assert.True(decision.Restart);
@@ -157,7 +157,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddMinutes(Threshold + 5);
 
         // Act
-        var decision = watchdog.Observe(Busy(activity: Start.AddMinutes(Threshold + 4)), Threshold);
+        LoopStallDecision decision = watchdog.Observe(Busy(activity: Start.AddMinutes(Threshold + 4)), Threshold);
 
         // Assert
         Assert.False(decision.Restart);
@@ -172,13 +172,13 @@ public sealed class LoopStallWatchdogTests
         // Arrange
         var clock = new FakeClock(Start);
         var watchdog = new LoopStallWatchdog(clock);
-        var observation = nullBusy
+        LoopStallObservation observation = nullBusy
             ? Busy(busy: null)
             : new LoopStallObservation(true, 0, false, "ses-1", true, 0, null);
         clock.Now = Start.AddHours(2);
 
         // Act
-        var decision = watchdog.Observe(observation, Threshold);
+        LoopStallDecision decision = watchdog.Observe(observation, Threshold);
 
         // Assert
         Assert.False(decision.Restart);
@@ -196,7 +196,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddMinutes(Threshold + 1);
 
         // Act
-        var decision = watchdog.Observe(Busy(session: "new", activity: Start), Threshold);
+        LoopStallDecision decision = watchdog.Observe(Busy(session: "new", activity: Start), Threshold);
 
         // Assert
         Assert.False(decision.Restart);
@@ -213,7 +213,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddHours(3);
 
         // Act
-        var decision = watchdog.Observe(Busy(activity: Start), Threshold);
+        LoopStallDecision decision = watchdog.Observe(Busy(activity: Start), Threshold);
 
         // Assert
         Assert.False(decision.Restart);
@@ -230,7 +230,7 @@ public sealed class LoopStallWatchdogTests
         watchdog.RecordOutcome("ses-1", "restarted");
 
         // Act
-        var snapshot = watchdog.Snapshot(Threshold);
+        LoopStallSnapshot snapshot = watchdog.Snapshot(Threshold);
 
         // Assert
         Assert.Equal("restarted", snapshot.LastOutcome);
@@ -246,8 +246,8 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddMinutes(Threshold + 1);
 
         // Act
-        var first = watchdog.Snapshot(Threshold);
-        var again = watchdog.Observe(Busy(activity: Start), Threshold);
+        LoopStallSnapshot first = watchdog.Snapshot(Threshold);
+        LoopStallDecision again = watchdog.Observe(Busy(activity: Start), Threshold);
 
         // Assert
         Assert.True(first.Stalled);
@@ -261,8 +261,8 @@ public sealed class LoopStallWatchdogTests
         var watchdog = new LoopStallWatchdog(new FakeClock(Start));
 
         // Act
-        var disabled = watchdog.Snapshot(0);
-        var idle = watchdog.Snapshot(Threshold);
+        LoopStallSnapshot disabled = watchdog.Snapshot(0);
+        LoopStallSnapshot idle = watchdog.Snapshot(Threshold);
 
         // Assert
         Assert.Equal(LoopStallStates.Disabled, disabled.State);
@@ -277,7 +277,7 @@ public sealed class LoopStallWatchdogTests
         _ = watchdog.Observe(Busy(), 0);
 
         // Act
-        var snapshot = watchdog.Snapshot(Threshold);
+        LoopStallSnapshot snapshot = watchdog.Snapshot(Threshold);
 
         // Assert
         Assert.Equal(LoopStallStates.Idle, snapshot.State);
@@ -295,7 +295,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddMinutes(Threshold);
 
         // Act
-        var first = watchdog.Observe(Violating(), Threshold);
+        LoopStallDecision first = watchdog.Observe(Violating(), Threshold);
 
         // Assert
         Assert.True(first.Nudge);
@@ -315,7 +315,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddMinutes(2 * Threshold);
 
         // Act
-        var second = watchdog.Observe(Violating(), Threshold);
+        LoopStallDecision second = watchdog.Observe(Violating(), Threshold);
 
         // Assert
         Assert.False(second.Nudge);
@@ -333,7 +333,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddMinutes(Threshold);
 
         // Act
-        var decision = watchdog.Observe(Busy(), Threshold);
+        LoopStallDecision decision = watchdog.Observe(Busy(), Threshold);
 
         // Assert
         Assert.True(decision.Restart);
@@ -354,7 +354,7 @@ public sealed class LoopStallWatchdogTests
         clock.Now = Start.AddMinutes((2 * Threshold) + 1);
 
         // Act
-        var decision = watchdog.Observe(Busy(activity: Start.AddMinutes(Threshold + 1)) with { ClaimViolation = true }, Threshold);
+        LoopStallDecision decision = watchdog.Observe(Busy(activity: Start.AddMinutes(Threshold + 1)) with { ClaimViolation = true }, Threshold);
 
         // Assert
         Assert.True(decision.Nudge);
