@@ -279,6 +279,36 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                 expect(await host.exists("fleet-detail-link-dependencies-1")).toBe(true)
                 expect(await host.text("fleet-detail-line-reviews-0")).toBe("APPROVE primary · Reads well")
                 expect(await host.text("fleet-attachment-name-A-0102-2")).toBe("notes.txt")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it.each([
+        { layout: "sidebar", mode: "side" },
+        { layout: "popup", mode: "popup" },
+        { layout: "inbox", mode: "inbox" },
+    ])(
+        "scrolls a rich task detail to its last attachment in the $layout layout",
+        async ({ layout, mode }) => {
+            // Arrange
+            const artifacts = createArtifacts("desktop-workflow", `rich-task-detail-scroll-${layout}`)
+            const server = await startPluginHostServer({ boardPort: createRichDetailPort() })
+            let failed = true
+            try {
+                await host.navigate(`${server.url}/?mode=${mode}`)
+                await host.waitForKey("host-command-open")
+                await host.clickKey("host-command-open")
+                await host.waitForKey("fleet-card-T-0102")
+                await host.clickKey("fleet-card-T-0102")
+                await host.waitForKey("fleet-attachment-name-A-0102-2")
 
                 // Act
                 await host.wheelKey("fleet-detail-body", 100000)
