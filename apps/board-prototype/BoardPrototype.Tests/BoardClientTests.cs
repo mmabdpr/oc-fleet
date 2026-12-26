@@ -407,6 +407,25 @@ public sealed class BoardClientTests
 
     // Test kind: collaboration test.
     [Fact]
+    public void RefreshPropagatesOutOfMemoryDetailFailure()
+    {
+        // Arrange
+        var failure = NewOutOfMemoryException();
+        var snapshots = new ScriptedSnapshotReadPort(Snapshot(), Snapshot());
+        var details = new ScriptedDetailReadPort(Detail("sample-task-01", "Alpha detail"), failure);
+        var client = new BoardClient(snapshots, details);
+        _ = client.LoadInitial();
+        _ = client.OpenDetail("sample-task-01");
+
+        // Act
+        var exception = Record.Exception(() => client.Refresh());
+
+        // Assert
+        Assert.Same(failure, exception);
+    }
+
+    // Test kind: collaboration test.
+    [Fact]
     public void RefreshSnapshotFailureKeepsTheSelectedDetailWithTheError()
     {
         // Arrange

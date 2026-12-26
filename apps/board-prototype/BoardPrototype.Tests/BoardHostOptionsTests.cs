@@ -234,4 +234,64 @@ public sealed class BoardHostOptionsTests
         Assert.Equal("priority", options.SortChoice);
         Assert.Equal("asc", options.SortDirection);
     }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ParseLetsTheLastDuplicateOptionWin()
+    {
+        // Arrange
+        string[] args =
+        [
+            "--root", "first-root",
+            "--root", "second-root",
+            "--refresh-ms", "100",
+            "--refresh-ms", "200",
+            "--sort", "title",
+            "--sort-direction", "asc",
+            "--sort-direction", "desc",
+        ];
+
+        // Act
+        var options = BoardHostOptions.Parse(args);
+
+        // Assert
+        Assert.Equal("second-root", options.Root);
+        Assert.Equal(200, options.RefreshMilliseconds);
+        Assert.Equal("desc", options.SortDirection);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Fact]
+    public void ParseFailsOnTheFirstBadArgumentBeforeReadingLaterArguments()
+    {
+        // Arrange
+        string[] args = ["--root", "board-root", "--unknown", "--refresh-ms", "fast"];
+
+        // Act
+        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+
+        // Assert
+        var argument = Assert.IsType<ArgumentException>(exception);
+        Assert.Equal($"unknown option '--unknown'. {BoardHostOptions.Usage}", argument.Message);
+    }
+
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData(new[] { "--unknown" }, "unknown option '--unknown'")]
+    [InlineData(new[] { "--root" }, "option '--root' needs a value")]
+    [InlineData(new[] { "--refresh-ms", "0" }, "option '--refresh-ms' needs a positive integer")]
+    [InlineData(new[] { "--sort-direction", "sideways" }, "option '--sort-direction' needs 'asc' or 'desc'")]
+    [InlineData(new[] { "--sort-direction", "asc" }, "option '--sort-direction' needs '--sort'")]
+    public void ParseReportsTheExactUsageErrorMessage(string[] args, string expectedPrefix)
+    {
+        // Arrange
+        var expected = $"{expectedPrefix}. {BoardHostOptions.Usage}";
+
+        // Act
+        var exception = Record.Exception(() => BoardHostOptions.Parse(args));
+
+        // Assert
+        var argument = Assert.IsType<ArgumentException>(exception);
+        Assert.Equal(expected, argument.Message);
+    }
 }
