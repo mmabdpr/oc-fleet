@@ -404,7 +404,7 @@ public sealed partial class EngineTests
     public async Task ResponseWriter_WithConcurrentWriters_WritesWholeLines()
     {
         // Arrange
-        using var output = new MemoryStream();
+        await using var output = new MemoryStream();
         using var writer = new ResponseWriter(output);
         var payload = new string('x', 5000);
 
