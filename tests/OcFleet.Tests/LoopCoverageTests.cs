@@ -153,18 +153,37 @@ public sealed class LoopCoverageTests
     [Fact]
     public void StatusSurfacesRuleAndBoardReviewDeadlines()
     {
-        using var repo = new LoopRepo();
-        var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        using var emptyRepo = new LoopRepo();
+        using var rulesDueRepo = new LoopRepo();
+        using var rulesClearedRepo = new LoopRepo();
+        using var boardDueRepo = new LoopRepo();
+        using var boardClearedRepo = new LoopRepo();
+        _ = new FleetRules(rulesDueRepo.Root, TestClocks.Real(), TestFiles.FileSystem).Add("Rule", "text");
+        _ = new FleetRules(rulesClearedRepo.Root, TestClocks.Real(), TestFiles.FileSystem).Add("Rule", "text");
+        _ = new FleetRuleReviews(rulesClearedRepo.Root, TestClocks.Real(), TestFiles.FileSystem).MarkReviewed();
+        _ = new FleetRules(boardDueRepo.Root, TestClocks.Real(), TestFiles.FileSystem).Add("Rule", "text");
+        _ = new FleetRuleReviews(boardDueRepo.Root, TestClocks.Real(), TestFiles.FileSystem).MarkReviewed();
+        _ = boardDueRepo.AddReadyTask("work");
+        _ = new FleetRules(boardClearedRepo.Root, TestClocks.Real(), TestFiles.FileSystem).Add("Rule", "text");
+        _ = new FleetRuleReviews(boardClearedRepo.Root, TestClocks.Real(), TestFiles.FileSystem).MarkReviewed();
+        _ = boardClearedRepo.AddReadyTask("work");
+        _ = new FleetBoardReviews(
+            boardClearedRepo.Root,
+            TestClocks.Real(),
+            TestBoards.Source(new SystemGitProbe()),
+            TestFiles.FileSystem).MarkReviewed();
 
-        BoardStatus empty = loop.Status();
-        _ = new FleetRules(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Add("Rule", "text");
-        BoardStatus rulesDue = loop.Status();
-        _ = new FleetRuleReviews(repo.Root, TestClocks.Real(), TestFiles.FileSystem).MarkReviewed();
-        BoardStatus rulesCleared = loop.Status();
-        _ = repo.AddReadyTask("work");
-        BoardStatus boardDue = loop.Status();
-        _ = new FleetBoardReviews(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).MarkReviewed();
-        BoardStatus boardCleared = loop.Status();
+        var emptyLoop = new FleetLoop(emptyRepo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var rulesDueLoop = new FleetLoop(rulesDueRepo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var rulesClearedLoop = new FleetLoop(rulesClearedRepo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var boardDueLoop = new FleetLoop(boardDueRepo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+        var boardClearedLoop = new FleetLoop(boardClearedRepo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
+
+        BoardStatus empty = emptyLoop.Status();
+        BoardStatus rulesDue = rulesDueLoop.Status();
+        BoardStatus rulesCleared = rulesClearedLoop.Status();
+        BoardStatus boardDue = boardDueLoop.Status();
+        BoardStatus boardCleared = boardClearedLoop.Status();
 
         Assert.False(empty.NeedsTick);
         Assert.Empty(empty.Reasons);

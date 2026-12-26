@@ -1491,19 +1491,41 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemClock_ReportsTimeAndSleeps()
+    public void SystemClock_ReportsUtcNowInRange()
     {
         var clock = new OcFleet.Core.SystemClock();
         DateTimeOffset before = DateTimeOffset.UtcNow.AddMinutes(-1);
-        DateTimeOffset now = clock.UtcNow;
         DateTimeOffset after = DateTimeOffset.UtcNow.AddMinutes(1);
-        clock.Sleep(TimeSpan.Zero);
-        IElapsedTimer timer = new SystemElapsedTimerFactory().Start();
-        TimeSpan elapsed = timer.Elapsed;
-        timer.Stop();
+
+        DateTimeOffset now = clock.UtcNow;
 
         Assert.InRange(now, before, after);
-        Assert.True(elapsed >= TimeSpan.Zero);
+    }
+
+    [Fact]
+    public void SystemClock_SleepZeroCompletes()
+    {
+        var clock = new OcFleet.Core.SystemClock();
+
+        clock.Sleep(TimeSpan.Zero);
+
+        System.Diagnostics.Debug.Assert((Thread.CurrentThread.ThreadState & ThreadState.WaitSleepJoin) == 0);
+    }
+
+    [Fact]
+    public void SystemElapsedTimer_ReportsNonNegativeElapsed()
+    {
+        IElapsedTimer timer = new SystemElapsedTimerFactory().Start();
+        try
+        {
+            TimeSpan elapsed = timer.Elapsed;
+
+            Assert.True(elapsed >= TimeSpan.Zero);
+        }
+        finally
+        {
+            timer.Stop();
+        }
     }
 
     [Fact]
