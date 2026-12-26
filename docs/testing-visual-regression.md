@@ -130,7 +130,10 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   Refresh, and Close share one row even when the title wraps.
   `desktop-workflow.test.tsx` asserts both in the sidebar, popup, and Inbox
   layouts against a task with a long acceptance list and checkpoint log, and
-  separately wheel-scrolls the dialog to its last attachment.
+  separately wheel-scrolls the dialog to its last attachment. Earlier checks read
+  field text and confirmed the overlay existed, but not where anything sat, so
+  they passed while the description opened below the visible dialog area and the
+  header actions wrapped away from the title.
 - **Risk and size badges use reviewed semantic tokens.** The semantic host
   risk-tone mapping resolves standard risk to `status-info`
   (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),
