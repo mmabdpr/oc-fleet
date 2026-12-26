@@ -140,9 +140,15 @@ public static class FleetInitializer
             "Test first: record red/green evidence",
             "Work that changes testable behavior must be test-first. The worker records a failing test "
             + "(red) before the implementation and the same test command passing (green) afterwards, "
-            + "and reviewers check that both results exist. Work with no testable behavior records a "
-            + "reason instead. A change submitted without red and green evidence is S1. A project may "
-            + "relax this by setting tdd_enabled to false in .fleet/config.json.",
+            + "and reviewers check that both results exist. Tests must be black-box and outcome-based: "
+            + "derive each test from its acceptance criterion, exercise public behavior with real "
+            + "inputs, and assert observable public outcomes rather than implementation details or "
+            + "private structure unless that shape is a published contract. Map every acceptance "
+            + "criterion to at least one test, record the map with fleet_tdd_map, and record the "
+            + "revert-fails check with fleet_tdd_revert; those tools record claims and do not execute "
+            + "tests. Work with no testable behavior records a reason instead. A change submitted "
+            + "without red and green evidence, the acceptance-to-test map, or revert evidence is S1. "
+            + "A project may relax this by setting tdd_enabled to false in .fleet/config.json.",
             kind: "prevention",
             severity: "must",
             enforcement: "review",
