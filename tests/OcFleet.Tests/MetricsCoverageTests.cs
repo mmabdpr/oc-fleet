@@ -19,7 +19,7 @@ public sealed class MetricsCoverageTests : IDisposable
     [Fact]
     public void EmptyBoardReportsZeroedAggregates()
     {
-        var stats = TestBoards.Open(_root).Stats();
+        StatsResult stats = TestBoards.Open(_root).Stats();
 
         Assert.Equal(0, stats.Total);
         Assert.Equal(0, stats.Counts.Backlog);
@@ -42,7 +42,7 @@ public sealed class MetricsCoverageTests : IDisposable
     [Fact]
     public void StatsAggregatePartialTasksReviewsAssumptionsAndArchivedTasks()
     {
-        var now = DateTimeOffset.UtcNow;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
         Save(database =>
         {
             database.Tasks.AddRange(
@@ -122,11 +122,11 @@ public sealed class MetricsCoverageTests : IDisposable
 
         new FleetArchives(_root, TestClocks.Real(), TestFiles.FileSystem).Archive("T-0011", TaskStatus.Done, "cleanup", "tester");
 
-        var board = TestBoards.Open(_root);
+        FleetBoard board = TestBoards.Open(_root);
         _ = board.AddAssumption("linked assumption", taskId: "T-0001");
         _ = board.AddAssumption("free assumption");
 
-        var stats = board.Stats();
+        StatsResult stats = board.Stats();
 
         Assert.Equal(10, stats.Total);
         Assert.Equal(1, stats.Counts.Backlog);
@@ -155,12 +155,12 @@ public sealed class MetricsCoverageTests : IDisposable
         Save(database => database.Tasks.Add(
             TaskRow("T-0001", TaskStatus.Ready, TaskRisk.Standard)));
 
-        var board = TestBoards.Open(_root);
-        var linked = board.AddAssumption("  prefer sqlite  ", rationale: "  local first  ", taskId: "T-0001");
+        FleetBoard board = TestBoards.Open(_root);
+        AssumptionRecord linked = board.AddAssumption("  prefer sqlite  ", rationale: "  local first  ", taskId: "T-0001");
         _ = board.AddAssumption("no task link");
-        var missingText = Assert.Throws<FleetException>(() => board.AddAssumption("   "));
+        FleetException missingText = Assert.Throws<FleetException>(() => board.AddAssumption("   "));
         Assert.Equal("invalid_assumption", missingText.Code);
-        var missingTask = Assert.Throws<FleetException>(() => board.AddAssumption("orphan", taskId: "T-9999"));
+        FleetException missingTask = Assert.Throws<FleetException>(() => board.AddAssumption("orphan", taskId: "T-9999"));
         Assert.Equal("unknown_task", missingTask.Code);
 
         Assert.Equal("prefer sqlite", linked.Text);
@@ -168,7 +168,7 @@ public sealed class MetricsCoverageTests : IDisposable
         Assert.Equal("T-0001", linked.TaskId);
         Assert.True(linked.Reversible);
         Assert.Equal("active", linked.Status);
-        var assumptions = board.ListAssumptions();
+        IReadOnlyList<AssumptionRecord> assumptions = board.ListAssumptions();
         Assert.Equal(2, assumptions.Count);
         Assert.Equal("prefer sqlite", assumptions[0].Text);
         Assert.Equal("no task link", assumptions[1].Text);
@@ -177,13 +177,13 @@ public sealed class MetricsCoverageTests : IDisposable
     [Fact]
     public void StatsUseTheMiddleCycleTimeForAnOddSample()
     {
-        var now = DateTimeOffset.UtcNow;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
         Save(database => database.Tasks.AddRange(
             DoneTask("T-0001", now.AddMinutes(-5), TimeSpan.FromMinutes(10)),
             DoneTask("T-0002", now.AddMinutes(-10), TimeSpan.FromMinutes(20)),
             DoneTask("T-0003", now.AddMinutes(-15), TimeSpan.FromMinutes(30))));
 
-        var stats = TestBoards.Open(_root).Stats();
+        StatsResult stats = TestBoards.Open(_root).Stats();
 
         Assert.Equal(3, stats.Total);
         Assert.Equal(3, stats.Throughput7d);
@@ -230,7 +230,7 @@ public sealed class MetricsCoverageTests : IDisposable
 
     private void SetRisk(string taskId, TaskRisk risk)
     {
-        using var database = new FleetDbContextFactory(_root).Create();
+        using FleetDbContext database = new FleetDbContextFactory(_root).Create();
         database.Database.ExecuteSqlRaw(
             "UPDATE tasks SET risk = {0} WHERE id = {1}",
             risk.ToDb(),
@@ -239,7 +239,7 @@ public sealed class MetricsCoverageTests : IDisposable
 
     private void Save(Action<FleetDbContext> configure)
     {
-        using var database = new FleetDbContextFactory(_root).Create();
+        using FleetDbContext database = new FleetDbContextFactory(_root).Create();
         configure(database);
         database.SaveChanges();
     }

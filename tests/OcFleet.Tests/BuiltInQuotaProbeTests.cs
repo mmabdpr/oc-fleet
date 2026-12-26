@@ -26,10 +26,10 @@ public sealed class BuiltInQuotaProbeTests
         var source = new QuotaProbeProcessSource(runner);
 
         // Act
-        var result = source.Execute(Root, Request, 1_000);
+        QuotaProbeExecution result = source.Execute(Root, Request, 1_000);
 
         // Assert
-        var call = Assert.Single(runner.RunCalls);
+        ProcessRunCall call = Assert.Single(runner.RunCalls);
         Assert.Equal("agent-cli", call.FileName);
         Assert.Equal(["models"], call.Arguments);
         Assert.Equal(Root, call.WorkingDirectory);
@@ -50,7 +50,7 @@ public sealed class BuiltInQuotaProbeTests
             new RecordingProcessRunner(new ProcessResult(0, " \n", string.Empty)));
 
         // Act
-        var result = source.Execute(Root, Request, 1_000);
+        QuotaProbeExecution result = source.Execute(Root, Request, 1_000);
 
         // Assert
         Assert.Equal("quota probe output has no models", result.Error);
@@ -66,7 +66,7 @@ public sealed class BuiltInQuotaProbeTests
             new RecordingProcessRunner(new ProcessResult(-1, "primary-model\n", "killed", TimedOut: true)));
 
         // Act
-        var result = source.Execute(Root, Request, 1_000);
+        QuotaProbeExecution result = source.Execute(Root, Request, 1_000);
 
         // Assert
         Assert.Null(result.Report);
@@ -83,7 +83,7 @@ public sealed class BuiltInQuotaProbeTests
             new RecordingProcessRunner(new ProcessResult(3, "primary-model\n", "boom")));
 
         // Act
-        var result = source.Execute(Root, Request, 1_000);
+        QuotaProbeExecution result = source.Execute(Root, Request, 1_000);
 
         // Assert
         Assert.Null(result.Report);
@@ -99,7 +99,7 @@ public sealed class BuiltInQuotaProbeTests
         var source = new QuotaProbeProcessSource(new ThrowingProcessRunner());
 
         // Act
-        var result = source.Execute(Root, Request, 1_000);
+        QuotaProbeExecution result = source.Execute(Root, Request, 1_000);
 
         // Assert
         Assert.Null(result.Report);
@@ -130,7 +130,7 @@ public sealed class BuiltInQuotaProbeTests
     public void PlannerMapsBuiltInResultsByModelIdAndExcludesUnlistedModels()
     {
         // Arrange
-        var config = QuotaProbeTestData.ConfiguredConfig();
+        FleetConfig config = QuotaProbeTestData.ConfiguredConfig();
         config.QuotaStatusKeys = new QuotaStatusKeys { Primary = "ignored", Secondary = "ignored" };
         var report = new QuotaProbeReport(
             new Dictionary<string, QuotaProbeModelSnapshot>(StringComparer.Ordinal)
@@ -142,7 +142,7 @@ public sealed class BuiltInQuotaProbeTests
             KeyedByModelId: true);
 
         // Act
-        var plan = QuotaPlanBuilder.BuildPlan(config, TestClocks.Fixed("2026-12-08T00:00:00Z"), report, null, 1);
+        QuotaPlan plan = QuotaPlanBuilder.BuildPlan(config, TestClocks.Fixed("2026-12-08T00:00:00Z"), report, null, 1);
 
         // Assert
         Assert.Equal(["primary"], plan.Healthy.Select(item => item.Family));
@@ -158,16 +158,16 @@ public sealed class BuiltInQuotaProbeTests
     public void PlannerKeepsACustomProbeUnlistedStatusAsADegradedCandidate()
     {
         // Arrange
-        var config = QuotaProbeTestData.ConfiguredConfig();
-        var report = QuotaProbeTestData.Report(
+        FleetConfig config = QuotaProbeTestData.ConfiguredConfig();
+        QuotaProbeReport report = QuotaProbeTestData.Report(
             ("primary", new QuotaProbeModelSnapshot("unlisted", null, [])),
             ("secondary", new QuotaProbeModelSnapshot("ok", null, [])));
 
         // Act
-        var plan = QuotaPlanBuilder.BuildPlan(config, TestClocks.Fixed("2026-12-08T00:00:00Z"), report, null, 1);
+        QuotaPlan plan = QuotaPlanBuilder.BuildPlan(config, TestClocks.Fixed("2026-12-08T00:00:00Z"), report, null, 1);
 
         // Assert
-        var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
+        ReviewerChoice primary = Assert.Single(plan.Smart, item => item.Family == "primary");
         Assert.Equal(1, primary.Rank);
         Assert.Equal("unlisted", primary.Status);
     }
@@ -183,7 +183,7 @@ public sealed class BuiltInQuotaProbeTests
             KeyedByModelId: true);
 
         // Act
-        var plan = QuotaPlanBuilder.BuildPlan(
+        QuotaPlan plan = QuotaPlanBuilder.BuildPlan(
             QuotaProbeTestData.ConfiguredConfig(),
             TestClocks.Fixed("2026-12-08T00:00:00Z"),
             report,
@@ -204,18 +204,18 @@ public sealed class BuiltInQuotaProbeTests
     public void CommandPassesTheBuiltInRequestWithExecutableAndReviewerIds()
     {
         // Arrange
-        var config = QuotaProbeTestData.ConfiguredConfig();
+        FleetConfig config = QuotaProbeTestData.ConfiguredConfig();
         config.QuotaProbe = [FleetConfig.BuiltInQuotaProbe];
         config.OpencodeBin = "agent-cli";
         config.ReviewModels.Secondary = config.ReviewModels.Primary;
         var probe = new FakeQuotaProbeSource(QuotaProbeTestData.HealthyExecution());
-        var command = NewCommand(config, probe);
+        FleetQuotaProbeCommand command = NewCommand(config, probe);
 
         // Act
         command.Execute(Root, refresh: true);
 
         // Assert
-        var request = Assert.Single(probe.Commands);
+        QuotaProbeRequest request = Assert.Single(probe.Commands);
         Assert.True(request.IsBuiltIn);
         Assert.Equal("agent-cli", request.Executable);
         Assert.Equal(["primary-model"], request.ModelIds);
@@ -226,15 +226,15 @@ public sealed class BuiltInQuotaProbeTests
     public void TimeoutRetriesOnceThenKeepsTheFallbackAsReserve()
     {
         // Arrange
-        var config = QuotaProbeTestData.ConfiguredConfig();
+        FleetConfig config = QuotaProbeTestData.ConfiguredConfig();
         config.QuotaProbe = [FleetConfig.BuiltInQuotaProbe];
         var probe = new FakeQuotaProbeSource(
             QuotaProbeTestData.TimedOutExecution(),
             QuotaProbeTestData.TimedOutExecution());
-        var command = NewCommand(config, probe);
+        FleetQuotaProbeCommand command = NewCommand(config, probe);
 
         // Act
-        var plan = command.Execute(Root, refresh: true);
+        QuotaPlan plan = command.Execute(Root, refresh: true);
 
         // Assert
         Assert.Equal(2, probe.Commands.Count);
@@ -248,10 +248,10 @@ public sealed class BuiltInQuotaProbeTests
     public void FreshCachedPlanSkipsTheProbe()
     {
         // Arrange
-        var config = QuotaProbeTestData.ConfiguredConfig();
+        FleetConfig config = QuotaProbeTestData.ConfiguredConfig();
         config.QuotaProbe = [FleetConfig.BuiltInQuotaProbe];
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
-        var cached = QuotaPlanBuilder.BuildPlan(config, clock, null, "earlier", 1);
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        QuotaPlan cached = QuotaPlanBuilder.BuildPlan(config, clock, null, "earlier", 1);
         var probe = new FakeQuotaProbeSource();
         var command = new FleetQuotaProbeCommand(
             clock,
@@ -262,7 +262,7 @@ public sealed class BuiltInQuotaProbeTests
             new FakeQuotaDiagnosticsLog());
 
         // Act
-        var plan = command.Execute(Root);
+        QuotaPlan plan = command.Execute(Root);
 
         // Assert
         Assert.True(plan.Cached);
@@ -284,11 +284,11 @@ public sealed class BuiltInQuotaProbeTests
             .Concat(Directory.EnumerateFiles(Path.Combine(repository, "docs"), "*.md"))
             .Concat(Directory.EnumerateFiles(Path.Combine(repository, "src", "OcFleet.Core"), "*.cs"))
             .ToArray();
-        var retired = new[] { "FLEET_" + "PYTHON", "python" + "3 " };
+        var retired = new[] { "FLEET_PYTHON", "python3 " };
 
         // Act
         var offenders = files
-            .Where(file => retired.Any(token => File.ReadAllText(file).Contains(token, StringComparison.Ordinal)))
+            .Where(file => Array.Exists(retired, token => File.ReadAllText(file).Contains(token, StringComparison.Ordinal)))
             .ToArray();
 
         // Assert

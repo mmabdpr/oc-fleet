@@ -31,7 +31,7 @@ public sealed class LoopCoverageTests
         _ = loop.Pause("deploy window");
 
         // Assert
-        var state = loop.PauseState();
+        LoopPauseState state = loop.PauseState();
         Assert.True(state.Paused);
         Assert.Equal("deploy window", state.Reason);
         Assert.Equal("2026-01-02T03:04:05Z", state.PausedAt);
@@ -66,7 +66,7 @@ public sealed class LoopCoverageTests
         File.WriteAllText(FleetRoot.PausePath(repo.Root), "2026-01-02T03:04:05Z\n");
 
         // Act
-        var state = loop.PauseState();
+        LoopPauseState state = loop.PauseState();
 
         // Assert
         Assert.True(state.Paused);
@@ -84,7 +84,7 @@ public sealed class LoopCoverageTests
         File.WriteAllText(FleetRoot.PausePath(repo.Root), "{ not json");
 
         // Act
-        var state = loop.PauseState();
+        LoopPauseState state = loop.PauseState();
 
         // Assert
         Assert.True(state.Paused);
@@ -103,7 +103,7 @@ public sealed class LoopCoverageTests
         File.WriteAllText(FleetRoot.PausePath(repo.Root), "null");
 
         // Act
-        var state = loop.PauseState();
+        LoopPauseState state = loop.PauseState();
 
         // Assert
         Assert.True(state.Paused);
@@ -127,7 +127,7 @@ public sealed class LoopCoverageTests
             });
 
         // Act
-        var state = raced.PauseState();
+        LoopPauseState state = raced.PauseState();
 
         // Assert
         Assert.False(state.Paused);
@@ -143,7 +143,7 @@ public sealed class LoopCoverageTests
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         // Act
-        var state = loop.PauseState();
+        LoopPauseState state = loop.PauseState();
 
         // Assert
         Assert.False(state.Paused);
@@ -156,19 +156,19 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        var empty = loop.Status();
+        BoardStatus empty = loop.Status();
         Assert.False(empty.NeedsTick);
         Assert.Empty(empty.Reasons);
 
         _ = new FleetRules(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Add("Rule", "text");
-        var rulesDue = loop.Status();
+        BoardStatus rulesDue = loop.Status();
         Assert.Contains("project rules review due", rulesDue.Reasons);
 
         _ = new FleetRuleReviews(repo.Root, TestClocks.Real(), TestFiles.FileSystem).MarkReviewed();
         Assert.DoesNotContain("project rules review due", loop.Status().Reasons);
 
         _ = repo.AddReadyTask("work");
-        var boardDue = loop.Status();
+        BoardStatus boardDue = loop.Status();
         Assert.Contains("board review due", boardDue.Reasons);
 
         _ = new FleetBoardReviews(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).MarkReviewed();
@@ -186,7 +186,7 @@ public sealed class LoopCoverageTests
         _ = loop.Pause("maintenance");
 
         // Act
-        var paused = loop.Status();
+        BoardStatus paused = loop.Status();
 
         // Assert
         Assert.True(paused.Paused);
@@ -205,7 +205,7 @@ public sealed class LoopCoverageTests
         _ = loop.Pause("maintenance");
 
         // Act
-        var forced = loop.Status(force: true);
+        BoardStatus forced = loop.Status(force: true);
 
         // Assert
         Assert.True(forced.Paused);
@@ -221,7 +221,7 @@ public sealed class LoopCoverageTests
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
         _ = loop.Pause();
 
-        var forced = loop.Status(force: true);
+        BoardStatus forced = loop.Status(force: true);
         Assert.True(forced.Paused);
         Assert.False(forced.NeedsTick);
         Assert.Empty(forced.Reasons);
@@ -236,7 +236,7 @@ public sealed class LoopCoverageTests
         _ = loop.Pause("maintenance");
 
         // Act
-        var decision = loop.Decide(new LoopObservation());
+        LoopDecision decision = loop.Decide(new LoopObservation());
 
         // Assert
         Assert.Equal("wait", decision.Action);
@@ -255,7 +255,7 @@ public sealed class LoopCoverageTests
         File.WriteAllText(FleetRoot.PausePath(repo.Root), "legacy pause marker");
 
         // Act
-        var decision = loop.Decide(new LoopObservation());
+        LoopDecision decision = loop.Decide(new LoopObservation());
 
         // Assert
         Assert.Equal("wait", decision.Action);
@@ -275,7 +275,7 @@ public sealed class LoopCoverageTests
         _ = loop.Resume();
 
         // Act
-        var resumed = loop.Decide(new LoopObservation());
+        LoopDecision resumed = loop.Decide(new LoopObservation());
 
         // Assert
         Assert.Equal("tick", resumed.Action);
@@ -295,7 +295,7 @@ public sealed class LoopCoverageTests
         _ = loop.RecordTick(true, false, false, null);
 
         // Act
-        var next = loop.Decide(new LoopObservation());
+        LoopDecision next = loop.Decide(new LoopObservation());
 
         // Assert
         Assert.Equal("wait", next.Action);
@@ -308,14 +308,14 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        var busy = loop.Decide(new LoopObservation { SessionBusyAt = 200, SessionIdleAt = 100 });
+        LoopDecision busy = loop.Decide(new LoopObservation { SessionBusyAt = 200, SessionIdleAt = 100 });
         Assert.Equal("working", busy.Phase);
         Assert.Equal("wait", busy.Action);
 
-        var busyWithoutIdle = loop.Decide(new LoopObservation { SessionBusyAt = 200 });
+        LoopDecision busyWithoutIdle = loop.Decide(new LoopObservation { SessionBusyAt = 200 });
         Assert.Equal("working", busyWithoutIdle.Phase);
 
-        var idleAfterBusy = loop.Decide(new LoopObservation { SessionBusyAt = 100, SessionIdleAt = 200 });
+        LoopDecision idleAfterBusy = loop.Decide(new LoopObservation { SessionBusyAt = 100, SessionIdleAt = 200 });
         Assert.Equal("idle", idleAfterBusy.Phase);
     }
 
@@ -325,11 +325,11 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        var titled = loop.Decide(new LoopObservation { PendingForms = 1, FormTitle = "Choose" });
+        LoopDecision titled = loop.Decide(new LoopObservation { PendingForms = 1, FormTitle = "Choose" });
         Assert.Equal("waiting_for_user", titled.Phase);
         Assert.Equal("loop session is waiting for user: Choose", titled.Reason);
 
-        var untitled = loop.Decide(new LoopObservation { PendingForms = 1 });
+        LoopDecision untitled = loop.Decide(new LoopObservation { PendingForms = 1 });
         Assert.Equal("waiting_for_user", untitled.Phase);
         Assert.Equal("loop session is waiting for user", untitled.Reason);
     }
@@ -340,7 +340,7 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        var queued = loop.Decide(new LoopObservation
+        LoopDecision queued = loop.Decide(new LoopObservation
         {
             LastMessageType = "user",
             LastMessageText = "  fleet tick  ",
@@ -349,24 +349,24 @@ public sealed class LoopCoverageTests
         Assert.Equal("wait", queued.Action);
         Assert.Equal("a fleet tick is already queued", queued.Reason);
 
-        var otherMessage = loop.Decide(new LoopObservation
+        LoopDecision otherMessage = loop.Decide(new LoopObservation
         {
             LastMessageType = "user",
             LastMessageText = "hello",
         });
         Assert.Equal("idle", otherMessage.Phase);
 
-        var assistant = loop.Decide(new LoopObservation
+        LoopDecision assistant = loop.Decide(new LoopObservation
         {
             LastMessageType = "assistant",
             LastMessageText = "fleet tick",
         });
         Assert.Equal("idle", assistant.Phase);
 
-        var noText = loop.Decide(new LoopObservation { LastMessageType = "user" });
+        LoopDecision noText = loop.Decide(new LoopObservation { LastMessageType = "user" });
         Assert.Equal("idle", noText.Phase);
 
-        var forced = loop.Decide(new LoopObservation
+        LoopDecision forced = loop.Decide(new LoopObservation
         {
             Force = true,
             LastMessageType = "user",
@@ -383,11 +383,11 @@ public sealed class LoopCoverageTests
 
         _ = loop.RecordTick(false, false, false, "one");
         _ = loop.RecordTick(false, false, false, "two");
-        var third = loop.RecordTick(false, false, false, "three");
+        LoopStatusInfo third = loop.RecordTick(false, false, false, "three");
         Assert.Equal(3, third.ConsecutiveFailures);
         Assert.NotNull(third.NextTickAt);
 
-        var decision = loop.Decide(new LoopObservation());
+        LoopDecision decision = loop.Decide(new LoopObservation());
         Assert.Equal("rotate", decision.Action);
         Assert.Contains("3 consecutive", decision.Reason, StringComparison.Ordinal);
     }
@@ -398,7 +398,7 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        var status = loop.RecordTick(false, false, true, "context window exceeded");
+        LoopStatusInfo status = loop.RecordTick(false, false, true, "context window exceeded");
 
         Assert.Equal(3, status.ConsecutiveFailures);
         Assert.Equal("context window exceeded", status.LastReason);
@@ -410,15 +410,15 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        var below = loop.Decide(new LoopObservation { ContextTokens = FleetLoop.ContextLimit - 1 });
+        LoopDecision below = loop.Decide(new LoopObservation { ContextTokens = FleetLoop.ContextLimit - 1 });
         Assert.NotEqual("compact", below.Action);
 
-        var compact = loop.Decide(new LoopObservation { ContextTokens = FleetLoop.ContextLimit });
+        LoopDecision compact = loop.Decide(new LoopObservation { ContextTokens = FleetLoop.ContextLimit });
         Assert.Equal("compact", compact.Action);
         Assert.Equal(FleetLoop.ContextLimit, compact.ContextTokens);
         Assert.Equal(FleetLoop.ContextLimit, compact.ContextLimit);
 
-        var rotate = loop.Decide(new LoopObservation
+        LoopDecision rotate = loop.Decide(new LoopObservation
         {
             ContextTokens = FleetLoop.ContextLimit,
             CompactionFailed = true,
@@ -436,10 +436,10 @@ public sealed class LoopCoverageTests
         var loop = new FleetLoop(repo.Root, clock, TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
-        var ticked = loop.RecordTick(true, false, false, null);
+        LoopStatusInfo ticked = loop.RecordTick(true, false, false, null);
         Assert.Equal("2026-01-02T03:05:05Z", ticked.NextTickAt);
 
-        var backedOff = loop.Decide(new LoopObservation());
+        LoopDecision backedOff = loop.Decide(new LoopObservation());
         Assert.Equal("wait", backedOff.Action);
         Assert.Equal("no board progress since the last tick", backedOff.Reason);
 
@@ -473,7 +473,7 @@ public sealed class LoopCoverageTests
         _ = loop.RecordTick(true, false, false, null);
         _ = repo.AddReadyTask("more");
 
-        var changed = loop.RecordTick(true, false, false, null);
+        LoopStatusInfo changed = loop.RecordTick(true, false, false, null);
         Assert.Null(changed.NextTickAt);
         Assert.Equal(2, changed.Ticks);
     }
@@ -487,7 +487,7 @@ public sealed class LoopCoverageTests
 
         _ = loop.Decide(new LoopObservation());
         _ = loop.RecordTick(true, false, false, null);
-        var waiting = loop.RecordTick(true, true, false, null);
+        LoopStatusInfo waiting = loop.RecordTick(true, true, false, null);
         Assert.Null(waiting.NextTickAt);
 
         Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
@@ -499,11 +499,11 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        var idle = loop.Decide(new LoopObservation());
+        LoopDecision idle = loop.Decide(new LoopObservation());
         Assert.Equal("wait", idle.Action);
         Assert.Equal("no actionable board work", idle.Reason);
 
-        var forced = loop.Decide(new LoopObservation { Force = true });
+        LoopDecision forced = loop.Decide(new LoopObservation { Force = true });
         Assert.Equal("tick", forced.Action);
         Assert.Equal("forced tick", forced.Reason);
     }
@@ -514,7 +514,7 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        var reset = loop.Reset();
+        LoopStatusInfo reset = loop.Reset();
         Assert.Equal(0, reset.Ticks);
         Assert.Null(reset.LastTickAt);
         Assert.Null(reset.NextTickAt);
@@ -522,11 +522,11 @@ public sealed class LoopCoverageTests
         Assert.Null(reset.WaitingFor);
         Assert.False(reset.Paused);
 
-        var waiting = loop.StatusInfo(new LoopObservation { PendingForms = 1, FormTitle = "Choose" });
+        LoopStatusInfo waiting = loop.StatusInfo(new LoopObservation { PendingForms = 1, FormTitle = "Choose" });
         Assert.Equal("waiting_for_user", waiting.Phase);
         Assert.Equal("Choose", waiting.WaitingFor);
 
-        var idle = loop.StatusInfo(new LoopObservation());
+        LoopStatusInfo idle = loop.StatusInfo(new LoopObservation());
         Assert.Equal("idle", idle.Phase);
         Assert.Null(idle.WaitingFor);
     }
@@ -554,7 +554,7 @@ public sealed class LoopCoverageTests
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
         Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
-        var waiting = loop.RecordTick(true, false, false, null);
+        LoopStatusInfo waiting = loop.RecordTick(true, false, false, null);
         Assert.NotNull(waiting.NextTickAt);
 
         Assert.Equal("wait", loop.Decide(new LoopObservation()).Action);
@@ -573,7 +573,7 @@ public sealed class LoopCoverageTests
             FileAccess.ReadWrite,
             FileShare.None);
 
-        var error = Assert.Throws<FleetException>(() => loop.Reset());
+        FleetException error = Assert.Throws<FleetException>(() => loop.Reset());
 
         Assert.Equal("loop_state_locked", error.Code);
         Assert.Equal(Start.AddSeconds(3), clock.UtcNow);
@@ -586,7 +586,7 @@ public sealed class LoopCoverageTests
         using var repo = new LoopRepo();
         var ticker = new FleetTicker(repo.Root, new FakeClock(Start), TestFiles.FileSystem);
 
-        var error = Assert.Throws<FleetException>(() => ticker.Claim("   ", 1));
+        FleetException error = Assert.Throws<FleetException>(() => ticker.Claim("   ", 1));
 
         Assert.Equal("invalid_params", error.Code);
     }
@@ -600,7 +600,7 @@ public sealed class LoopCoverageTests
         Assert.True(ticker.Release("nobody"));
         Assert.True(ticker.Claim("worker", 7));
 
-        var lease = JsonSerializer.Deserialize<TickerLease>(
+        TickerLease lease = JsonSerializer.Deserialize<TickerLease>(
             File.ReadAllText(FleetRoot.TickerPath(repo.Root)),
             FleetJson.Options)!;
         Assert.Equal("worker", lease.Owner);
@@ -696,7 +696,7 @@ public sealed class LoopCoverageTests
             FileAccess.ReadWrite,
             FileShare.None);
 
-        var error = Assert.Throws<FleetException>(() => ticker.Claim("worker", 1));
+        FleetException error = Assert.Throws<FleetException>(() => ticker.Claim("worker", 1));
 
         Assert.Equal("ticker_locked", error.Code);
         Assert.Equal(Start.AddSeconds(3), clock.UtcNow);
@@ -713,7 +713,7 @@ public sealed class LoopCoverageTests
         _ = loop.Pause("maintenance");
 
         // Act
-        var status = new FleetBoardStatusSource(
+        BoardStatus status = new FleetBoardStatusSource(
             TestBoards.Source(new SystemGitProbe()),
             new FleetBoardStatusReadPort(TestBoards.Source(new SystemGitProbe())),
             TestFiles.FileSystem,
@@ -735,10 +735,10 @@ public sealed class LoopCoverageTests
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
         _ = loop.Pause("maintenance");
         var processes = new RecordingProcessPort();
-        var runner = CreateTickRunner(processes);
+        DaemonTickRunner runner = CreateTickRunner(processes);
 
         // Act
-        var result = runner.Run(repo.Root, new TickOptions());
+        TickResult result = runner.Run(repo.Root, new TickOptions());
 
         // Assert
         Assert.False(result.Ran);
@@ -756,10 +756,10 @@ public sealed class LoopCoverageTests
         Directory.CreateDirectory(FleetRoot.LoopDir(repo.Root));
         File.WriteAllText(FleetRoot.PausePath(repo.Root), "legacy pause marker");
         var processes = new RecordingProcessPort();
-        var runner = CreateTickRunner(processes);
+        DaemonTickRunner runner = CreateTickRunner(processes);
 
         // Act
-        var result = runner.Run(repo.Root, new TickOptions());
+        TickResult result = runner.Run(repo.Root, new TickOptions());
 
         // Assert
         Assert.False(result.Ran);
@@ -777,10 +777,10 @@ public sealed class LoopCoverageTests
         var loop = new FleetLoop(repo.Root, new FakeClock(Start), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
         _ = loop.Pause("maintenance");
         var processes = new RecordingProcessPort();
-        var runner = CreateTickRunner(processes);
+        DaemonTickRunner runner = CreateTickRunner(processes);
 
         // Act
-        var result = runner.Run(repo.Root, new TickOptions { Force = true });
+        TickResult result = runner.Run(repo.Root, new TickOptions { Force = true });
 
         // Assert
         Assert.True(result.Ran);
@@ -797,15 +797,15 @@ public sealed class LoopCoverageTests
         _ = loop.Pause("maintenance");
         _ = loop.Resume();
         var processes = new RecordingProcessPort();
-        var runner = CreateTickRunner(processes);
+        DaemonTickRunner runner = CreateTickRunner(processes);
 
         // Act
-        var result = runner.Run(repo.Root, new TickOptions());
+        TickResult result = runner.Run(repo.Root, new TickOptions());
 
         // Assert
         Assert.True(result.Ran);
         Assert.Equal(0, result.ExitCode);
-        var request = Assert.Single(processes.Requests);
+        ProcessRequest request = Assert.Single(processes.Requests);
         Assert.Equal("fleet tick", request.Arguments[^1]);
     }
 
@@ -832,7 +832,7 @@ public sealed class LoopCoverageTests
     {
         public List<ProcessRequest> Requests { get; } = [];
 
-        public IProcessHandle Start(ProcessRequest request)
+        IProcessHandle IProcessPort.Start(ProcessRequest request)
         {
             Requests.Add(request);
             return new CompletedProcess();
@@ -908,7 +908,7 @@ public sealed class LoopCoverageTests
 
         public string AddReadyTask(string title)
         {
-            var task = TestBoards.Open(Root).AddTask(new AddTaskRequest
+            FleetTask task = TestBoards.Open(Root).AddTask(new AddTaskRequest
             {
                 Title = title,
                 Acceptance = "done",
@@ -919,8 +919,8 @@ public sealed class LoopCoverageTests
 
         public void MarkDoing(string taskId)
         {
-            using var database = new FleetDbContextFactory(Root).Create();
-            var task = database.Tasks.Single(entity => entity.Id == taskId);
+            using FleetDbContext database = new FleetDbContextFactory(Root).Create();
+            TaskEntity task = database.Tasks.Single(entity => entity.Id == taskId);
             task.Status = TaskStatus.Doing;
             task.Owner = "worker";
             task.OwnerSession = "session";

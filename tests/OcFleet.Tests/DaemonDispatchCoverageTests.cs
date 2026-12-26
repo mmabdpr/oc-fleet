@@ -49,7 +49,7 @@ public sealed partial class DaemonDispatchCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         var before = board.ListTasks(null, false, null).Count;
         var source = new FleetBoardStatusSource(
             TestBoards.Source(new SystemGitProbe()),
@@ -58,7 +58,7 @@ public sealed partial class DaemonDispatchCoverageTests
             new SystemClock());
 
         // Act
-        var status = source.Status(repo.Root);
+        BoardStatus status = source.Status(repo.Root);
 
         // Assert
         Assert.Equal(repo.Root, status.Root);
@@ -84,7 +84,7 @@ public sealed partial class DaemonDispatchCoverageTests
             new SystemClock());
 
         // Act
-        var status = source.Status(repo.Root);
+        BoardStatus status = source.Status(repo.Root);
 
         // Assert
         Assert.Equal([repo.Root], readPort.Roots);
@@ -110,7 +110,7 @@ public sealed partial class DaemonDispatchCoverageTests
             new SystemClock());
 
         // Act
-        var status = source.Status(repo.Root);
+        BoardStatus status = source.Status(repo.Root);
 
         // Assert
         Assert.True(status.Paused);

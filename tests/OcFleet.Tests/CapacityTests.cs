@@ -18,7 +18,7 @@ public sealed class CapacityTests
     [Fact]
     public void AutoCapacityUsesTheMostConstrainingResource()
     {
-        var plan = FleetCapacity.Plan(
+        CapacityPlan plan = FleetCapacity.Plan(
             new FleetConfig(),
             Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 1_000),
             []);
@@ -32,7 +32,7 @@ public sealed class CapacityTests
     {
         // macos-latest is a 3-core M1; flooring 3 / 2 to one slot starved two
         // parallel S claims even though the rest of the budget allows two.
-        var plan = FleetCapacity.Plan(
+        CapacityPlan plan = FleetCapacity.Plan(
             new FleetConfig(),
             Snapshot(cpu: 3, memoryGb: 7, diskGb: 18, files: 1_000),
             []);
@@ -42,19 +42,19 @@ public sealed class CapacityTests
     [Fact]
     public void SmallMachinesAndLargeRepositoriesReduceTheBudget()
     {
-        var lowMemory = FleetCapacity.Plan(
+        CapacityPlan lowMemory = FleetCapacity.Plan(
             new FleetConfig(),
             Snapshot(cpu: 8, memoryGb: 2, diskGb: 100, files: 1_000),
             []);
         Assert.Equal(1, lowMemory.MaxLoad);
 
-        var largeRepo = FleetCapacity.Plan(
+        CapacityPlan largeRepo = FleetCapacity.Plan(
             new FleetConfig(),
             Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 10_000),
             []);
         Assert.Equal(2, largeRepo.MaxLoad);
 
-        var hugeRepo = FleetCapacity.Plan(
+        CapacityPlan hugeRepo = FleetCapacity.Plan(
             new FleetConfig(),
             Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 200_000),
             []);
@@ -64,7 +64,7 @@ public sealed class CapacityTests
     [Fact]
     public void CriticalDiskSpacePausesClaims()
     {
-        var plan = FleetCapacity.Plan(
+        CapacityPlan plan = FleetCapacity.Plan(
             new FleetConfig(),
             Snapshot(cpu: 16, memoryGb: 64, diskGb: 0.5, files: 1_000),
             []);
@@ -76,7 +76,7 @@ public sealed class CapacityTests
     [Fact]
     public void UnknownFactsFallBackConservatively()
     {
-        var plan = FleetCapacity.Plan(
+        CapacityPlan plan = FleetCapacity.Plan(
             new FleetConfig(),
             new CapacitySnapshot
             {
@@ -94,7 +94,7 @@ public sealed class CapacityTests
     [Fact]
     public void FixedWipRemainsAnExplicitEscapeHatch()
     {
-        var plan = FleetCapacity.Plan(
+        CapacityPlan plan = FleetCapacity.Plan(
             new FleetConfig { Wip = new WipConfig { Doing = 2 } },
             Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 1_000),
             [TaskSize.M, TaskSize.S]);

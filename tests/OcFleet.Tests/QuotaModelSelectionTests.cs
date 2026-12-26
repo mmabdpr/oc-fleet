@@ -47,7 +47,7 @@ public sealed class QuotaModelSelectionTests
             ["prov/model-a#medium", "prov/missing#high"]);
 
         // Act
-        var result = new QuotaProbeProcessSource(runner).Execute("/repo", request, 1_000);
+        QuotaProbeExecution result = new QuotaProbeProcessSource(runner).Execute("/repo", request, 1_000);
 
         // Assert
         Assert.Equal("ok", result.Report!.Models["prov/model-a#medium"].Status);
@@ -94,8 +94,8 @@ public sealed class QuotaModelSelectionTests
             new FakeQuotaDiagnosticsLog());
 
         // Act
-        var plan = command.Execute(Root, refresh: true);
-        var selections = ModelSelector.SelectAll(plan, config, At(Now));
+        QuotaPlan plan = command.Execute(Root, refresh: true);
+        IReadOnlyList<RoleSelection> selections = ModelSelector.SelectAll(plan, config, At(Now));
 
         // Assert
         Assert.Equal(["architect", "reviewer", "verifier"], selections.Select(item => item.Role));
@@ -125,7 +125,7 @@ public sealed class QuotaModelSelectionTests
             new FakeQuotaDiagnosticsLog());
 
         // Act
-        var plan = command.Execute(Root, refresh: true);
+        QuotaPlan plan = command.Execute(Root, refresh: true);
 
         // Assert
         Assert.Equal(
@@ -149,7 +149,7 @@ public sealed class QuotaModelSelectionTests
             new FakeQuotaDiagnosticsLog());
 
         // Act
-        var plan = command.Execute(Root, refresh: true);
+        QuotaPlan plan = command.Execute(Root, refresh: true);
 
         // Assert
         Assert.Equal(["primary", "secondary"], plan.ExcludedModels.Select(item => item.Family));
@@ -161,10 +161,10 @@ public sealed class QuotaModelSelectionTests
     public void UsableSmartModelWinsOverFallbackForEveryRole()
     {
         // Arrange
-        var plan = Plan(smart: [Choice("primary", "primary-model", "ok", 0), Choice("secondary", "secondary-model", "ok", 0)]);
+        QuotaPlan plan = Plan(smart: [Choice("primary", "primary-model", "ok", 0), Choice("secondary", "secondary-model", "ok", 0)]);
 
         // Act
-        var selections = ModelSelector.SelectAll(plan, Config(), At(Now));
+        IReadOnlyList<RoleSelection> selections = ModelSelector.SelectAll(plan, Config(), At(Now));
 
         // Assert
         Assert.Equal(3, selections.Count);
@@ -177,10 +177,10 @@ public sealed class QuotaModelSelectionTests
     public void UnprovenSmartModelStillOutranksFallback()
     {
         // Arrange
-        var plan = Plan(smart: [Choice("secondary", "secondary-model", "unknown", 1)]);
+        QuotaPlan plan = Plan(smart: [Choice("secondary", "secondary-model", "unknown", 1)]);
 
         // Act
-        var selection = ModelSelector.SelectAll(plan, Config(), At(Now))[0];
+        RoleSelection selection = ModelSelector.SelectAll(plan, Config(), At(Now))[0];
 
         // Assert
         Assert.Equal("secondary-model", selection.Model);
@@ -194,10 +194,10 @@ public sealed class QuotaModelSelectionTests
     public void ProvenUnavailableModelsSelectTheFallbackWithReasons(string reason)
     {
         // Arrange
-        var plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", reason)]);
+        QuotaPlan plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", reason)]);
 
         // Act
-        var selection = ModelSelector.SelectAll(plan, Config(), At(Now))[0];
+        RoleSelection selection = ModelSelector.SelectAll(plan, Config(), At(Now))[0];
 
         // Assert
         Assert.Equal("fallback-model", selection.Model);
@@ -212,10 +212,10 @@ public sealed class QuotaModelSelectionTests
     public void UnprovenExclusionKeepsThePrimaryOverTheFallback(string reason)
     {
         // Arrange
-        var plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", reason)]);
+        QuotaPlan plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", reason)]);
 
         // Act
-        var selection = ModelSelector.SelectAll(plan, Config(), At(Now))[0];
+        RoleSelection selection = ModelSelector.SelectAll(plan, Config(), At(Now))[0];
 
         // Assert
         Assert.Equal("primary-model", selection.Model);
@@ -227,13 +227,13 @@ public sealed class QuotaModelSelectionTests
     public void StaleCachedExhaustionNeverSelectsFallbackOverThePrimary()
     {
         // Arrange
-        var plan = Plan(
+        QuotaPlan plan = Plan(
             excluded: [new ExcludedModel("primary", "primary-model", "exhausted")],
             cached: true,
             generatedAt: "2026-12-08T00:00:00Z");
 
         // Act
-        var selection = ModelSelector.SelectAll(plan, Config(), At("2026-12-08T01:00:00Z"))[0];
+        RoleSelection selection = ModelSelector.SelectAll(plan, Config(), At("2026-12-08T01:00:00Z"))[0];
 
         // Assert
         Assert.Equal("primary-model", selection.Model);
@@ -256,17 +256,17 @@ public sealed class QuotaModelSelectionTests
     public void StaleCachedSmartEntriesAreExcludedAsStaleCacheAndStillBeatTheFallback()
     {
         // Arrange
-        var cached = Plan(
+        QuotaPlan cached = Plan(
             smart: [Choice("primary", "primary-model", "ok", 0), Choice("secondary", "secondary-model", "ok", 0)],
             cached: true,
             generatedAt: "2026-12-08T00:00:00Z") with
         {
             Healthy = [Choice("primary", "primary-model", "ok", 0)],
         };
-        var query = CachedQuery(cached, "2026-12-08T01:00:00Z");
+        FleetQuotaQuery query = CachedQuery(cached, "2026-12-08T01:00:00Z");
 
         // Act
-        var plan = query.Execute(Root);
+        QuotaPlan plan = query.Execute(Root);
 
         // Assert
         Assert.Equal(
@@ -283,15 +283,15 @@ public sealed class QuotaModelSelectionTests
     public void StaleQueryKeepsExistingExclusionsAndListsPrimaryFirst()
     {
         // Arrange
-        var cached = Plan(
+        QuotaPlan cached = Plan(
             smart: [Choice("secondary", "secondary-model", "ok", 0)],
             excluded: [new ExcludedModel("primary", "primary-model", "exhausted")],
             cached: true,
             generatedAt: "2026-12-08T00:00:00Z");
-        var query = CachedQuery(cached, "2026-12-08T01:00:00Z");
+        FleetQuotaQuery query = CachedQuery(cached, "2026-12-08T01:00:00Z");
 
         // Act
-        var plan = query.Execute(Root);
+        QuotaPlan plan = query.Execute(Root);
 
         // Assert
         Assert.Equal(
@@ -304,14 +304,14 @@ public sealed class QuotaModelSelectionTests
     public void UnparseableGeneratedAtIsTreatedAsStaleCache()
     {
         // Arrange
-        var cached = Plan(
+        QuotaPlan cached = Plan(
             smart: [Choice("primary", "primary-model", "ok", 0)],
             cached: true,
             generatedAt: "bad");
-        var query = CachedQuery(cached, Now);
+        FleetQuotaQuery query = CachedQuery(cached, Now);
 
         // Act
-        var plan = query.Execute(Root);
+        QuotaPlan plan = query.Execute(Root);
 
         // Assert
         Assert.Equal([("primary", "stale_cache")], plan.ExcludedModels.Select(item => (item.Family, item.Reason)));
@@ -323,14 +323,14 @@ public sealed class QuotaModelSelectionTests
     public void FreshCachedSmartEntriesStayUnchangedAndPrimaryFirst()
     {
         // Arrange
-        var cached = Plan(
+        QuotaPlan cached = Plan(
             smart: [Choice("primary", "primary-model", "ok", 0), Choice("secondary", "secondary-model", "ok", 0)],
             cached: true,
             generatedAt: "2026-12-08T00:09:00Z");
-        var query = CachedQuery(cached, Now);
+        FleetQuotaQuery query = CachedQuery(cached, Now);
 
         // Act
-        var plan = query.Execute(Root);
+        QuotaPlan plan = query.Execute(Root);
 
         // Assert
         Assert.Equal(["primary", "secondary"], plan.Smart.Select(item => item.Family));
@@ -342,12 +342,12 @@ public sealed class QuotaModelSelectionTests
     public void StaleQueryReadsTheCacheOnceAndNeverProbes()
     {
         // Arrange
-        var cached = Plan(
+        QuotaPlan cached = Plan(
             smart: [Choice("primary", "primary-model", "ok", 0)],
             cached: true,
             generatedAt: "2026-12-08T00:00:00Z");
         var reader = new FakeQuotaPlanCacheReader(cached);
-        var query = CachedQuery(cached, "2026-12-08T01:00:00Z", reader);
+        FleetQuotaQuery query = CachedQuery(cached, "2026-12-08T01:00:00Z", reader);
 
         // Act
         query.Execute(Root);
@@ -364,15 +364,15 @@ public sealed class QuotaModelSelectionTests
     public void UsableSmartPrimaryIsSelectedFirstAndFallbackOnlyWhenBothAreUnavailable()
     {
         // Arrange
-        var usable = Plan(smart: [Choice("primary", "primary-model", "ok", 0), Choice("secondary", "secondary-model", "ok", 0)]);
-        var unavailable = Plan(excluded:
+        QuotaPlan usable = Plan(smart: [Choice("primary", "primary-model", "ok", 0), Choice("secondary", "secondary-model", "ok", 0)]);
+        QuotaPlan unavailable = Plan(excluded:
         [
             new ExcludedModel("primary", "primary-model", "exhausted"),
             new ExcludedModel("secondary", "secondary-model", "unlisted"),
         ]);
 
         // Act
-        var models = (
+        (string, string) models = (
             ModelSelector.SelectAll(usable, Config(), At(Now))[0].Model,
             ModelSelector.SelectAll(unavailable, Config(), At(Now))[0].Model);
 
@@ -385,10 +385,10 @@ public sealed class QuotaModelSelectionTests
     public void FreshCachedExhaustionSelectsTheFallback()
     {
         // Arrange
-        var plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", "exhausted")], cached: true);
+        QuotaPlan plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", "exhausted")], cached: true);
 
         // Act
-        var selection = ModelSelector.SelectAll(plan, Config(), At("2026-12-08T00:11:00Z"))[0];
+        RoleSelection selection = ModelSelector.SelectAll(plan, Config(), At("2026-12-08T00:11:00Z"))[0];
 
         // Assert
         Assert.Equal("fallback-model", selection.Model);
@@ -399,10 +399,10 @@ public sealed class QuotaModelSelectionTests
     public void UnparseableCacheTimestampCountsAsStale()
     {
         // Arrange
-        var plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", "exhausted")], cached: true, generatedAt: "bad");
+        QuotaPlan plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", "exhausted")], cached: true, generatedAt: "bad");
 
         // Act
-        var selection = ModelSelector.SelectAll(plan, Config(), At(Now))[0];
+        RoleSelection selection = ModelSelector.SelectAll(plan, Config(), At(Now))[0];
 
         // Assert
         Assert.Equal("primary-model", selection.Model);
@@ -413,10 +413,10 @@ public sealed class QuotaModelSelectionTests
     public void NoModelsAtAllSelectsNothing()
     {
         // Arrange
-        var plan = Plan(fallback: false);
+        QuotaPlan plan = Plan(fallback: false);
 
         // Act
-        var selections = ModelSelector.SelectAll(plan, Config(), At(Now));
+        IReadOnlyList<RoleSelection> selections = ModelSelector.SelectAll(plan, Config(), At(Now));
 
         // Assert
         Assert.Empty(selections);
@@ -427,10 +427,10 @@ public sealed class QuotaModelSelectionTests
     public void FallbackReasonNamesAnUnconfiguredSmartList()
     {
         // Arrange
-        var plan = Plan();
+        QuotaPlan plan = Plan();
 
         // Act
-        var selection = ModelSelector.SelectAll(plan, Config(), At(Now))[0];
+        RoleSelection selection = ModelSelector.SelectAll(plan, Config(), At(Now))[0];
 
         // Assert
         Assert.Contains("no smart model is configured", selection.Reason, StringComparison.Ordinal);
@@ -441,14 +441,14 @@ public sealed class QuotaModelSelectionTests
     public void PlanJsonShowsExclusionsAndSelectionsAndOldCachesDefault()
     {
         // Arrange
-        var plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", "unlisted")]) with
+        QuotaPlan plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", "unlisted")]) with
         {
             RoleSelections = [new RoleSelection("architect", "fallback", "fallback-model", "why")],
         };
 
         // Act
         var json = JsonSerializer.Serialize(plan, FleetJson.Options);
-        var old = JsonSerializer.Deserialize<QuotaPlan>("{\"generated_at\":\"x\"}", FleetJson.Options)!;
+        QuotaPlan old = JsonSerializer.Deserialize<QuotaPlan>("{\"generated_at\":\"x\"}", FleetJson.Options)!;
 
         // Assert
         using var document = JsonDocument.Parse(json);
@@ -466,7 +466,7 @@ public sealed class QuotaModelSelectionTests
         var writer = new FakeQuotaPlanCacheWriter();
         var probe = new FakeQuotaProbeSource();
         var log = new FakeQuotaDiagnosticsLog();
-        var clock = TestClocks.Fixed(Now);
+        TestClock clock = TestClocks.Fixed(Now);
         var configs = new FakeQuotaConfigReader(ConfiguredConfig());
         var reader = new FakeQuotaPlanCacheReader(null);
         var port = new FleetQuotaPort(
@@ -474,10 +474,10 @@ public sealed class QuotaModelSelectionTests
             new FleetQuotaQuery(clock, configs, reader),
             clock,
             log);
-        var plan = Plan(smart: [Choice("primary", "primary-model", "ok", 0)]);
+        QuotaPlan plan = Plan(smart: [Choice("primary", "primary-model", "ok", 0)]);
 
         // Act
-        var selections = port.SelectRoles(Root, plan, Config());
+        IReadOnlyList<RoleSelection> selections = port.SelectRoles(Root, plan, Config());
 
         // Assert
         Assert.Equal(3, selections.Count);
@@ -494,8 +494,8 @@ public sealed class QuotaModelSelectionTests
         var root = Path.Combine(Path.GetTempPath(), $"fleet-selection-log-{Guid.NewGuid():N}");
         try
         {
-            var plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", "timeout", "slow token=secret123")]);
-            var selections = ModelSelector.SelectAll(plan, Config(), At(Now));
+            QuotaPlan plan = Plan(excluded: [new ExcludedModel("primary", "primary-model", "timeout", "slow token=secret123")]);
+            IReadOnlyList<RoleSelection> selections = ModelSelector.SelectAll(plan, Config(), At(Now));
             var log = new EngineQuotaDiagnosticsLog(TestFiles.FileSystem);
 
             // Act
@@ -534,7 +534,7 @@ public sealed class QuotaModelSelectionTests
             var empty = Path.Combine(root, "other");
 
             // Act
-            var failure = Record.Exception(() => log.RecordSelections(root, diagnostics));
+            Exception failure = Record.Exception(() => log.RecordSelections(root, diagnostics));
             log.RecordSelections(empty, diagnostics);
 
             // Assert
@@ -555,7 +555,7 @@ public sealed class QuotaModelSelectionTests
         var log = new NullQuotaDiagnosticsLog();
 
         // Act
-        var failure = Record.Exception(() => log.RecordSelections(Root, new QuotaSelectionDiagnostics(Plan(), [])));
+        Exception failure = Record.Exception(() => log.RecordSelections(Root, new QuotaSelectionDiagnostics(Plan(), [])));
 
         // Assert
         Assert.Null(failure);
@@ -572,7 +572,7 @@ public sealed class QuotaModelSelectionTests
         var json = "{\"agent_models\":{\"architect\":\"" + value + "\"}}";
 
         // Act
-        var error = Record.Exception(() => FleetConfig.Parse(json, "config.json", TestFiles.FileSystem));
+        Exception? error = Record.Exception(() => FleetConfig.Parse(json, "config.json", TestFiles.FileSystem));
 
         // Assert
         Assert.Equal(accepted, error is null);
@@ -587,7 +587,7 @@ public sealed class QuotaModelSelectionTests
         var scan = new OpenCodeOverrideScan([new("architect", "x/y", "/p")], []);
 
         // Act
-        var report = OpenCodeOverrideDetector.Detect(models, scan);
+        OverrideReport report = OpenCodeOverrideDetector.Detect(models, scan);
 
         // Assert
         Assert.Equal("fleet-architect", report.Roles.Single(role => role.Role == "architect").Agent);
@@ -599,10 +599,10 @@ public sealed class QuotaModelSelectionTests
     public void ArchitectModelIsScrubbedFromPublicDelivery()
     {
         // Arrange
-        var json = "{\"agent_models\":{\"architect\":\"prov-zeta/arch-77\"}}";
+        const string json = "{\"agent_models\":{\"architect\":\"prov-zeta/arch-77\"}}";
 
         // Act
-        var values = PublicDelivery.ConfigValues(json);
+        IReadOnlyList<string> values = PublicDelivery.ConfigValues(json);
 
         // Assert
         Assert.Contains("prov-zeta/arch-77", values);

@@ -28,7 +28,7 @@ public sealed class LoopLifecycleStateTests
     {
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 4));
 
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         Assert.Equal(("ses_a", "ses_b", 4L), (lifecycle.Placement, lifecycle.Candidate, lifecycle.Generation));
     }
@@ -38,7 +38,7 @@ public sealed class LoopLifecycleStateTests
     {
         var store = new RecordingLifecycleStore();
 
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         Assert.Equal((null, null, 0L), (lifecycle.Placement, lifecycle.Candidate, lifecycle.Generation));
     }
@@ -48,7 +48,7 @@ public sealed class LoopLifecycleStateTests
     {
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("  ", ""));
 
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         Assert.Equal((null, null), (lifecycle.Placement, lifecycle.Candidate));
     }
@@ -56,7 +56,7 @@ public sealed class LoopLifecycleStateTests
     [Fact]
     public void TransitionSetsBothFieldsTrimsThemAndAdvancesTheGeneration()
     {
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
 
         var applied = lifecycle.Transition(0, " ses_a ", " ses_b ");
 
@@ -67,7 +67,7 @@ public sealed class LoopLifecycleStateTests
     [Fact]
     public void TransitionClearsTheCandidate()
     {
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 1)).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 1)).Open();
 
         var applied = lifecycle.Transition(1, "ses_a", null);
 
@@ -78,7 +78,7 @@ public sealed class LoopLifecycleStateTests
     [Fact]
     public void StaleExpectationChangesNeitherField()
     {
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 3)).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 3)).Open();
 
         var applied = lifecycle.Transition(2, "ses_x", "ses_y");
 
@@ -89,7 +89,7 @@ public sealed class LoopLifecycleStateTests
     [Fact]
     public void HolderOfTheOldViewCannotOverwriteAfterThePlacementReturnsToTheSameSession()
     {
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
         lifecycle.Transition(0, "ses_a", null);
         var staleView = lifecycle.Generation;
         lifecycle.Transition(1, "ses_b", null);
@@ -118,7 +118,7 @@ public sealed class LoopLifecycleCollaborationTests
     public void ReadingTheStateNeverReadsAgainOrSaves()
     {
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 2));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         _ = (lifecycle.Placement, lifecycle.Candidate, lifecycle.Generation);
 
@@ -129,7 +129,7 @@ public sealed class LoopLifecycleCollaborationTests
     public void EachTransitionSavesBothFieldsInOneCheckpoint()
     {
         var store = new RecordingLifecycleStore();
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         lifecycle.Transition(0, "ses_a", "ses_b");
 
@@ -140,7 +140,7 @@ public sealed class LoopLifecycleCollaborationTests
     public void ClearingTheCandidateStillSavesThePlacement()
     {
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 1));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         lifecycle.Transition(1, "ses_a", null);
 
@@ -151,7 +151,7 @@ public sealed class LoopLifecycleCollaborationTests
     public void StaleTransitionWritesNothing()
     {
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 3));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         lifecycle.Transition(1, "ses_x", "ses_y");
 
@@ -164,7 +164,7 @@ public sealed class LoopLifecycleCollaborationTests
         var store = new ThrowingSaveStore();
         var lifecycle = new LoopLifecycle(store, store);
 
-        var failure = Record.Exception(() => lifecycle.Transition(0, "ses_a", "ses_b"));
+        Exception failure = Record.Exception(() => lifecycle.Transition(0, "ses_a", "ses_b"));
 
         Assert.IsType<IOException>(failure);
         Assert.Equal((null, null, 0L), (lifecycle.Placement, lifecycle.Candidate, lifecycle.Generation));
@@ -191,7 +191,7 @@ public sealed class FileLoopLifecycleStoreContractTests : IDisposable
     {
         var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
 
-        var read = store.Read();
+        LoopLifecycleCheckpoint read = store.Read();
 
         Assert.Equal(new LoopLifecycleCheckpoint(), read);
     }
@@ -203,7 +203,7 @@ public sealed class FileLoopLifecycleStoreContractTests : IDisposable
         File.WriteAllText(FilePath, "{\"placement\":\"ses_a\"}");
         var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
 
-        var read = store.Read();
+        LoopLifecycleCheckpoint read = store.Read();
 
         Assert.Equal(new LoopLifecycleCheckpoint("ses_a", null, 0), read);
     }
@@ -217,7 +217,7 @@ public sealed class FileLoopLifecycleStoreContractTests : IDisposable
         File.WriteAllText(FilePath, content);
         var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
 
-        var read = store.Read();
+        LoopLifecycleCheckpoint read = store.Read();
 
         Assert.Equal(new LoopLifecycleCheckpoint(), read);
     }
@@ -271,10 +271,10 @@ public sealed class LoopLifecycleRealStoreTests : IDisposable
     [Fact]
     public void ReloadThroughARealStoreRetainsPlacementCandidateAndGeneration()
     {
-        var first = Open();
+        LoopLifecycle first = Open();
         first.Transition(0, "ses_a", "ses_b");
 
-        var reloaded = Open();
+        LoopLifecycle reloaded = Open();
 
         Assert.Equal(("ses_a", "ses_b", 1L), (reloaded.Placement, reloaded.Candidate, reloaded.Generation));
     }
@@ -292,7 +292,7 @@ public sealed class LoopLifecycleCreateFenceStateTests
     [Fact]
     public void ReserveStoresTheIdAndReturnsTheAdvancedGeneration()
     {
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
 
         var generation = lifecycle.Reserve(0, " create_1 ");
 
@@ -302,7 +302,7 @@ public sealed class LoopLifecycleCreateFenceStateTests
     [Fact]
     public void ReserveWithAStaleGenerationIsRefused()
     {
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 3)).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 3)).Open();
 
         var generation = lifecycle.Reserve(2, "create_1");
 
@@ -314,7 +314,7 @@ public sealed class LoopLifecycleCreateFenceStateTests
     [InlineData("   ")]
     public void ReserveOfABlankIdIsRefused(string id)
     {
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
 
         var generation = lifecycle.Reserve(0, id);
 
@@ -324,7 +324,7 @@ public sealed class LoopLifecycleCreateFenceStateTests
     [Fact]
     public void ReserveWhileAnotherCreateIsUnresolvedIsRefused()
     {
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 1, PendingCreate: "create_1")).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 1, PendingCreate: "create_1")).Open();
 
         var generation = lifecycle.Reserve(1, "create_2");
 
@@ -334,7 +334,7 @@ public sealed class LoopLifecycleCreateFenceStateTests
     [Fact]
     public void ResolveRecordsTheCandidateAndClearsTheReservation()
     {
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 1, "create_1")).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 1, "create_1")).Open();
 
         var applied = lifecycle.Resolve(1, "create_1", " ses_new ");
 
@@ -345,9 +345,9 @@ public sealed class LoopLifecycleCreateFenceStateTests
     [Fact]
     public void ResolveOfAnotherIdOrBlankCandidateChangesNothing()
     {
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 1, "create_1")).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 1, "create_1")).Open();
 
-        var results = (lifecycle.Resolve(1, "create_2", "ses_x"), lifecycle.Resolve(1, "create_1", " "));
+        (bool, bool) results = (lifecycle.Resolve(1, "create_2", "ses_x"), lifecycle.Resolve(1, "create_1", " "));
 
         Assert.Equal((false, false, "create_1", 1L), (results.Item1, results.Item2, lifecycle.PendingCreate, lifecycle.Generation));
     }
@@ -355,7 +355,7 @@ public sealed class LoopLifecycleCreateFenceStateTests
     [Fact]
     public void ResolveWithoutAReservationChangesNothing()
     {
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
 
         var applied = lifecycle.Resolve(0, "create_1", "ses_x");
 
@@ -365,7 +365,7 @@ public sealed class LoopLifecycleCreateFenceStateTests
     [Fact]
     public void ReleaseClearsOnlyTheMatchingReservation()
     {
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 1, "create_1")).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 1, "create_1")).Open();
 
         var wrong = lifecycle.Release(1, "create_2");
         var right = lifecycle.Release(1, "create_1");
@@ -376,7 +376,7 @@ public sealed class LoopLifecycleCreateFenceStateTests
     [Fact]
     public void TransitionKeepsTheReservation()
     {
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 1, "create_1")).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 1, "create_1")).Open();
 
         lifecycle.Transition(1, "ses_b", null);
 
@@ -386,7 +386,7 @@ public sealed class LoopLifecycleCreateFenceStateTests
     [Fact]
     public void RestoreTreatsABlankReservationAsAbsent()
     {
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(PendingCreate: "  ")).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(PendingCreate: "  ")).Open();
 
         Assert.Null(lifecycle.PendingCreate);
     }
@@ -408,7 +408,7 @@ public sealed class LoopLifecycleCreateFenceCollaborationTests
             return $"ses_for_{id}";
         }
 
-        public bool Probe(string id)
+        public bool Probe()
         {
             Probes++;
             return false;
@@ -440,7 +440,7 @@ public sealed class LoopLifecycleCreateFenceCollaborationTests
     public void DelayedSuccessAfterTakeoverAdmitsNoSecondCreateAndKeepsTheFirstId()
     {
         var host = new FakeHost();
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
         var reserved = lifecycle.Reserve(0, "create_1")!.Value;
         var created = host.Create("create_1");
         lifecycle.Transition(lifecycle.Generation, "ses_takeover", null);
@@ -459,11 +459,11 @@ public sealed class LoopLifecycleCreateFenceCollaborationTests
         try
         {
             var host = new FakeHost();
-            var first = Open(root);
+            LoopLifecycle first = Open(root);
             first.Reserve(0, "create_1");
-            var reloaded = Open(root);
+            LoopLifecycle reloaded = Open(root);
 
-            var found = host.Probe("create_1");
+            var found = host.Probe();
             var second = reloaded.Reserve(reloaded.Generation, "create_2");
 
             Assert.Equal((false, null, "create_1", 1), (found, second, reloaded.PendingCreate, host.Probes));
@@ -479,7 +479,7 @@ public sealed class LoopLifecycleCreateFenceCollaborationTests
     {
         var host = new FakeHost();
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 2, "create_1"));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         _ = (lifecycle.Placement, lifecycle.Candidate, lifecycle.PendingCreate, lifecycle.Generation);
 
@@ -490,7 +490,7 @@ public sealed class LoopLifecycleCreateFenceCollaborationTests
     public void StaleReserveOrResolveSavesNothing()
     {
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(null, null, 3, "create_1"));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         lifecycle.Reserve(1, "create_2");
         lifecycle.Resolve(1, "create_1", "ses_x");
@@ -519,7 +519,7 @@ public sealed class LoopLifecycleLegacyRecordTests : IDisposable
         File.WriteAllText(Path.Combine(FleetRoot.LoopDir(_root), "lifecycle.json"), "{\"placement\":\"ses_a\",\"generation\":2}");
         var store = new FileLoopLifecycleStore(_root, TestFiles.FileSystem);
 
-        var read = store.Read();
+        LoopLifecycleCheckpoint read = store.Read();
 
         Assert.Equal(new LoopLifecycleCheckpoint("ses_a", null, 2, null), read);
     }
@@ -543,7 +543,7 @@ public sealed class LoopLifecycleClearCandidateTests
     {
         // Arrange
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 3, "create_1"));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var cleared = lifecycle.ClearCandidate(3);
@@ -559,7 +559,7 @@ public sealed class LoopLifecycleClearCandidateTests
     {
         // Arrange
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 3));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var cleared = lifecycle.ClearCandidate(2);
@@ -575,7 +575,7 @@ public sealed class LoopLifecycleClearCandidateTests
     {
         // Arrange
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", null, 3));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var cleared = lifecycle.ClearCandidate(3);
@@ -592,10 +592,10 @@ public sealed class LoopLifecycleClearCandidateTests
         // Arrange
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 1));
         _ = store.Open().ClearCandidate(1);
-        var saved = Assert.Single(store.Saves);
+        LoopLifecycleCheckpoint saved = Assert.Single(store.Saves);
 
         // Act
-        var restored = new RecordingLifecycleStore(saved).Open();
+        LoopLifecycle restored = new RecordingLifecycleStore(saved).Open();
 
         // Assert
         Assert.Equal((null, 2L), (restored.Candidate, restored.Generation));
@@ -610,7 +610,7 @@ public sealed class LoopLifecycleFenceTests
     {
         // Arrange
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_a", 2));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var fenced = lifecycle.Fence(" ses_a ");
@@ -626,7 +626,7 @@ public sealed class LoopLifecycleFenceTests
     public void FenceKeepsAnUnrelatedPlacementAndCandidate()
     {
         // Arrange
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 0)).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 0)).Open();
 
         // Act
         _ = lifecycle.Fence("ses_old");
@@ -640,7 +640,7 @@ public sealed class LoopLifecycleFenceTests
     {
         // Arrange
         var store = new RecordingLifecycleStore();
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
         _ = lifecycle.Fence("ses_a");
 
         // Act
@@ -656,7 +656,7 @@ public sealed class LoopLifecycleFenceTests
     {
         // Arrange
         var store = new RecordingLifecycleStore();
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var blank = lifecycle.Fence("  ");
@@ -670,7 +670,7 @@ public sealed class LoopLifecycleFenceTests
     public void PlaceStoresTheReplacementSession()
     {
         // Arrange
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
         _ = lifecycle.Fence("ses_old");
 
         // Act
@@ -685,7 +685,7 @@ public sealed class LoopLifecycleFenceTests
     public void PlaceRefusesAFencedSession()
     {
         // Arrange
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
         _ = lifecycle.Fence("ses_old");
 
         // Act
@@ -699,7 +699,7 @@ public sealed class LoopLifecycleFenceTests
     public void PlaceRefusesABlankSession()
     {
         // Arrange
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
 
         // Act
         var blank = lifecycle.Place(" ");
@@ -715,7 +715,7 @@ public sealed class LoopLifecycleFenceTests
     public void IsFencedIsFalseForBlankNullAndUnknownSessions(string? session)
     {
         // Arrange
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
 
         // Act
         var fenced = lifecycle.IsFenced(session);
@@ -729,10 +729,10 @@ public sealed class LoopLifecycleFenceTests
     {
         // Arrange
         var stored = Enumerable.Range(0, LoopLifecycle.FencedCapacity + 5).Select(i => $"ses_{i}").Append(" ").Append("ses_70").ToArray();
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Fenced: stored)).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Fenced: stored)).Open();
 
         // Act
-        var kept = lifecycle.Fenced;
+        IReadOnlyList<string> kept = lifecycle.Fenced;
 
         // Assert
         Assert.Equal(LoopLifecycle.FencedCapacity, kept.Count);
@@ -745,7 +745,7 @@ public sealed class LoopLifecycleFenceTests
     {
         // Arrange
         var stored = Enumerable.Range(0, LoopLifecycle.FencedCapacity).Select(i => $"ses_{i}").ToArray();
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Fenced: stored)).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Fenced: stored)).Open();
 
         // Act
         _ = lifecycle.Fence("ses_new");
@@ -763,7 +763,7 @@ public sealed class LoopLifecyclePlaceWithoutFenceTests
     public void PlaceStoresTheSessionWhenNothingWasEverFenced()
     {
         // Arrange
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
 
         // Act
         var placed = lifecycle.Place("ses_new");
@@ -781,7 +781,7 @@ public sealed class LoopLifecycleQuotaStopStateTests
     public void RecordStoresTheTrimmedIntentAndAdvancesTheGeneration()
     {
         // Arrange
-        var lifecycle = new RecordingLifecycleStore().Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore().Open();
 
         // Act
         var generation = lifecycle.RecordQuotaStop(0, " stop_1 ", " ses_a ");
@@ -795,7 +795,7 @@ public sealed class LoopLifecycleQuotaStopStateTests
     {
         // Arrange
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 3));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var generation = lifecycle.RecordQuotaStop(2, "stop_1", "ses_a");
@@ -813,7 +813,7 @@ public sealed class LoopLifecycleQuotaStopStateTests
     {
         // Arrange
         var store = new RecordingLifecycleStore();
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var generation = lifecycle.RecordQuotaStop(0, id, session);
@@ -827,7 +827,7 @@ public sealed class LoopLifecycleQuotaStopStateTests
     {
         // Arrange
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 1, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var generation = lifecycle.RecordQuotaStop(1, "stop_1", "ses_a");
@@ -841,7 +841,7 @@ public sealed class LoopLifecycleQuotaStopStateTests
     {
         // Arrange
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 4, "create_1", PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var acked = lifecycle.AckQuotaStop(4, " stop_1 ");
@@ -856,7 +856,7 @@ public sealed class LoopLifecycleQuotaStopStateTests
     {
         // Arrange
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 4, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var acked = lifecycle.AckQuotaStop(3, "stop_1");
@@ -872,7 +872,7 @@ public sealed class LoopLifecycleQuotaStopStateTests
     {
         // Arrange
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(Generation: 4, PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a")));
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var acked = lifecycle.AckQuotaStop(4, id);
@@ -886,7 +886,7 @@ public sealed class LoopLifecycleQuotaStopStateTests
     {
         // Arrange
         var store = new RecordingLifecycleStore();
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Act
         var acked = lifecycle.AckQuotaStop(0, "stop_1");
@@ -902,7 +902,7 @@ public sealed class LoopLifecycleQuotaStopStateTests
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint(PendingQuotaStop: new QuotaStopIntent("stop_1", " ")));
 
         // Act
-        var lifecycle = store.Open();
+        LoopLifecycle lifecycle = store.Open();
 
         // Assert
         Assert.Null(lifecycle.PendingQuotaStop);
@@ -912,7 +912,7 @@ public sealed class LoopLifecycleQuotaStopStateTests
     public void TransitionKeepsThePendingIntent()
     {
         // Arrange
-        var lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a"))).Open();
+        LoopLifecycle lifecycle = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", PendingQuotaStop: new QuotaStopIntent("stop_1", "ses_a"))).Open();
 
         // Act
         lifecycle.Transition(0, "ses_b", null);

@@ -18,7 +18,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void ProbePreservesUnknownTimeoutModelErrorAndWarningsInResultCacheAndDiagnostics()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(
             QuotaProbeTestData.TransientTimeoutExecution(),
@@ -35,7 +35,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000, 45_000], probe.Timeouts);
@@ -45,17 +45,17 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.Equal("secondary", Assert.Single(plan.Healthy).Family);
 
         using var result = JsonDocument.Parse(JsonSerializer.Serialize(plan, FleetJson.Options));
-        var primary = FindChoice(result.RootElement.GetProperty("smart"), "primary");
+        JsonElement primary = FindChoice(result.RootElement.GetProperty("smart"), "primary");
         Assert.Equal("unknown", primary.GetProperty("status").GetString());
         Assert.Equal("claude_timeout", primary.GetProperty("error").GetString());
         Assert.Equal("slow window", Assert.Single(primary.GetProperty("warnings").EnumerateArray()).GetString());
 
-        var written = Assert.Single(cacheWriter.Written);
+        QuotaPlan written = Assert.Single(cacheWriter.Written);
         Assert.Same(plan, written);
         var writtenJson = JsonSerializer.Serialize(written, FleetJson.Options);
         Assert.Contains("claude_timeout", writtenJson, StringComparison.Ordinal);
         Assert.Contains("slow window", writtenJson, StringComparison.Ordinal);
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(2, entry.Attempts);
         Assert.Equal([QuotaProbeTestData.Root], configs.Loads);
@@ -68,7 +68,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void CachedReadPreservesUnknownTimeoutModelErrorAndWarnings()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var cached = new QuotaPlan
         {
@@ -110,14 +110,14 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         var query = new FleetQuotaQuery(clock, configs, cacheReader);
 
         // Act
-        var plan = query.Execute(QuotaProbeTestData.Root);
+        QuotaPlan plan = query.Execute(QuotaProbeTestData.Root);
 
         // Assert
         Assert.True(plan.Cached);
         Assert.Equal(2, plan.ProbeAttempts);
         Assert.Contains("claude_timeout", plan.Reason, StringComparison.Ordinal);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(plan, FleetJson.Options));
-        var primary = FindChoice(json.RootElement.GetProperty("smart"), "primary");
+        JsonElement primary = FindChoice(json.RootElement.GetProperty("smart"), "primary");
         Assert.Equal("claude_timeout", primary.GetProperty("error").GetString());
         Assert.Equal("slow window", Assert.Single(primary.GetProperty("warnings").EnumerateArray()).GetString());
         Assert.Equal([QuotaProbeTestData.Root], configs.Loads);
@@ -130,7 +130,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void TransientTimeoutRetriesWithinTheSharedBudgetAndKeepsThePrimaryHealthy()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(
             QuotaProbeTestData.TransientTimeoutExecution(),
@@ -147,7 +147,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000, 45_000], probe.Timeouts);
@@ -162,7 +162,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(plan, FleetJson.Options));
         Assert.Equal(2, json.RootElement.GetProperty("probe_attempts").GetInt32());
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(2, entry.Attempts);
         Assert.Empty(cacheReader.Reads);
@@ -174,7 +174,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void ExhaustedTransientRetryPreservesTheExactErrorAndAttemptCount()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(
             QuotaProbeTestData.TransientTimeoutExecution(),
@@ -190,11 +190,11 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000, 45_000], probe.Timeouts);
-        var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
+        ReviewerChoice primary = Assert.Single(plan.Smart, item => item.Family == "primary");
         Assert.Equal("unknown", primary.Status);
         Assert.Equal("claude_timeout", primary.Error);
         Assert.Equal(["slow window"], primary.Warnings);
@@ -202,11 +202,11 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.Contains("claude_timeout", plan.Reason, StringComparison.Ordinal);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(plan, FleetJson.Options));
         Assert.Equal(2, json.RootElement.GetProperty("probe_attempts").GetInt32());
-        var choice = FindChoice(json.RootElement.GetProperty("smart"), "primary");
+        JsonElement choice = FindChoice(json.RootElement.GetProperty("smart"), "primary");
         Assert.Equal("claude_timeout", choice.GetProperty("error").GetString());
         Assert.Equal("slow window", Assert.Single(choice.GetProperty("warnings").EnumerateArray()).GetString());
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(2, entry.Attempts);
     }
@@ -217,7 +217,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void RetryWithEmptyModelReportRetainsTheFirstTransientModelDiagnostics()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(
             QuotaProbeTestData.TransientTimeoutExecution(),
@@ -233,7 +233,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000, 45_000], probe.Timeouts);
@@ -242,24 +242,24 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.True(plan.ProbeOk);
         Assert.Null(plan.ProbeError);
         Assert.Contains("claude_timeout", plan.Reason, StringComparison.Ordinal);
-        var primary = Assert.Single(plan.Smart, item => item.Family == "primary");
+        ReviewerChoice primary = Assert.Single(plan.Smart, item => item.Family == "primary");
         Assert.Equal("unknown", primary.Status);
         Assert.Equal("claude_timeout", primary.Error);
         Assert.Equal(["slow window"], primary.Warnings);
         Assert.Equal(["secondary"], plan.Healthy.Select(item => item.Family));
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(plan, FleetJson.Options));
-        var primaryJson = FindChoice(json.RootElement.GetProperty("smart"), "primary");
+        JsonElement primaryJson = FindChoice(json.RootElement.GetProperty("smart"), "primary");
         Assert.Equal("claude_timeout", primaryJson.GetProperty("error").GetString());
         Assert.Equal("slow window", Assert.Single(primaryJson.GetProperty("warnings").EnumerateArray()).GetString());
-        var written = Assert.Single(cacheWriter.Written);
+        QuotaPlan written = Assert.Single(cacheWriter.Written);
         Assert.Same(plan, written);
         var writtenJson = JsonSerializer.Serialize(written, FleetJson.Options);
         Assert.Contains("claude_timeout", writtenJson, StringComparison.Ordinal);
         Assert.Contains("slow window", writtenJson, StringComparison.Ordinal);
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(2, entry.Attempts);
-        var loggedPrimary = Assert.Single(entry.Plan.Smart, item => item.Family == "primary");
+        ReviewerChoice loggedPrimary = Assert.Single(entry.Plan.Smart, item => item.Family == "primary");
         Assert.Equal("claude_timeout", loggedPrimary.Error);
         Assert.Equal(["slow window"], loggedPrimary.Warnings);
     }
@@ -270,7 +270,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void RetryHealthyReportReplacesAnEmptyFirstReport()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var emptyFirst = new QuotaProbeExecution(
             QuotaProbeTestData.Report(),
@@ -288,7 +288,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000, 45_000], probe.Timeouts);
@@ -298,7 +298,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.Equal(["primary", "secondary"], plan.Healthy.Select(item => item.Family));
         Assert.Null(plan.Reason);
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(2, entry.Attempts);
     }
@@ -309,12 +309,12 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void PlannerRanksUnknownTimeoutAfterHealthyModelAndPreservesItsDiagnostics()
     {
         // Arrange
-        var report = QuotaProbeTestData.Report(
+        QuotaProbeReport report = QuotaProbeTestData.Report(
             ("primary", new QuotaProbeModelSnapshot("unknown", "claude_timeout", ["slow window"])),
             ("secondary", new QuotaProbeModelSnapshot("ok", null, [])));
 
         // Act
-        var plan = QuotaPlanBuilder.BuildPlan(
+        QuotaPlan plan = QuotaPlanBuilder.BuildPlan(
             QuotaProbeTestData.ConfiguredConfig(),
             TestClocks.Fixed("2026-12-08T00:00:00Z"),
             report,
@@ -327,7 +327,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.False(plan.Degraded);
         Assert.Equal(["secondary", "primary"], plan.Smart.Select(item => item.Family));
         Assert.Equal([0, 1], plan.Smart.Select(item => item.Rank));
-        var primary = plan.Smart.Single(item => item.Family == "primary");
+        ReviewerChoice primary = plan.Smart.Single(item => item.Family == "primary");
         Assert.Equal("unknown", primary.Status);
         Assert.Equal("claude_timeout", primary.Error);
         Assert.Equal(["slow window"], primary.Warnings);
@@ -342,10 +342,10 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void PlannerSkipsExhaustedSecondaryAndFallbackRemainsSelectableWhenHealthyRoleIsShort()
     {
         // Arrange
-        var report = QuotaProbeTestData.Report(
+        QuotaProbeReport report = QuotaProbeTestData.Report(
             ("primary", new QuotaProbeModelSnapshot("ok", null, [])),
             ("secondary", new QuotaProbeModelSnapshot("exhausted", null, [])));
-        var plan = QuotaPlanBuilder.BuildPlan(
+        QuotaPlan plan = QuotaPlanBuilder.BuildPlan(
             QuotaProbeTestData.ConfiguredConfig(),
             TestClocks.Fixed("2026-12-08T00:00:00Z"),
             report,
@@ -353,7 +353,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             1);
 
         // Act
-        var selected = FleetQuota.PickReviewers(plan, 2);
+        IReadOnlyList<ReviewerChoice> selected = FleetQuota.PickReviewers(plan, 2);
 
         // Assert
         Assert.Equal(["primary"], plan.Smart.Select(item => item.Family));
@@ -369,7 +369,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void NonTransientModelFailureDoesNotRetryAndExposesItsExactCode()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(QuotaProbeTestData.NonTransientFailureExecution());
         var cacheWriter = new FakeQuotaPlanCacheWriter();
@@ -383,7 +383,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000], probe.Timeouts);
@@ -394,11 +394,11 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.Contains("probe_auth_failed", plan.Reason, StringComparison.Ordinal);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(plan, FleetJson.Options));
         Assert.Equal(1, json.RootElement.GetProperty("probe_attempts").GetInt32());
-        var primary = FindChoice(json.RootElement.GetProperty("smart"), "primary");
+        JsonElement primary = FindChoice(json.RootElement.GetProperty("smart"), "primary");
         Assert.Equal("probe_auth_failed", primary.GetProperty("error").GetString());
         Assert.Empty(primary.GetProperty("warnings").EnumerateArray());
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(1, entry.Attempts);
     }
@@ -409,7 +409,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void CachedReadExposesTheNonTransientModelError()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var cached = new QuotaPlan
         {
@@ -433,14 +433,14 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         var query = new FleetQuotaQuery(clock, configs, cacheReader);
 
         // Act
-        var plan = query.Execute(QuotaProbeTestData.Root);
+        QuotaPlan plan = query.Execute(QuotaProbeTestData.Root);
 
         // Assert
         Assert.True(plan.Cached);
         Assert.Equal(1, plan.ProbeAttempts);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(plan, FleetJson.Options));
         Assert.Equal(1, json.RootElement.GetProperty("probe_attempts").GetInt32());
-        var primary = FindChoice(json.RootElement.GetProperty("smart"), "primary");
+        JsonElement primary = FindChoice(json.RootElement.GetProperty("smart"), "primary");
         Assert.Equal("probe_auth_failed", primary.GetProperty("error").GetString());
         Assert.Empty(primary.GetProperty("warnings").EnumerateArray());
         Assert.Equal([QuotaProbeTestData.Root], configs.Loads);
@@ -453,7 +453,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void StatusKeyMisalignmentProducesAConfigDiagnosticInResultReasonAndCache()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(QuotaProbeTestData.StatusKeyMisalignedExecution());
         var cacheWriter = new FakeQuotaPlanCacheWriter();
@@ -467,7 +467,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000], probe.Timeouts);
@@ -476,14 +476,14 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.Contains("'primary'", plan.Reason, StringComparison.Ordinal);
         Assert.Contains("alpha", plan.Reason, StringComparison.Ordinal);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(plan, FleetJson.Options));
-        var errors = json.RootElement.GetProperty("config_errors");
+        JsonElement errors = json.RootElement.GetProperty("config_errors");
         Assert.Contains(
             errors.EnumerateArray().Select(item => item.GetString()),
-            item => item is not null && item.Contains("quota_status_keys.secondary", StringComparison.Ordinal));
-        var written = Assert.Single(cacheWriter.Written);
+            item => item?.Contains("quota_status_keys.secondary", StringComparison.Ordinal) == true);
+        QuotaPlan written = Assert.Single(cacheWriter.Written);
         Assert.Same(plan, written);
         Assert.Contains("alpha", JsonSerializer.Serialize(written, FleetJson.Options), StringComparison.Ordinal);
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(1, entry.Attempts);
     }
@@ -498,7 +498,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             "quota_status_keys.primary 'primary' is not emitted by the quota probe (emitted models: alpha, beta)";
         const string secondaryError =
             "quota_status_keys.secondary 'secondary' is not emitted by the quota probe (emitted models: alpha, beta)";
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var cached = new QuotaPlan
         {
@@ -529,17 +529,17 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         var query = new FleetQuotaQuery(clock, configs, cacheReader);
 
         // Act
-        var plan = query.Execute(QuotaProbeTestData.Root);
+        QuotaPlan plan = query.Execute(QuotaProbeTestData.Root);
 
         // Assert
         Assert.True(plan.Cached);
         Assert.Contains("quota_status_keys.primary", plan.Reason, StringComparison.Ordinal);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(plan, FleetJson.Options));
         Assert.Equal(1, json.RootElement.GetProperty("probe_attempts").GetInt32());
-        var errors = json.RootElement.GetProperty("config_errors");
+        JsonElement errors = json.RootElement.GetProperty("config_errors");
         Assert.Contains(
             errors.EnumerateArray().Select(item => item.GetString()),
-            item => item is not null && item.Contains("quota_status_keys.secondary", StringComparison.Ordinal));
+            item => item?.Contains("quota_status_keys.secondary", StringComparison.Ordinal) == true);
         Assert.Contains("alpha", errors.GetRawText(), StringComparison.Ordinal);
         Assert.Equal([QuotaProbeTestData.Root], configs.Loads);
         Assert.Equal([QuotaProbeTestData.Root], cacheReader.Reads);
@@ -551,7 +551,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void ExplicitNoModelsOutputReportsTheProbeOutputAsUnavailable()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(QuotaProbeTestData.NoModelsExecution());
         var cacheWriter = new FakeQuotaPlanCacheWriter();
@@ -565,7 +565,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000], probe.Timeouts);
@@ -576,7 +576,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.Equal(2, plan.Smart.Count);
         Assert.All(plan.Smart, item => Assert.Equal("unknown", item.Status));
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(1, entry.Attempts);
     }
@@ -587,7 +587,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
     public void ExhaustedTimedOutProbeReportsTheTimeoutError()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
+        TestClock clock = TestClocks.Fixed("2026-12-08T00:00:00Z");
         var configs = new FakeQuotaConfigReader(QuotaProbeTestData.ConfiguredConfig());
         var probe = new FakeQuotaProbeSource(
             QuotaProbeTestData.TimedOutExecution(),
@@ -603,7 +603,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
             diagnostics);
 
         // Act
-        var plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
+        QuotaPlan plan = command.Execute(QuotaProbeTestData.Root, refresh: true);
 
         // Assert
         Assert.Equal([45_000, 45_000], probe.Timeouts);
@@ -614,7 +614,7 @@ public sealed partial class FleetQuotaDiagnosticsRegressionTests
         Assert.Equal("quota probe timed out", plan.Reason);
         Assert.Empty(plan.Smart);
         Assert.Same(plan, Assert.Single(cacheWriter.Written));
-        var entry = Assert.Single(diagnostics.Entries);
+        QuotaProbeDiagnostics entry = Assert.Single(diagnostics.Entries);
         Assert.Same(plan, entry.Plan);
         Assert.Equal(2, entry.Attempts);
     }

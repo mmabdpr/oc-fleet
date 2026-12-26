@@ -29,43 +29,49 @@ public sealed class LoopContextRefreshTests
         bool? tool = false) =>
         new(age ?? TimeSpan.FromHours(5), tokens, disagreement, workers, reviewers, architects, deliveries, merges, tool);
 
-    public static TheoryData<LoopContextFacts, LoopRefreshAction, string> Table => new()
+    private sealed class LoopContextRows : IEnumerable<object[]>
     {
-        { Stale(), LoopRefreshAction.Refresh, LoopRefreshReasons.ContextAge },
-        { Stale(age: TimeSpan.FromHours(4)), LoopRefreshAction.Refresh, LoopRefreshReasons.ContextAge },
-        { Stale(age: TimeSpan.FromHours(1), tokens: 150_000), LoopRefreshAction.Refresh, LoopRefreshReasons.ContextSize },
-        { Stale(age: TimeSpan.FromHours(1), disagreement: true), LoopRefreshAction.Refresh, LoopRefreshReasons.BlockDisagreement },
-        { Stale(age: TimeSpan.FromHours(1)), LoopRefreshAction.Keep, LoopRefreshReasons.Fresh },
-        { Stale(workers: 1), LoopRefreshAction.Defer, LoopRefreshReasons.WorkersInFlight },
-        { Stale(reviewers: 2), LoopRefreshAction.Defer, LoopRefreshReasons.ReviewersInFlight },
-        { Stale(architects: 1), LoopRefreshAction.Defer, LoopRefreshReasons.ArchitectsInFlight },
-        { Stale(deliveries: 1), LoopRefreshAction.Defer, LoopRefreshReasons.DeliveryPending },
-        { Stale(merges: 1), LoopRefreshAction.Defer, LoopRefreshReasons.MergePending },
-        { Stale(tool: true), LoopRefreshAction.Defer, LoopRefreshReasons.ToolInFlight },
-        { Stale(workers: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField },
-        { Stale(reviewers: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField },
-        { Stale(architects: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField },
-        { Stale(deliveries: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField },
-        { Stale(merges: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField },
-        { Stale(tool: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField },
-        { Stale(tokens: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField },
-        { Stale(disagreement: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField },
+        public IEnumerator<object[]> GetEnumerator()
         {
-            new LoopContextFacts(null, 10, false, 0, 0, 0, 0, 0, false),
-            LoopRefreshAction.Defer,
-            LoopRefreshReasons.UnknownField
-        },
-    };
+            yield return [Stale(), LoopRefreshAction.Refresh, LoopRefreshReasons.ContextAge];
+            yield return [Stale(age: TimeSpan.FromHours(4)), LoopRefreshAction.Refresh, LoopRefreshReasons.ContextAge];
+            yield return [Stale(age: TimeSpan.FromHours(1), tokens: 150_000), LoopRefreshAction.Refresh, LoopRefreshReasons.ContextSize];
+            yield return [Stale(age: TimeSpan.FromHours(1), disagreement: true), LoopRefreshAction.Refresh, LoopRefreshReasons.BlockDisagreement];
+            yield return [Stale(age: TimeSpan.FromHours(1)), LoopRefreshAction.Keep, LoopRefreshReasons.Fresh];
+            yield return [Stale(workers: 1), LoopRefreshAction.Defer, LoopRefreshReasons.WorkersInFlight];
+            yield return [Stale(reviewers: 2), LoopRefreshAction.Defer, LoopRefreshReasons.ReviewersInFlight];
+            yield return [Stale(architects: 1), LoopRefreshAction.Defer, LoopRefreshReasons.ArchitectsInFlight];
+            yield return [Stale(deliveries: 1), LoopRefreshAction.Defer, LoopRefreshReasons.DeliveryPending];
+            yield return [Stale(merges: 1), LoopRefreshAction.Defer, LoopRefreshReasons.MergePending];
+            yield return [Stale(tool: true), LoopRefreshAction.Defer, LoopRefreshReasons.ToolInFlight];
+            yield return [Stale(workers: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField];
+            yield return [Stale(reviewers: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField];
+            yield return [Stale(architects: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField];
+            yield return [Stale(deliveries: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField];
+            yield return [Stale(merges: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField];
+            yield return [Stale(tool: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField];
+            yield return [Stale(tokens: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField];
+            yield return [Stale(disagreement: null), LoopRefreshAction.Defer, LoopRefreshReasons.UnknownField];
+            yield return
+            [
+                new LoopContextFacts(null, 10, false, 0, 0, 0, 0, 0, false),
+                LoopRefreshAction.Defer,
+                LoopRefreshReasons.UnknownField,
+            ];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 
     [Theory]
-    [MemberData(nameof(Table))]
+    [ClassData(typeof(LoopContextRows))]
     public void PolicyDecidesFromTheFacts(LoopContextFacts facts, LoopRefreshAction action, string reason)
     {
         // Arrange
         var expected = new LoopRefreshDecision(action, reason);
 
         // Act
-        var decision = LoopContextRefreshPolicy.Decide(facts, Limits);
+        LoopRefreshDecision decision = LoopContextRefreshPolicy.Decide(facts, Limits);
 
         // Assert
         Assert.Equal(expected, decision);
@@ -75,10 +81,10 @@ public sealed class LoopContextRefreshTests
     public void ZeroLimitsDisableTheAgeAndSizeChecks()
     {
         // Arrange
-        var facts = Stale(age: TimeSpan.FromDays(9), tokens: 9_000_000);
+        LoopContextFacts facts = Stale(age: TimeSpan.FromDays(9), tokens: 9_000_000);
 
         // Act
-        var decision = LoopContextRefreshPolicy.Decide(facts, new LoopRefreshThresholds(TimeSpan.Zero, 0));
+        LoopRefreshDecision decision = LoopContextRefreshPolicy.Decide(facts, new LoopRefreshThresholds(TimeSpan.Zero, 0));
 
         // Assert
         Assert.Equal(LoopRefreshAction.Keep, decision.Action);
@@ -130,7 +136,7 @@ public sealed class LoopContextRefreshTests
         clock.Now = Start.AddMinutes(minutes);
 
         // Act
-        var snapshot = tracker.Snapshot(limit);
+        LoopRefreshSnapshot snapshot = tracker.Snapshot(limit);
 
         // Assert
         Assert.Equal(exceeded, snapshot.MaxDeferralExceeded);
@@ -145,7 +151,7 @@ public sealed class LoopContextRefreshTests
         clock.Now = Start.AddHours(3);
 
         // Act
-        var snapshot = tracker.Snapshot(60);
+        LoopRefreshSnapshot snapshot = tracker.Snapshot(60);
 
         // Assert
         Assert.Equal(new LoopRefreshSnapshot(null, null, false), snapshot);

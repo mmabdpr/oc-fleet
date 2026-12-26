@@ -4,16 +4,18 @@ namespace OcFleet.Tests;
 
 public sealed partial class QuotaBoundaryGuardrailTests
 {
-    private static readonly Regex LocalTimeApi = new(
+    [GeneratedRegex(
         @"DateTime(?:Offset)?\.(?:Now|Today|UtcNow)\b|TimeZoneInfo|\.ToLocalTime\b|DateTimeKind\.Local|IsDaylightSavingTime|\.Local\b|IsDST",
-        RegexOptions.CultureInvariant);
+        RegexOptions.CultureInvariant)]
+    private static partial Regex LocalTimeApi();
 
     private static string[] LocalTimeViolations(IEnumerable<string> lines) =>
         [
             .. lines
                 .Select(line => line.TrimStart())
-                .Where(line => !line.StartsWith("//", StringComparison.Ordinal))
-                .Where(line => LocalTimeApi.IsMatch(line)),
+                .Where(line =>
+                    !line.StartsWith("//", StringComparison.Ordinal)
+                    && LocalTimeApi().IsMatch(line)),
         ];
 
     // Test kind: state-based guardrail test over the pure schedule source.

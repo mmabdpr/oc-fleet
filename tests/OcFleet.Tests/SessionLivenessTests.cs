@@ -14,19 +14,24 @@ public sealed class SessionLivenessReadingTests
     private static readonly DateTimeOffset Now = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan Grace = TimeSpan.FromMinutes(10);
 
-    public static TheoryData<SessionLiveness, bool> DeadnessCases => new()
+    private sealed class DeadnessRows : IEnumerable<object[]>
     {
-        { SessionLiveness.Missing, true },
-        { SessionLiveness.Alive, false },
-        { SessionLiveness.Unknown, false },
-        { SessionLiveness.IdleFor(Now.AddMinutes(-11)), true },
-        { SessionLiveness.IdleFor(Now.AddMinutes(-10)), false },
-        { SessionLiveness.IdleFor(Now.AddMinutes(-1)), false },
-        { new SessionLiveness(SessionLivenessState.Idle), false },
-    };
+        public IEnumerator<object[]> GetEnumerator()
+        {
+            yield return [SessionLiveness.Missing, true];
+            yield return [SessionLiveness.Alive, false];
+            yield return [SessionLiveness.Unknown, false];
+            yield return [SessionLiveness.IdleFor(Now.AddMinutes(-11)), true];
+            yield return [SessionLiveness.IdleFor(Now.AddMinutes(-10)), false];
+            yield return [SessionLiveness.IdleFor(Now.AddMinutes(-1)), false];
+            yield return [new SessionLiveness(SessionLivenessState.Idle), false];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 
     [Theory]
-    [MemberData(nameof(DeadnessCases))]
+    [ClassData(typeof(DeadnessRows))]
     public void OnlyMissingOrIdlePastGraceIsDead(SessionLiveness reading, bool dead)
     {
         // Act
@@ -111,7 +116,7 @@ public sealed class SessionLivenessReadingTests
     [Fact]
     public void AnnotateShowsOnlyReadingsBoundToTheDisplayedClaim()
     {
-        var since = Now.AddMinutes(-3);
+        DateTimeOffset since = Now.AddMinutes(-3);
         var status = new BoardStatus
         {
             Root = "r",
@@ -131,7 +136,7 @@ public sealed class SessionLivenessReadingTests
             ["T-3"] = SessionLiveness.Missing with { Claim = new ObservedClaim("previous-worker", "L", 1) },
         });
 
-        var annotated = OwnerLivenessReport.Annotate(status, map);
+        BoardStatus annotated = OwnerLivenessReport.Annotate(status, map);
 
         Assert.Equal("idle", annotated.InFlight[0].OwnerLiveness);
         Assert.Equal(FleetTime.Format(since), annotated.InFlight[0].OwnerIdleSince);
@@ -153,17 +158,18 @@ public sealed class DeadOwnerRecoveryTests
         // Arrange
         using var repo = new BoardRepo();
         var task = repo.AddDoing("missing owner");
-        var liveness = new FakeLiveness { [task] = repo.Observe(task, SessionLiveness.Missing) };
+        var liveness = new FakeLiveness();
+        liveness.Set(task, repo.Observe(task, SessionLiveness.Missing));
 
         // Act
-        var recovered = repo.Board.RecoverDeadOwners(liveness);
+        IReadOnlyList<RecoveredTask> recovered = repo.Board.RecoverDeadOwners(liveness);
 
         // Assert
-        var entry = Assert.Single(recovered);
+        RecoveredTask entry = Assert.Single(recovered);
         Assert.Equal(task, entry.Id);
         Assert.Equal(TaskStatus.Ready, entry.Status);
         Assert.Equal("dead_owner_requeued", entry.Cause);
-        var state = repo.Board.GetTask(task, includeReviews: true);
+        FleetTask state = repo.Board.GetTask(task, includeReviews: true);
         Assert.Equal(TaskStatus.Ready, state.Status);
         Assert.Null(state.Owner);
         Assert.Null(state.OwnerSession);
@@ -179,12 +185,10 @@ public sealed class DeadOwnerRecoveryTests
     {
         using var repo = new BoardRepo();
         var task = repo.AddDoing("idle owner");
-        var liveness = new FakeLiveness
-        {
-            [task] = repo.Observe(task, SessionLiveness.IdleFor(DateTimeOffset.UtcNow.AddMinutes(-30))),
-        };
+        var liveness = new FakeLiveness();
+        liveness.Set(task, repo.Observe(task, SessionLiveness.IdleFor(DateTimeOffset.UtcNow.AddMinutes(-30))));
 
-        var recovered = repo.Board.RecoverDeadOwners(liveness);
+        IReadOnlyList<RecoveredTask> recovered = repo.Board.RecoverDeadOwners(liveness);
 
         Assert.Equal(task, Assert.Single(recovered).Id);
     }
@@ -197,14 +201,12 @@ public sealed class DeadOwnerRecoveryTests
         var alive = repo.AddDoing("alive");
         var unknown = repo.AddDoing("unknown");
         var absent = repo.AddDoing("absent");
-        var liveness = new FakeLiveness
-        {
-            [idle] = repo.Observe(idle, SessionLiveness.IdleFor(DateTimeOffset.UtcNow.AddMinutes(-2))),
-            [alive] = repo.Observe(alive, SessionLiveness.Alive),
-            [unknown] = repo.Observe(unknown, SessionLiveness.Unknown),
-        };
+        var liveness = new FakeLiveness();
+        liveness.Set(idle, repo.Observe(idle, SessionLiveness.IdleFor(DateTimeOffset.UtcNow.AddMinutes(-2))));
+        liveness.Set(alive, repo.Observe(alive, SessionLiveness.Alive));
+        liveness.Set(unknown, repo.Observe(unknown, SessionLiveness.Unknown));
 
-        var recovered = repo.Board.RecoverDeadOwners(liveness);
+        IReadOnlyList<RecoveredTask> recovered = repo.Board.RecoverDeadOwners(liveness);
 
         Assert.Empty(recovered);
         Assert.All([idle, alive, unknown, absent], id => Assert.Equal(TaskStatus.Doing, repo.Board.GetTask(id).Status));
@@ -215,12 +217,10 @@ public sealed class DeadOwnerRecoveryTests
     {
         using var repo = new BoardRepo(config => config.OwnerIdleGraceMinutes = 1);
         var task = repo.AddDoing("short grace");
-        var liveness = new FakeLiveness
-        {
-            [task] = repo.Observe(task, SessionLiveness.IdleFor(DateTimeOffset.UtcNow.AddMinutes(-5))),
-        };
+        var liveness = new FakeLiveness();
+        liveness.Set(task, repo.Observe(task, SessionLiveness.IdleFor(DateTimeOffset.UtcNow.AddMinutes(-5))));
 
-        var recovered = repo.Board.RecoverDeadOwners(liveness);
+        IReadOnlyList<RecoveredTask> recovered = repo.Board.RecoverDeadOwners(liveness);
 
         Assert.Single(recovered);
     }
@@ -230,11 +230,12 @@ public sealed class DeadOwnerRecoveryTests
     {
         using var repo = new BoardRepo(config => config.MaxAttempts = 1);
         var task = repo.AddDoing("exhausted");
-        var liveness = new FakeLiveness { [task] = repo.Observe(task, SessionLiveness.Missing) };
+        var liveness = new FakeLiveness();
+        liveness.Set(task, repo.Observe(task, SessionLiveness.Missing));
 
-        var recovered = repo.Board.RecoverDeadOwners(liveness);
+        IReadOnlyList<RecoveredTask> recovered = repo.Board.RecoverDeadOwners(liveness);
 
-        var entry = Assert.Single(recovered);
+        RecoveredTask entry = Assert.Single(recovered);
         Assert.Equal(TaskStatus.Blocked, entry.Status);
         Assert.Equal("owner session ended after 1 attempts", entry.Reason);
         Assert.Equal("owner session ended after 1 attempts", repo.Board.GetTask(task).BlockedReason);
@@ -245,35 +246,42 @@ public sealed class DeadOwnerRecoveryTests
     {
         using var repo = new BoardRepo();
         var task = repo.AddDoing("raced");
-        var liveness = new FakeLiveness { [task] = repo.Observe(task, SessionLiveness.Missing) };
+        var liveness = new FakeLiveness();
+        liveness.Set(task, repo.Observe(task, SessionLiveness.Missing));
         liveness.OnRead = () => repo.SetStatus(task, TaskStatus.Review);
 
-        var recovered = repo.Board.RecoverDeadOwners(liveness);
+        IReadOnlyList<RecoveredTask> recovered = repo.Board.RecoverDeadOwners(liveness);
 
         Assert.Empty(recovered);
         Assert.Equal(TaskStatus.Review, repo.Board.GetTask(task).Status);
     }
 
 
-    public static TheoryData<string, Action<TaskEntity>> ChangedClaims => new()
+    private sealed class ChangedClaimRows : IEnumerable<object[]>
     {
-        { "reassigned to another live worker", entity => entity.OwnerSession = "session-replacement" },
-        { "lease renewed", entity => entity.LeaseUntil = FleetTime.Format(DateTimeOffset.UtcNow.AddMinutes(90)) },
-        { "reclaimed with a new attempt", entity => entity.Attempts = 2 },
-    };
+        public IEnumerator<object[]> GetEnumerator()
+        {
+            yield return ["reassigned to another live worker", (Action<TaskEntity>)(entity => entity.OwnerSession = "session-replacement")];
+            yield return ["lease renewed", (Action<TaskEntity>)(entity => entity.LeaseUntil = FleetTime.Format(DateTimeOffset.UtcNow.AddMinutes(90)))];
+            yield return ["reclaimed with a new attempt", (Action<TaskEntity>)(entity => entity.Attempts = 2)];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 
     [Theory]
-    [MemberData(nameof(ChangedClaims))]
+    [ClassData(typeof(ChangedClaimRows))]
     public void ReadingIsIgnoredWhenTheClaimChangedAfterItWasTaken(string scenario, Action<TaskEntity> change)
     {
         // Arrange
         using var repo = new BoardRepo();
         var task = repo.AddDoing(scenario);
-        var liveness = new FakeLiveness { [task] = repo.Observe(task, SessionLiveness.Missing) };
+        var liveness = new FakeLiveness();
+        liveness.Set(task, repo.Observe(task, SessionLiveness.Missing));
         repo.Change(task, change);
 
         // Act
-        var recovered = repo.Board.RecoverDeadOwners(liveness);
+        IReadOnlyList<RecoveredTask> recovered = repo.Board.RecoverDeadOwners(liveness);
 
         // Assert
         Assert.Empty(recovered);
@@ -294,10 +302,11 @@ public sealed class DeadOwnerRecoveryTests
         using var repo = new BoardRepo();
         var task = repo.AddDoing("no live lease");
         repo.Change(task, entity => entity.LeaseUntil = lease);
-        var liveness = new FakeLiveness { [task] = repo.Observe(task, SessionLiveness.Missing) };
+        var liveness = new FakeLiveness();
+        liveness.Set(task, repo.Observe(task, SessionLiveness.Missing));
 
         // Act
-        var recovered = repo.Board.RecoverDeadOwners(liveness);
+        IReadOnlyList<RecoveredTask> recovered = repo.Board.RecoverDeadOwners(liveness);
 
         // Assert
         Assert.Empty(recovered);
@@ -310,10 +319,11 @@ public sealed class DeadOwnerRecoveryTests
         // Arrange
         using var repo = new BoardRepo();
         var task = repo.AddDoing("no claim");
-        var liveness = new FakeLiveness { [task] = SessionLiveness.Missing };
+        var liveness = new FakeLiveness();
+        liveness.Set(task, SessionLiveness.Missing);
 
         // Act
-        var recovered = repo.Board.RecoverDeadOwners(liveness);
+        IReadOnlyList<RecoveredTask> recovered = repo.Board.RecoverDeadOwners(liveness);
 
         // Assert
         Assert.Empty(recovered);
@@ -325,11 +335,12 @@ public sealed class DeadOwnerRecoveryTests
         // Arrange
         using var repo = new BoardRepo();
         var task = repo.AddDoing("null owner claim");
-        var reading = SessionLiveness.Missing with { Claim = new ObservedClaim(null, null, 1) };
-        var liveness = new FakeLiveness { [task] = reading };
+        SessionLiveness reading = SessionLiveness.Missing with { Claim = new ObservedClaim(null, null, 1) };
+        var liveness = new FakeLiveness();
+        liveness.Set(task, reading);
 
         // Act
-        var recovered = repo.Board.RecoverDeadOwners(liveness);
+        IReadOnlyList<RecoveredTask> recovered = repo.Board.RecoverDeadOwners(liveness);
 
         // Assert
         Assert.Empty(recovered);
@@ -342,10 +353,11 @@ public sealed class DeadOwnerRecoveryTests
         using var repo = new BoardRepo(config => config.MaxAttempts = 2);
         var task = repo.AddDoing("attempts from row");
         repo.Change(task, entity => entity.Attempts = 2);
-        var liveness = new FakeLiveness { [task] = repo.Observe(task, SessionLiveness.Missing) };
+        var liveness = new FakeLiveness();
+        liveness.Set(task, repo.Observe(task, SessionLiveness.Missing));
 
         // Act
-        var recovered = repo.Board.RecoverDeadOwners(liveness);
+        IReadOnlyList<RecoveredTask> recovered = repo.Board.RecoverDeadOwners(liveness);
 
         // Assert
         Assert.Equal(TaskStatus.Blocked, Assert.Single(recovered).Status);
@@ -357,10 +369,7 @@ public sealed class DeadOwnerRecoveryTests
 
         public Action? OnRead { get; set; }
 
-        public SessionLiveness this[string id]
-        {
-            set => _readings[id] = value;
-        }
+        public void Set(string id, SessionLiveness value) => _readings[id] = value;
 
         public SessionLiveness Read(string taskId)
         {
@@ -396,7 +405,7 @@ public sealed class DeadOwnerRecoveryTests
 
         public string AddDoing(string title)
         {
-            var created = Board.AddTask(new AddTaskRequest { Title = title, Acceptance = "done", Size = TaskSize.Xs });
+            FleetTask created = Board.AddTask(new AddTaskRequest { Title = title, Acceptance = "done", Size = TaskSize.Xs });
             Mutate(created.Id, entity =>
             {
                 entity.Status = TaskStatus.Doing;
@@ -415,8 +424,8 @@ public sealed class DeadOwnerRecoveryTests
         /// <summary>Stamp <paramref name="reading"/> with the claim the board row carries right now.</summary>
         public SessionLiveness Observe(string id, SessionLiveness reading)
         {
-            using var database = new FleetDbContextFactory(Root).Create();
-            var entity = database.Tasks.AsNoTracking().Single(task => task.Id == id);
+            using FleetDbContext database = new FleetDbContextFactory(Root).Create();
+            TaskEntity entity = database.Tasks.AsNoTracking().Single(task => task.Id == id);
             return reading with { Claim = new ObservedClaim(entity.OwnerSession, entity.LeaseUntil, entity.Attempts) };
         }
 
@@ -436,8 +445,8 @@ public sealed class DeadOwnerRecoveryTests
 
         private void Mutate(string id, Action<TaskEntity> change)
         {
-            using var database = new FleetDbContextFactory(Root).Create();
-            var entity = database.Tasks.Single(task => task.Id == id);
+            using FleetDbContext database = new FleetDbContextFactory(Root).Create();
+            TaskEntity entity = database.Tasks.Single(task => task.Id == id);
             change(entity);
             database.SaveChanges();
         }

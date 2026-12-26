@@ -29,7 +29,7 @@ public sealed class FleetCapacityTests : IDisposable
     [Fact]
     public void FixedWipWinsOverDetectedResources()
     {
-        var plan = FleetCapacity.Plan(
+        CapacityPlan plan = FleetCapacity.Plan(
             new FleetConfig { Wip = new WipConfig { Doing = 3 } },
             Snapshot(16, 64, 200, 1_000),
             [TaskSize.L, TaskSize.S]);
@@ -97,13 +97,13 @@ public sealed class FleetCapacityTests : IDisposable
     [Fact]
     public void HardBlockOnlyHappensWhenDiskCapacityIsZero()
     {
-        var blocked = PlanFor(Snapshot(16, 64, 0, 1_000));
+        CapacityPlan blocked = PlanFor(Snapshot(16, 64, 0, 1_000));
         Assert.True(blocked.HardBlock);
         Assert.Equal(0, blocked.MaxLoad);
         Assert.Contains("capacity paused", blocked.Reason, StringComparison.Ordinal);
         Assert.Contains("0.00 GB free disk", blocked.Reason, StringComparison.Ordinal);
 
-        var auto = PlanFor(Snapshot(16, 64, 200, 1_000));
+        CapacityPlan auto = PlanFor(Snapshot(16, 64, 200, 1_000));
         Assert.False(auto.HardBlock);
         Assert.Equal("auto", auto.Mode);
         Assert.Equal(8, auto.MaxLoad);
@@ -117,7 +117,7 @@ public sealed class FleetCapacityTests : IDisposable
     [Fact]
     public void UnknownFactsAreNamedInTheReason()
     {
-        var plan = PlanFor(new CapacitySnapshot
+        CapacityPlan plan = PlanFor(new CapacitySnapshot
         {
             ProcessorCount = 16,
             MemoryBytes = -1,
@@ -134,11 +134,11 @@ public sealed class FleetCapacityTests : IDisposable
     [Fact]
     public void PlanExposesLoadAndStatusProjection()
     {
-        var snapshot = Snapshot(16, 64, 200, 1_000);
-        var plan = FleetCapacity.Plan(new FleetConfig(), snapshot, [TaskSize.L, TaskSize.M, TaskSize.Xs]);
+        CapacitySnapshot snapshot = Snapshot(16, 64, 200, 1_000);
+        CapacityPlan plan = FleetCapacity.Plan(new FleetConfig(), snapshot, [TaskSize.L, TaskSize.M, TaskSize.Xs]);
         Assert.Equal(7, plan.Load);
 
-        var status = plan.ToStatus();
+        CapacityStatus status = plan.ToStatus();
         Assert.Equal(plan.Mode, status.Mode);
         Assert.Equal(plan.MaxTasks, status.MaxTasks);
         Assert.Equal(plan.MaxLoad, status.MaxLoad);
@@ -179,7 +179,7 @@ public sealed class FleetCapacityTests : IDisposable
         const long slack = 256L * 1024 * 1024;
         // DetectFreeDisk picks the longest matching mount, which is not always
         // Path.GetPathRoot(root) when the temp directory sits on its own volume.
-        var drive = LongestMatchingDrive(_root);
+        DriveInfo drive = LongestMatchingDrive(_root);
         var freeBefore = drive.AvailableFreeSpace;
 
         var snapshot = CapacitySnapshot.Detect(_root, new SystemGitProbe(), TestFiles.FileSystem, TestClocks.Real());
@@ -301,7 +301,7 @@ public sealed class FleetCapacityTests : IDisposable
     [InlineData(16, 8)]
     public void MemoryBandsMapToBudget(double memoryGb, int expected)
     {
-        var plan = FleetCapacity.Plan(
+        CapacityPlan plan = FleetCapacity.Plan(
             new FleetConfig(),
             Snapshot(cpu: 16, memoryGb: memoryGb, diskGb: 200, files: 1_000),
             []);
@@ -319,7 +319,7 @@ public sealed class FleetCapacityTests : IDisposable
     [InlineData(30, 8)]
     public void DiskBandsMapToBudget(double diskGb, int expected)
     {
-        var plan = FleetCapacity.Plan(
+        CapacityPlan plan = FleetCapacity.Plan(
             new FleetConfig(),
             Snapshot(cpu: 16, memoryGb: 64, diskGb: diskGb, files: 1_000),
             []);
@@ -606,7 +606,7 @@ public sealed class FleetCapacityTests : IDisposable
     private static DriveInfo LongestMatchingDrive(string root)
     {
         var fullRoot = Path.GetFullPath(root);
-        var comparison = OperatingSystem.IsWindows()
+        StringComparison comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
         return DriveInfo.GetDrives()
