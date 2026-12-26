@@ -32,9 +32,11 @@ internal static class ProductionCode
     {
         return Assemblies
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => !type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
-            .Where(type => type.FullName is null ||
-                !ExcludedTypePrefixes.Any(prefix =>
-                    type.FullName.StartsWith(prefix, StringComparison.Ordinal)));
+            .Where(type =>
+                !type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false)
+                && (type.FullName is not { } name
+                    || !Array.Exists(
+                        ExcludedTypePrefixes,
+                        prefix => name.StartsWith(prefix, StringComparison.Ordinal))));
     }
 }

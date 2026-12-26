@@ -36,7 +36,7 @@ public abstract class BoardProbeContract : IDisposable
     {
         // Arrange
         ArrangeMissingBoard(Root);
-        var probe = CreateProbe();
+        IBoardProbe probe = CreateProbe();
 
         // Act
         var present = probe.HasBoard(Root);
@@ -51,7 +51,7 @@ public abstract class BoardProbeContract : IDisposable
     {
         // Arrange
         ArrangeEmptyBoard(Root);
-        var probe = CreateProbe();
+        IBoardProbe probe = CreateProbe();
 
         // Act
         var present = probe.HasBoard(Root);
@@ -66,7 +66,7 @@ public abstract class BoardProbeContract : IDisposable
     {
         // Arrange
         ArrangeCorruptBoard(Root);
-        var probe = CreateProbe();
+        IBoardProbe probe = CreateProbe();
 
         // Act
         var present = probe.HasBoard(Root);
@@ -81,7 +81,7 @@ public abstract class BoardProbeContract : IDisposable
     {
         // Arrange
         ArrangeInitializedBoard(Root);
-        var probe = CreateProbe();
+        IBoardProbe probe = CreateProbe();
 
         // Act
         var present = probe.HasBoard(Root);
@@ -93,8 +93,16 @@ public abstract class BoardProbeContract : IDisposable
 
     public void Dispose()
     {
-        _fixture.Dispose();
+        Dispose(disposing: true);
         GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _fixture.Dispose();
+        }
     }
 }
 

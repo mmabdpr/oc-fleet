@@ -56,7 +56,7 @@ internal static class TestBoards
         IProcessRunner processes,
         IFleetFileSystem fileSystem)
     {
-        var clock = TestClocks.Real();
+        IClock clock = TestClocks.Real();
         var deliveries = new FleetDeliveries(root, clock, fileSystem);
         return new(
             root,

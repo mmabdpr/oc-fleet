@@ -50,7 +50,7 @@ internal sealed class TestLogSink : ILogSink
     }
 
     public async ValueTask AppendBatchAsync(
-        ReadOnlyMemory<LogRecord> batch,
+        ReadOnlyMemory<LogRecord> records,
         CancellationToken cancellationToken)
     {
         var concurrent = Interlocked.Increment(ref concurrentAppends);
@@ -81,7 +81,7 @@ internal sealed class TestLogSink : ILogSink
 
             lock (sync)
             {
-                records.AddRange(batch.ToArray());
+                this.records.AddRange(records.ToArray());
             }
         }
         finally
@@ -218,7 +218,7 @@ internal sealed class StubLogQueue : ILogQueue
         {
             if (call == 1 && SnapshotException is not null)
             {
-                var exception = SnapshotException;
+                Exception? exception = SnapshotException;
                 SnapshotException = null;
                 throw exception;
             }
@@ -299,7 +299,7 @@ internal sealed class MappingRedactor : ILogRedactor
     {
         var values = new KeyValuePair<string, LogValue>[fields.Values.Count];
         var index = 0;
-        foreach (var pair in fields.Values)
+        foreach (KeyValuePair<string, LogValue> pair in fields.Values)
         {
             values[index++] = pair.Value is { Kind: LogValueKind.Text } value
                 && string.Equals(value.Text, from, StringComparison.Ordinal)
@@ -524,7 +524,7 @@ internal sealed class ManualDrainTimeProvider : TimeProvider
             snapshot = [.. timers];
         }
 
-        foreach (var timer in snapshot)
+        foreach (ManualTimer timer in snapshot)
         {
             timer.Fire();
         }

@@ -159,9 +159,11 @@ internal static class LogStorageFixtures
         }
         catch (IOException)
         {
+            // Best effort cleanup: a leftover temporary directory is harmless.
         }
         catch (UnauthorizedAccessException)
         {
+            // Best effort cleanup: a leftover temporary directory is harmless.
         }
     }
 
@@ -212,9 +214,9 @@ internal sealed class FakeLogSegmentReader : ILogSegmentReader
 
     public List<LogSegmentInfo> Segments { get; } = [];
 
-    public Dictionary<string, LogSegmentMeta?> Metas { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, LogSegmentMeta?> Metas { get; } = [with(StringComparer.Ordinal)];
 
-    public Dictionary<string, byte[]> Files { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, byte[]> Files { get; } = [with(StringComparer.Ordinal)];
 
     public List<string> Calls { get; } = [];
 
@@ -276,7 +278,7 @@ internal sealed class FakeLogSegmentReader : ILogSegmentReader
         Segments.Add(info);
         Metas[info.FileName] = meta;
         var builder = new StringBuilder();
-        foreach (var record in records)
+        foreach (LogRecord record in records)
         {
             builder.Append(LogRecordJson.SerializeToString(record)).Append('\n');
         }
@@ -336,9 +338,9 @@ internal sealed class InMemoryLogStore : ILogSink, ILogMaintenance, ILogQuery, I
             throw new LogStoreCorruptException("retired");
         }
 
-        foreach (var record in records.Span)
+        foreach (LogRecord record in records.Span)
         {
-            var segment = segments.FirstOrDefault(candidate =>
+            Segment? segment = segments.Find(candidate =>
                 !candidate.Sealed
                 && string.Equals(candidate.Instance, record.Instance, StringComparison.Ordinal));
             if (segment is null)
@@ -361,7 +363,7 @@ internal sealed class InMemoryLogStore : ILogSink, ILogMaintenance, ILogQuery, I
 
     public ValueTask SealStaleAsync(CancellationToken cancellationToken)
     {
-        foreach (var segment in segments)
+        foreach (Segment segment in segments)
         {
             segment.Sealed = true;
         }
@@ -388,6 +390,36 @@ internal sealed class InMemoryLogStore : ILogSink, ILogMaintenance, ILogQuery, I
 
     public LogPage ReadPage(LogFilter filter, LogCursor? cursor, int limit)
     {
+        LogPage? statusPage = ImmediateStatusPage();
+        if (statusPage is not null)
+        {
+            return statusPage;
+        }
+
+        if (Retired)
+        {
+            return RetiredPage(cursor);
+        }
+
+        if (cursor is { } supplied)
+        {
+            LogPage? cursorFailure = CursorFailurePage(supplied);
+            if (cursorFailure is not null)
+            {
+                return cursorFailure;
+            }
+        }
+
+        var after = cursor?.Position ?? 0;
+        (long Position, LogRecord Record)[] matched = QueryRecords(filter, after, limit);
+        return new LogPage(
+            matched.Select(entry => entry.Record).ToArray(),
+            matched.Length == 0 ? null : new LogCursor(matched[^1].Position, Epoch),
+            LogPageStatus.Available);
+    }
+
+    private LogPage? ImmediateStatusPage()
+    {
         if (Busy)
         {
             return new LogPage([], null, LogPageStatus.Busy);
@@ -403,44 +435,40 @@ internal sealed class InMemoryLogStore : ILogSink, ILogMaintenance, ILogQuery, I
             return new LogPage([], null, LogPageStatus.Available);
         }
 
-        if (Retired)
+        return null;
+    }
+
+    private static LogPage RetiredPage(LogCursor? cursor) => cursor is null
+        ? new LogPage([], null, LogPageStatus.Available)
+        : new LogPage([], null, LogPageStatus.Expired);
+
+    private LogPage? CursorFailurePage(LogCursor cursor)
+    {
+        if (cursor.StoreEpoch is { Length: > 0 } epoch
+            && !string.Equals(epoch, Epoch, StringComparison.Ordinal))
         {
-            return cursor is null
-                ? new LogPage([], null, LogPageStatus.Available)
-                : new LogPage([], null, LogPageStatus.Expired);
+            return new LogPage([], null, LogPageStatus.Expired);
         }
 
-        var after = cursor?.Position ?? 0;
-        if (cursor is { } supplied)
+        if (cursor.Position < floor || cursor.Position > PublishedThrough)
         {
-            if (supplied.StoreEpoch is { Length: > 0 } epoch
-                && !string.Equals(epoch, Epoch, StringComparison.Ordinal))
-            {
-                return new LogPage([], null, LogPageStatus.Expired);
-            }
-
-            if (after < floor || after > PublishedThrough)
-            {
-                return new LogPage([], null, LogPageStatus.Expired);
-            }
+            return new LogPage([], null, LogPageStatus.Expired);
         }
 
-        var matched = segments
+        return null;
+    }
+
+    private (long Position, LogRecord Record)[] QueryRecords(LogFilter filter, long after, int limit) =>
+        segments
             .SelectMany(segment => segment.Records)
-            .Where(entry => entry.Position > after)
-            .Where(entry => Matches(entry.Record, filter))
+            .Where(entry => entry.Position > after && Matches(entry.Record, filter))
             .OrderBy(entry => entry.Position)
             .Take(Math.Clamp(limit, 1, 500))
             .ToArray();
-        return new LogPage(
-            matched.Select(entry => entry.Record).ToArray(),
-            matched.Length == 0 ? null : new LogCursor(matched[^1].Position, Epoch),
-            LogPageStatus.Available);
-    }
 
     public void SealAll()
     {
-        foreach (var segment in segments)
+        foreach (Segment segment in segments)
         {
             segment.Sealed = true;
         }
@@ -448,10 +476,10 @@ internal sealed class InMemoryLogStore : ILogSink, ILogMaintenance, ILogQuery, I
 
     public void Age(long ticks)
     {
-        foreach (var segment in segments)
+        foreach (Segment segment in segments)
         {
             var records = new List<(long Position, LogRecord Record)>();
-            foreach (var entry in segment.Records)
+            foreach ((long Position, LogRecord Record) entry in segment.Records)
             {
                 records.Add((entry.Position, entry.Record with
                 {
@@ -466,7 +494,7 @@ internal sealed class InMemoryLogStore : ILogSink, ILogMaintenance, ILogQuery, I
 
     public void DeleteOldestSealed()
     {
-        var oldest = segments
+        Segment? oldest = segments
             .Where(segment => segment.Sealed)
             .OrderBy(segment => segment.Records[0].Record.Timestamp)
             .FirstOrDefault();
@@ -488,15 +516,22 @@ internal sealed class InMemoryLogStore : ILogSink, ILogMaintenance, ILogQuery, I
         floor = first == 0 ? PublishedThrough : first - 1;
     }
 
-    private static bool Matches(LogRecord record, LogFilter filter)
-    {
-        return (filter.MinimumLevel is not { } minimum || record.Level >= minimum)
-            && (filter.Subsystem is not { } subsystem || record.Subsystem == subsystem)
-            && (filter.CorrelationId is not { } correlation || record.CorrelationId == correlation)
-            && (filter.TaskRef is not { } taskRef || record.TaskRef == taskRef)
-            && (filter.Since is not { } since || record.Timestamp >= since)
-            && (filter.Until is not { } until || record.Timestamp <= until);
-    }
+    private static bool Matches(LogRecord record, LogFilter filter) =>
+        MatchesSeverity(record, filter)
+        && MatchesScope(record, filter)
+        && MatchesTime(record, filter);
+
+    private static bool MatchesSeverity(LogRecord record, LogFilter filter) =>
+        filter.MinimumLevel is not { } minimum || record.Level >= minimum;
+
+    private static bool MatchesScope(LogRecord record, LogFilter filter) =>
+        (filter.Subsystem is not { } subsystem || record.Subsystem == subsystem)
+        && (filter.CorrelationId is not { } correlation || record.CorrelationId == correlation)
+        && (filter.TaskRef is not { } taskRef || record.TaskRef == taskRef);
+
+    private static bool MatchesTime(LogRecord record, LogFilter filter) =>
+        (filter.Since is not { } since || record.Timestamp >= since)
+        && (filter.Until is not { } until || record.Timestamp <= until);
 
     public void Dispose()
     {
@@ -540,111 +575,104 @@ internal interface IStorageContract : IDisposable
 /// <summary>Test kind: contract harness over the real JSONL sink and query.</summary>
 internal sealed class JsonlStorageContract : IStorageContract
 {
-    private readonly string root;
-    private readonly TestClock clock;
-    private readonly JsonlSegmentSink sink;
     private readonly JsonlLogQuery query;
-    private readonly FileLogSegmentReader reader;
 
     public JsonlStorageContract(
         DateTimeOffset? start = null,
         LogRetentionPolicy? policy = null,
         string? existingRoot = null)
     {
-        root = existingRoot ?? LogStorageFixtures.NewRoot();
-        clock = TestClocks.Fixed(start ?? LogStorageFixtures.Start);
-        var layout = new LogStoreLayout(root);
-        sink = new JsonlSegmentSink(
-            clock,
+        Root = existingRoot ?? LogStorageFixtures.NewRoot();
+        Clock = TestClocks.Fixed(start ?? LogStorageFixtures.Start);
+        var layout = new LogStoreLayout(Root);
+        Sink = new JsonlSegmentSink(
+            Clock,
             layout,
             LogStorageFixtures.Catalog(),
             new FleetRedactor(),
             policy: policy ?? LogStorageFixtures.Policy());
-        reader = new FileLogSegmentReader(layout, new LogStoreLeases());
+        Reader = new FileLogSegmentReader(layout, new LogStoreLeases());
         query = new JsonlLogQuery(
-            new LogStoreDescriptor(root),
-            reader,
+            new LogStoreDescriptor(Root),
+            Reader,
             LogStorageFixtures.Catalog(),
-            clock);
+            Clock);
     }
 
-    public long PublishedThrough => sink.PublishedThrough;
+    public long PublishedThrough => Sink.PublishedThrough;
 
-    public long RetentionFloor => sink.RetentionFloor;
+    public long RetentionFloor => Sink.RetentionFloor;
 
-    public string Root => root;
+    public string Root { get; }
 
-    public DateTimeOffset Now => clock.UtcNow;
+    public DateTimeOffset Now => Clock.UtcNow;
 
-    public void Advance(TimeSpan by) => clock.Advance(by);
+    public void Advance(TimeSpan by) => Clock.Advance(by);
 
-    public TestClock Clock => clock;
+    public TestClock Clock { get; }
 
-    public JsonlSegmentSink Sink => sink;
+    public JsonlSegmentSink Sink { get; }
 
-    public FileLogSegmentReader Reader => reader;
+    public FileLogSegmentReader Reader { get; }
 
     public void Append(IReadOnlyList<LogRecord> records) =>
-        sink.AppendBatchAsync(records.ToArray(), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        Sink.AppendBatchAsync(records.ToArray(), CancellationToken.None).AsTask().GetAwaiter().GetResult();
 
     public void SealAll()
     {
-        clock.Advance(TimeSpan.FromMinutes(6));
-        sink.SealStaleAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        Clock.Advance(TimeSpan.FromMinutes(6));
+        Sink.SealStaleAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
     }
 
     public void ApplyRetention() =>
-        sink.ApplyRetentionAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        Sink.ApplyRetentionAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
 
     public LogPage Query(LogFilter filter, LogCursor? cursor, int limit) =>
         query.ReadPage(filter, cursor, limit);
 
-    public string Snapshot() => LogStorageFixtures.Snapshot(root);
+    public string Snapshot() => LogStorageFixtures.Snapshot(Root);
 
     public void Dispose()
     {
-        sink.Dispose();
-        LogStorageFixtures.DeleteQuietly(root);
+        Sink.Dispose();
+        LogStorageFixtures.DeleteQuietly(Root);
     }
 }
 
 /// <summary>Test kind: contract harness over the in-memory reference.</summary>
 internal sealed class MemoryStorageContract : IStorageContract
 {
-    private readonly InMemoryLogStore store;
-    private readonly TestClock clock;
-
     public MemoryStorageContract(DateTimeOffset? start = null, LogRetentionPolicy? policy = null)
     {
-        clock = TestClocks.Fixed(start ?? LogStorageFixtures.Start);
-        store = new InMemoryLogStore(policy ?? LogStorageFixtures.Policy());
+        Clock = TestClocks.Fixed(start ?? LogStorageFixtures.Start);
+        Store = new InMemoryLogStore(policy ?? LogStorageFixtures.Policy());
     }
 
-    public long PublishedThrough => store.PublishedThrough;
+    public long PublishedThrough => Store.PublishedThrough;
 
-    public long RetentionFloor => store.RetentionFloor;
+    public long RetentionFloor => Store.RetentionFloor;
 
-    public DateTimeOffset Now => clock.UtcNow;
+    public DateTimeOffset Now => Clock.UtcNow;
 
-    public void Advance(TimeSpan by) => clock.Advance(by);
+    public void Advance(TimeSpan by) => Clock.Advance(by);
 
-    public TestClock Clock => clock;
+    public TestClock Clock { get; }
 
-    public InMemoryLogStore Store => store;
+    public InMemoryLogStore Store { get; }
 
     public void Append(IReadOnlyList<LogRecord> records) =>
-        store.AppendBatchAsync(records.ToArray(), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+        Store.AppendBatchAsync(records.ToArray(), CancellationToken.None).AsTask().GetAwaiter().GetResult();
 
     public void SealAll()
     {
-        clock.Advance(TimeSpan.FromMinutes(6));
-        store.SealAll();
+        Clock.Advance(TimeSpan.FromMinutes(6));
+        Store.SealAll();
     }
 
-    public void ApplyRetention() => store.ApplyRetention(clock.UtcNow);
+    public void ApplyRetention() => Store.ApplyRetention(Clock.UtcNow);
 
     public LogPage Query(LogFilter filter, LogCursor? cursor, int limit) =>
-        store.ReadPage(filter, cursor, limit);
+        Store.ReadPage(filter, cursor, limit);
 
     public string Snapshot() => "memory";
 

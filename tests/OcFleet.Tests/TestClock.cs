@@ -46,8 +46,8 @@ public sealed class TestClockTests
     public void SleepAdvancesUtcNowByTheSleptDuration()
     {
         // Arrange
-        var clock = TestClocks.Fixed("2026-01-02T03:04:05Z");
-        var start = clock.UtcNow;
+        TestClock clock = TestClocks.Fixed("2026-01-02T03:04:05Z");
+        DateTimeOffset start = clock.UtcNow;
 
         // Act
         clock.Sleep(TimeSpan.FromSeconds(30));

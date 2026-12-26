@@ -18,10 +18,10 @@ public abstract class BoardStoreFactoryContract : IDisposable
     public void CreateReturnsAStoreForTheRoot()
     {
         // Arrange
-        var factory = CreateFactory();
+        IBoardStoreFactory factory = CreateFactory();
 
         // Act
-        var store = factory.Create(Root);
+        IBoardStore store = factory.Create(Root);
 
         // Assert
         Assert.Equal(FleetRoot.BoardPath(Root), store.DatabasePath);
@@ -31,8 +31,8 @@ public abstract class BoardStoreFactoryContract : IDisposable
     public void CreateReturnsAStoreThatInitializesTheBoard()
     {
         // Arrange
-        var factory = CreateFactory();
-        var store = factory.Create(Root);
+        IBoardStoreFactory factory = CreateFactory();
+        IBoardStore store = factory.Create(Root);
 
         // Act
         store.EnsureCreated();
@@ -47,10 +47,10 @@ public abstract class BoardStoreFactoryContract : IDisposable
         // Arrange
         var blocked = Path.Combine(Root, "blocked");
         File.WriteAllText(blocked, "not a directory");
-        var factory = CreateFactory();
+        IBoardStoreFactory factory = CreateFactory();
 
         // Act
-        var attempt = () => factory.Create(blocked);
+        Func<IBoardStore> attempt = () => factory.Create(blocked);
 
         // Assert
         Assert.ThrowsAny<IOException>(attempt);
@@ -58,8 +58,16 @@ public abstract class BoardStoreFactoryContract : IDisposable
 
     public void Dispose()
     {
-        _fixture.Dispose();
+        Dispose(disposing: true);
         GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _fixture.Dispose();
+        }
     }
 }
 
@@ -94,10 +102,10 @@ public sealed class CrashBoardStoreFactoryContract
         var factory = new CrashBoardStoreFactory();
 
         // Act
-        var attempt = () => factory.Create("/repo");
+        Func<IBoardStore> attempt = () => factory.Create("/repo");
 
         // Assert
-        var error = Assert.ThrowsAny<IOException>(attempt);
+        IOException error = Assert.ThrowsAny<IOException>(attempt);
         Assert.Contains("board storage unavailable", error.Message, StringComparison.Ordinal);
     }
 }
