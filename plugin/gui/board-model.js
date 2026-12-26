@@ -971,6 +971,30 @@ function toggledView(mode, surface) {
     return { mode: mode === "popup" ? "side" : "popup", forced: false }
 }
 
+function loopRestartToast(reply) {
+    const source = reply || {}
+    const next = source.next_step ? ` ${source.next_step}` : ""
+    switch (source.action) {
+        case "restarted": {
+            const text = `Loop restarted. New session ${source.session ?? "unknown"}.`
+            return source.retirement_failed
+                ? { text: `${text} The old session could not be retired.${next}`, variant: "default" }
+                : { text, variant: "success" }
+        }
+        case "already_replaced":
+            return { text: `Loop already replaced. Live session ${source.session ?? "unknown"}.`, variant: "default" }
+        case "busy":
+            return { text: `Another loop operation is running.${next}`, variant: "default" }
+        case "no_session":
+            return { text: `No live loop session.${next}`, variant: "default" }
+        default:
+            return {
+                text: `Loop restart failed: ${source.error ?? source.action ?? "unknown error"}.${next}`,
+                variant: "error",
+            }
+    }
+}
+
 function initialBoardState() {
     return {
         tasks: [],
@@ -978,6 +1002,7 @@ function initialBoardState() {
         loop: null,
         loaded: false,
         refreshing: false,
+        restarting: false,
         fleetMissing: false,
         filter: "",
         tagFilters: { board: [], lanes: {} },
@@ -1060,6 +1085,7 @@ function boardModel(state, signalVersion) {
         loaded: Boolean(state.loaded),
         loading,
         refreshing: Boolean(state.refreshing),
+        restarting: Boolean(state.restarting),
         busy: Boolean(state.busy),
         canAct:
             !state.busy &&
@@ -1163,6 +1189,7 @@ module.exports = {
     glossaryModel,
     initialBoardState,
     loadLine,
+    loopRestartToast,
     message,
     otherDirection,
     preferredView,

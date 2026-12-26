@@ -58,6 +58,7 @@ function createBoardController(ports) {
         orchestratorId,
         flipColumnSort,
         initialBoardState,
+        loopRestartToast,
         message,
         preferredView,
         sortChoiceOptions,
@@ -74,6 +75,7 @@ function createBoardController(ports) {
     let loadSeq = 0
     let detailSeq = 0
     let refreshInFlight = false
+    let restarting = false
     const syncDrafts = new Map()
 
     const shell = ports.shellFactory({
@@ -304,6 +306,34 @@ function createBoardController(ports) {
 
     function pauseFleet() {
         return lifecycle((controller) => controller.pauseFleet(), "Auto ticks paused.")
+    }
+
+    async function restartLoop(session) {
+        if (restarting) return snapshot()
+        const root = requireRoot()
+        if (!root) return snapshot()
+        restarting = true
+        board = { ...board, restarting: true }
+        publish()
+        try {
+            const loop = board.loop || shell.state().loop
+            const expected = loop && loop.session
+            const parent = (session && session.id) || board.sessionId || ""
+            const options = {}
+            if (expected) options.expectedSession = expected
+            if (parent) options.parent = parent
+            const reply = await ports.bridge.command.restartLoop(root, options)
+            const toast = loopRestartToast(reply)
+            ports.notify(toast.text, toast.variant)
+            await loadBoard(root)
+        } catch (error) {
+            ports.notify(message(error), "error")
+        } finally {
+            restarting = false
+            board = { ...board, restarting: false }
+            publish()
+        }
+        return snapshot()
     }
 
     function resumeFleet() {
@@ -1669,6 +1699,7 @@ function createBoardController(ports) {
         togglePause,
         pauseFleet,
         resumeFleet,
+        restartLoop,
         add,
         search,
         setFilter,

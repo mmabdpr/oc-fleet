@@ -97,6 +97,11 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   Mobile asserts `mobile` placement at 500px and columns in one fixed-width row:
   230px each, same vertical position, left to right, `overflowX: auto` with
   `scrollWidth > clientWidth`, no wrap.
+- Long-list toolbar: a populated fixture with 18 long-title Done tasks is checked
+  at 360px, 500px, and 623px. The analyzer reports no layout violations, the
+  `Restart loop` control stays inside the wrapped toolbar row, columns remain in
+  one horizontal row, all 18 Done cards render, and the panel and Done card list
+  keep their vertical scroll configuration.
 - Task detail: `gui-side-task-detail` (overlay `host-dialog-task` with the board
   mounted: `fleet-columns` and `host-dialog-task-frame` present) and
   `gui-inbox-task-detail` (board dialog and `fleet-columns` absent,
@@ -117,7 +122,9 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   buttons, each asserting no layout violations and canonical labels.
 - TUI: 150x45 populated panel, empty, loading, error, blocked, open sort dialog,
   orchestrator open and return actions, and the TUI help dialog; narrow 80x50
-  panel and 150x45 popup populated only.
+  panel and 150x45 popup populated only. Populated frames include the
+  accent-colored `[ restart loop ]` toolbar control and the `/fleet restart-loop`
+  footer hint.
 - Seeded regressions run through the real plugin and are asserted directly
   (see [seeded fixtures](#seeded-regression-fixtures)).
 

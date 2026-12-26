@@ -223,6 +223,104 @@ const cases: readonly ContractCase<RpcContractSubject>[] = [
         },
     },
     {
+        name: "command restartLoop sends the dedicated restart_loop RPC with the expected session and parent",
+        async run(_t, subject) {
+            // Arrange
+            const root = " /repo "
+
+            // Act
+            const result = await subject.bridge.command.restartLoop(root, {
+                expectedSession: "ses_loop",
+                parent: "ses_main",
+            })
+
+            // Assert
+            assert.deepEqual(result, {
+                ok: true,
+                action: "restarted",
+                session: "ses_loop_restart",
+                previous_session: "ses_loop",
+            })
+            assert.deepEqual(subject.calls().at(-1), {
+                rpcId: "oc-fleet",
+                method: "restart_loop",
+                input: { root: "/repo", expected_session: "ses_loop", parent: "ses_main" },
+                directory: "/repo",
+            })
+        },
+    },
+    {
+        name: "command restartLoop omits absent optional fields from the restart_loop RPC input",
+        async run(_t, subject) {
+            // Arrange
+            const root = "/repo"
+
+            // Act
+            await subject.bridge.command.restartLoop(root)
+
+            // Assert
+            assert.deepEqual(subject.calls().at(-1), {
+                rpcId: "oc-fleet",
+                method: "restart_loop",
+                input: { root: "/repo" },
+                directory: "/repo",
+            })
+        },
+    },
+    {
+        name: "guardrail: the query port exposes no restartLoop entry point",
+        async run(_t, subject) {
+            // Arrange
+            const query = subject.bridge.query as unknown as Record<string, unknown>
+
+            // Act
+            const restartLoop = query.restartLoop
+
+            // Assert
+            assert.equal(restartLoop, undefined)
+        },
+    },
+    {
+        name: "guardrail: a query call cannot invoke restart_loop",
+        async run(_t, subject) {
+            // Arrange
+            const before = subject.calls().length
+            let failure: unknown
+
+            // Act
+            try {
+                subject.bridge.query.call("/repo", "restart_loop", { root: "/repo" })
+            } catch (error) {
+                failure = error
+            }
+
+            // Assert
+            assert.ok(failure instanceof Error)
+            assert.match(failure.message, /query cannot invoke "restart_loop"/)
+            assert.equal(subject.calls().length, before)
+        },
+    },
+    {
+        name: "guardrail: a command call cannot invoke restart_loop outside command.restartLoop",
+        async run(_t, subject) {
+            // Arrange
+            const before = subject.calls().length
+            let failure: unknown
+
+            // Act
+            try {
+                subject.bridge.command.call("/repo", "restart_loop", { root: "/repo" })
+            } catch (error) {
+                failure = error
+            }
+
+            // Assert
+            assert.ok(failure instanceof Error)
+            assert.match(failure.message, /command cannot invoke "restart_loop"/)
+            assert.equal(subject.calls().length, before)
+        },
+    },
+    {
         name: "query call forwards a read-only engine method through the server call handler",
         async run(_t, subject) {
             // Arrange

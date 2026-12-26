@@ -1,5 +1,9 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import { dirname, join } from "node:path"
 import test from "node:test"
+import { fileURLToPath } from "node:url"
 import {
     createFailingLayoutHostFixture,
     createFailingRpcHostFixture,
@@ -44,11 +48,23 @@ type WindowHalf = {
     setup(ctx: PsychoscriptHostContext): void
 }
 
+// Resolve the entry the Desktop host loads: package export ./gui-experimental
+// points at plugin.toml, whose entry names the shipped GUI module.
+function packageExportEntryPath(): string {
+    const pluginRoot = fileURLToPath(new URL("../", import.meta.url))
+    const requireFromPlugin = createRequire(join(pluginRoot, "package.json"))
+    const manifestPath = requireFromPlugin.resolve("oc-fleet/gui-experimental")
+    const manifest = readFileSync(manifestPath, "utf8")
+    const entry = /^entry\s*=\s*"([^"]+)"$/m.exec(manifest)?.[1]
+    if (!entry) throw new Error("plugin.toml does not declare an entry")
+    return join(dirname(manifestPath), entry)
+}
+
 // The installed Psychoscript VM exposes bare globals declared by the host
 // contract (`task`) and has no Node `globalThis`. Match that scope by passing
 // `task` as the only bare global and shadowing `globalThis` with undefined.
 function loadWindowHalf(task: FakeTask["task"]): WindowHalf {
-    return loadPsychoscript<WindowHalf>(psychoscriptPath("init.js"), {
+    return loadPsychoscript<WindowHalf>(packageExportEntryPath(), {
         modules: {
             "@opencode/plugin": {
                 defineWindow(setup: (ctx: PsychoscriptHostContext) => void): WindowHalf {
@@ -160,6 +176,22 @@ async function pressNodeButton(node: FakeUiNode, key: string, task: FakeTask): P
     const button = findUiNode(node, key)
     const onPress = button?.props.onPress
     if (typeof onPress !== "function") throw new Error(`missing button handler: ${key}`)
+    onPress()
+    await task.runAll()
+}
+
+async function activateDialogButton(
+    dialog: PsychoscriptDialogSpec,
+    task: FakeTask,
+    key: string,
+    data: { sessionId: string; directory: string },
+    view: FakeView = createFakeView().view,
+): Promise<void> {
+    const node = dialog.render(view, { data })
+    if (!node) throw new Error("dialog render returned no node")
+    const button = findUiNode(node, key)
+    const onPress = button?.props.onPress
+    if (typeof onPress !== "function") throw new Error(`missing dialog button handler: ${key}`)
     onPress()
     await task.runAll()
 }
@@ -1636,6 +1668,145 @@ test("keeps the loop and orchestrator actions out of the toolbar when the Fleet 
     assert.equal(findUiNode(node, "fleet-open-orchestrator"), undefined)
 })
 
+test("the packaged GUI sidebar Restart loop button restarts the loop, names the new session, and refreshes loop state", async () => {
+    // Arrange
+    let loopSession = "ses_loop"
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: rpcWith({
+            loop: () => ({ paused: false, running: true, ticks: 3, session: loopSession }),
+            restart_loop: () => {
+                loopSession = "ses_new"
+                return { ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" }
+            },
+        }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-restart-loop")
+
+    // Assert
+    assert.deepEqual(
+        fixture.rpcCalls
+            .filter((call) => call.method === "restart_loop")
+            .map((call) => ({ method: call.method, input: call.input, directory: call.options?.directory })),
+        [
+            {
+                method: "restart_loop",
+                input: { root: "/repo", expected_session: "ses_loop", parent: "ses_main" },
+                directory: "/repo",
+            },
+        ],
+    )
+    assert.equal(fixture.rpcCalls.filter((call) => call.method === "loop").length, 1)
+    assert.deepEqual(fixture.toastCalls.at(-1), {
+        title: "Loop restarted. New session ses_new.",
+        variant: "success",
+    })
+})
+
+test("the packaged GUI popup Restart loop button sends restart_loop and toasts the fresh session", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [],
+        rpc: rpcWith({
+            loop: { paused: false, running: true, ticks: 3, session: "ses_loop" },
+            restart_loop: { ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" },
+        }),
+    })
+    const { task, dialog, command } = startPlugin(fixture)
+    await runCommand(command("open"), task)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateDialogButton(dialog, task, "fleet-restart-loop", { sessionId: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(
+        fixture.rpcCalls.filter((call) => call.method === "restart_loop").map((call) => call.input),
+        [{ root: "/repo", expected_session: "ses_loop", parent: "ses_main" }],
+    )
+    assert.deepEqual(fixture.toastCalls.at(-1), {
+        title: "Loop restarted. New session ses_new.",
+        variant: "success",
+    })
+})
+
+test("the packaged GUI Inbox popup Restart loop button sends restart_loop and toasts the fresh session", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        narrow: false,
+        tabs: [],
+        rpc: rpcWith({
+            loop: { paused: false, running: true, ticks: 3, session: "ses_loop" },
+            restart_loop: { ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" },
+        }),
+    })
+    const { task, dialog, command } = startPlugin(fixture)
+    await runCommand(command("open"), task)
+    fixture.rpcCalls.length = 0
+
+    // Act
+    await activateDialogButton(dialog, task, "fleet-restart-loop", { sessionId: "ses_main", directory: "/repo" })
+
+    // Assert
+    assert.deepEqual(
+        fixture.rpcCalls.filter((call) => call.method === "restart_loop").map((call) => call.input),
+        [{ root: "/repo", expected_session: "ses_loop", parent: "ses_main" }],
+    )
+    assert.deepEqual(fixture.toastCalls.at(-1), {
+        title: "Loop restarted. New session ses_new.",
+        variant: "success",
+    })
+})
+
+test("the Restart loop button shows loading and blocks repeat presses while a restart is in flight", async () => {
+    // Arrange
+    let resolveRestart: (value: unknown) => void = () => {}
+    const restartPromise = new Promise((resolve) => {
+        resolveRestart = resolve
+    })
+    const fixture = createPsychoscriptHostFixture({
+        routed,
+        tabs: [{ sessionId: "ses_main" }],
+        rpc: rpcWith({
+            loop: { paused: false, running: true, ticks: 3, session: "ses_loop" },
+            restart_loop: () => restartPromise,
+        }),
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+    const view = createFakeView().view
+    const button = findUiNode(renderedNode(panel, view), "fleet-restart-loop")
+    const onPress = button?.props.onPress
+    if (typeof onPress !== "function") throw new Error("missing Restart loop button")
+
+    // Act
+    onPress()
+    const pending = task.runNext()
+    await Promise.resolve()
+    onPress()
+    await task.runNext()
+    const busyButton = findUiNode(renderedNode(panel, view), "fleet-restart-loop")
+    resolveRestart({ ok: true, action: "restarted", session: "ses_new", previous_session: "ses_loop" })
+    await pending
+    await task.runAll()
+
+    // Assert
+    assert.equal(busyButton?.props.disabled, true)
+    assert.equal(busyButton?.props.loading, true)
+    assert.equal(fixture.rpcCalls.filter((call) => call.method === "restart_loop").length, 1)
+    assert.deepEqual(fixture.toastCalls.at(-1), {
+        title: "Loop restarted. New session ses_new.",
+        variant: "success",
+    })
+})
+
 test("the popup dialog renderer keeps compact fixed-width columns in a horizontal row", async () => {
     // Arrange
     const fixture = createPsychoscriptHostFixture({ routed, tabs: [] })
@@ -1897,6 +2068,7 @@ function detailHandlers(): BoardViewHandlers {
         tick: noop,
         pause: noop,
         resume: noop,
+        restartLoop: noop,
         add: noop,
         search: noop,
         clearFilter: noop,
@@ -2219,6 +2391,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         loaded: true,
         refreshing: false,
         busy: false,
+        restarting: false,
         canAct: true,
         paused: false,
         filter: "",
@@ -2252,6 +2425,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         tick: noop,
         pause: noop,
         resume: noop,
+        restartLoop: noop,
         add: noop,
         search: noop,
         clearFilter: noop,

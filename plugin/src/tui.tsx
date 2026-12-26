@@ -153,7 +153,7 @@ const FOOTER_HINTS_HEAD = [
     "r refresh/check again · / filter · v view · esc close",
     "/fleet maintenance · /fleet sync",
 ]
-const TAG_HINT = "g board tags · f lane tags"
+const TAG_HINT = "g/f tags · /fleet restart-loop"
 const TICK_HINT = "t tick · p pause/resume · s sort · d direction · y link sorts"
 
 export function footerHintLines(viewMode: ViewMode): string[] {
@@ -701,7 +701,7 @@ function BoardPanel(props: {
                     <text fg={muted} onMouseDown={() => void controller.togglePause()}>
                         {board().status?.paused ? "[ resume ]" : "[ pause ]"}
                     </text>
-                    <text fg={muted} onMouseDown={() => void controller.restartLoop()}>
+                    <text fg={accent} onMouseDown={() => void controller.restartLoop()}>
                         [ restart loop ]
                     </text>
                     <Show when={board().loop?.session}>

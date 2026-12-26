@@ -90,6 +90,7 @@ export type BridgeModule = {
         }
         command: {
             tick(root: string, options?: { force?: boolean; parent?: string }): Promise<unknown>
+            restartLoop(root: string, options?: { expectedSession?: string; parent?: string }): Promise<unknown>
             pause(root: string): Promise<unknown>
             resume(root: string): Promise<unknown>
             ensure(root: string): Promise<unknown>
@@ -274,6 +275,7 @@ export type BoardState = {
     loop: BoardLoop | null
     loaded: boolean
     refreshing: boolean
+    restarting?: boolean
     fleetMissing: boolean
     filter: string
     tagFilters?: TagFilters
@@ -325,6 +327,7 @@ export type BoardModel = {
     missing: boolean
     loaded: boolean
     refreshing: boolean
+    restarting: boolean
     busy: boolean
     canAct: boolean
     paused: boolean
@@ -483,6 +486,16 @@ export type BoardModelModule = {
     glossaryModel(glossary: BoardState["glossary"]): NonNullable<BoardModel["glossary"]>
     initialBoardState(): BoardState
     loadLine(status: BoardStatus): string
+    loopRestartToast(reply: {
+        ok?: boolean
+        action?: string
+        session?: string
+        previous_session?: string
+        paused?: boolean
+        retirement_failed?: boolean
+        error?: string
+        next_step?: string
+    }): { text: string; variant: "default" | "success" | "error" }
     message(error: unknown): string
     otherDirection(direction: string): string
     preferredView(
@@ -546,6 +559,7 @@ export type BoardControllerPorts = {
             call(root: string, method: string, params?: Record<string, unknown>): Promise<unknown>
         }
         command: ShellCommandPort & {
+            restartLoop(root: string, options?: { expectedSession?: string; parent?: string }): Promise<unknown>
             call(root: string, method: string, params?: Record<string, unknown>): Promise<unknown>
         }
     }
@@ -576,6 +590,7 @@ export type BoardController = {
     togglePause(): Promise<BoardState>
     pauseFleet(): Promise<BoardState>
     resumeFleet(): Promise<BoardState>
+    restartLoop(session?: BoardSession | null): Promise<BoardState>
     add(): Promise<BoardState>
     search(): Promise<BoardState>
     setFilter(value: unknown): BoardState
@@ -631,6 +646,7 @@ export type BoardViewHandlers = {
     tick: () => void
     pause: () => void
     resume: () => void
+    restartLoop: () => void
     add: () => void
     search: () => void
     clearFilter: () => void
@@ -977,6 +993,13 @@ export function defaultRpcOutput(request: { method: string; input: Record<string
             }
         case "loop":
             return { paused: false, ticks: 3 }
+        case "restart_loop":
+            return {
+                ok: true,
+                action: "restarted",
+                session: "ses_loop_restart",
+                previous_session: "ses_loop",
+            }
         case "tick":
             return { started: true, session: "ses_loop" }
         case "pause":
