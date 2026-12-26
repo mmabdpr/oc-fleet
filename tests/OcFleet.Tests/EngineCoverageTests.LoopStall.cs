@@ -210,7 +210,7 @@ public sealed partial class EngineCoverageTests
     // Test kind: collaboration test; doctor describes disabled and idle states.
     [Theory]
     [InlineData("""{"loop_stall_minutes":0}""", "disabled")]
-    [InlineData("""{}""", "idle")]
+    [InlineData("{}", "idle")]
     public void DoctorDescribesTheNonStalledStates(string config, string expected)
     {
         // Arrange
