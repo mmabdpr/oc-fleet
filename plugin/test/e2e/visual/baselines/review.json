@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Rebased glossary label fixes onto current dev; refresh reviewed baselines for In progress headings, orchestrator actions, and tag filter layout.",
+  "note": "Reviewed baselines after restoring compact toolbar; selected-VM analyzer measured 230px column header at 14px title/4px gap/8px pad needs 245px vs 212px and loading/error counts still need 227px at 11px title/2px gap, so 10px title/2px gap/2px pad fits 222px of 224px; inspected screenshots",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -89,7 +89,7 @@
     },
     {
       "path": "screenshots/gui/gui-inbox-popup.png",
-      "sha256": "9295daf2ef8c3d8e86a3f01d49920b55a5dc7259f98cb5b7b6639e99759a0dc8"
+      "sha256": "92db0072567a110d7abda61a7205a7b2c7321c176e929d954081110a8907d29c"
     },
     {
       "path": "screenshots/gui/gui-inbox-task-detail.png",
@@ -97,31 +97,31 @@
     },
     {
       "path": "screenshots/gui/gui-mobile.png",
-      "sha256": "36c4a1732a912f96add89ddb3b72fc05d339d9076879e1482f77840ecf955b48"
+      "sha256": "171f7ad36abb0b867f29c4eae5b091b1c34bd4cd62dc5235dba41d864ad82b3c"
     },
     {
       "path": "screenshots/gui/gui-narrow-side.png",
-      "sha256": "a5aca7893066945c371082069248e4df07cd609aae257900b4580f3b58c69e11"
+      "sha256": "2271c240e93a476929257aaa35a16d718e9b3879b9b25c6baa180151bd7e49f4"
     },
     {
       "path": "screenshots/gui/gui-popup.png",
-      "sha256": "0a76ac307e27bce2e87f542b4190dc5f8c89a57c3e4a5042c1b023026deb3e73"
+      "sha256": "02b7ea42766a5d7e7fd304f7ee2aaf33fd3256fd4608af365c7c6b9cbf97bd61"
     },
     {
       "path": "screenshots/gui/gui-side-blocked.png",
-      "sha256": "e48336fab8b40f82f560da6faba65a636fb8360912fba3347c1f90ba9f6c7aba"
+      "sha256": "c54ccba7dffd94b01464c542e3ebffc1df3e84b98d1cd9b5ca0f0cd27defc02b"
     },
     {
       "path": "screenshots/gui/gui-side-empty.png",
-      "sha256": "67bf2e9384a4c7c7777d7db3274ba015bded67717451129bce66b986692bcb23"
+      "sha256": "fa0f717acd1cd5ff65944ae3aeb7fd6c81f0978b95d2731f5e2c42a58ab4a176"
     },
     {
       "path": "screenshots/gui/gui-side-error.png",
-      "sha256": "3b5ef3f51dc14328ed03f2244093df5d1ec69e608d6f30ec64362deaeb5c38cc"
+      "sha256": "406b787c86af8297bd9a9f560f36d190b8ea5f06ab418dcee168e837466ea9b2"
     },
     {
       "path": "screenshots/gui/gui-side-loading.png",
-      "sha256": "ed9dbccbb1cd2e897c92ad4aea1239882be0925a08720f1ec9c057ad8e9e258a"
+      "sha256": "5a276e6cf04f9cf789093a985a7f98a4fb8f686b06e187c95aadd027ebaa4208"
     },
     {
       "path": "screenshots/gui/gui-side-missing.png",
@@ -129,19 +129,19 @@
     },
     {
       "path": "screenshots/gui/gui-side-populated.png",
-      "sha256": "9fb1783f47f3f4e80888bd321167b1f83b9386c5f562658daf60e3dce495c5e7"
+      "sha256": "5816d451ff1499f5f3d80e8253e05a0c9a6441fada202e122a3d52fdde01c49d"
     },
     {
       "path": "screenshots/gui/gui-side-task-detail.png",
-      "sha256": "e1d5bb0e580e017d683c4fac6760456787b65aa28bf774dddcbd64e4baa4c7e8"
+      "sha256": "fd4540679ece7e4dc73b042198ca9838dfa3430879fd4d2c77d802158cf42295"
     },
     {
       "path": "screenshots/gui/gui-sort-dialog.png",
-      "sha256": "96318e0fbeac9f75a5c9bd2427b6e803ec53434b2b0275efa4450fa5f36430ae"
+      "sha256": "a538db082321af43af311fbc13ab49e8983bcc49c1dab3d1ca4338467698611c"
     },
     {
       "path": "screenshots/gui/gui-tokens.png",
-      "sha256": "7baeeebe686ffae01c9f576938f60ba1638df85aa576c567f0eb691c48c04f15"
+      "sha256": "6080b520fb48c6bb420d11881a6ed17d28866c20a595c9a04d5d0c58bfcc7902"
     },
     {
       "path": "screenshots/tui/tui-blocked.svg",
