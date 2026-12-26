@@ -45,21 +45,26 @@ public enum VerificationStatus
     Fail,
 }
 
-public static class FleetValues
+public static partial class FleetValues
 {
     public const int CommitSubjectWidth = 100;
 
-    private static readonly Regex TaskPrefix = new(
-        @"^\s*(?:task|board|fleet|t)-\d+\s*[:：\-–—]\s*",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly string[] IssuePrefixes = ["gh-", "gl-", "github-", "gitlab-"];
 
-    private static readonly Regex TaskId = new(
-        @"\b(?:task|board|fleet|t)-\d+\b",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"^\s*(?:task|board|fleet|t)-\d+\s*[:：\-–—]\s*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex TaskPrefix();
 
-    private static readonly Regex Conventional = new(
-        @"^(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(?:\([^)]+\))?!?:\s+\S",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\b(?:task|board|fleet|t)-\d+\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex TaskId();
+
+    [GeneratedRegex(@"^(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(?:\([^)]+\))?!?:\s+\S", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex Conventional();
+
+    [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
+    private static partial Regex WhitespaceRun();
+
+    [GeneratedRegex(@"\s+(?:for|to|with|of|in|on|at|by)\s*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex TrailingPreposition();
 
     public static string ToDb(this TaskStatus value) => value switch
     {
@@ -70,6 +75,39 @@ public static class FleetValues
         TaskStatus.Done => "done",
         TaskStatus.Blocked => "blocked",
         TaskStatus.Cancelled => "cancelled",
+        _ => throw new ArgumentOutOfRangeException(nameof(value)),
+    };
+
+    public static string ToDb(this TaskSize value) => value switch
+    {
+        TaskSize.Xs => "XS",
+        TaskSize.S => "S",
+        TaskSize.M => "M",
+        TaskSize.L => "L",
+        _ => throw new ArgumentOutOfRangeException(nameof(value)),
+    };
+
+    public static string ToDb(this TaskRisk value) => value switch
+    {
+        TaskRisk.Trivial => "trivial",
+        TaskRisk.Standard => "standard",
+        TaskRisk.Risky => "risky",
+        _ => throw new ArgumentOutOfRangeException(nameof(value)),
+    };
+
+    public static string ToDb(this ReviewVerdict value) => value switch
+    {
+        ReviewVerdict.Approve => "APPROVE",
+        ReviewVerdict.ApproveWithNotes => "APPROVE_WITH_NOTES",
+        ReviewVerdict.Block => "BLOCK",
+        ReviewVerdict.Insufficient => "INSUFFICIENT",
+        _ => throw new ArgumentOutOfRangeException(nameof(value)),
+    };
+
+    public static string ToDb(this VerificationStatus value) => value switch
+    {
+        VerificationStatus.Pass => "PASS",
+        VerificationStatus.Fail => "FAIL",
         _ => throw new ArgumentOutOfRangeException(nameof(value)),
     };
 
@@ -85,30 +123,13 @@ public static class FleetValues
         _ => throw new FleetException($"unknown task status {value}", "invalid_task"),
     };
 
-    public static string ToDb(this TaskSize value) => value switch
-    {
-        TaskSize.Xs => "XS",
-        TaskSize.S => "S",
-        TaskSize.M => "M",
-        TaskSize.L => "L",
-        _ => throw new ArgumentOutOfRangeException(nameof(value)),
-    };
-
     public static TaskSize ParseSize(string value) => value.ToUpperInvariant() switch
     {
         "XS" => TaskSize.Xs,
         "S" => TaskSize.S,
         "M" => TaskSize.M,
         "L" => TaskSize.L,
-        _ => throw new FleetException($"size must be one of XS, S, M, L", "invalid_task"),
-    };
-
-    public static string ToDb(this TaskRisk value) => value switch
-    {
-        TaskRisk.Trivial => "trivial",
-        TaskRisk.Standard => "standard",
-        TaskRisk.Risky => "risky",
-        _ => throw new ArgumentOutOfRangeException(nameof(value)),
+        _ => throw new FleetException("size must be one of XS, S, M, L", "invalid_task"),
     };
 
     public static TaskRisk ParseRisk(string value) => value.ToLowerInvariant() switch
@@ -117,15 +138,6 @@ public static class FleetValues
         "standard" => TaskRisk.Standard,
         "risky" => TaskRisk.Risky,
         _ => throw new FleetException("risk must be trivial, standard, or risky", "invalid_task"),
-    };
-
-    public static string ToDb(this ReviewVerdict value) => value switch
-    {
-        ReviewVerdict.Approve => "APPROVE",
-        ReviewVerdict.ApproveWithNotes => "APPROVE_WITH_NOTES",
-        ReviewVerdict.Block => "BLOCK",
-        ReviewVerdict.Insufficient => "INSUFFICIENT",
-        _ => throw new ArgumentOutOfRangeException(nameof(value)),
     };
 
     public static ReviewVerdict ParseVerdict(string value)
@@ -142,13 +154,6 @@ public static class FleetValues
                 "invalid_verdict"),
         };
     }
-
-    public static string ToDb(this VerificationStatus value) => value switch
-    {
-        VerificationStatus.Pass => "PASS",
-        VerificationStatus.Fail => "FAIL",
-        _ => throw new ArgumentOutOfRangeException(nameof(value)),
-    };
 
     public static VerificationStatus ParseVerification(string value) =>
         value.Trim().ToUpperInvariant() switch
@@ -177,7 +182,7 @@ public static class FleetValues
     /// </summary>
     public static bool AsksForUserDecision(string? reason) =>
         !string.IsNullOrWhiteSpace(reason)
-        && UserDecisionPhrases.Any(phrase => reason.Contains(phrase, StringComparison.OrdinalIgnoreCase));
+        && Array.Exists(UserDecisionPhrases, phrase => reason.Contains(phrase, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Adds <see cref="NeedsUserDecisionTag"/> once, keeping existing tags. At
@@ -298,7 +303,7 @@ public static class FleetValues
     /// </summary>
     public static bool TouchesOverlap(IEnumerable<string> left, IEnumerable<string> right)
     {
-        var rightValues = right as IReadOnlyCollection<string> ?? right.ToArray();
+        IReadOnlyCollection<string> rightValues = right as IReadOnlyCollection<string> ?? right.ToArray();
         foreach (var leftValue in left)
         {
             var a = CleanTouch(leftValue);
@@ -315,28 +320,9 @@ public static class FleetValues
                     continue;
                 }
 
-                var aBase = BaseTouch(a);
-                var bBase = BaseTouch(b);
-                if (aBase.Length == 0 || bBase.Length == 0)
-                {
-                    continue;
-                }
-
-                if (string.Equals(aBase, bBase, StringComparison.Ordinal)
-                    || IsUnder(aBase, bBase)
-                    || IsUnder(bBase, aBase)
-                    || GlobMatch(a, b)
-                    || GlobMatch(b, a))
+                if (OverlapsCleaned(a, b))
                 {
                     return true;
-                }
-
-                if (HasWildcard(aBase) || HasWildcard(bBase))
-                {
-                    if (GlobMatch(a, b.TrimEnd('/') + "/**") || GlobMatch(b, a.TrimEnd('/') + "/**"))
-                    {
-                        return true;
-                    }
                 }
             }
         }
@@ -344,13 +330,36 @@ public static class FleetValues
         return false;
     }
 
+    private static bool OverlapsCleaned(string a, string b)
+    {
+        var aBase = BaseTouch(a);
+        var bBase = BaseTouch(b);
+        if (aBase.Length == 0 || bBase.Length == 0)
+        {
+            return false;
+        }
+
+        return DirectlyOverlaps(a, b, aBase, bBase) || WildcardOverlaps(a, b, aBase, bBase);
+    }
+
+    private static bool DirectlyOverlaps(string a, string b, string aBase, string bBase) =>
+        string.Equals(aBase, bBase, StringComparison.Ordinal)
+        || IsUnder(aBase, bBase)
+        || IsUnder(bBase, aBase)
+        || GlobMatch(a, b)
+        || GlobMatch(b, a);
+
+    private static bool WildcardOverlaps(string a, string b, string aBase, string bBase) =>
+        (HasWildcard(aBase) || HasWildcard(bBase))
+        && (GlobMatch(a, b.TrimEnd('/') + "/**") || GlobMatch(b, a.TrimEnd('/') + "/**"));
+
     /// <summary>
     /// Remove a leading board task prefix such as <c>T-0012:</c> from a title
     /// before any other sanitization runs, so the prefix is stripped rather
     /// than redacted into the public text.
     /// </summary>
     internal static string StripTaskPrefix(string? title) =>
-        TaskPrefix.Replace((title ?? string.Empty).Trim(), string.Empty);
+        TaskPrefix().Replace((title ?? string.Empty).Trim(), string.Empty);
 
     /// <summary>
     /// Product commit subjects are Conventional Commits. Task identifiers and
@@ -360,19 +369,17 @@ public static class FleetValues
     public static string CommitSubject(string title)
     {
         var text = StripTaskPrefix(title);
-        text = TaskId.Replace(text, string.Empty);
-        text = Regex.Replace(text, @"\s+", " ", RegexOptions.CultureInvariant).Trim(' ', '-', ':');
-        text = Regex.Replace(
-            text,
-            @"\s+(?:for|to|with|of|in|on|at|by)\s*$",
-            string.Empty,
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Trim(' ', '-', ':');
+        text = TaskId().Replace(text, string.Empty);
+        text = WhitespaceRun().Replace(text, " ").Trim(' ', '-', ':');
+        text = TrailingPreposition()
+            .Replace(text, string.Empty)
+            .Trim(' ', '-', ':');
         if (text.Length == 0)
         {
             text = "update repository";
         }
 
-        if (!Conventional.IsMatch(text))
+        if (!Conventional().IsMatch(text))
         {
             text = "chore: " + text;
         }
@@ -409,7 +416,7 @@ public static class FleetValues
         }
 
         var collapsed = string.Join(' ', trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        return collapsed.Length <= width ? collapsed : string.Concat(collapsed.AsSpan(0, Math.Max(0, width - 1)), "…");
+        return collapsed.Length <= width ? collapsed : $"{collapsed.AsSpan(0, Math.Max(0, width - 1))}…";
     }
 
     private static string? NormalizeCommitReference(string? reference)
@@ -425,23 +432,22 @@ public static class FleetValues
             return "#" + text;
         }
 
-        if ((text[0] is '#' or '!') && text[1..].Length > 0 && text[1..].All(char.IsAsciiDigit))
+        if (IsHashOrBangReference(text))
         {
             return text;
         }
 
-        foreach (var prefix in (string[])["gh-", "gl-", "github-", "gitlab-"])
-        {
-            if (text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                && text[prefix.Length..].Length > 0
-                && text[prefix.Length..].All(char.IsAsciiDigit))
-            {
-                return text;
-            }
-        }
-
-        return null;
+        return HasPrefixedIssueNumber(text) ? text : null;
     }
+
+    private static bool IsHashOrBangReference(string text) =>
+        (text[0] is '#' or '!') && text[1..].Length > 0 && text[1..].All(char.IsAsciiDigit);
+
+    private static bool HasPrefixedIssueNumber(string text) =>
+        Array.Exists(IssuePrefixes, prefix =>
+            text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            && text[prefix.Length..].Length > 0
+            && text[prefix.Length..].All(char.IsAsciiDigit));
 
     private static bool EndsWithCommitReference(string subject, string reference) =>
         subject.EndsWith(reference, StringComparison.OrdinalIgnoreCase)
@@ -591,7 +597,7 @@ public static class FleetTime
             value,
             CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-            out var parsed)
+            out DateTimeOffset parsed)
             ? parsed
             : null;
     }

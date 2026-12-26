@@ -41,7 +41,7 @@ public readonly record struct DeliveryBodyVerdict(bool Ok, string Reason);
 /// file paths under generic headings adds nothing the diff does not show, so
 /// it is rejected with an actionable reason.
 /// </summary>
-public static class DeliveryBodyPolicy
+public static partial class DeliveryBodyPolicy
 {
     private const string Guidance =
         "explain why the change was made, what it does in behavior terms, "
@@ -49,10 +49,10 @@ public static class DeliveryBodyPolicy
 
     private static readonly string[] DefaultPlaceholders =
     [
-        @"see (the )?(pull|merge) request",
+        "see (the )?(pull|merge) request",
         @"^\W*(tbd|todo|n/?a|none|wip)\W*$",
-        @"no description (provided|given)",
-        @"lorem ipsum",
+        "no description (provided|given)",
+        "lorem ipsum",
     ];
 
     private static readonly string[] DefaultPaths =
@@ -61,17 +61,14 @@ public static class DeliveryBodyPolicy
         @"^\S+\.[a-z0-9]{1,8}$",
     ];
 
-    private static readonly Regex Heading = new(
-        @"^#{1,6}\s*(?<title>.*?)\s*#*$",
-        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    [GeneratedRegex(@"^#{1,6}\s*(?<title>.*?)\s*#*$", RegexOptions.CultureInvariant)]
+    private static partial Regex Heading();
 
-    private static readonly Regex Bullet = new(
-        @"^(?:[-*+]|\d+[.)])\s+",
-        RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    [GeneratedRegex(@"^(?:[-*+]|\d+[.)])\s+", RegexOptions.CultureInvariant)]
+    private static partial Regex Bullet();
 
-    private static readonly Regex Boilerplate = new(
-        @"^(verification|risk)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    [GeneratedRegex(@"^(verification|risk)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Boilerplate();
 
     /// <summary>
     /// Validate <paramref name="body"/> against the configured policy. Lines
@@ -94,18 +91,18 @@ public static class DeliveryBodyPolicy
             return Reject("body is empty");
         }
 
-        var placeholders = Compile(options.PlaceholderPatterns, DefaultPlaceholders, RegexOptions.Multiline);
-        if (placeholders.Any(pattern => pattern.IsMatch(body)))
+        Regex[] placeholders = Compile(options.PlaceholderPatterns, DefaultPlaceholders, RegexOptions.Multiline);
+        if (Array.Exists(placeholders, pattern => pattern.IsMatch(body)))
         {
             return Reject("body is a placeholder");
         }
 
-        var paths = Compile(options.PathPatterns, DefaultPaths, RegexOptions.None);
+        Regex[] paths = Compile(options.PathPatterns, DefaultPaths, RegexOptions.None);
         var echoes = (titles ?? [])
             .Select(Normalize)
             .Where(title => title.Length > 0)
             .ToHashSet(StringComparer.Ordinal);
-        var (prose, pathEntries) = Measure(body, paths, echoes);
+        (var prose, var pathEntries) = Measure(body, paths, echoes);
         if (prose >= options.MinProseChars)
         {
             return new DeliveryBodyVerdict(true, string.Empty);
@@ -124,8 +121,8 @@ public static class DeliveryBodyPolicy
         string[] defaults,
         RegexOptions extra)
     {
-        var options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | extra;
-        var compiled = custom
+        RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | extra;
+        Regex[] compiled = custom
             .Select(pattern => TryCompile(pattern, options))
             .OfType<Regex>()
             .ToArray();
@@ -165,20 +162,20 @@ public static class DeliveryBodyPolicy
         foreach (var raw in body.Split('\n'))
         {
             var line = raw.Trim();
-            var heading = Heading.Match(line);
+            Match heading = Heading().Match(line);
             if (heading.Success)
             {
-                skipping = Boilerplate.IsMatch(heading.Groups["title"].Value);
+                skipping = Boilerplate().IsMatch(heading.Groups["title"].Value);
                 continue;
             }
 
-            line = Bullet.Replace(line, string.Empty).Replace("`", string.Empty, StringComparison.Ordinal);
+            line = Bullet().Replace(line, string.Empty).Replace("`", string.Empty, StringComparison.Ordinal);
             if (skipping || line.Length == 0 || echoes.Contains(Normalize(line)))
             {
                 continue;
             }
 
-            if (paths.Any(pattern => pattern.IsMatch(line)))
+            if (Array.Exists(paths, pattern => pattern.IsMatch(line)))
             {
                 pathEntries++;
                 continue;
@@ -186,7 +183,7 @@ public static class DeliveryBodyPolicy
 
             prose += line
                 .Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                .Where(token => !paths.Any(pattern => pattern.IsMatch(token)))
+                .Where(token => !Array.Exists(paths, pattern => pattern.IsMatch(token)))
                 .Sum(token => token.Length + 1);
         }
 

@@ -844,6 +844,38 @@ public sealed class SyncCoverageTests
     }
 
     [Fact]
+    public void NowDryRunExportLocalLeavesRemoteAndLinksUnchanged()
+    {
+        // Arrange
+        using var repo = new TestRepo();
+        var provider = new FakeProvider();
+        provider.Items.Add(Issue("609", "dry export"));
+        var board = TestBoards.Open(repo.Root);
+        var task = board.AddTask(new AddTaskRequest { Title = "dry export", Acceptance = "done" });
+        _ = board.CancelTask(task.Id, "obsolete");
+        var store = new FleetSyncStore(repo.Root, TestClocks.Real(), TestFiles.FileSystem);
+        var initial = ActiveLink(task.Id, "609", "dry export", "dry export");
+        store.SaveLinks(new SyncLinkBook { Links = [initial] });
+        store.SaveConfig(Config() with { Enabled = true });
+        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
+
+        // Act
+        var result = service.Now(dryRun: true);
+
+        // Assert
+        Assert.Equal(1, result.Pushed);
+        Assert.Contains(
+            result.Actions,
+            action => action.Action == "export_local" && action.TaskId == task.Id);
+        Assert.Empty(provider.Updates);
+        Assert.Equal([initial], store.LoadLinks().Links);
+        var state = store.LoadState();
+        Assert.Null(state.LastRunAt);
+        Assert.Null(state.LastResult);
+        Assert.Equal(0, state.Conflicts);
+    }
+
+    [Fact]
     public void NowExportsLinkedTaskWithMappedStatus()
     {
         // Arrange

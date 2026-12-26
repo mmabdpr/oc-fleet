@@ -49,7 +49,7 @@ public static class GlossaryAliasScanner
         IReadOnlyList<GlossaryTerm> terms,
         IReadOnlyList<string> touches)
     {
-        var banned = terms
+        (string Alias, string Term, Regex Pattern)[] banned = terms
             .Where(term => term.Status == GlossaryStatus.Active && term.AppliesTo(touches))
             .SelectMany(term => term.Aliases
                 .Where(alias => !string.IsNullOrWhiteSpace(alias)
@@ -103,11 +103,7 @@ public static class GitDiffAddedLines
             }
             else if (!inHunk && text.StartsWith("+++ ", StringComparison.Ordinal))
             {
-                current = PathOf(text[4..]);
-                if (current is not null && added.TryAdd(current, []))
-                {
-                    order.Add(current);
-                }
+                current = RecordAddedFile(text[4..], order, added);
             }
             else if (inHunk && current is not null && text.StartsWith('+'))
             {
@@ -118,10 +114,29 @@ public static class GitDiffAddedLines
         return [.. order.Select(path => new AddedFileLines(path, added[path]))];
     }
 
+    private static string? RecordAddedFile(
+        string header,
+        List<string> order,
+        Dictionary<string, List<string>> added)
+    {
+        var path = PathOf(header);
+        if (path is not null && added.TryAdd(path, []))
+        {
+            order.Add(path);
+        }
+
+        return path;
+    }
+
     private static string? PathOf(string header)
     {
         var path = header.Trim().Trim('"');
-        return path == "/dev/null" ? null : path.StartsWith("b/", StringComparison.Ordinal) ? path[2..] : path;
+        if (path == "/dev/null")
+        {
+            return null;
+        }
+
+        return path.StartsWith("b/", StringComparison.Ordinal) ? path[2..] : path;
     }
 }
 
@@ -147,7 +162,7 @@ public sealed class GitGlossaryDiffSource(
     public IReadOnlyList<AddedFileLines>? AddedLines(string taskId, string? head)
     {
         var tip = string.IsNullOrWhiteSpace(head) ? FleetBoard.BranchName(taskId) : head;
-        var result = git.Run(
+        GitResult result = git.Run(
             root,
             "-c",
             "core.quotepath=off",
@@ -219,20 +234,20 @@ public sealed class GlossaryAliasGate(
 {
     public void Check(string taskId, string command, string? head)
     {
-        var mode = source.Mode();
+        GlossaryAliasMode mode = source.Mode();
         if (mode == GlossaryAliasMode.Off)
         {
             return;
         }
 
-        var added = diffs.AddedLines(taskId, head);
+        IReadOnlyList<AddedFileLines>? added = diffs.AddedLines(taskId, head);
         if (added is null)
         {
             warnings.Skipped(taskId, command);
             return;
         }
 
-        var findings = GlossaryAliasScanner.Scan(added, source.Terms(), source.Touches(taskId));
+        IReadOnlyList<GlossaryAliasFinding> findings = GlossaryAliasScanner.Scan(added, source.Terms(), source.Touches(taskId));
         if (findings.Count == 0)
         {
             return;

@@ -57,42 +57,67 @@ public static class GitMutationDiffLines
             }
             else if (text.StartsWith("@@", StringComparison.Ordinal))
             {
-                var match = HunkHeader.Match(text);
-                inHunk = match.Success;
-                if (inHunk)
-                {
-                    newLine = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
-                }
+                inHunk = IsHunkHeader(text, ref newLine);
             }
             else if (!inHunk && text.StartsWith("+++ ", StringComparison.Ordinal))
             {
-                current = PathOf(text[4..]);
-                if (current is not null && added.TryAdd(current, []))
-                {
-                    order.Add(current);
-                }
+                current = RecordAddedFile(text[4..], order, added);
             }
             else if (inHunk && current is not null)
             {
-                if (text.StartsWith('+'))
-                {
-                    added[current].Add(new MutationLine(newLine, text[1..]));
-                    newLine++;
-                }
-                else if (text.StartsWith(' '))
-                {
-                    newLine++;
-                }
+                newLine = ConsumeHunkLine(text, added[current], newLine);
             }
         }
 
         return [.. order.Select(path => new MutationFileLines(path, added[path]))];
     }
 
+    private static bool IsHunkHeader(string text, ref int newLine)
+    {
+        Match match = HunkHeader.Match(text);
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        newLine = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+        return true;
+    }
+
+    private static string? RecordAddedFile(
+        string header,
+        List<string> order,
+        Dictionary<string, List<MutationLine>> added)
+    {
+        var path = PathOf(header);
+        if (path is not null && added.TryAdd(path, []))
+        {
+            order.Add(path);
+        }
+
+        return path;
+    }
+
+    private static int ConsumeHunkLine(string text, List<MutationLine> lines, int newLine)
+    {
+        if (text.StartsWith('+'))
+        {
+            lines.Add(new MutationLine(newLine, text[1..]));
+            return newLine + 1;
+        }
+
+        return text.StartsWith(' ') ? newLine + 1 : newLine;
+    }
+
     private static string? PathOf(string header)
     {
         var path = header.Trim().Trim('"');
-        return path == "/dev/null" ? null : path.StartsWith("b/", StringComparison.Ordinal) ? path[2..] : path;
+        if (path == "/dev/null")
+        {
+            return null;
+        }
+
+        return path.StartsWith("b/", StringComparison.Ordinal) ? path[2..] : path;
     }
 }
 
@@ -144,7 +169,7 @@ public static class MutationSelector
     {
         var mutants = new List<MutationMutant>();
         var sampled = new List<string>();
-        foreach (var file in files)
+        foreach (MutationFileLines file in files)
         {
             if (!IsCandidateFile(file.Path))
             {
@@ -155,7 +180,7 @@ public static class MutationSelector
             var index = 0;
             while (index < file.Lines.Count && attempts < MaxAttemptsPerFile && mutants.Count < MaxAttemptsPerTask)
             {
-                var line = file.Lines[index];
+                MutationLine line = file.Lines[index];
                 index++;
                 if (!IsApplicableLine(line.Text))
                 {
@@ -163,7 +188,7 @@ public static class MutationSelector
                 }
 
                 var room = Math.Min(MaxAttemptsPerFile - attempts, MaxAttemptsPerTask - mutants.Count);
-                foreach (var mutant in MutantsForLine(file.Path, line).Take(room))
+                foreach (MutationMutant? mutant in MutantsForLine(file.Path, line).Take(room))
                 {
                     mutants.Add(mutant);
                     attempts++;
@@ -193,7 +218,7 @@ public static class MutationSelector
             return false;
         }
 
-        return !path.Split('/').Any(static segment => segment is "obj" or "bin");
+        return !Array.Exists(path.Split('/'), static segment => segment is "obj" or "bin");
     }
 
     private static bool IsApplicableLine(string line)
@@ -224,24 +249,14 @@ public static class MutationSelector
             && !trimmed.StartsWith("using var ", StringComparison.Ordinal)
             && !trimmed.StartsWith("using (", StringComparison.Ordinal));
 
-    private static bool IsStructuralOnly(string trimmed)
-    {
-        foreach (var character in trimmed)
-        {
-            if (character is not ('{' or '}' or '(' or ')' or '[' or ']' or ';' or ','))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
+    private static bool IsStructuralOnly(string trimmed) =>
+        trimmed.All(static character => character is '{' or '}' or '(' or ')' or '[' or ']' or ';' or ',');
 
     private static List<MutationMutant> MutantsForLine(string file, MutationLine line)
     {
         var columns = new int[Operators.Length];
         Array.Fill(columns, -1);
-        foreach (var hit in Scan(line.Text))
+        foreach ((int Rule, int Column) hit in Scan(line.Text))
         {
             if (columns[hit.Rule] < 0)
             {
@@ -258,7 +273,7 @@ public static class MutationSelector
                 continue;
             }
 
-            var operation = Operators[rule];
+            OperatorRule operation = Operators[rule];
             var original = line.Text;
             var mutated = original[..column]
                 + operation.Replacement
@@ -276,32 +291,19 @@ public static class MutationSelector
         while (index < line.Length)
         {
             var c = line[index];
-            if (c is '"' or '\'')
+            if (TrySkipLiteral(line, ref index, c))
             {
-                index = SkipLiteral(line, index, c);
                 continue;
             }
 
-            if ((c == '@' || c == '$') && index + 1 < line.Length && line[index + 1] == '"')
-            {
-                index = SkipLiteral(line, index + 1, '"');
-                continue;
-            }
-
-            if (c == '/' && index + 1 < line.Length && line[index + 1] == '/')
+            CommentSkip comment = TrySkipComment(line, ref index, c);
+            if (comment == CommentSkip.Stop)
             {
                 break;
             }
 
-            if (c == '/' && index + 1 < line.Length && line[index + 1] == '*')
+            if (comment == CommentSkip.Skipped)
             {
-                var end = line.IndexOf("*/", index + 2, StringComparison.Ordinal);
-                if (end < 0)
-                {
-                    break;
-                }
-
-                index = end + 2;
                 continue;
             }
 
@@ -319,23 +321,7 @@ public static class MutationSelector
 
             if (char.IsLetter(c) || c == '_')
             {
-                var start = index;
-                index++;
-                while (index < line.Length && (char.IsLetterOrDigit(line[index]) || line[index] == '_'))
-                {
-                    index++;
-                }
-
-                var word = line[start..index];
-                if (word == "true")
-                {
-                    hits.Add((8, start));
-                }
-                else if (word == "false")
-                {
-                    hits.Add((9, start));
-                }
-
+                index = ConsumeWord(line, index, hits);
                 continue;
             }
 
@@ -345,38 +331,90 @@ public static class MutationSelector
         return hits;
     }
 
+    private enum CommentSkip
+    {
+        None,
+        Skipped,
+        Stop,
+    }
+
+    private static bool TrySkipLiteral(string line, ref int index, char c)
+    {
+        if (c is '"' or '\'')
+        {
+            index = SkipLiteral(line, index, c);
+            return true;
+        }
+
+        if ((c == '@' || c == '$') && index + 1 < line.Length && line[index + 1] == '"')
+        {
+            index = SkipLiteral(line, index + 1, '"');
+            return true;
+        }
+
+        return false;
+    }
+
+    private static CommentSkip TrySkipComment(string line, ref int index, char c)
+    {
+        if (c != '/' || index + 1 >= line.Length)
+        {
+            return CommentSkip.None;
+        }
+
+        var next = line[index + 1];
+        if (next == '/')
+        {
+            return CommentSkip.Stop;
+        }
+
+        if (next != '*')
+        {
+            return CommentSkip.None;
+        }
+
+        var end = line.IndexOf("*/", index + 2, StringComparison.Ordinal);
+        if (end < 0)
+        {
+            return CommentSkip.Stop;
+        }
+
+        index = end + 2;
+        return CommentSkip.Skipped;
+    }
+
+    private static int ConsumeWord(string line, int index, List<(int Rule, int Column)> hits)
+    {
+        var start = index;
+        index++;
+        while (index < line.Length && (char.IsLetterOrDigit(line[index]) || line[index] == '_'))
+        {
+            index++;
+        }
+
+        var word = line[start..index];
+        if (word == "true")
+        {
+            hits.Add((8, start));
+        }
+        else if (word == "false")
+        {
+            hits.Add((9, start));
+        }
+
+        return index;
+    }
+
     private static int ReadOperator(string line, int index, out int rule)
     {
         rule = -1;
         var c = line[index];
         if (index + 1 < line.Length)
         {
-            var next = line[index + 1];
-            switch (c, next)
+            var consumed = TwoCharOperator(c, line[index + 1], out rule);
+            if (consumed > 0)
             {
-                case ('<', '='):
-                    rule = 1;
-                    return 2;
-                case ('>', '='):
-                    rule = 3;
-                    return 2;
-                case ('=', '='):
-                    rule = 4;
-                    return 2;
-                case ('!', '='):
-                    rule = 5;
-                    return 2;
-                case ('&', '&'):
-                    rule = 6;
-                    return 2;
-                case ('|', '|'):
-                    rule = 7;
-                    return 2;
-                case ('=', '>'):
-                case ('-', '>'):
-                case ('<', '<'):
-                case ('>', '>'):
-                    return 2;
+                return consumed;
             }
         }
 
@@ -399,6 +437,48 @@ public static class MutationSelector
         }
 
         return 0;
+    }
+
+    private static int TwoCharOperator(char c, char next, out int rule)
+    {
+        rule = -1;
+        if ((c, next) is ('<', '='))
+        {
+            rule = 1;
+            return 2;
+        }
+
+        if ((c, next) is ('>', '='))
+        {
+            rule = 3;
+            return 2;
+        }
+
+        if ((c, next) is ('=', '='))
+        {
+            rule = 4;
+            return 2;
+        }
+
+        if ((c, next) is ('!', '='))
+        {
+            rule = 5;
+            return 2;
+        }
+
+        if ((c, next) is ('&', '&'))
+        {
+            rule = 6;
+            return 2;
+        }
+
+        if ((c, next) is ('|', '|'))
+        {
+            rule = 7;
+            return 2;
+        }
+
+        return (c, next) is ('=', '>') or ('-', '>') or ('<', '<') or ('>', '>') ? 2 : 0;
     }
 
     private static bool IsBareAngle(string line, int index)
@@ -538,20 +618,20 @@ public sealed class MutationGate(
             return null;
         }
 
-        var started = clock.UtcNow;
+        DateTimeOffset started = clock.UtcNow;
         var headSha = diffs.ResolveHead(taskId, head);
         if (headSha is null)
         {
             throw Unavailable(taskId, "the task branch head could not be resolved");
         }
 
-        var added = diffs.AddedLines(taskId, headSha);
+        IReadOnlyList<MutationFileLines>? added = diffs.AddedLines(taskId, headSha);
         if (added is null)
         {
             throw Unavailable(taskId, "the changed-line diff could not be read");
         }
 
-        var selection = MutationSelector.Select(added);
+        MutationSelection selection = MutationSelector.Select(added);
         if (selection.Mutants.Count == 0)
         {
             var empty = new MutationGateReport([], 0, 0, 0, 0);
@@ -559,7 +639,7 @@ public sealed class MutationGate(
             return empty;
         }
 
-        var mapped = MapCandidateFiles(taskId, headSha, selection);
+        Dictionary<string, (string Filter, IReadOnlyList<string> Tests)> mapped = MapCandidateFiles(taskId, headSha, selection);
         CheckWallClock(taskId, started);
         if (!processes.Available())
         {
@@ -577,36 +657,7 @@ public sealed class MutationGate(
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();
             RunBaseline(taskId, fixture.Root, baselineFilters, started);
-            var killed = 0;
-            var discarded = 0;
-            var compiledTotal = 0;
-            var compiledByFile = new Dictionary<string, int>(StringComparer.Ordinal);
-            foreach (var mutant in selection.Mutants)
-            {
-                if (compiledTotal >= MutationSelector.MaxPerTask)
-                {
-                    break;
-                }
-
-                if (compiledByFile.GetValueOrDefault(mutant.File) >= MutationSelector.MaxPerFile)
-                {
-                    continue;
-                }
-
-                CheckWallClock(taskId, started);
-                var mapping = mapped[mutant.File];
-                if (RunMutant(taskId, fixture, mutant, mapping.Filter, mapping.Tests, started) == MutantOutcome.Killed)
-                {
-                    killed++;
-                    compiledTotal++;
-                    compiledByFile[mutant.File] = compiledByFile.GetValueOrDefault(mutant.File) + 1;
-                }
-                else
-                {
-                    discarded++;
-                }
-            }
-
+            (var killed, var discarded) = RunMutants(taskId, fixture, selection, mapped, started);
             CheckWallClock(taskId, started);
             if (killed == 0 && discarded > 0)
             {
@@ -650,6 +701,46 @@ public sealed class MutationGate(
         return report;
     }
 
+    private (int Killed, int Discarded) RunMutants(
+        string taskId,
+        IMutationFixture fixture,
+        MutationSelection selection,
+        Dictionary<string, (string Filter, IReadOnlyList<string> Tests)> mapped,
+        DateTimeOffset started)
+    {
+        var killed = 0;
+        var discarded = 0;
+        var compiledTotal = 0;
+        var compiledByFile = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (MutationMutant mutant in selection.Mutants)
+        {
+            if (compiledTotal >= MutationSelector.MaxPerTask)
+            {
+                break;
+            }
+
+            if (compiledByFile.GetValueOrDefault(mutant.File) >= MutationSelector.MaxPerFile)
+            {
+                continue;
+            }
+
+            CheckWallClock(taskId, started);
+            (string Filter, IReadOnlyList<string> Tests) mapping = mapped[mutant.File];
+            if (RunMutant(taskId, fixture, mutant, mapping.Filter, mapping.Tests, started) == MutantOutcome.Killed)
+            {
+                killed++;
+                compiledTotal++;
+                compiledByFile[mutant.File] = compiledByFile.GetValueOrDefault(mutant.File) + 1;
+            }
+            else
+            {
+                discarded++;
+            }
+        }
+
+        return (killed, discarded);
+    }
+
     private Dictionary<string, (string Filter, IReadOnlyList<string> Tests)> MapCandidateFiles(
         string taskId,
         string head,
@@ -658,7 +749,7 @@ public sealed class MutationGate(
         var mapped = new Dictionary<string, (string Filter, IReadOnlyList<string> Tests)>(StringComparer.Ordinal);
         foreach (var file in selection.Files)
         {
-            var tests = testMap.MappedTests(head, file);
+            IReadOnlyList<string>? tests = testMap.MappedTests(head, file);
             if (tests is null || tests.Count == 0)
             {
                 throw Unavailable(taskId, $"the pinned head has no mapped test class for {file}");
@@ -695,7 +786,7 @@ public sealed class MutationGate(
         DateTimeOffset started)
     {
         CheckWallClock(taskId, started);
-        var build = processes.Build(root, TimeoutFor(BaselineTimeoutMilliseconds, started));
+        MutationProcessResult build = processes.Build(root, TimeoutFor(BaselineTimeoutMilliseconds, started));
         if (build.TimedOut)
         {
             throw Unavailable(taskId, "the baseline build timed out");
@@ -709,7 +800,7 @@ public sealed class MutationGate(
         foreach (var filter in filters)
         {
             CheckWallClock(taskId, started);
-            var test = processes.Test(root, filter, TimeoutFor(BaselineTimeoutMilliseconds, started));
+            MutationProcessResult test = processes.Test(root, filter, TimeoutFor(BaselineTimeoutMilliseconds, started));
             if (test.TimedOut)
             {
                 throw Unavailable(taskId, "the baseline test run timed out");
@@ -742,7 +833,7 @@ public sealed class MutationGate(
             }
 
             CheckWallClock(taskId, started);
-            var build = processes.Build(fixture.Root, TimeoutFor(MutantTimeoutMilliseconds, started));
+            MutationProcessResult build = processes.Build(fixture.Root, TimeoutFor(MutantTimeoutMilliseconds, started));
             if (build.TimedOut)
             {
                 throw Unavailable(taskId, $"the mutant build timed out for {mutant.File}");
@@ -754,7 +845,7 @@ public sealed class MutationGate(
             }
 
             CheckWallClock(taskId, started);
-            var test = processes.Test(fixture.Root, filter, TimeoutFor(MutantTimeoutMilliseconds, started));
+            MutationProcessResult test = processes.Test(fixture.Root, filter, TimeoutFor(MutantTimeoutMilliseconds, started));
             if (test.TimedOut)
             {
                 throw Unavailable(taskId, $"the mutant test run timed out for {mutant.File}");

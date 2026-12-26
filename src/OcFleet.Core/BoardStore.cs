@@ -134,7 +134,7 @@ public sealed class SqliteBoardProbe(IFleetFileSystem files) : IBoardProbe
             }.ToString();
             using var connection = new SqliteConnection(connectionString);
             connection.Open();
-            using var command = connection.CreateCommand();
+            using SqliteCommand command = connection.CreateCommand();
             command.CommandText = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tasks' LIMIT 1";
             return command.ExecuteScalar() is not null;
         }
@@ -348,7 +348,7 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         }
 
         var timeout = TimeSpan.FromSeconds(_busyTimeoutSeconds);
-        var startedAt = _monotonicClock.Elapsed;
+        TimeSpan startedAt = _monotonicClock.Elapsed;
         SqliteException? lastLock = null;
         while (true)
         {
@@ -365,7 +365,7 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
             catch (SqliteException exception) when (IsBusy(exception))
             {
                 lastLock = exception;
-                var remaining = timeout - (_monotonicClock.Elapsed - startedAt);
+                TimeSpan remaining = timeout - (_monotonicClock.Elapsed - startedAt);
                 var delay = TimeSpan.FromTicks(Math.Clamp(remaining.Ticks, 0, BackupRetryDelay.Ticks));
                 _clock.Sleep(delay);
             }
@@ -399,7 +399,7 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
             connection,
             "SELECT owner FROM tasks UNION ALL SELECT owner_session FROM tasks UNION ALL SELECT session FROM reviews UNION ALL SELECT session FROM verifications",
             sensitiveValues);
-        using (var transaction = connection.BeginTransaction())
+        using (SqliteTransaction transaction = connection.BeginTransaction())
         {
             Execute(
                 connection,
@@ -419,9 +419,9 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         string sql,
         HashSet<string> values)
     {
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = sql;
-        using var reader = command.ExecuteReader();
+        using SqliteDataReader reader = command.ExecuteReader();
         while (reader.Read())
         {
             if (!reader.IsDBNull(0))
@@ -447,11 +447,11 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         HashSet<string> sensitiveValues)
     {
         var rows = new List<(long Id, string Kind, string? Actor, string Data)>();
-        using (var select = connection.CreateCommand())
+        using (SqliteCommand select = connection.CreateCommand())
         {
             select.Transaction = transaction;
             select.CommandText = "SELECT id, kind, actor, data FROM events";
-            using var reader = select.ExecuteReader();
+            using SqliteDataReader reader = select.ExecuteReader();
             while (reader.Read())
             {
                 rows.Add((
@@ -467,7 +467,7 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         // history rows keep the owner string they were recorded with. Collect
         // those historical actors before scrubbing so cleared owners do not
         // survive in event actor columns.
-        foreach (var row in rows)
+        foreach ((long Id, string Kind, string? Actor, string Data) row in rows)
         {
             if (row.Actor is not null && OwnerBearingEventKinds.Contains(row.Kind, StringComparer.Ordinal))
             {
@@ -475,10 +475,10 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
             }
         }
 
-        foreach (var row in rows)
+        foreach ((long Id, string Kind, string? Actor, string Data) row in rows)
         {
             var sanitizedActor = row.Actor is not null && sensitiveValues.Contains(row.Actor) ? null : row.Actor;
-            using var update = connection.CreateCommand();
+            using SqliteCommand update = connection.CreateCommand();
             update.Transaction = transaction;
             update.CommandText = "UPDATE events SET actor = $actor, data = $data WHERE id = $id";
             update.Parameters.AddWithValue("$actor", (object?)sanitizedActor ?? DBNull.Value);
@@ -509,7 +509,7 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
 
     private static void RemoveSensitiveProperties(JsonObject item)
     {
-        foreach (var property in item.ToList())
+        foreach (KeyValuePair<string, JsonNode?> property in item.ToList())
         {
             if (SensitiveEventKeys.Contains(property.Key, StringComparer.OrdinalIgnoreCase))
             {
@@ -523,13 +523,18 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
             }
             else if (property.Value is JsonArray array)
             {
-                foreach (var element in array)
-                {
-                    if (element is JsonObject childObject)
-                    {
-                        RemoveSensitiveProperties(childObject);
-                    }
-                }
+                RemoveSensitiveArrayProperties(array);
+            }
+        }
+    }
+
+    private static void RemoveSensitiveArrayProperties(JsonArray array)
+    {
+        foreach (JsonNode? element in array)
+        {
+            if (element is JsonObject childObject)
+            {
+                RemoveSensitiveProperties(childObject);
             }
         }
     }
@@ -550,7 +555,7 @@ public sealed class SqliteBoardSnapshotPort : IBoardSnapshotPort
         SqliteTransaction? transaction,
         string sql)
     {
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = sql;
         _ = command.ExecuteNonQuery();
@@ -578,7 +583,7 @@ public sealed class SqliteBackupAttachmentReader : IBackupAttachmentReader
         try
         {
             _files.WriteAllBytes(temporary, snapshot);
-            using var database = OpenReadOnly(temporary);
+            using FleetDbContext database = OpenReadOnly(temporary);
             return FleetBoard.ReadAllAttachmentEntries(
                 database,
                 new FileSystemAttachmentStore(root));
@@ -592,7 +597,7 @@ public sealed class SqliteBackupAttachmentReader : IBackupAttachmentReader
     private static FleetDbContext OpenReadOnly(string path)
     {
         var connectionString = SqliteBoardSnapshotPort.ReadOnlyConnectionString(path);
-        var options = new DbContextOptionsBuilder<FleetDbContext>()
+        DbContextOptions<FleetDbContext> options = new DbContextOptionsBuilder<FleetDbContext>()
             .UseSqlite(connectionString)
             .Options;
         return new FleetDbContext(options);
@@ -636,7 +641,7 @@ public sealed class FileBackupLock : IBackupLock
         try
         {
             _files.CreatePrivateDirectory(_lockDirectory);
-            var handle = _files.OpenExclusive(lockPath);
+            Stream handle = _files.OpenExclusive(lockPath);
             return new Held(handle);
         }
         catch (IOException exception)
@@ -778,7 +783,7 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
             using var connection = new SqliteConnection(connectionString);
             connection.Open();
             ValidateIntegrity(connection);
-            var tables = ReadTables(connection);
+            HashSet<string> tables = ReadTables(connection);
             foreach (var table in RequiredTables)
             {
                 if (!tables.Contains(table))
@@ -787,7 +792,7 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
                 }
             }
 
-            foreach (var requirement in RequiredColumns)
+            foreach ((string Table, string[] Columns) requirement in RequiredColumns)
             {
                 ValidateRequiredColumns(connection, requirement.Table, requirement.Columns);
             }
@@ -800,7 +805,7 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
                     "unsupported_board_schema");
             }
 
-            var attachments = plan.Entries
+            BackupArchiveEntry[] attachments = plan.Entries
                 .Where(static entry => BackupPaths.IsAttachmentEntryPath(entry.Path))
                 .ToArray();
             if (!tables.Contains("attachments"))
@@ -827,7 +832,7 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
         string table,
         IReadOnlyList<string> required)
     {
-        var columns = ReadColumns(connection, table);
+        HashSet<string> columns = ReadColumns(connection, table);
         foreach (var column in required)
         {
             if (!columns.Contains(column))
@@ -840,9 +845,9 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
     private static HashSet<string> ReadColumns(SqliteConnection connection, string table)
     {
         var columns = new HashSet<string>(StringComparer.Ordinal);
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = $"PRAGMA table_info(\"{table}\")";
-        using var reader = command.ExecuteReader();
+        using SqliteDataReader reader = command.ExecuteReader();
         while (reader.Read())
         {
             _ = columns.Add(reader.GetString(1));
@@ -853,7 +858,7 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
 
     private static void ValidateIntegrity(SqliteConnection connection)
     {
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "PRAGMA quick_check";
         var result = command.ExecuteScalar() as string;
         if (!string.Equals(result, "ok", StringComparison.Ordinal))
@@ -865,9 +870,9 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
     private static HashSet<string> ReadTables(SqliteConnection connection)
     {
         var tables = new HashSet<string>(StringComparer.Ordinal);
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT name FROM sqlite_master WHERE type = 'table'";
-        using var reader = command.ExecuteReader();
+        using SqliteDataReader reader = command.ExecuteReader();
         while (reader.Read())
         {
             _ = tables.Add(reader.GetString(0));
@@ -878,7 +883,7 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
 
     private static int ReadSchemaVersion(SqliteConnection connection)
     {
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT value FROM meta WHERE key = 'schema'";
         var raw = command.ExecuteScalar() as string;
         if (string.IsNullOrWhiteSpace(raw))
@@ -902,70 +907,15 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
     {
         var expected = attachments.ToDictionary(static entry => entry.Path, StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText =
             "SELECT id, task_id, byte_size, sha256, storage_path FROM attachments ORDER BY task_id, id";
         try
         {
-            using var reader = command.ExecuteReader();
+            using SqliteDataReader reader = command.ExecuteReader();
             while (reader.Read())
             {
-                if (reader.IsDBNull(0)
-                    || reader.IsDBNull(1)
-                    || reader.IsDBNull(2)
-                    || reader.IsDBNull(3)
-                    || reader.IsDBNull(4))
-                {
-                    throw InvalidAttachment("attachment row is missing required fields");
-                }
-
-                var id = (string)reader.GetValue(0);
-                var taskId = (string)reader.GetValue(1);
-                var byteSize = (long)reader.GetValue(2);
-                var sha256 = (string)reader.GetValue(3);
-                var storagePath = (string)reader.GetValue(4);
-                if (!AttachmentRules.IsSafeSegment(taskId))
-                {
-                    throw InvalidAttachment("attachment row has an invalid task id");
-                }
-
-                if (!AttachmentRules.IsSafeSegment(id))
-                {
-                    throw InvalidAttachment("attachment row has an invalid attachment id");
-                }
-
-                if (!string.Equals(storagePath, AttachmentRules.StoragePath(taskId, id), StringComparison.Ordinal))
-                {
-                    throw InvalidAttachment($"attachment {id} has an unexpected storage path");
-                }
-
-                var archivePath = BackupPaths.AttachmentEntryPath(taskId, id);
-                if (!expected.TryGetValue(archivePath, out var entry))
-                {
-                    throw InvalidAttachment($"staged board references missing attachment {archivePath}");
-                }
-
-                _ = seen.Add(archivePath);
-                if (byteSize != entry.Content.LongLength)
-                {
-                    throw InvalidAttachment($"attachment {archivePath} size does not match its database row");
-                }
-
-                if (!string.Equals(sha256, AttachmentRules.ComputeSha256(entry.Content), StringComparison.Ordinal))
-                {
-                    throw InvalidAttachment($"attachment {archivePath} checksum does not match its database row");
-                }
-
-                var stagedPath = Path.Combine(stagingRoot, "attachments", taskId, id);
-                if (!files.FileExists(stagedPath))
-                {
-                    throw InvalidAttachment($"staged attachment is missing: {archivePath}");
-                }
-
-                if (!files.ReadAllBytes(stagedPath).AsSpan().SequenceEqual(entry.Content))
-                {
-                    throw InvalidAttachment($"staged attachment bytes do not match the archive: {archivePath}");
-                }
+                ValidateAttachmentRow(reader, expected, seen, files, stagingRoot);
             }
         }
         catch (InvalidCastException exception)
@@ -977,6 +927,95 @@ public sealed class SqliteBackupStagedBoardValidator : IBackupStagedBoardValidat
         {
             var missing = expected.Keys.First(path => !seen.Contains(path));
             throw InvalidAttachment($"staged board has no row for attachment {missing}");
+        }
+    }
+
+    private static void ValidateAttachmentRow(
+        SqliteDataReader reader,
+        Dictionary<string, BackupArchiveEntry> expected,
+        HashSet<string> seen,
+        IBackupFileSystem files,
+        string stagingRoot)
+    {
+        (var id, var taskId, var byteSize, var sha256, var storagePath) = ReadAttachmentRow(reader);
+        ValidateAttachmentIdentity(id, taskId, storagePath);
+        var archivePath = BackupPaths.AttachmentEntryPath(taskId, id);
+        if (!expected.TryGetValue(archivePath, out BackupArchiveEntry? entry))
+        {
+            throw InvalidAttachment($"staged board references missing attachment {archivePath}");
+        }
+
+        _ = seen.Add(archivePath);
+        ValidateAttachmentContent(files, stagingRoot, taskId, id, archivePath, entry, byteSize, sha256);
+    }
+
+    private static (string Id, string TaskId, long ByteSize, string Sha256, string StoragePath) ReadAttachmentRow(
+        SqliteDataReader reader)
+    {
+        if (reader.IsDBNull(0)
+            || reader.IsDBNull(1)
+            || reader.IsDBNull(2)
+            || reader.IsDBNull(3)
+            || reader.IsDBNull(4))
+        {
+            throw InvalidAttachment("attachment row is missing required fields");
+        }
+
+        return (
+            (string)reader.GetValue(0),
+            (string)reader.GetValue(1),
+            (long)reader.GetValue(2),
+            (string)reader.GetValue(3),
+            (string)reader.GetValue(4));
+    }
+
+    private static void ValidateAttachmentIdentity(string id, string taskId, string storagePath)
+    {
+        if (!AttachmentRules.IsSafeSegment(taskId))
+        {
+            throw InvalidAttachment("attachment row has an invalid task id");
+        }
+
+        if (!AttachmentRules.IsSafeSegment(id))
+        {
+            throw InvalidAttachment("attachment row has an invalid attachment id");
+        }
+
+        if (!string.Equals(storagePath, AttachmentRules.StoragePath(taskId, id), StringComparison.Ordinal))
+        {
+            throw InvalidAttachment($"attachment {id} has an unexpected storage path");
+        }
+    }
+
+    private static void ValidateAttachmentContent(
+        IBackupFileSystem files,
+        string stagingRoot,
+        string taskId,
+        string id,
+        string archivePath,
+        BackupArchiveEntry entry,
+        long byteSize,
+        string sha256)
+    {
+        if (byteSize != entry.Content.LongLength)
+        {
+            throw InvalidAttachment($"attachment {archivePath} size does not match its database row");
+        }
+
+        if (!string.Equals(sha256, AttachmentRules.ComputeSha256(entry.Content), StringComparison.Ordinal))
+        {
+            throw InvalidAttachment($"attachment {archivePath} checksum does not match its database row");
+        }
+
+        var stagedPath = Path.Combine(stagingRoot, "attachments", taskId, id);
+        if (!files.FileExists(stagedPath))
+        {
+            throw InvalidAttachment($"staged attachment is missing: {archivePath}");
+        }
+
+        if (!files.ReadAllBytes(stagedPath).AsSpan().SequenceEqual(entry.Content))
+        {
+            throw InvalidAttachment($"staged attachment bytes do not match the archive: {archivePath}");
         }
     }
 
@@ -1081,7 +1120,7 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
 
         var moves = new List<(string Source, string Destination)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var entry in plan.Entries)
+        foreach (BackupArchiveEntry entry in plan.Entries)
         {
             var path = BackupPaths.RequireAllowedEntryPath(entry.Path, plan.Manifest.IncludesConfig);
             if (!seen.Add(path))
@@ -1104,7 +1143,7 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
         var createdDirectories = new List<string>();
         try
         {
-            foreach (var move in moves)
+            foreach ((string Source, string Destination) move in moves)
             {
                 if (_files.FileExists(move.Destination) || _files.DirectoryExists(move.Destination))
                 {
@@ -1190,7 +1229,7 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
             }.ToString();
             using var connection = new SqliteConnection(connectionString);
             connection.Open();
-            using var transaction = connection.BeginTransaction();
+            using SqliteTransaction transaction = connection.BeginTransaction();
             Execute(connection, transaction, CreateAttachmentsTableSql);
             Execute(connection, transaction, CreateAttachmentsIndexSql);
             TaskTagsColumn.Ensure(connection, transaction);
@@ -1209,7 +1248,7 @@ public sealed class SqliteBoardImportTarget : IBoardImportTarget, IBackupRestore
 
     private static void Execute(SqliteConnection connection, SqliteTransaction transaction, string sql)
     {
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = sql;
         _ = command.ExecuteNonQuery();
@@ -1371,7 +1410,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
 
             _connectionPool.Clear(root);
             RestoreBackups(root, journal, rollbackPath);
-            var rolledBack = journal.Advance(RestorePhase.RolledBack);
+            BackupRestoreJournal rolledBack = journal.Advance(RestorePhase.RolledBack);
             _journal.Write(root, rolledBack);
             CleanupArtifacts(root, rollbackPath);
         }
@@ -1385,7 +1424,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
 
     public void ApplyReplace(string root, string stagingRoot, BackupImportPlan plan)
     {
-        var entries = ValidatePlan(stagingRoot, plan);
+        List<(string Path, string Source)> entries = ValidatePlan(stagingRoot, plan);
         try
         {
             _migrator.Migrate(stagingRoot);
@@ -1396,7 +1435,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         }
 
         var rollbackPath = RollbackPath(root);
-        var managedPaths = ManagedPaths(plan);
+        List<string> managedPaths = ManagedPaths(plan);
         var journal = new BackupRestoreJournal
         {
             Phase = RestorePhase.Prepared,
@@ -1449,7 +1488,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
                 _connectionPool.Clear(root);
                 RestoreBackups(root, journal, rollbackPath);
                 CleanupCreatedDirectories(createdDirectories);
-                var rolledBack = journal.Advance(RestorePhase.RolledBack);
+                BackupRestoreJournal rolledBack = journal.Advance(RestorePhase.RolledBack);
                 _journal.Write(root, rolledBack);
                 CleanupArtifacts(root, rollbackPath);
             }
@@ -1468,7 +1507,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
     {
         var entries = new List<(string Path, string Source)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var entry in plan.Entries)
+        foreach (BackupArchiveEntry entry in plan.Entries)
         {
             var path = BackupPaths.RequireAllowedEntryPath(entry.Path, plan.Manifest.IncludesConfig);
             if (!seen.Add(path))
@@ -1500,11 +1539,8 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         };
         foreach (var durable in FleetBackupFormat.DurableFiles)
         {
-            if (!durable.StartsWith($"{FleetRoot.SyncDirName}/", StringComparison.Ordinal))
-            {
-                paths.Add(durable);
-            }
-            else if (plan.Entries.Any(entry => string.Equals(entry.Path, durable, StringComparison.Ordinal)))
+            if (!durable.StartsWith($"{FleetRoot.SyncDirName}/", StringComparison.Ordinal)
+                || plan.Entries.Any(entry => string.Equals(entry.Path, durable, StringComparison.Ordinal)))
             {
                 paths.Add(durable);
             }
@@ -1527,14 +1563,14 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
     {
         var fleetDir = FleetRoot.FleetDirPath(root);
         EnsureDirectory(fleetDir, createdDirectories);
-        if (entries.Any(static entry => BackupPaths.IsAttachmentEntryPath(entry.Path)))
+        if (entries.Exists(static entry => BackupPaths.IsAttachmentEntryPath(entry.Path)))
         {
             var stagedAttachments = Path.Combine(stagingRoot, AttachmentRules.DirectoryName);
             var targetAttachments = Path.Combine(fleetDir, AttachmentRules.DirectoryName);
             _files.MoveDirectory(stagedAttachments, targetAttachments);
         }
 
-        foreach (var entry in entries)
+        foreach ((string Path, string Source) entry in entries)
         {
             if (BackupPaths.IsAttachmentEntryPath(entry.Path))
             {
@@ -1613,7 +1649,7 @@ public sealed class SqliteBoardReplaceTarget : IBoardReplaceTarget
         BackupRestoreJournal journal,
         RestorePhase next)
     {
-        var advanced = journal.Advance(next);
+        BackupRestoreJournal advanced = journal.Advance(next);
         _journal.Write(root, advanced);
         return advanced;
     }
@@ -1746,9 +1782,9 @@ public sealed class SqliteBoardTaskProbe(IFleetFileSystem files, IClock clock) :
                 // cached handle on the previous file.
                 Pooling = false,
             }.ToString();
-            var ids = ReadTaskIds(connectionString);
-            var archived = new FleetArchives(root, clock, files).Ids();
-            return ids.Any(id => !archived.Contains(id));
+            List<string> ids = ReadTaskIds(connectionString);
+            IReadOnlySet<string> archived = new FleetArchives(root, clock, files).Ids();
+            return ids.Exists(id => !archived.Contains(id));
         }
         catch (SqliteException)
         {
@@ -1760,9 +1796,9 @@ public sealed class SqliteBoardTaskProbe(IFleetFileSystem files, IClock clock) :
     {
         using var connection = new SqliteConnection(connectionString);
         connection.Open();
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT id FROM tasks";
-        using var reader = command.ExecuteReader();
+        using SqliteDataReader reader = command.ExecuteReader();
         var ids = new List<string>();
         while (reader.Read()) ids.Add(reader.GetString(0));
         return ids;

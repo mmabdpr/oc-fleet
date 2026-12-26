@@ -131,13 +131,22 @@ public sealed record PeakHourDecision(bool Active, string? Window, DateTimeOffse
 {
     public static PeakHourDecision Inactive { get; } = new(false, null, null);
 
-    public string Reason() => !Active
-        ? "outside peak hours"
-        : ResumesAt is { } resumes
-            ? string.Create(
+    public string Reason()
+    {
+        if (!Active)
+        {
+            return "outside peak hours";
+        }
+
+        if (ResumesAt is { } resumes)
+        {
+            return string.Create(
                 CultureInfo.InvariantCulture,
-                $"peak hours ({Window} UTC); auto-ticks resume at {resumes:HH:mm} UTC")
-            : $"peak hours ({Window} UTC); the schedule never resumes while it covers every day";
+                $"peak hours ({Window} UTC); auto-ticks resume at {resumes:HH:mm} UTC");
+        }
+
+        return $"peak hours ({Window} UTC); the schedule never resumes while it covers every day";
+    }
 }
 
 /// <summary>
@@ -184,8 +193,8 @@ public sealed class PeakHourSchedule
             return Disabled;
         }
 
-        var days = ParseDays(config.Days, path);
-        var windows = ParseWindows(config.Windows, path);
+        HashSet<DayOfWeek> days = ParseDays(config.Days, path);
+        List<(int Start, int End)> windows = ParseWindows(config.Windows, path);
         return new PeakHourSchedule(true, days, windows);
     }
 
@@ -196,14 +205,14 @@ public sealed class PeakHourSchedule
             return PeakHourDecision.Inactive;
         }
 
-        var utc = instant.ToUniversalTime();
+        DateTimeOffset utc = instant.ToUniversalTime();
         if (!_days.Contains(utc.DayOfWeek))
         {
             return PeakHourDecision.Inactive;
         }
 
         var minute = (utc.Hour * 60) + utc.Minute;
-        if (!TryFindWindow(minute, out var window))
+        if (!TryFindWindow(minute, out (int Start, int End) window))
         {
             return PeakHourDecision.Inactive;
         }
@@ -217,7 +226,7 @@ public sealed class PeakHourSchedule
 
     private bool TryFindWindow(int minute, out (int Start, int End) found)
     {
-        foreach (var window in _windows)
+        foreach ((int Start, int End) window in _windows)
         {
             if (minute >= window.Start && minute < window.End)
             {
@@ -241,7 +250,7 @@ public sealed class PeakHourSchedule
         for (var day = 0; day < 7 && end == MinutesPerDay; day++)
         {
             dayStart = dayStart.AddDays(1);
-            end = _days.Contains(dayStart.DayOfWeek) && TryFindWindow(0, out var next) ? next.End : 0;
+            end = _days.Contains(dayStart.DayOfWeek) && TryFindWindow(0, out (int Start, int End) next) ? next.End : 0;
         }
 
         return end == MinutesPerDay ? null : dayStart.AddMinutes(end);
@@ -297,9 +306,9 @@ public sealed class PeakHourSchedule
         }
 
         var result = new List<(int Start, int End)>();
-        foreach (var window in windows)
+        foreach (PeakWindowConfig window in windows)
         {
-            var (rawStart, rawEnd) = window is null ? (null, null) : (window.Start, window.End);
+            (var rawStart, var rawEnd) = window is null ? (null, null) : (window.Start, window.End);
             var start = ParseMinute(rawStart, "start", path);
             var end = ParseMinute(rawEnd, "end", path);
             if (start >= MinutesPerDay)
@@ -328,9 +337,9 @@ public sealed class PeakHourSchedule
     {
         windows.Sort();
         var merged = new List<(int Start, int End)> { windows[0] };
-        foreach (var (start, end) in windows.Skip(1))
+        foreach ((var start, var end) in windows.Skip(1))
         {
-            var last = merged[^1];
+            (int Start, int End) last = merged[^1];
             if (start <= last.End)
             {
                 merged[^1] = (last.Start, Math.Max(last.End, end));

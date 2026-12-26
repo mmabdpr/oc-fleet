@@ -1,6 +1,7 @@
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace OcFleet.Core;
 
@@ -67,9 +68,9 @@ public sealed partial class FleetBoard
 
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(task => task.Id == taskId)
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = database.Tasks.SingleOrDefault(task => task.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
             if (!string.Equals(entity.Status.ToDb(), stage, StringComparison.Ordinal))
             {
@@ -78,10 +79,10 @@ public sealed partial class FleetBoard
                     "stale_stage");
             }
 
-            var current = ReadQuotaWaitByTask(
+            Dictionary<string, QuotaWait> current = ReadQuotaWaitByTask(
                 database,
                 new Dictionary<string, TaskStatus>(StringComparer.Ordinal) { [taskId] = entity.Status });
-            if (current.TryGetValue(taskId, out var existing)
+            if (current.TryGetValue(taskId, out QuotaWait? existing)
                 && string.Equals(existing.Role, role, StringComparison.Ordinal))
             {
                 return true;
@@ -104,14 +105,14 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(task => task.Id == taskId)
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = database.Tasks.SingleOrDefault(task => task.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
-            var current = ReadQuotaWaitByTask(
+            Dictionary<string, QuotaWait> current = ReadQuotaWaitByTask(
                 database,
                 new Dictionary<string, TaskStatus>(StringComparer.Ordinal) { [taskId] = entity.Status });
-            if (!current.TryGetValue(taskId, out var wait))
+            if (!current.TryGetValue(taskId, out QuotaWait? wait))
             {
                 return true;
             }
@@ -127,16 +128,16 @@ public sealed partial class FleetBoard
     /// <summary>Lists the tasks currently waiting for quota, oldest wait first.</summary>
     public IReadOnlyList<QuotaWaitingTask> QuotaWaiting()
     {
-        using var database = _store.Create();
-        var archived = ArchivedIds();
+        using FleetDbContext database = _store.Create();
+        IReadOnlySet<string> archived = ArchivedIds();
         var rows = database.Tasks
             .AsNoTracking()
             .Where(task => task.Status == TaskStatus.Ready || task.Status == TaskStatus.Review)
             .Select(task => new { task.Id, task.Title, task.Status })
-            .ToArray()
+            .AsEnumerable()
             .Where(task => !archived.Contains(task.Id))
             .ToArray();
-        var waits = ReadQuotaWaitByTask(
+        Dictionary<string, QuotaWait> waits = ReadQuotaWaitByTask(
             database,
             rows.ToDictionary(static row => row.Id, static row => row.Status, StringComparer.Ordinal));
         return rows
@@ -185,7 +186,7 @@ public sealed partial class FleetBoard
             }
 
             using var document = JsonDocument.Parse(row.DataJson);
-            var data = document.RootElement;
+            JsonElement data = document.RootElement;
             var stage = ReadText(data, "stage");
             if (!string.Equals(stage, statuses[row.TaskId!].ToDb(), StringComparison.Ordinal))
             {

@@ -56,7 +56,7 @@ public static class WorkerShellPolicy
         string? blocking = null;
         foreach (var part in Split(command))
         {
-            var (partEffect, rule) = Resolve(rules, part);
+            (var partEffect, var rule) = Resolve(rules, part);
             if (Rank(partEffect) > Rank(effect))
             {
                 effect = partEffect;
@@ -70,18 +70,8 @@ public static class WorkerShellPolicy
     /// <summary>OpenCode: with no matching rule the effect is ask.</summary>
     private static (string Effect, string? Rule) Resolve(IReadOnlyList<ShellRule> rules, string command)
     {
-        var effect = "ask";
-        string? matched = null;
-        foreach (var rule in rules)
-        {
-            if (Matches(rule.Resource, command))
-            {
-                effect = rule.Effect;
-                matched = rule.Resource;
-            }
-        }
-
-        return (effect, matched);
+        ShellRule? last = rules.LastOrDefault(rule => Matches(rule.Resource, command));
+        return last is null ? ("ask", null) : (last.Effect, last.Resource);
     }
 
     private static int Rank(string effect) => effect switch
@@ -142,7 +132,7 @@ public static class WorkerShellPolicy
     {
         var parts = new List<string>();
         var current = new StringBuilder();
-        char quote = '\0';
+        var quote = '\0';
         for (var index = 0; index < command.Length; index++)
         {
             var c = command[index];
@@ -211,10 +201,10 @@ public sealed class FileShellPermissionSource(IFleetFileSystem files) : IShellPe
         using var document = JsonDocument.Parse(text, JsoncOptions);
         var rules = new List<ShellRule>();
         if (document.RootElement.ValueKind == JsonValueKind.Object &&
-            document.RootElement.TryGetProperty("permissions", out var list) &&
+            document.RootElement.TryGetProperty("permissions", out JsonElement list) &&
             list.ValueKind == JsonValueKind.Array)
         {
-            foreach (var item in list.EnumerateArray())
+            foreach (JsonElement item in list.EnumerateArray())
             {
                 if (item.ValueKind == JsonValueKind.Object &&
                     Text(item, "action") == "shell" &&
@@ -230,7 +220,7 @@ public sealed class FileShellPermissionSource(IFleetFileSystem files) : IShellPe
     }
 
     private static string? Text(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
 

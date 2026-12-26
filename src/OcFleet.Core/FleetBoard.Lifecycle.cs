@@ -1,6 +1,7 @@
 using System.Data;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace OcFleet.Core;
 
@@ -18,45 +19,14 @@ public sealed partial class FleetBoard
         int? leaseMinutes = null)
     {
         var lease = leaseMinutes ?? _config.LeaseMinutes;
-        var capacity = DetectCapacity();
+        CapacitySnapshot capacity = DetectCapacity();
         for (var pass = 0; pass < 2; pass++)
         {
-            FleetTask[] candidates;
-            FleetTask[] backlogCandidates;
-            using (var database = _store.Create())
-            {
-                var archived = ArchivedIds();
-                candidates = ListTasks(database, _clock, TaskStatus.Ready, archived: archived)
-                    .Where(static task => task.DepsDone
-                                  && task.QuotaWait is null
-                                  && !task.Tags.Contains(FleetValues.NeedsUserDecisionTag, StringComparer.Ordinal))
-                    .ToArray();
-                backlogCandidates = ActionableBacklogTasks(database, archived, capacity);
-            }
-
+            (FleetTask[] candidates, FleetTask[] backlogCandidates) = LoadClaimCandidates(capacity);
             var retryWorktree = false;
-            foreach (var candidate in candidates)
+            if (TryClaimReady(candidates, owner, session, lease, capacity, internalRetry: pass > 0, ref retryWorktree) is { } claimed)
             {
-                if (ClaimRules.RetryLimitReached(candidate.Attempts, _config.MaxAttempts))
-                {
-                    BlockTask(candidate.Id, ClaimRules.RetryLimitReason, owner);
-                    continue;
-                }
-
-                var attempt = AttemptClaim(
-                    candidate.Id,
-                    owner,
-                    session,
-                    lease,
-                    capacity,
-                    internalRetry: pass > 0,
-                    promoteBacklog: false);
-                if (attempt.Claimed is not null)
-                {
-                    return attempt.Claimed;
-                }
-
-                retryWorktree |= attempt.RetryWorktree;
+                return claimed;
             }
 
             if (retryWorktree)
@@ -68,30 +38,96 @@ public sealed partial class FleetBoard
             // actionable backlog task instead of idling until a human
             // promotes it. DoClaim re-checks every guard in the same
             // transaction that records the status change and the claim.
-            foreach (var candidate in backlogCandidates)
+            if (TryClaimBacklog(backlogCandidates, owner, session, lease, capacity, internalRetry: pass > 0, ref retryWorktree) is { } backlogClaimed)
             {
-                var attempt = AttemptClaim(
-                    candidate.Id,
-                    owner,
-                    session,
-                    lease,
-                    capacity,
-                    internalRetry: pass > 0,
-                    promoteBacklog: true);
-                if (attempt.Claimed is not null)
-                {
-                    return attempt.Claimed;
-                }
-
-                // A failed worktree reverts the promotion to backlog, so the
-                // next pass can retry without consuming the retry budget.
-                retryWorktree |= attempt.RetryWorktree;
+                return backlogClaimed;
             }
 
             if (!retryWorktree)
             {
                 return null;
             }
+        }
+
+        return null;
+    }
+
+    private (FleetTask[] Candidates, FleetTask[] BacklogCandidates) LoadClaimCandidates(CapacitySnapshot capacity)
+    {
+        using FleetDbContext database = _store.Create();
+        IReadOnlySet<string> archived = ArchivedIds();
+        FleetTask[] candidates = ListTasks(database, _clock, TaskStatus.Ready, archived: archived)
+            .Where(static task => task.DepsDone
+                                  && task.QuotaWait is null
+                                  && !task.Tags.Contains(FleetValues.NeedsUserDecisionTag, StringComparer.Ordinal))
+            .ToArray();
+        FleetTask[] backlogCandidates = ActionableBacklogTasks(database, archived, capacity);
+        return (candidates, backlogCandidates);
+    }
+
+    private FleetTask? TryClaimReady(
+        FleetTask[] candidates,
+        string owner,
+        string? session,
+        int lease,
+        CapacitySnapshot capacity,
+        bool internalRetry,
+        ref bool retryWorktree)
+    {
+        foreach (FleetTask candidate in candidates)
+        {
+            if (ClaimRules.RetryLimitReached(candidate.Attempts, _config.MaxAttempts))
+            {
+                BlockTask(candidate.Id, ClaimRules.RetryLimitReason, owner);
+                continue;
+            }
+
+            ClaimAttempt attempt = AttemptClaim(
+                candidate.Id,
+                owner,
+                session,
+                lease,
+                capacity,
+                internalRetry: internalRetry,
+                promoteBacklog: false);
+            if (attempt.Claimed is not null)
+            {
+                return attempt.Claimed;
+            }
+
+            retryWorktree |= attempt.RetryWorktree;
+        }
+
+        return null;
+    }
+
+    private FleetTask? TryClaimBacklog(
+        FleetTask[] backlogCandidates,
+        string owner,
+        string? session,
+        int lease,
+        CapacitySnapshot capacity,
+        bool internalRetry,
+        ref bool retryWorktree)
+    {
+        foreach (FleetTask candidate in backlogCandidates)
+        {
+            ClaimAttempt attempt = AttemptClaim(
+                candidate.Id,
+                owner,
+                session,
+                lease,
+                capacity,
+                internalRetry: internalRetry,
+                promoteBacklog: true);
+            if (attempt.Claimed is not null)
+            {
+                return attempt.Claimed;
+            }
+
+            // A failed worktree reverts the promotion to backlog, so the
+            // next pass can retry without consuming the retry budget.
+            retryWorktree |= attempt.RetryWorktree;
         }
 
         return null;
@@ -138,8 +174,8 @@ public sealed partial class FleetBoard
         IReadOnlySet<string> archived,
         CapacitySnapshot capacitySnapshot)
     {
-        var active = ActiveWorkItems(database);
-        var capacity = FleetCapacity.Plan(
+        IReadOnlyList<ActiveWork> active = ActiveWorkItems(database);
+        CapacityPlan capacity = FleetCapacity.Plan(
             _config,
             capacitySnapshot,
             active.Select(static work => work.Size));
@@ -215,7 +251,7 @@ public sealed partial class FleetBoard
             }
         }
 
-        using var database = _store.Create();
+        using FleetDbContext database = _store.Create();
         var candidates = new[]
         {
             database.GetMeta("base_ref"),
@@ -248,7 +284,7 @@ public sealed partial class FleetBoard
             _config.WorktreeDir,
             WorktreePath(taskId));
         var gitDirectory = Path.Combine(path, ".git");
-        var plan = WorktreeRules.PlanFor(
+        WorktreePathPlan plan = WorktreeRules.PlanFor(
             _fileSystem.DirectoryExists(gitDirectory),
             _fileSystem.FileExists(gitDirectory),
             _fileSystem.DirectoryExists(path),
@@ -274,7 +310,7 @@ public sealed partial class FleetBoard
             branch,
             path,
             baseRef);
-        var result = _git.Run(Root, arguments);
+        GitResult result = _git.Run(Root, arguments);
         if (result.ExitCode != 0)
         {
             RemoveWorktreePath(path);
@@ -296,7 +332,7 @@ public sealed partial class FleetBoard
         _ = _git.Run(Root, "worktree", "remove", "--force", path);
         try
         {
-            var target = WorktreeRules.RemovalTarget(
+            WorktreeRemovalTarget target = WorktreeRules.RemovalTarget(
                 _fileSystem.DirectoryExists(path),
                 _fileSystem.FileExists(path));
             if (target == WorktreeRemovalTarget.Directory)
@@ -322,10 +358,10 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             _ = GetTask(database, _clock, taskId);
-            var entity = database.Tasks.Single(task => task.Id == taskId);
+            TaskEntity entity = database.Tasks.Single(task => task.Id == taskId);
             entity.OwnerSession = session;
             entity.UpdatedAt = FleetTime.Format(_clock.UtcNow);
             database.LogEvent(_clock, taskId, "session_attached", actor, new { session });
@@ -341,9 +377,9 @@ public sealed partial class FleetBoard
         var lease = MinutesFromNow(minutes ?? _config.LeaseMinutes);
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(task => task.Id == taskId)
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = database.Tasks.SingleOrDefault(task => task.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
             if (entity.Status != TaskStatus.Doing)
             {
@@ -369,9 +405,9 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(task => task.Id == taskId)
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = database.Tasks.SingleOrDefault(task => task.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
             if (entity.Status is not (TaskStatus.Doing or TaskStatus.Blocked))
             {
@@ -414,7 +450,7 @@ public sealed partial class FleetBoard
         }
 
         // Read first for the unknown-task error; the status check runs inside the transaction below.
-        var task = GetTask(taskId);
+        FleetTask task = GetTask(taskId);
 
         // A missing head stays stored as null here; the submit gate owns whether a null head is acceptable.
         string? head = null;
@@ -426,9 +462,9 @@ public sealed partial class FleetBoard
         var tests = request.Tests.Select(static name => name.Trim()).Where(static name => name.Length > 0).ToArray();
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = RequireTask(database, taskId);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = RequireTask(database, taskId);
             if (entity.Status != TaskStatus.Doing)
             {
                 throw new FleetException(
@@ -460,9 +496,9 @@ public sealed partial class FleetBoard
         _ = Checkpoint(taskId, note, nextStep, actor);
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = RequireTask(database, taskId);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = RequireTask(database, taskId);
             entity.Status = TaskStatus.Ready;
             entity.Owner = null;
             entity.OwnerSession = null;
@@ -484,7 +520,7 @@ public sealed partial class FleetBoard
         IReadOnlyList<string>? tests = null,
         string actor = "worker")
     {
-        var task = GetTask(taskId);
+        FleetTask task = GetTask(taskId);
         SubmitRules.RequireDoing(taskId, task.Status);
 
         string? actualHead = null;
@@ -493,7 +529,7 @@ public sealed partial class FleetBoard
             SubmitRules.RequireWorktree(
                 task.Worktree,
                 _fileSystem.DirectoryExists(task.Worktree));
-            var status = _git.Run(task.Worktree, "status", "--porcelain");
+            GitResult status = _git.Run(task.Worktree, "status", "--porcelain");
             SubmitRules.RequireClean(task.Worktree, status);
             actualHead = _git.Out(task.Worktree, ["rev-parse", "HEAD"]);
         }
@@ -501,9 +537,9 @@ public sealed partial class FleetBoard
         var effectiveHead = SubmitRules.ResolveHead(task.Worktree, head, actualHead);
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = RequireTask(database, taskId);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = RequireTask(database, taskId);
             if (_config.TddEnabled)
             {
                 var gitRoot = task.Worktree ?? Root;
@@ -556,14 +592,14 @@ public sealed partial class FleetBoard
         string? headSha = null,
         string actor = "fleet")
     {
-        var task = GetTask(taskId);
+        FleetTask task = GetTask(taskId);
         ReviewRules.RequireReview(taskId, task.Status);
         var effectiveHead = ReviewRules.ResolveHead(task.HeadSha, headSha);
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = RequireTask(database, taskId);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = RequireTask(database, taskId);
             ReviewRules.RequireReview(taskId, entity.Status);
 
             database.Reviews.Add(new ReviewEntity
@@ -611,14 +647,14 @@ public sealed partial class FleetBoard
         string? headSha = null,
         string actor = "verifier")
     {
-        var task = GetTask(taskId);
+        FleetTask task = GetTask(taskId);
         VerificationRules.RequireReview(taskId, task.Status);
         var effectiveHead = VerificationRules.ResolveHead(task.HeadSha, headSha);
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = RequireTask(database, taskId);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = RequireTask(database, taskId);
             VerificationRules.RequireReview(taskId, entity.Status);
 
             database.Verifications.Add(new VerificationEntity
@@ -656,19 +692,42 @@ public sealed partial class FleetBoard
         bool force = false,
         string actor = "fleet")
     {
-        var task = GetTask(taskId);
-        FinishRules.RequireReview(taskId, task.Status);
+        FleetTask task = GetTask(taskId);
+        (DeliveryRecord? delivery, NoDiffFinish? noDiff) = ValidateFinishPreconditions(
+            taskId,
+            task,
+            degradedReason,
+            force);
+        ValidateFinishWorktree(task);
+        var stamp = FleetTime.Format(_clock.UtcNow);
+        WriteWithRetry(_clock, () => PersistFinish(
+            taskId,
+            summary,
+            degradedReason,
+            actor,
+            task,
+            delivery,
+            noDiff,
+            stamp));
+        return GetTask(taskId, includeReviews: true);
+    }
 
-        var delivery = task.Delivery;
+    private (DeliveryRecord? Delivery, NoDiffFinish? NoDiff) ValidateFinishPreconditions(
+        string taskId,
+        FleetTask task,
+        string? degradedReason,
+        bool force)
+    {
+        FinishRules.RequireReview(taskId, task.Status);
+        DeliveryRecord? delivery = task.Delivery;
         var remoteDeliveryMissing = HasRemote && delivery?.Merged != true;
         string? noDiffDetail = null;
-        var noDiff = remoteDeliveryMissing ? NoDiffBase(task, delivery, out noDiffDetail) : null;
+        NoDiffFinish? noDiff = remoteDeliveryMissing ? NoDiffBase(task, delivery, out noDiffDetail) : null;
         FinishRules.RequireMergedDeliveryOrNoDiff(
             taskId,
             remoteDeliveryMissing,
             noDiff is not null,
             noDiffDetail);
-
         FinishRules.RequireReviews(
             taskId,
             task.ReviewCount,
@@ -676,65 +735,76 @@ public sealed partial class FleetBoard
             degradedReason);
         FinishRules.RequireVerification(taskId, task.VerifyRequired, task.Verified);
         FinishRules.RequireForce(force, task.Risk);
+        return (delivery, noDiff);
+    }
 
+    private void ValidateFinishWorktree(FleetTask task)
+    {
         if (!string.IsNullOrWhiteSpace(task.Worktree) && _fileSystem.DirectoryExists(task.Worktree))
         {
-            var status = _git.Run(task.Worktree, "status", "--porcelain");
+            GitResult status = _git.Run(task.Worktree, "status", "--porcelain");
             FinishRules.RequireCleanWorktree(status.StdOut);
             var actual = _git.Out(task.Worktree, ["rev-parse", "HEAD"]) ?? string.Empty;
             FinishRules.RequireHeadUnmoved(task.HeadSha, actual);
         }
+    }
 
-        var stamp = FleetTime.Format(_clock.UtcNow);
-        WriteWithRetry(_clock, () =>
+    private bool PersistFinish(
+        string taskId,
+        string summary,
+        string? degradedReason,
+        string actor,
+        FleetTask task,
+        DeliveryRecord? delivery,
+        NoDiffFinish? noDiff,
+        string stamp)
+    {
+        using FleetDbContext database = _store.Create();
+        using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+        TaskEntity entity = RequireTask(database, taskId);
+        entity.Status = TaskStatus.Done;
+        entity.CompletedAt = stamp;
+        entity.UpdatedAt = stamp;
+        if (delivery?.Merged == true)
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = RequireTask(database, taskId);
-            entity.Status = TaskStatus.Done;
-            entity.CompletedAt = stamp;
-            entity.UpdatedAt = stamp;
-            if (delivery?.Merged == true)
-            {
-                entity.IntegratedAt = delivery.MergedAt;
-                entity.IntegrationSha = delivery.MergeSha;
-            }
-            else if (noDiff is not null)
-            {
-                entity.IntegratedAt = stamp;
-                entity.IntegrationSha = noDiff.HeadSha;
-            }
-            entity.Owner = null;
-            entity.OwnerSession = null;
-            entity.LeaseUntil = null;
-            if (noDiff is not null)
-            {
-                database.LogEvent(_clock,
-                    taskId,
-                    "finish_no_diff",
-                    actor,
-                    new { base_ref = noDiff.BaseRef, ahead = 0 });
-            }
+            entity.IntegratedAt = delivery.MergedAt;
+            entity.IntegrationSha = delivery.MergeSha;
+        }
+        else if (noDiff is not null)
+        {
+            entity.IntegratedAt = stamp;
+            entity.IntegrationSha = noDiff.HeadSha;
+        }
 
+        entity.Owner = null;
+        entity.OwnerSession = null;
+        entity.LeaseUntil = null;
+        if (noDiff is not null)
+        {
             database.LogEvent(_clock,
                 taskId,
-                "finished",
+                "finish_no_diff",
                 actor,
-                new
-                {
-                    summary,
-                    degraded_reason = degradedReason,
-                    approvals = task.Approvals,
-                    required = task.ReviewCount,
-                    delivery_url = delivery?.Url,
-                    merge_sha = delivery?.MergeSha,
-                    no_diff_base = noDiff?.BaseRef,
-                });
-            database.SaveChanges();
-            transaction.Commit();
-            return true;
-        });
-        return GetTask(taskId, includeReviews: true);
+                new { base_ref = noDiff.BaseRef, ahead = 0 });
+        }
+
+        database.LogEvent(_clock,
+            taskId,
+            "finished",
+            actor,
+            new
+            {
+                summary,
+                degraded_reason = degradedReason,
+                approvals = task.Approvals,
+                required = task.ReviewCount,
+                delivery_url = delivery?.Url,
+                merge_sha = delivery?.MergeSha,
+                no_diff_base = noDiff?.BaseRef,
+            });
+        database.SaveChanges();
+        transaction.Commit();
+        return true;
     }
 
     /// <summary>
@@ -803,9 +873,9 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
             var integrationBlock = entity.Status == TaskStatus.Done
                                    && (reason.StartsWith("merge conflict", StringComparison.Ordinal)
@@ -841,9 +911,9 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
             if (entity.Status is TaskStatus.Done or TaskStatus.Cancelled)
             {
@@ -877,9 +947,9 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
             if (entity.Status != TaskStatus.Blocked)
             {
@@ -907,9 +977,9 @@ public sealed partial class FleetBoard
     {
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = database.Tasks.SingleOrDefault(item => item.Id == taskId)
                          ?? throw new FleetException($"unknown task {taskId}", "unknown_task");
             if (entity.Status is TaskStatus.Done or TaskStatus.Cancelled)
             {
@@ -945,7 +1015,7 @@ public sealed partial class FleetBoard
     public IReadOnlyList<RecoveredTask> Recover(string actor = "fleetd")
     {
         List<(string Id, int Attempts)> expired;
-        using (var database = _store.Create())
+        using (FleetDbContext database = _store.Create())
         {
             expired = database.Tasks
                 .AsNoTracking()
@@ -964,7 +1034,7 @@ public sealed partial class FleetBoard
         return expired
             .Select(task =>
             {
-                var newStatus = task.Attempts >= _config.MaxAttempts ? TaskStatus.Blocked : TaskStatus.Ready;
+                TaskStatus newStatus = task.Attempts >= _config.MaxAttempts ? TaskStatus.Blocked : TaskStatus.Ready;
                 var reason = newStatus == TaskStatus.Blocked
                     ? $"lease expired after {task.Attempts} attempts"
                     : null;
@@ -985,23 +1055,23 @@ public sealed partial class FleetBoard
     /// </summary>
     public IReadOnlyList<RecoveredTask> RecoverDeadOwners(ISessionLiveness liveness, string actor = "fleetd")
     {
-        var now = _clock.UtcNow;
+        DateTimeOffset now = _clock.UtcNow;
         var grace = TimeSpan.FromMinutes(_config.OwnerIdleGraceMinutes);
         List<(string Id, SessionLiveness Reading)> dead;
-        using (var database = _store.Create())
+        using (FleetDbContext database = _store.Create())
         {
             dead = database.Tasks
                 .AsNoTracking()
                 .Where(task => task.Status == TaskStatus.Doing)
                 .Select(task => task.Id)
-                .ToList()
+                .AsEnumerable()
                 .Select(id => (Id: id, Reading: liveness.Read(id)))
                 .Where(entry => entry.Reading.IsDead(now, grace))
                 .ToList();
         }
 
         var recovered = new List<RecoveredTask>();
-        foreach (var (id, reading) in dead)
+        foreach ((var id, SessionLiveness? reading) in dead)
         {
             if (RequeueDeadOwner(id, reading, actor) is { } released)
             {
@@ -1021,10 +1091,10 @@ public sealed partial class FleetBoard
     private RecoveredTask? RequeueDeadOwner(string id, SessionLiveness reading, string actor) =>
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = RequireTask(database, id);
-            var now = _clock.UtcNow;
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = RequireTask(database, id);
+            DateTimeOffset now = _clock.UtcNow;
             if (entity.Status != TaskStatus.Doing
                 || reading.Claim is not { } claim
                 || !claim.Matches(entity)
@@ -1035,7 +1105,7 @@ public sealed partial class FleetBoard
             }
 
             var attempts = entity.Attempts;
-            var newStatus = attempts >= _config.MaxAttempts ? TaskStatus.Blocked : TaskStatus.Ready;
+            TaskStatus newStatus = attempts >= _config.MaxAttempts ? TaskStatus.Blocked : TaskStatus.Ready;
             var reason = newStatus == TaskStatus.Blocked
                 ? $"owner session ended after {attempts} attempts"
                 : null;
@@ -1071,9 +1141,9 @@ public sealed partial class FleetBoard
         string actor) =>
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = RequireTask(database, id);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = RequireTask(database, id);
             // The scan ran outside this transaction: skip a task whose lease
             // was renewed or whose claim moved since.
             if (entity.Status != TaskStatus.Doing
@@ -1115,11 +1185,11 @@ public sealed partial class FleetBoard
         var branch = BranchName(taskId);
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var task = GetTask(database, _clock, taskId);
-            var active = ActiveWorkItems(database);
-            var capacity = FleetCapacity.Plan(
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            FleetTask task = GetTask(database, _clock, taskId);
+            IReadOnlyList<ActiveWork> active = ActiveWorkItems(database);
+            CapacityPlan capacity = FleetCapacity.Plan(
                 _config,
                 capacitySnapshot,
                 active.Select(static work => work.Size));
@@ -1131,7 +1201,7 @@ public sealed partial class FleetBoard
                 throw new FleetException($"cannot claim {taskId}: {reason}", "not_claimable");
             }
 
-            var entity = RequireTask(database, taskId);
+            TaskEntity entity = RequireTask(database, taskId);
             RequireStatus(
                 entity,
                 promoteBacklog ? TaskStatus.Backlog : TaskStatus.Ready,
@@ -1192,12 +1262,12 @@ public sealed partial class FleetBoard
         {
             WriteWithRetry(_clock, () =>
             {
-                using var database = _store.Create();
-                using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-                var entity = database.Tasks.SingleOrDefault(item => item.Id == taskId);
+                using FleetDbContext database = _store.Create();
+                using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+                TaskEntity? entity = database.Tasks.SingleOrDefault(item => item.Id == taskId);
                 if (entity is not null)
                 {
-                    var recovery = WorktreeRecoveryRules.Decide(
+                    WorktreeRecoveryDecision recovery = WorktreeRecoveryRules.Decide(
                         promoteBacklog,
                         internalRetry,
                         promoteBacklog ? PriorPromotionFailures(database, taskId) : 0,
@@ -1228,9 +1298,9 @@ public sealed partial class FleetBoard
 
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = RequireTask(database, taskId);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = RequireTask(database, taskId);
             entity.Worktree = worktree;
             database.LogEvent(_clock,
                 taskId,
@@ -1305,7 +1375,7 @@ internal static class TddSubmitGate
         try
         {
             using var document = JsonDocument.Parse(dataJson);
-            var root = document.RootElement;
+            JsonElement root = document.RootElement;
             return new TddEvidence(
                 kind,
                 Text(root, "command") ?? string.Empty,
@@ -1327,7 +1397,7 @@ internal static class TddSubmitGate
         IReadOnlyList<string>? criteria = null)
     {
         var tip = submitHead.Trim();
-        if (events.Count > 0 && events[^1].Kind == "tdd_skip")
+        if (HasTrailingSkip(events))
         {
             return string.IsNullOrWhiteSpace(events[^1].Reason) ? SkipReasonRequired : null;
         }
@@ -1335,18 +1405,14 @@ internal static class TddSubmitGate
         var sawEligibleRed = false;
         for (var index = 0; index < events.Count; index++)
         {
-            var red = events[index];
-            var head = red.Head?.Trim();
-            if (red.Kind != "tdd_red"
-                || string.IsNullOrEmpty(head)
-                || string.Equals(head, tip, StringComparison.Ordinal)
-                || !isAncestor(head, tip))
+            TddEvidence red = events[index];
+            if (!IsEligibleRed(red, tip, isAncestor))
             {
                 continue;
             }
 
             sawEligibleRed = true;
-            if (events.Skip(index + 1).Any(green => green.Kind == "tdd_green" && Matches(red, green)))
+            if (HasMatchingGreen(events, index, red))
             {
                 return criteria is { Count: > 0 } ? Proof(events, tip, isAncestor, criteria) : null;
             }
@@ -1354,6 +1420,27 @@ internal static class TddSubmitGate
 
         return sawEligibleRed ? GreenRequired : RedRequired;
     }
+
+    private static bool HasTrailingSkip(IReadOnlyList<TddEvidence> events) =>
+        events.Count > 0 && events[^1].Kind == "tdd_skip";
+
+    private static bool IsEligibleRed(
+        TddEvidence red,
+        string tip,
+        Func<string, string, bool> isAncestor)
+    {
+        var head = red.Head?.Trim();
+        return red.Kind == "tdd_red"
+               && !string.IsNullOrEmpty(head)
+               && !string.Equals(head, tip, StringComparison.Ordinal)
+               && isAncestor(head, tip);
+    }
+
+    private static bool HasMatchingGreen(
+        IReadOnlyList<TddEvidence> events,
+        int index,
+        TddEvidence red) =>
+        events.Skip(index + 1).Any(green => green.Kind == "tdd_green" && Matches(red, green));
 
     public static string Message(string taskId, string code, string? detail = null) => code switch
     {
@@ -1381,7 +1468,7 @@ internal static class TddSubmitGate
             return MappingIncomplete;
         }
 
-        var mapped = Normalize(events
+        HashSet<string> mapped = Normalize(events
             .Where(item => item.Kind == "tdd_map")
             .SelectMany(static item => item.Tests));
         return events.Any(item => item.Kind == "tdd_revert" && QualifiesAsRevert(item, mapped, tip, isAncestor))
@@ -1396,7 +1483,7 @@ internal static class TddSubmitGate
         Func<string, string, bool> isAncestor)
     {
         var head = revert.Head?.Trim();
-        var tests = Normalize(revert.Tests);
+        HashSet<string> tests = Normalize(revert.Tests);
         return !string.IsNullOrEmpty(head)
             && tests.Count > 0
             && tests.IsSubsetOf(mapped)
@@ -1418,7 +1505,7 @@ internal static class TddSubmitGate
             return true;
         }
 
-        var redTests = Normalize(red.Tests);
+        HashSet<string> redTests = Normalize(red.Tests);
         return redTests.Count > 0 && redTests.SetEquals(Normalize(green.Tests));
     }
 
@@ -1427,14 +1514,14 @@ internal static class TddSubmitGate
 
     private static string? Text(JsonElement root, string name) =>
         root.ValueKind == JsonValueKind.Object
-        && root.TryGetProperty(name, out var value)
+        && root.TryGetProperty(name, out JsonElement value)
         && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
 
     private static string[] Tests(JsonElement root) =>
         root.ValueKind == JsonValueKind.Object
-        && root.TryGetProperty("tests", out var value)
+        && root.TryGetProperty("tests", out JsonElement value)
         && value.ValueKind == JsonValueKind.Array
             ? [.. value.EnumerateArray().Where(static item => item.ValueKind == JsonValueKind.String).Select(static item => item.GetString()!)]
             : [];
@@ -1743,7 +1830,7 @@ internal static class ClaimRules
             return $"status is {status.ToDb()}";
         }
 
-        if (tags is not null && tags.Contains(FleetValues.NeedsUserDecisionTag, StringComparer.Ordinal))
+        if (tags?.Contains(FleetValues.NeedsUserDecisionTag, StringComparer.Ordinal) == true)
         {
             return "task needs a user decision";
         }
@@ -1758,6 +1845,15 @@ internal static class ClaimRules
             return RetryLimitReason;
         }
 
+        return CapacityBlockReason(size, active, capacity)
+               ?? TouchBlockReason(taskId, touches, active);
+    }
+
+    private static string? CapacityBlockReason(
+        TaskSize size,
+        IReadOnlyList<FleetBoard.ActiveWork> active,
+        CapacityPlan capacity)
+    {
         if (capacity.HardBlock)
         {
             return capacity.Reason;
@@ -1776,7 +1872,15 @@ internal static class ClaimRules
             return $"capacity budget reached (load {capacity.Load}+{FleetCapacity.Weight(size)}/{capacity.MaxLoad})";
         }
 
-        foreach (var work in active)
+        return null;
+    }
+
+    private static string? TouchBlockReason(
+        string taskId,
+        IReadOnlyList<string> touches,
+        IReadOnlyList<FleetBoard.ActiveWork> active)
+    {
+        foreach (FleetBoard.ActiveWork work in active)
         {
             if (work.Id != taskId && FleetValues.TouchesOverlap(touches, work.Touches))
             {
@@ -1904,17 +2008,33 @@ internal static class WorktreeRecoveryRules
         var restoredAttempts = internalRetry || promoteBacklog
             ? Math.Max(0, attempts - 1)
             : attempts;
-        var status = blocked
-            ? TaskStatus.Blocked
-            : promoteBacklog ? TaskStatus.Backlog : TaskStatus.Ready;
+        TaskStatus status = TaskStatus.Ready;
+        if (blocked)
+        {
+            status = TaskStatus.Blocked;
+        }
+        else if (promoteBacklog)
+        {
+            status = TaskStatus.Backlog;
+        }
+
         var reason = blocked
             ? $"automatic promotion failed {failures} times: worktree creation failed"
             : null;
-        var eventKind = blocked
-            ? "promotion_blocked"
-            : promoteBacklog
-                ? "promotion_reverted"
-                : "claim_reverted";
+        string eventKind;
+        if (blocked)
+        {
+            eventKind = "promotion_blocked";
+        }
+        else if (promoteBacklog)
+        {
+            eventKind = "promotion_reverted";
+        }
+        else
+        {
+            eventKind = "claim_reverted";
+        }
+
         return new WorktreeRecoveryDecision(failures, restoredAttempts, status, reason, eventKind);
     }
 }

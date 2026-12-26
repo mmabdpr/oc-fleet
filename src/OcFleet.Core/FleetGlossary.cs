@@ -62,7 +62,7 @@ public sealed class FleetGlossary(string root, IClock clock, IFleetFileSystem fi
         try
         {
             var json = files.ReadAllText(_path, Encoding.UTF8);
-            var book = JsonSerializer.Deserialize<GlossaryBook>(json, FleetJson.ConfigOptions);
+            GlossaryBook? book = JsonSerializer.Deserialize<GlossaryBook>(json, FleetJson.ConfigOptions);
             return book ?? new GlossaryBook();
         }
         catch (JsonException error)
@@ -78,8 +78,8 @@ public sealed class FleetGlossary(string root, IClock clock, IFleetFileSystem fi
     /// </summary>
     public IReadOnlyList<GlossaryTerm> List(bool includeArchived = false, IReadOnlyList<string>? touches = null) =>
         Load().Terms
-            .Where(item => includeArchived || item.Status != GlossaryStatus.Archived)
-            .Where(item => touches is null || item.AppliesTo(touches))
+            .Where(item => (includeArchived || item.Status != GlossaryStatus.Archived)
+                           && (touches is null || item.AppliesTo(touches)))
             .OrderBy(item => Key(item.Term), StringComparer.Ordinal)
             .ToList();
 
@@ -112,8 +112,8 @@ public sealed class FleetGlossary(string root, IClock clock, IFleetFileSystem fi
     {
         var name = CollapseSpaces(Require(term, "term"));
         var body = Require(definition, "definition");
-        var normalizedAliases = NormalizeAliases(aliases);
-        var normalizedScope = FleetValues.NormalizeTouches(scope);
+        List<string> normalizedAliases = NormalizeAliases(aliases);
+        IReadOnlyList<string> normalizedScope = FleetValues.NormalizeTouches(scope);
         GlossaryTerm? added = null;
         Mutate(book =>
         {
@@ -144,16 +144,20 @@ public sealed class FleetGlossary(string root, IClock clock, IFleetFileSystem fi
         GlossaryTerm? updated = null;
         Mutate(book =>
         {
-            var current = book.Terms.FirstOrDefault(item => Key(item.Term) == key)
+            GlossaryTerm current = book.Terms.FirstOrDefault(item => Key(item.Term) == key)
                 ?? throw new FleetException($"unknown glossary term: {term.Trim()}", "term_not_found");
+            var status = current.Status;
+            if (patch.Active is not null)
+            {
+                status = patch.Active.Value ? GlossaryStatus.Active : GlossaryStatus.Archived;
+            }
+
             updated = current with
             {
                 Definition = patch.Definition is null ? current.Definition : Require(patch.Definition, "definition"),
                 Aliases = patch.Aliases is null ? current.Aliases : NormalizeAliases(patch.Aliases),
                 Scope = patch.Scope is null ? current.Scope : FleetValues.NormalizeTouches(patch.Scope),
-                Status = patch.Active is null
-                    ? current.Status
-                    : patch.Active.Value ? GlossaryStatus.Active : GlossaryStatus.Archived,
+                Status = status,
                 UpdatedAt = FleetTime.Format(clock.UtcNow),
             };
             RejectCollisions(book, updated);
@@ -167,12 +171,12 @@ public sealed class FleetGlossary(string root, IClock clock, IFleetFileSystem fi
     private void Mutate(Func<GlossaryBook, GlossaryBook> change)
     {
         files.CreateDirectory(Path.GetDirectoryName(_path)!);
-        for (var attempt = 0; ; attempt++)
+        for (var attempt = 0; attempt <= 59; attempt++)
         {
             try
             {
-                using var lockFile = files.OpenExclusive(_lockPath);
-                var next = change(Load());
+                using Stream lockFile = files.OpenExclusive(_lockPath);
+                GlossaryBook next = change(Load());
                 var temp = _path + ".tmp";
                 files.WriteAllText(temp, JsonSerializer.Serialize(next, FleetJson.Options), Encoding.UTF8);
                 MoveIntoPlace(temp);
@@ -235,9 +239,9 @@ public sealed class FleetGlossary(string root, IClock clock, IFleetFileSystem fi
             throw new FleetException($"alias collides with its own term: {candidate.Term}", "alias_collision");
         }
 
-        foreach (var other in book.Terms.Where(item => Key(item.Term) != own && item.Status != GlossaryStatus.Archived))
+        foreach (GlossaryTerm? other in book.Terms.Where(item => Key(item.Term) != own && item.Status != GlossaryStatus.Archived))
         {
-            var taken = other.Aliases.Select(Key).Append(Key(other.Term));
+            IEnumerable<string> taken = other.Aliases.Select(Key).Append(Key(other.Term));
             var clash = names.Intersect(taken, StringComparer.Ordinal).FirstOrDefault();
             if (clash is not null)
             {

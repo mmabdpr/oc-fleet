@@ -217,29 +217,38 @@ public sealed class QuotaProbeProcessSource(IProcessRunner processes) : IQuotaPr
             return new QuotaProbeExecution(null, $"quota probe failed: {exception.Message}", false);
         }
 
-        var report = ParseReport(result.StdOut);
-        var error = result.TimedOut
-            ? "quota probe timed out"
-            : result.ExitCode != 0
-                ? $"quota probe exited {result.ExitCode}"
-                : report is null
-                    ? "quota probe returned no JSON"
-                    : report.Models.Count == 0
-                        ? "quota probe output has no models"
-                        : null;
+        QuotaProbeReport? report = ParseReport(result.StdOut);
+        string? error = null;
+        if (result.TimedOut)
+        {
+            error = "quota probe timed out";
+        }
+        else if (result.ExitCode != 0)
+        {
+            error = $"quota probe exited {result.ExitCode}";
+        }
+        else if (report is null)
+        {
+            error = "quota probe returned no JSON";
+        }
+        else if (report.Models.Count == 0)
+        {
+            error = "quota probe output has no models";
+        }
+
         var transient = result.TimedOut || (report is not null && HasTransientError(report));
         return new QuotaProbeExecution(report, error, transient);
     }
 
     private static QuotaProbeReport? ParseReport(string stdout)
     {
-        using var document = ExtractJson(stdout);
+        using JsonDocument? document = ExtractJson(stdout);
         if (document is null)
         {
             return null;
         }
 
-        var root = document.RootElement;
+        JsonElement root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object)
         {
             return new QuotaProbeReport(
@@ -248,10 +257,10 @@ public sealed class QuotaProbeProcessSource(IProcessRunner processes) : IQuotaPr
         }
 
         var errors = new List<string>();
-        if (root.TryGetProperty("errors", out var errorsElement)
+        if (root.TryGetProperty("errors", out JsonElement errorsElement)
             && errorsElement.ValueKind == JsonValueKind.Array)
         {
-            foreach (var item in errorsElement.EnumerateArray())
+            foreach (JsonElement item in errorsElement.EnumerateArray())
             {
                 if (item.ValueKind == JsonValueKind.String)
                 {
@@ -261,10 +270,10 @@ public sealed class QuotaProbeProcessSource(IProcessRunner processes) : IQuotaPr
         }
 
         var models = new Dictionary<string, QuotaProbeModelSnapshot>(StringComparer.Ordinal);
-        if (root.TryGetProperty("models", out var modelsElement)
+        if (root.TryGetProperty("models", out JsonElement modelsElement)
             && modelsElement.ValueKind == JsonValueKind.Object)
         {
-            foreach (var property in modelsElement.EnumerateObject())
+            foreach (JsonProperty property in modelsElement.EnumerateObject())
             {
                 models[property.Name] = ParseModel(property.Value);
             }
@@ -281,10 +290,10 @@ public sealed class QuotaProbeProcessSource(IProcessRunner processes) : IQuotaPr
         }
 
         var warnings = new List<string>();
-        if (element.TryGetProperty("warnings", out var warningsElement)
+        if (element.TryGetProperty("warnings", out JsonElement warningsElement)
             && warningsElement.ValueKind == JsonValueKind.Array)
         {
-            foreach (var warning in warningsElement.EnumerateArray())
+            foreach (JsonElement warning in warningsElement.EnumerateArray())
             {
                 if (warning.ValueKind == JsonValueKind.String)
                 {
@@ -300,30 +309,13 @@ public sealed class QuotaProbeProcessSource(IProcessRunner processes) : IQuotaPr
     }
 
     private static string? ReadString(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
 
-    private static bool HasTransientError(QuotaProbeReport report)
-    {
-        foreach (var model in report.Models.Values)
-        {
-            if (IsTransientCode(model.Error))
-            {
-                return true;
-            }
-        }
-
-        foreach (var entry in report.Errors)
-        {
-            if (IsTransientCode(ErrorCode(entry)))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static bool HasTransientError(QuotaProbeReport report) =>
+        report.Models.Values.Any(model => IsTransientCode(model.Error))
+        || report.Errors.Any(entry => IsTransientCode(ErrorCode(entry)));
 
     private static string ErrorCode(string entry)
     {
@@ -386,7 +378,7 @@ public sealed class FleetQuotaProbeCommand(
 
     public QuotaPlan Execute(string root, bool refresh = false, int? maxAgeSeconds = null)
     {
-        var config = configs.Load(root);
+        FleetConfig config = configs.Load(root);
         if (!config.ReviewModels.IsConfigured)
         {
             return QuotaPlanBuilder.UnconfiguredPlan(clock);
@@ -395,7 +387,7 @@ public sealed class FleetQuotaProbeCommand(
         var maxAge = maxAgeSeconds ?? config.QuotaCacheSeconds;
         if (!refresh)
         {
-            var cached = cacheReader.Read(root, QuotaSettings.KeyOf(config));
+            QuotaPlan? cached = cacheReader.Read(root, QuotaSettings.KeyOf(config));
             if (cached is not null
                 && FleetTime.Parse(cached.GeneratedAt) is { } cachedAt
                 && (clock.UtcNow - cachedAt).TotalSeconds < maxAge)
@@ -404,7 +396,7 @@ public sealed class FleetQuotaProbeCommand(
             }
         }
 
-        var command = config.QuotaProbe;
+        List<string> command = config.QuotaProbe;
         var request = new QuotaProbeRequest(command, config.OpencodeBin, ReviewerModelIds(config.ReviewModels));
         var attempts = 0;
         QuotaProbeExecution final;
@@ -415,8 +407,8 @@ public sealed class FleetQuotaProbeCommand(
         else
         {
             attempts = 1;
-            var started = clock.UtcNow;
-            var first = probe.Execute(root, request, TotalProbeBudgetMilliseconds);
+            DateTimeOffset started = clock.UtcNow;
+            QuotaProbeExecution first = probe.Execute(root, request, TotalProbeBudgetMilliseconds);
             final = first;
             if (first.TransientFailure)
             {
@@ -424,14 +416,14 @@ public sealed class FleetQuotaProbeCommand(
                 if (elapsedMilliseconds < TotalProbeBudgetMilliseconds)
                 {
                     var remaining = (int)Math.Max(1, TotalProbeBudgetMilliseconds - elapsedMilliseconds);
-                    var retry = probe.Execute(root, request, remaining);
+                    QuotaProbeExecution retry = probe.Execute(root, request, remaining);
                     attempts = 2;
                     final = SelectFinalAttempt(first, retry);
                 }
             }
         }
 
-        var plan = QuotaPlanBuilder.BuildPlan(config, clock, final.Report, final.Error, attempts);
+        QuotaPlan plan = QuotaPlanBuilder.BuildPlan(config, clock, final.Report, final.Error, attempts);
         cacheWriter.Write(root, plan, QuotaSettings.KeyOf(config));
         diagnostics.Record(root, new QuotaProbeDiagnostics(plan, attempts));
         return plan;
@@ -464,16 +456,16 @@ public sealed class FleetQuotaQuery(
 {
     public QuotaPlan Execute(string root)
     {
-        var config = configs.Load(root);
+        FleetConfig config = configs.Load(root);
         if (!config.ReviewModels.IsConfigured)
         {
             return QuotaPlanBuilder.UnconfiguredPlan(clock);
         }
 
-        var cached = cacheReader.Read(root, QuotaSettings.KeyOf(config));
+        QuotaPlan? cached = cacheReader.Read(root, QuotaSettings.KeyOf(config));
         if (cached is not null)
         {
-            var plan = cached with { Cached = true };
+            QuotaPlan plan = cached with { Cached = true };
             var fresh = FleetTime.Parse(plan.GeneratedAt) is { } generated
                 && (clock.UtcNow - generated).TotalSeconds < config.QuotaCacheSeconds;
             return fresh ? plan : MarkSmartStale(plan);
@@ -489,7 +481,7 @@ public sealed class FleetQuotaQuery(
     /// </summary>
     private static QuotaPlan MarkSmartStale(QuotaPlan plan)
     {
-        var stale = plan.Smart
+        IEnumerable<ExcludedModel> stale = plan.Smart
             .Select(static item => new ExcludedModel(
                 item.Family,
                 item.Model,
@@ -545,76 +537,15 @@ internal static class QuotaPlanBuilder
         var excluded = new List<ExcludedModel>();
         if (report is null)
         {
-            var probeReason = error is not null && error.Contains("timed out", StringComparison.Ordinal)
-                ? ExclusionReasons.Timeout
-                : ExclusionReasons.ProbeError;
-            foreach (var (family, selectModel, _) in SmartFamilies)
-            {
-                if (selectModel(config.ReviewModels) is { } model && !string.IsNullOrWhiteSpace(model))
-                {
-                    excluded.Add(new ExcludedModel(family, model, probeReason, error));
-                }
-            }
+            AddProbeFailureExclusions(config, error, excluded);
         }
         else
         {
-            var modelKeys = report.Models.Keys.OrderBy(static key => key, StringComparer.Ordinal).ToArray();
-            var availableKeys = modelKeys.Length == 0 ? "none" : string.Join(", ", modelKeys);
-            foreach (var (family, selectModel, selectStatusKey) in SmartFamilies)
-            {
-                var model = selectModel(config.ReviewModels);
-                if (string.IsNullOrWhiteSpace(model))
-                {
-                    continue;
-                }
-
-                var configuredKey = selectStatusKey(config.QuotaStatusKeys);
-                var statusKey = report.KeyedByModelId
-                    ? model
-                    : string.IsNullOrWhiteSpace(configuredKey) ? family : configuredKey;
-                string? status;
-                string? modelError = null;
-                IReadOnlyList<string> warnings = [];
-                if (report.Models.TryGetValue(statusKey, out var snapshot))
-                {
-                    status = snapshot.Status;
-                    modelError = string.IsNullOrWhiteSpace(snapshot.Error) ? null : snapshot.Error;
-                    warnings = snapshot.Warnings;
-                }
-                else
-                {
-                    configErrors.Add(
-                        report.KeyedByModelId
-                            ? $"{family} reviewer model is not reported by the quota probe"
-                            : $"quota_status_keys.{family} '{statusKey}' is not emitted by the quota probe (emitted models: {availableKeys})");
-                    status = null;
-                }
-
-                var rank = StatusRank(status, report.KeyedByModelId);
-                if (rank == 2)
-                {
-                    excluded.Add(new ExcludedModel(
-                        family,
-                        model,
-                        status == "unlisted" ? ExclusionReasons.Unlisted : ExclusionReasons.Exhausted,
-                        modelError));
-                    continue;
-                }
-
-                smart.Add(new ReviewerChoice
-                {
-                    Family = family,
-                    Model = model,
-                    Status = status ?? "unknown",
-                    Rank = rank,
-                    Error = modelError,
-                    Warnings = warnings,
-                });
-            }
+            AddReportedChoices(config, report, smart, configErrors, excluded);
         }
 
         smart = smart.OrderBy(static item => item.Rank).ToList();
-        var healthy = smart.Where(static item => item.Rank == 0).ToArray();
+        ReviewerChoice[] healthy = smart.Where(static item => item.Rank == 0).ToArray();
         var degraded = healthy.Length == 0;
         var reason = BuildReason(error, configErrors, smart, degraded);
 
@@ -641,6 +572,115 @@ internal static class QuotaPlanBuilder
             ProbeAttempts = attempts,
             ExcludedModels = excluded,
         };
+    }
+
+    private static void AddProbeFailureExclusions(
+        FleetConfig config,
+        string? error,
+        List<ExcludedModel> excluded)
+    {
+        var probeReason = error?.Contains("timed out", StringComparison.Ordinal) == true
+            ? ExclusionReasons.Timeout
+            : ExclusionReasons.ProbeError;
+        foreach ((var family, Func<ReviewModels, string?> selectModel, Func<QuotaStatusKeys, string?> _) in SmartFamilies)
+        {
+            if (selectModel(config.ReviewModels) is { } model && !string.IsNullOrWhiteSpace(model))
+            {
+                excluded.Add(new ExcludedModel(family, model, probeReason, error));
+            }
+        }
+    }
+
+    private static void AddReportedChoices(
+        FleetConfig config,
+        QuotaProbeReport report,
+        List<ReviewerChoice> smart,
+        List<string> configErrors,
+        List<ExcludedModel> excluded)
+    {
+        var modelKeys = report.Models.Keys.OrderBy(static key => key, StringComparer.Ordinal).ToArray();
+        var availableKeys = modelKeys.Length == 0 ? "none" : string.Join(", ", modelKeys);
+        foreach ((var family, Func<ReviewModels, string?> selectModel, Func<QuotaStatusKeys, string?> selectStatusKey) in SmartFamilies)
+        {
+            AddReportedChoice(
+                config,
+                report,
+                family,
+                selectModel,
+                selectStatusKey,
+                smart,
+                configErrors,
+                excluded,
+                availableKeys);
+        }
+    }
+
+    private static void AddReportedChoice(
+        FleetConfig config,
+        QuotaProbeReport report,
+        string family,
+        Func<ReviewModels, string?> selectModel,
+        Func<QuotaStatusKeys, string?> selectStatusKey,
+        List<ReviewerChoice> smart,
+        List<string> configErrors,
+        List<ExcludedModel> excluded,
+        string availableKeys)
+    {
+        var model = selectModel(config.ReviewModels);
+        if (string.IsNullOrWhiteSpace(model))
+        {
+            return;
+        }
+
+        var configuredKey = selectStatusKey(config.QuotaStatusKeys);
+        string statusKey;
+        if (report.KeyedByModelId)
+        {
+            statusKey = model;
+        }
+        else
+        {
+            statusKey = string.IsNullOrWhiteSpace(configuredKey) ? family : configuredKey;
+        }
+
+        string? status;
+        string? modelError = null;
+        IReadOnlyList<string> warnings = [];
+        if (report.Models.TryGetValue(statusKey, out QuotaProbeModelSnapshot? snapshot))
+        {
+            status = snapshot.Status;
+            modelError = string.IsNullOrWhiteSpace(snapshot.Error) ? null : snapshot.Error;
+            warnings = snapshot.Warnings;
+        }
+        else
+        {
+            configErrors.Add(
+                report.KeyedByModelId
+                    ? $"{family} reviewer model is not reported by the quota probe"
+                    : $"quota_status_keys.{family} '{statusKey}' is not emitted by the quota probe (emitted models: {availableKeys})");
+            status = null;
+        }
+
+        var rank = StatusRank(status, report.KeyedByModelId);
+        if (rank == 2)
+        {
+            excluded.Add(new ExcludedModel(
+                family,
+                model,
+                status == "unlisted" ? ExclusionReasons.Unlisted : ExclusionReasons.Exhausted,
+                modelError));
+            return;
+        }
+
+        smart.Add(new ReviewerChoice
+        {
+            Family = family,
+            Model = model,
+            Status = status ?? "unknown",
+            Rank = rank,
+            Error = modelError,
+            Warnings = warnings,
+        });
     }
 
     private static string? BuildReason(
@@ -730,20 +770,9 @@ public static class FleetQuota
         count = Math.Max(0, count);
         var chosen = new List<ReviewerChoice>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in plan.Healthy)
-        {
-            if (chosen.Count >= count)
-            {
-                break;
-            }
+        AddHealthy(plan.Healthy, count, chosen, seen);
 
-            if (seen.Add(item.Family))
-            {
-                chosen.Add(item);
-            }
-        }
-
-        foreach (var item in plan.Smart)
+        foreach (ReviewerChoice item in plan.Smart)
         {
             if (chosen.Count >= count)
             {
@@ -764,6 +793,26 @@ public static class FleetQuota
         }
 
         return chosen;
+    }
+
+    private static void AddHealthy(
+        IReadOnlyList<ReviewerChoice> healthy,
+        int count,
+        List<ReviewerChoice> chosen,
+        HashSet<string> seen)
+    {
+        foreach (ReviewerChoice item in healthy)
+        {
+            if (chosen.Count >= count)
+            {
+                break;
+            }
+
+            if (seen.Add(item.Family))
+            {
+                chosen.Add(item);
+            }
+        }
     }
 }
 

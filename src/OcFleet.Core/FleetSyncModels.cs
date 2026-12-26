@@ -178,12 +178,12 @@ public static class SyncMapping
 
         foreach (var label in labels)
         {
-            foreach (var column in config.Mapping.Values)
+            var trimmed = label.Trim();
+            var column = config.Mapping.Values.FirstOrDefault(candidate =>
+                string.Equals(trimmed, candidate.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (column is not null)
             {
-                if (string.Equals(label.Trim(), column.Trim(), StringComparison.OrdinalIgnoreCase))
-                {
-                    return column.Trim();
-                }
+                return column.Trim();
             }
         }
 

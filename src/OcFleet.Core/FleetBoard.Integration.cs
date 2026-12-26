@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace OcFleet.Core;
 
@@ -69,7 +70,7 @@ internal sealed class GcGitAdapter(IGit git, string root)
 {
     public GitResult RemoveWorktreeAndBranch(GcStep step)
     {
-        var result = git.Run(root, [.. step.RemoveArguments]);
+        GitResult result = git.Run(root, [.. step.RemoveArguments]);
         if (result.ExitCode == 0)
         {
             DeleteBranch(step.Branch);
@@ -121,52 +122,87 @@ public sealed partial class FleetBoard
         bool createConflictTasks = true,
         string actor = "fleet")
     {
-        IReadOnlyList<string> ids;
-        if (taskIds is { Count: > 0 })
-        {
-            ids = taskIds;
-        }
-        else if (auto)
-        {
-            using var database = _store.Create();
-            ids = database.Tasks
-                .AsNoTracking()
-                .Where(task => task.Status == TaskStatus.Done && task.IntegratedAt == null)
-                .OrderBy(task => task.CompletedAt)
-                .ThenBy(task => task.Id)
-                .Select(task => task.Id)
-                .ToList();
-        }
-        else
-        {
-            ids = [];
-        }
-
+        IReadOnlyList<string> ids = ResolveIntegrationIds(taskIds, auto);
         if (ids.Count == 0)
         {
             return new IntegrationResult { Message = "nothing to integrate" };
         }
 
-        var (integrationPath, integrationBranch) = EnsureIntegrationWorktree();
-        var dirty = _git.Run(integrationPath, "status", "--porcelain");
+        (var integrationPath, var integrationBranch) = EnsureIntegrationWorktree();
+        EnsureIntegrationClean(integrationPath);
+        (List<MergedTask> merged, List<IntegrationConflict> conflicts) = CollectIntegrationResults(
+            ids,
+            integrationBranch,
+            integrationPath,
+            createConflictTasks,
+            actor);
+
+        IntegrationTestResult? testResult = RunIntegrationTest(integrationPath, runTest, merged.Count > 0, actor);
+        var testOk = testResult is null || testResult.ExitCode == 0;
+        PromotionResult? promotion = Promote(integrationBranch, merged.Count > 0, testOk, promote, actor);
+
+        return new IntegrationResult
+        {
+            Merged = merged,
+            Conflicts = conflicts,
+            Test = testResult,
+            Promoted = promotion,
+            IntegrationBranch = integrationBranch,
+            IntegrationWorktree = integrationPath,
+        };
+    }
+
+    private IReadOnlyList<string> ResolveIntegrationIds(IReadOnlyList<string>? taskIds, bool auto)
+    {
+        if (taskIds is { Count: > 0 })
+        {
+            return taskIds;
+        }
+
+        if (!auto)
+        {
+            return [];
+        }
+
+        using FleetDbContext database = _store.Create();
+        return database.Tasks
+            .AsNoTracking()
+            .Where(task => task.Status == TaskStatus.Done && task.IntegratedAt == null)
+            .OrderBy(task => task.CompletedAt)
+            .ThenBy(task => task.Id)
+            .Select(task => task.Id)
+            .ToList();
+    }
+
+    private void EnsureIntegrationClean(string integrationPath)
+    {
+        GitResult dirty = _git.Run(integrationPath, "status", "--porcelain");
         if (!string.IsNullOrWhiteSpace(dirty.StdOut))
         {
             throw new FleetException(
                 $"integration worktree {integrationPath} is dirty",
                 "integration_error");
         }
+    }
 
+    private (List<MergedTask> Merged, List<IntegrationConflict> Conflicts) CollectIntegrationResults(
+        IReadOnlyList<string> ids,
+        string integrationBranch,
+        string integrationPath,
+        bool createConflictTasks,
+        string actor)
+    {
         var merged = new List<MergedTask>();
         var conflicts = new List<IntegrationConflict>();
         foreach (var taskId in ids)
         {
-            var task = GetTask(taskId);
+            FleetTask task = GetTask(taskId);
             if (task.Status != TaskStatus.Done || !string.IsNullOrWhiteSpace(task.IntegratedAt))
             {
                 continue;
             }
 
-            var outcome = MergeOne(task, integrationBranch, integrationPath, createConflictTasks, actor);
+            MergeOutcome outcome = MergeOne(task, integrationBranch, integrationPath, createConflictTasks, actor);
             switch (outcome)
             {
                 case MergedTask success:
@@ -186,19 +222,7 @@ public sealed partial class FleetBoard
             }
         }
 
-        var testResult = RunIntegrationTest(integrationPath, runTest, merged.Count > 0, actor);
-        var testOk = testResult is null || testResult.ExitCode == 0;
-        var promotion = Promote(integrationBranch, integrationPath, merged.Count > 0, testOk, promote, actor);
-
-        return new IntegrationResult
-        {
-            Merged = merged,
-            Conflicts = conflicts,
-            Test = testResult,
-            Promoted = promotion,
-            IntegrationBranch = integrationBranch,
-            IntegrationWorktree = integrationPath,
-        };
+        return (merged, conflicts);
     }
 
     public GcResult GarbageCollect(bool force = false, bool dryRun = false, string actor = "fleet")
@@ -206,7 +230,7 @@ public sealed partial class FleetBoard
         var removed = new List<string>();
         var skipped = new List<GcSkipped>();
         List<TaskEntity> rows;
-        using (var database = _store.Create())
+        using (FleetDbContext database = _store.Create())
         {
             rows = database.Tasks
                 .AsNoTracking()
@@ -218,12 +242,12 @@ public sealed partial class FleetBoard
         }
 
         var git = new GcGitAdapter(_git, Root);
-        foreach (var task in rows)
+        foreach (TaskEntity task in rows)
         {
             var path = task.Worktree!;
             var exists = _fileSystem.DirectoryExists(path);
             var status = exists ? _git.Run(path, "status", "--porcelain").StdOut : null;
-            var step = GcPlanner.Decide(task.Id, path, task.Branch, exists, status, force, dryRun);
+            GcStep step = GcPlanner.Decide(task.Id, path, task.Branch, exists, status, force, dryRun);
             if (step.Kind == GcStepKind.Remove)
             {
                 step = GcPlanner.AfterRemoval(step, git.RemoveWorktreeAndBranch(step));
@@ -258,10 +282,10 @@ public sealed partial class FleetBoard
     private void ClearWorktree(string taskId, string actor = "fleet", bool log = false) =>
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.SingleOrDefault(task => task.Id == taskId);
-            var decision = GcPlanner.Clear(entity is not null, log);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity? entity = database.Tasks.SingleOrDefault(task => task.Id == taskId);
+            GcClearDecision decision = GcPlanner.Clear(entity is not null, log);
             if (decision.PersistWorktree)
             {
                 entity!.Worktree = null;
@@ -293,7 +317,7 @@ public sealed partial class FleetBoard
             return new MergeSkipped(task.Id, reason);
         }
 
-        var merge = _git.Run(
+        GitResult merge = _git.Run(
             integrationPath,
             "merge",
             "--no-ff",
@@ -308,7 +332,7 @@ public sealed partial class FleetBoard
             string? resolverId = null;
             if (createConflictTasks)
             {
-                var resolver = AddTask(ConflictResolverFactory.CreateTask(
+                FleetTask resolver = AddTask(ConflictResolverFactory.CreateTask(
                     task,
                     integrationBranch,
                     integrationPath,
@@ -319,8 +343,8 @@ public sealed partial class FleetBoard
 
             WriteWithRetry(_clock, () =>
             {
-                using var database = _store.Create();
-                using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+                using FleetDbContext database = _store.Create();
+                using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
                 database.LogEvent(_clock, task.Id, "integration_conflict", actor, new { files });
                 database.SaveChanges();
                 transaction.Commit();
@@ -330,7 +354,7 @@ public sealed partial class FleetBoard
         }
 
         var sha = _git.Out(integrationPath, ["rev-parse", "HEAD"]) ?? string.Empty;
-        var parent = task.ParentId is null ? null : GetTask(task.ParentId);
+        FleetTask? parent = task.ParentId is null ? null : GetTask(task.ParentId);
         var parentBranch = ConflictResolverFactory.ParentBranch(parent);
         var parentBlocked = ConflictResolverFactory.IsBlockedForConflict(parent);
         var parentIsAncestor = parentBlocked
@@ -344,16 +368,16 @@ public sealed partial class FleetBoard
         var stamp = FleetTime.Format(_clock.UtcNow);
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var entity = database.Tasks.Single(item => item.Id == task.Id);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            TaskEntity entity = database.Tasks.Single(item => item.Id == task.Id);
             entity.IntegratedAt = stamp;
             entity.IntegrationSha = sha;
             entity.UpdatedAt = stamp;
             database.LogEvent(_clock, task.Id, "integrated", actor, new { integration_sha = sha });
             if (ConflictResolverFactory.ShouldCompleteParent(parent, parentIsAncestor))
             {
-                var parentEntity = database.Tasks.Single(item => item.Id == parent!.Id);
+                TaskEntity parentEntity = database.Tasks.Single(item => item.Id == parent!.Id);
                 parentEntity.Status = TaskStatus.Done;
                 parentEntity.IntegratedAt = stamp;
                 parentEntity.IntegrationSha = sha;
@@ -381,13 +405,7 @@ public sealed partial class FleetBoard
         var gitDirectory = Path.Combine(path, ".git");
         if (_fileSystem.DirectoryExists(gitDirectory) || _fileSystem.FileExists(gitDirectory))
         {
-            if (!_git.BranchExists(Root, branch))
-            {
-                throw new FleetException(
-                    $"integration worktree exists but branch {branch} is missing",
-                    "integration_error");
-            }
-
+            EnsureIntegrationBranch(branch);
             return (path, branch);
         }
 
@@ -399,23 +417,7 @@ public sealed partial class FleetBoard
         }
 
         _fileSystem.CreateDirectory(Path.GetDirectoryName(path)!);
-        GitResult result;
-        if (_git.BranchExists(Root, branch))
-        {
-            result = _git.Run(Root, "worktree", "add", path, branch);
-        }
-        else
-        {
-            using var database = _store.Create();
-            var baseBranch = database.GetMeta("base_branch") ?? _config.BaseBranch ?? "main";
-            if (!_git.RefExists(Root, baseBranch))
-            {
-                baseBranch = "HEAD";
-            }
-
-            result = _git.Run(Root, "worktree", "add", "-b", branch, path, baseBranch);
-        }
-
+        GitResult result = AddIntegrationWorktree(path, branch);
         if (result.ExitCode != 0)
         {
             throw new FleetException(
@@ -424,6 +426,33 @@ public sealed partial class FleetBoard
         }
 
         return (path, branch);
+    }
+
+    private void EnsureIntegrationBranch(string branch)
+    {
+        if (!_git.BranchExists(Root, branch))
+        {
+            throw new FleetException(
+                $"integration worktree exists but branch {branch} is missing",
+                "integration_error");
+        }
+    }
+
+    private GitResult AddIntegrationWorktree(string path, string branch)
+    {
+        if (_git.BranchExists(Root, branch))
+        {
+            return _git.Run(Root, "worktree", "add", path, branch);
+        }
+
+        using FleetDbContext database = _store.Create();
+        var baseBranch = database.GetMeta("base_branch") ?? _config.BaseBranch ?? "main";
+        if (!_git.RefExists(Root, baseBranch))
+        {
+            baseBranch = "HEAD";
+        }
+
+        return _git.Run(Root, "worktree", "add", "-b", branch, path, baseBranch);
     }
 
     private string[] ConflictFiles(string path) =>
@@ -442,7 +471,7 @@ public sealed partial class FleetBoard
             return null;
         }
 
-        var result = _processes.RunShell(command, integrationPath, 120_000);
+        ProcessResult result = _processes.RunShell(command, integrationPath, 120_000);
         var output = result.StdOut + result.StdErr;
         if (output.Length > _config.MaxOutputChars)
         {
@@ -451,8 +480,8 @@ public sealed partial class FleetBoard
 
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             database.LogEvent(_clock,
                 null,
                 "integration_test",
@@ -472,7 +501,6 @@ public sealed partial class FleetBoard
 
     private PromotionResult? Promote(
         string integrationBranch,
-        string integrationPath,
         bool hasMerges,
         bool testOk,
         bool? promote,
@@ -484,19 +512,10 @@ public sealed partial class FleetBoard
             return null;
         }
 
-        string baseBranch;
-        using (var database = _store.Create())
-        {
-            baseBranch = database.GetMeta("base_branch") ?? _config.BaseBranch ?? "main";
-        }
-
+        var baseBranch = ReadIntegrationBaseBranch();
         var current = _git.CurrentBranch(Root) ?? string.Empty;
         var ancestor = _git.Run(Root, "merge-base", "--is-ancestor", "HEAD", integrationBranch).ExitCode == 0;
-        var reason = current != baseBranch
-            ? $"main checkout is on {current}, not {baseBranch}"
-            : !ancestor
-                ? $"{baseBranch} is not an ancestor of {integrationBranch}"
-                : null;
+        var reason = PromotionBlockReason(current, baseBranch, ancestor, integrationBranch);
         if (reason is not null)
         {
             return new PromotionResult { Ok = false, Reason = reason };
@@ -505,7 +524,7 @@ public sealed partial class FleetBoard
         // Dirty paths do not block a fast-forward by themselves: Git permits the
         // update when local changes do not overlap the incoming paths, and aborts
         // safely before touching anything when they do overlap.
-        var merge = _git.Run(Root, "merge", "--ff-only", integrationBranch);
+        GitResult merge = _git.Run(Root, "merge", "--ff-only", integrationBranch);
         var sha = _git.Out(Root, ["rev-parse", "HEAD"]);
         var result = new PromotionResult
         {
@@ -513,10 +532,41 @@ public sealed partial class FleetBoard
             Reason = merge.ExitCode == 0 ? null : merge.Detail,
             Sha = sha,
         };
+        LogPromotion(actor, result);
+        return result;
+    }
+
+    private string ReadIntegrationBaseBranch()
+    {
+        using FleetDbContext database = _store.Create();
+        return database.GetMeta("base_branch") ?? _config.BaseBranch ?? "main";
+    }
+
+    private static string? PromotionBlockReason(
+        string current,
+        string baseBranch,
+        bool ancestor,
+        string integrationBranch)
+    {
+        if (current != baseBranch)
+        {
+            return $"main checkout is on {current}, not {baseBranch}";
+        }
+
+        if (!ancestor)
+        {
+            return $"{baseBranch} is not an ancestor of {integrationBranch}";
+        }
+
+        return null;
+    }
+
+    private void LogPromotion(string actor, PromotionResult result)
+    {
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             database.LogEvent(_clock,
                 null,
                 "promoted",
@@ -526,6 +576,5 @@ public sealed partial class FleetBoard
             transaction.Commit();
             return true;
         });
-        return result;
     }
 }

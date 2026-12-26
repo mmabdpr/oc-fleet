@@ -168,7 +168,7 @@ public static class FleetRoot
     /// share one lock and staging key.
     /// </summary>
     internal static bool CaseInsensitivePaths =>
-        OperatingSystem.IsWindows() | OperatingSystem.IsMacOS();
+        OperatingSystem.IsWindows() ^ OperatingSystem.IsMacOS();
 
     /// <summary>Stable lock file path for <paramref name="root"/>.</summary>
     public static string BackupLockPath(string root) =>
@@ -249,7 +249,7 @@ public static class FleetRoot
             var candidate = Path.Combine(current, part);
             if (Directory.Exists(candidate))
             {
-                var resolved = new DirectoryInfo(candidate).ResolveLinkTarget(returnFinalTarget: true);
+                FileSystemInfo? resolved = new DirectoryInfo(candidate).ResolveLinkTarget(returnFinalTarget: true);
                 if (resolved is not null)
                 {
                     candidate = ResolveExistingPath(Path.TrimEndingDirectorySeparator(resolved.FullName));
