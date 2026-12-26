@@ -21,7 +21,7 @@ public sealed class BoardReadCompositionContractTests
         temp.SeedWithFixture();
 
         // Act
-        var view = BoardReadComposition.Create(temp.Root).Client.LoadInitial();
+        BoardView view = BoardReadComposition.Create(temp.Root).Client.LoadInitial();
 
         // Assert
         Assert.Equal(Path.GetFileName(temp.Root), view.BoardName);
@@ -48,7 +48,7 @@ public sealed class BoardReadCompositionContractTests
         var before = temp.DirectorySnapshot();
 
         // Act
-        var view = BoardReadComposition.Create(temp.Root).Client.LoadInitial();
+        BoardView view = BoardReadComposition.Create(temp.Root).Client.LoadInitial();
 
         // Assert
         Assert.Equal(10, view.Columns.Sum(column => column.Count));
@@ -62,12 +62,12 @@ public sealed class BoardReadCompositionContractTests
         // Arrange
         using var temp = new TestBoardRoot();
         temp.SeedWithFixture();
-        var client = BoardReadComposition.Create(temp.Root).Client;
+        BoardClient client = BoardReadComposition.Create(temp.Root).Client;
         _ = client.LoadInitial();
         var before = temp.DirectorySnapshot();
 
         // Act
-        var view = client.OpenDetail("example-task-05");
+        BoardView view = client.OpenDetail("example-task-05");
 
         // Assert
         Assert.Equal("example-task-05", view.Detail!.Id);
@@ -85,10 +85,10 @@ public sealed class BoardReadCompositionContractTests
         var before = temp.DirectorySnapshot();
 
         // Act
-        var exception = Record.Exception(() => BoardReadComposition.Create(temp.Root));
+        Exception exception = Record.Exception(() => BoardReadComposition.Create(temp.Root));
 
         // Assert
-        var failure = Assert.IsType<FleetException>(exception);
+        FleetException failure = Assert.IsType<FleetException>(exception);
         Assert.Contains("no fleet board", failure.Message, StringComparison.Ordinal);
         Assert.Equal(before, temp.DirectorySnapshot());
     }
@@ -100,13 +100,13 @@ public sealed class BoardReadCompositionContractTests
         // Arrange
         using var temp = new TestBoardRoot();
         temp.SeedWithFixture();
-        var client = BoardReadComposition.Create(temp.Root).Client;
+        BoardClient client = BoardReadComposition.Create(temp.Root).Client;
         _ = client.LoadInitial();
         var boardPath = FleetRoot.BoardPath(temp.Root);
         File.Delete(boardPath);
 
         // Act
-        var view = client.Refresh();
+        BoardView view = client.Refresh();
 
         // Assert
         Assert.Contains("no fleet board", view.Error, StringComparison.Ordinal);
@@ -121,13 +121,13 @@ public sealed class BoardReadCompositionContractTests
         // Arrange
         using var temp = new TestBoardRoot();
         temp.SeedWithFixture();
-        var client = BoardReadComposition.Create(temp.Root).Client;
+        BoardClient client = BoardReadComposition.Create(temp.Root).Client;
         _ = client.LoadInitial();
         var boardPath = FleetRoot.BoardPath(temp.Root);
         File.Delete(boardPath);
 
         // Act
-        var view = client.OpenDetail("example-task-05");
+        BoardView view = client.OpenDetail("example-task-05");
 
         // Assert
         Assert.Null(view.Detail);
@@ -145,20 +145,20 @@ public sealed class BoardReadCompositionContractTests
         using (var connection = new SqliteConnection($"Data Source={FleetRoot.BoardPath(temp.Root)}"))
         {
             connection.Open();
-            using var command = connection.CreateCommand();
+            using SqliteCommand command = connection.CreateCommand();
             command.CommandText = "DROP TABLE \"attachments\"; DROP INDEX IF EXISTS \"idx_attachments_task\";";
             command.ExecuteNonQuery();
         }
 
         // Act
-        var view = BoardReadComposition.Create(temp.Root).Client.LoadInitial();
+        BoardView view = BoardReadComposition.Create(temp.Root).Client.LoadInitial();
 
         // Assert
         Assert.Equal(10, view.Columns.Sum(column => column.Count));
         using (var connection = new SqliteConnection($"Data Source={FleetRoot.BoardPath(temp.Root)}"))
         {
             connection.Open();
-            using var command = connection.CreateCommand();
+            using SqliteCommand command = connection.CreateCommand();
             command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'attachments';";
             Assert.Equal(1L, Convert.ToInt64(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture));
         }
@@ -169,10 +169,10 @@ public sealed class BoardReadCompositionContractTests
     public void CreateRejectsNullRoot()
     {
         // Arrange
-        string root = null!;
+        const string root = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardReadComposition.Create(root));
+        Exception exception = Record.Exception(() => BoardReadComposition.Create(root));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);

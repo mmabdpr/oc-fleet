@@ -16,7 +16,7 @@ public sealed class BoardProjectionTests
     public void CreateProjectsCanonicalColumnsSummaryAndCards()
     {
         // Arrange
-        var status = Status();
+        BoardStatus status = Status();
         FleetTask[] tasks =
         [
             Card("sample-task-01", TaskStatus.Doing, priority: 10, owner: "worker-a", touches: ["apps/board"]),
@@ -31,7 +31,7 @@ public sealed class BoardProjectionTests
         ];
 
         // Act
-        var snapshot = BoardProjection.Create(status, tasks);
+        BoardSnapshot snapshot = BoardProjection.Create(status, tasks);
 
         // Assert
         Assert.Equal(status.Root, snapshot.Root);
@@ -49,7 +49,7 @@ public sealed class BoardProjectionTests
             [1, 2, 1, 1, 1, 2],
             snapshot.Columns.Select(column => column.Cards.Count));
 
-        var doing = Assert.Single(snapshot.Columns[0].Cards);
+        BoardCardSnapshot doing = Assert.Single(snapshot.Columns[0].Cards);
         Assert.Equal("worker-a", doing.Owner);
         Assert.Equal(["apps/board"], doing.Touches);
         Assert.Equal("2026-01-01T08:00:00Z", doing.CreatedAt);
@@ -57,7 +57,7 @@ public sealed class BoardProjectionTests
         Assert.Null(doing.CompletedAt);
         Assert.Equal("2026-01-01T08:05:00Z", doing.StartedAt);
 
-        var ready = snapshot.Columns[1].Cards;
+        IReadOnlyList<BoardCardSnapshot> ready = snapshot.Columns[1].Cards;
         Assert.Equal(["sample-task-02", "sample-task-04"], ready.Select(card => card.Id));
         Assert.Equal("Ready task", ready[0].Title);
         Assert.Equal("S", ready[0].Size);
@@ -71,13 +71,13 @@ public sealed class BoardProjectionTests
         Assert.False(ready[0].Unmerged);
         Assert.Null(ready[0].StartedAt);
 
-        var blocked = Assert.Single(snapshot.Columns[3].Cards);
+        BoardCardSnapshot blocked = Assert.Single(snapshot.Columns[3].Cards);
         Assert.Equal("waiting on review", blocked.BlockedReason);
         Assert.Equal(["sample-task-02"], blocked.Dependencies);
         Assert.True(blocked.LeaseExpired);
         Assert.False(blocked.Unmerged);
 
-        var done = snapshot.Columns[5].Cards;
+        IReadOnlyList<BoardCardSnapshot> done = snapshot.Columns[5].Cards;
         Assert.True(done[0].Unmerged);
         Assert.False(done[1].Unmerged);
         Assert.DoesNotContain(snapshot.Columns.SelectMany(column => column.Cards), card => card.Id == "sample-task-09");
@@ -88,14 +88,14 @@ public sealed class BoardProjectionTests
     public void WhitespaceIntegratedAtCountsAsUnmergedDoneWork()
     {
         // Arrange
-        var status = Status();
+        BoardStatus status = Status();
         FleetTask[] tasks =
         [
             Card("sample-task-01", TaskStatus.Done, priority: 10, integratedAt: "   "),
         ];
 
         // Act
-        var snapshot = BoardProjection.Create(status, tasks);
+        BoardSnapshot snapshot = BoardProjection.Create(status, tasks);
 
         // Assert
         Assert.True(Assert.Single(snapshot.Columns[5].Cards).Unmerged);
@@ -106,14 +106,14 @@ public sealed class BoardProjectionTests
     public void BlockedReasonIsProjectedOnlyForTheBlockedColumn()
     {
         // Arrange
-        var status = Status();
+        BoardStatus status = Status();
         FleetTask[] tasks = [Card("sample-task-01", TaskStatus.Ready, priority: 10, blockedReason: "stale reason")];
 
         // Act
-        var snapshot = BoardProjection.Create(status, tasks);
+        BoardSnapshot snapshot = BoardProjection.Create(status, tasks);
 
         // Assert
-        var card = Assert.Single(snapshot.Columns[1].Cards);
+        BoardCardSnapshot card = Assert.Single(snapshot.Columns[1].Cards);
         Assert.Null(card.BlockedReason);
     }
 
@@ -122,7 +122,7 @@ public sealed class BoardProjectionTests
     public void EmptyBoardPreservesAllColumnsAndZeroSummary()
     {
         // Arrange
-        var status = Status() with
+        BoardStatus status = Status() with
         {
             Counts = new StatusCounts(),
             Wip = new WipStatus { Doing = 0, Max = 2, Review = 0, Load = 0, MaxLoad = 8, Mode = "auto" },
@@ -130,7 +130,7 @@ public sealed class BoardProjectionTests
         };
 
         // Act
-        var snapshot = BoardProjection.Create(status, []);
+        BoardSnapshot snapshot = BoardProjection.Create(status, []);
 
         // Assert
         Assert.Equal(6, snapshot.Columns.Count);
@@ -173,7 +173,7 @@ public sealed class BoardProjectionTests
     public void DetailProjectionMapsCompleteTaskReadModels()
     {
         // Arrange
-        var events = Enumerable.Range(1, 22)
+        TaskEventRecord[] events = Enumerable.Range(1, 22)
             .Select(index => new TaskEventRecord
             {
                 Id = index,
@@ -183,7 +183,7 @@ public sealed class BoardProjectionTests
                 Data = System.Text.Json.JsonElement.Parse("{\"n\":1}"),
             })
             .ToArray();
-        var task = FullTask() with
+        FleetTask task = FullTask() with
         {
             ParentId = "sample-task-00",
             Children = [new FleetTaskLink { Id = "sample-task-11", Title = "Child task", Status = TaskStatus.Ready }],
@@ -243,7 +243,7 @@ public sealed class BoardProjectionTests
         };
 
         // Act
-        var detail = BoardDetailProjection.Create(task);
+        BoardTaskDetailSnapshot detail = BoardDetailProjection.Create(task);
 
         // Assert
         Assert.Equal("sample-task-01", detail.Id);
@@ -269,13 +269,13 @@ public sealed class BoardProjectionTests
         Assert.Equal("Checkpoint text", detail.Checkpoint);
         Assert.Equal("Body text", detail.Body);
         Assert.Equal(["sample-task-02"], detail.Dependencies);
-        var child = Assert.Single(detail.Children);
+        BoardTaskLinkSnapshot child = Assert.Single(detail.Children);
         Assert.Equal(("sample-task-11", "Child task", "ready"), (child.Id, child.Title, child.Status));
-        var review = Assert.Single(detail.Reviews);
+        BoardReviewSnapshot review = Assert.Single(detail.Reviews);
         Assert.Equal(("APPROVE", "primary", "looks good", "none"), (review.Verdict, review.ModelFamily, review.Summary, review.Findings));
-        var verification = Assert.Single(detail.Verifications);
+        BoardVerificationSnapshot verification = Assert.Single(detail.Verifications);
         Assert.Equal(("PASS", "checks passed"), (verification.Status, verification.Evidence));
-        var attachment = Assert.Single(detail.Attachments);
+        BoardAttachmentSnapshot attachment = Assert.Single(detail.Attachments);
         Assert.Equal(("shot.png", "image/png", 42L), (attachment.DisplayName, attachment.MediaType, attachment.ByteSize));
         Assert.Equal(20, detail.Activity.Count);
         Assert.Equal("event-22", detail.Activity[0].Kind);
@@ -293,7 +293,7 @@ public sealed class BoardProjectionTests
     public void DetailProjectionHandlesOptionalCollectionsAndUndefinedEventData()
     {
         // Arrange
-        var task = MinimalTask() with
+        FleetTask task = MinimalTask() with
         {
             Events =
             [
@@ -309,7 +309,7 @@ public sealed class BoardProjectionTests
         };
 
         // Act
-        var detail = BoardDetailProjection.Create(task);
+        BoardTaskDetailSnapshot detail = BoardDetailProjection.Create(task);
 
         // Assert
         Assert.Null(detail.ParentId);
@@ -320,7 +320,7 @@ public sealed class BoardProjectionTests
         Assert.Empty(detail.Verifications);
         Assert.Empty(detail.Attachments);
         Assert.Null(detail.Delivery);
-        var activity = Assert.Single(detail.Activity);
+        BoardActivitySnapshot activity = Assert.Single(detail.Activity);
         Assert.Null(activity.Data);
     }
 
@@ -329,10 +329,10 @@ public sealed class BoardProjectionTests
     public void DetailProjectionDefaultsNullOptionalCollectionsAndEvents()
     {
         // Arrange
-        var task = MinimalTask();
+        FleetTask task = MinimalTask();
 
         // Act
-        var detail = BoardDetailProjection.Create(task);
+        BoardTaskDetailSnapshot detail = BoardDetailProjection.Create(task);
 
         // Assert
         Assert.Empty(detail.Children);
@@ -353,7 +353,7 @@ public sealed class BoardProjectionTests
         FleetTask task = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardDetailProjection.Create(task));
+        Exception exception = Record.Exception(() => BoardDetailProjection.Create(task));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);

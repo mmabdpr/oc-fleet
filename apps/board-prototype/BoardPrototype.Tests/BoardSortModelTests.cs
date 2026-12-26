@@ -15,7 +15,7 @@ public sealed class BoardSortModelTests
         var expected = new BoardSort("updated", "desc");
 
         // Act
-        var state = BoardSortModel.Default();
+        BoardSortState state = BoardSortModel.Default();
 
         // Assert
         Assert.True(state.Sync);
@@ -42,7 +42,7 @@ public sealed class BoardSortModelTests
         var expected = expectedKeys;
 
         // Act
-        var options = BoardSortModel.ChoicesFor(column);
+        IReadOnlyList<BoardSortChoice> options = BoardSortModel.ChoicesFor(column);
 
         // Assert
         Assert.Equal(expected, options.Select(option => option.Key));
@@ -77,7 +77,7 @@ public sealed class BoardSortModelTests
         const string key = "unknown";
 
         // Act
-        var exception = Record.Exception(() => BoardSortModel.DefaultDirection(key));
+        Exception exception = Record.Exception(() => BoardSortModel.DefaultDirection(key));
 
         // Assert
         Assert.IsType<ArgumentException>(exception);
@@ -177,7 +177,7 @@ public sealed class BoardSortModelTests
         BoardSortState state = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardSortModel.Apply(state, "doing", "priority"));
+        Exception exception = Record.Exception(() => BoardSortModel.Apply(state, "doing", "priority"));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);
@@ -188,10 +188,10 @@ public sealed class BoardSortModelTests
     public void ApplyRejectsUnknownChoice()
     {
         // Arrange
-        var state = BoardSortModel.Default();
+        BoardSortState state = BoardSortModel.Default();
 
         // Act
-        var exception = Record.Exception(() => BoardSortModel.Apply(state, "doing", "unknown"));
+        Exception exception = Record.Exception(() => BoardSortModel.Apply(state, "doing", "unknown"));
 
         // Assert
         Assert.IsType<ArgumentException>(exception);
@@ -202,10 +202,10 @@ public sealed class BoardSortModelTests
     public void ApplyExplicitDirectionRejectsUnknownDirection()
     {
         // Arrange
-        var state = BoardSortModel.Default();
+        BoardSortState state = BoardSortModel.Default();
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => BoardSortModel.Apply(state, "doing", "priority", "sideways"));
 
         // Assert
@@ -217,10 +217,10 @@ public sealed class BoardSortModelTests
     public void ApplyDefaultClearsActiveAndColumnsWhenSynchronized()
     {
         // Arrange
-        var state = BoardSortModel.Default();
+        BoardSortState state = BoardSortModel.Default();
 
         // Act
-        var updated = BoardSortModel.Apply(state, "doing", "default");
+        BoardSortState updated = BoardSortModel.Apply(state, "doing", "default");
 
         // Assert
         Assert.True(updated.Sync);
@@ -243,7 +243,7 @@ public sealed class BoardSortModelTests
             });
 
         // Act
-        var updated = BoardSortModel.Apply(state, "doing", "default");
+        BoardSortState updated = BoardSortModel.Apply(state, "doing", "default");
 
         // Assert
         Assert.False(updated.Sync);
@@ -266,7 +266,7 @@ public sealed class BoardSortModelTests
             });
 
         // Act
-        var updated = BoardSortModel.Apply(state, "doing", "priority", "desc");
+        BoardSortState updated = BoardSortModel.Apply(state, "doing", "priority", "desc");
 
         // Assert
         Assert.True(updated.Sync);
@@ -289,7 +289,7 @@ public sealed class BoardSortModelTests
             });
 
         // Act
-        var updated = BoardSortModel.Apply(state, "ready", "title");
+        BoardSortState updated = BoardSortModel.Apply(state, "ready", "title");
 
         // Assert
         Assert.False(updated.Sync);
@@ -303,10 +303,10 @@ public sealed class BoardSortModelTests
     public void FlipSynchronizedSortReversesDirectionForEveryColumn()
     {
         // Arrange
-        var state = BoardSortModel.Default();
+        BoardSortState state = BoardSortModel.Default();
 
         // Act
-        var updated = BoardSortModel.Flip(state, "doing");
+        BoardSortState updated = BoardSortModel.Flip(state, "doing");
 
         // Assert
         Assert.Equal(new BoardSort("updated", "asc"), updated.Active);
@@ -324,7 +324,7 @@ public sealed class BoardSortModelTests
             new Dictionary<string, BoardSort>(StringComparer.Ordinal));
 
         // Act
-        var updated = BoardSortModel.Flip(state, "doing");
+        BoardSortState updated = BoardSortModel.Flip(state, "doing");
 
         // Assert
         Assert.Equal(new BoardSort("priority", "desc"), updated.Active);
@@ -346,7 +346,7 @@ public sealed class BoardSortModelTests
             });
 
         // Act
-        var updated = BoardSortModel.Flip(state, "doing");
+        BoardSortState updated = BoardSortModel.Flip(state, "doing");
 
         // Assert
         Assert.Equal(new BoardSort("updated", "asc"), updated.Active);
@@ -365,7 +365,7 @@ public sealed class BoardSortModelTests
             new Dictionary<string, BoardSort>(StringComparer.Ordinal));
 
         // Act
-        var updated = BoardSortModel.Flip(state, "doing");
+        BoardSortState updated = BoardSortModel.Flip(state, "doing");
 
         // Assert
         Assert.Same(state, updated);
@@ -382,7 +382,7 @@ public sealed class BoardSortModelTests
             new Dictionary<string, BoardSort>(StringComparer.Ordinal));
 
         // Act
-        var updated = BoardSortModel.Flip(state, "doing");
+        BoardSortState updated = BoardSortModel.Flip(state, "doing");
 
         // Assert
         Assert.Same(state, updated);
@@ -396,7 +396,7 @@ public sealed class BoardSortModelTests
         BoardSortState state = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardSortModel.Flip(state, "doing"));
+        Exception exception = Record.Exception(() => BoardSortModel.Flip(state, "doing"));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);
@@ -407,10 +407,10 @@ public sealed class BoardSortModelTests
     public void ToggleSyncTurnsSynchronizationOffWhileKeepingColumns()
     {
         // Arrange
-        var state = BoardSortModel.Default();
+        BoardSortState state = BoardSortModel.Default();
 
         // Act
-        var updated = BoardSortModel.ToggleSync(state);
+        BoardSortState updated = BoardSortModel.ToggleSync(state);
 
         // Assert
         Assert.False(updated.Sync);
@@ -433,7 +433,7 @@ public sealed class BoardSortModelTests
             });
 
         // Act
-        var updated = BoardSortModel.ToggleSync(state);
+        BoardSortState updated = BoardSortModel.ToggleSync(state);
 
         // Assert
         Assert.True(updated.Sync);
@@ -456,7 +456,7 @@ public sealed class BoardSortModelTests
             });
 
         // Act
-        var updated = BoardSortModel.ToggleSync(state);
+        BoardSortState updated = BoardSortModel.ToggleSync(state);
 
         // Assert
         Assert.True(updated.Sync);
@@ -471,7 +471,7 @@ public sealed class BoardSortModelTests
         BoardSortState state = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardSortModel.ToggleSync(state));
+        Exception exception = Record.Exception(() => BoardSortModel.ToggleSync(state));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);
@@ -482,10 +482,10 @@ public sealed class BoardSortModelTests
     public void EffectiveReturnsActiveSortWhenSynchronized()
     {
         // Arrange
-        var state = BoardSortModel.Default();
+        BoardSortState state = BoardSortModel.Default();
 
         // Act
-        var sort = BoardSortModel.Effective(state, "doing");
+        BoardSort? sort = BoardSortModel.Effective(state, "doing");
 
         // Assert
         Assert.Equal(state.Active, sort);
@@ -505,7 +505,7 @@ public sealed class BoardSortModelTests
             });
 
         // Act
-        var sort = BoardSortModel.Effective(state, "doing");
+        BoardSort? sort = BoardSortModel.Effective(state, "doing");
 
         // Assert
         Assert.Equal(new BoardSort("title", "asc"), sort);
@@ -522,7 +522,7 @@ public sealed class BoardSortModelTests
             new Dictionary<string, BoardSort>(StringComparer.Ordinal));
 
         // Act
-        var sort = BoardSortModel.Effective(state, "doing");
+        BoardSort? sort = BoardSortModel.Effective(state, "doing");
 
         // Assert
         Assert.Null(sort);
@@ -536,7 +536,7 @@ public sealed class BoardSortModelTests
         BoardSortState state = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardSortModel.Effective(state, "doing"));
+        Exception exception = Record.Exception(() => BoardSortModel.Effective(state, "doing"));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);
@@ -547,14 +547,14 @@ public sealed class BoardSortModelTests
     public void SortCardsWithoutSortReturnsACopyInOriginalOrder()
     {
         // Arrange
-        var cards = new[]
+        BoardCardSnapshot[] cards = new[]
         {
             Card("b", priority: 20),
             Card("a", priority: 10),
         };
 
         // Act
-        var sorted = BoardSortModel.SortCards(cards, null);
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, null);
 
         // Assert
         Assert.NotSame(cards, sorted);
@@ -569,7 +569,7 @@ public sealed class BoardSortModelTests
         IReadOnlyList<BoardCardSnapshot> cards = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardSortModel.SortCards(cards, null));
+        Exception exception = Record.Exception(() => BoardSortModel.SortCards(cards, null));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);
@@ -580,7 +580,7 @@ public sealed class BoardSortModelTests
     public void SortCardsOrdersPriorityAscendingAndBreaksTiesById()
     {
         // Arrange
-        var cards = new[]
+        BoardCardSnapshot[] cards = new[]
         {
             Card("b", priority: 10),
             Card("a", priority: 10),
@@ -588,7 +588,7 @@ public sealed class BoardSortModelTests
         };
 
         // Act
-        var sorted = BoardSortModel.SortCards(cards, new BoardSort("priority", "asc"));
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("priority", "asc"));
 
         // Assert
         Assert.Equal(["a", "b", "c"], sorted.Select(card => card.Id));
@@ -601,7 +601,7 @@ public sealed class BoardSortModelTests
     public void SortCardsOrdersPriorityByDirection(string direction, string[] expectedIds)
     {
         // Arrange
-        var cards = new[]
+        BoardCardSnapshot[] cards = new[]
         {
             Card("a", priority: 10),
             Card("b", priority: 30),
@@ -609,7 +609,7 @@ public sealed class BoardSortModelTests
         };
 
         // Act
-        var sorted = BoardSortModel.SortCards(cards, new BoardSort("priority", direction));
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("priority", direction));
 
         // Assert
         Assert.Equal(expectedIds, sorted.Select(card => card.Id));
@@ -622,7 +622,7 @@ public sealed class BoardSortModelTests
     public void SortCardsKeepsMissingValuesLastInBothDirections(string direction, string[] expectedIds)
     {
         // Arrange
-        var cards = new[]
+        BoardCardSnapshot[] cards = new[]
         {
             Card("missing-a", completedAt: null),
             Card("newest", completedAt: "2026-01-01T12:00:00Z"),
@@ -631,7 +631,7 @@ public sealed class BoardSortModelTests
         };
 
         // Act
-        var sorted = BoardSortModel.SortCards(cards, new BoardSort("completed", direction));
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("completed", direction));
 
         // Assert
         Assert.Equal(expectedIds, sorted.Select(card => card.Id));
@@ -642,14 +642,14 @@ public sealed class BoardSortModelTests
     public void SortCardsKeepsAMissingLeftValueLast()
     {
         // Arrange
-        var cards = new[]
+        BoardCardSnapshot[] cards = new[]
         {
             Card("missing", createdAt: " "),
             Card("present", createdAt: "2026-01-01T08:00:00Z"),
         };
 
         // Act
-        var sorted = BoardSortModel.SortCards(cards, new BoardSort("created", "asc"));
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("created", "asc"));
 
         // Assert
         Assert.Equal(["present", "missing"], sorted.Select(card => card.Id));
@@ -660,7 +660,7 @@ public sealed class BoardSortModelTests
     public void SortCardsOrdersTitleCaseInsensitivelyAndTieBreaksById()
     {
         // Arrange
-        var cards = new[]
+        BoardCardSnapshot[] cards = new[]
         {
             Card("c", title: "beta"),
             Card("b", title: "Alpha"),
@@ -668,7 +668,7 @@ public sealed class BoardSortModelTests
         };
 
         // Act
-        var sorted = BoardSortModel.SortCards(cards, new BoardSort("title", "asc"));
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("title", "asc"));
 
         // Assert
         Assert.Equal(["a", "b", "c"], sorted.Select(card => card.Id));
@@ -679,7 +679,7 @@ public sealed class BoardSortModelTests
     public void SortCardsOrdersSizeByRankAndKeepsUnknownSizeLast()
     {
         // Arrange
-        var cards = new[]
+        BoardCardSnapshot[] cards = new[]
         {
             Card("unknown", size: "XL"),
             Card("large", size: "L"),
@@ -689,7 +689,7 @@ public sealed class BoardSortModelTests
         };
 
         // Act
-        var sorted = BoardSortModel.SortCards(cards, new BoardSort("size", "asc"));
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort("size", "asc"));
 
         // Assert
         Assert.Equal(["xs", "small", "medium", "large", "unknown"], sorted.Select(card => card.Id));
@@ -703,14 +703,14 @@ public sealed class BoardSortModelTests
     public void SortCardsOrdersTimeFieldsAscending(string key)
     {
         // Arrange
-        var cards = new[]
+        BoardCardSnapshot[] cards = new[]
         {
             Card("b", createdAt: "2026-01-01T09:00:00Z", updatedAt: "2026-01-01T09:00:00Z", startedAt: "2026-01-01T09:00:00Z"),
             Card("a", createdAt: "2026-01-01T08:00:00Z", updatedAt: "2026-01-01T08:00:00Z", startedAt: "2026-01-01T08:00:00Z"),
         };
 
         // Act
-        var sorted = BoardSortModel.SortCards(cards, new BoardSort(key, "asc"));
+        IReadOnlyList<BoardCardSnapshot> sorted = BoardSortModel.SortCards(cards, new BoardSort(key, "asc"));
 
         // Assert
         Assert.Equal(["a", "b"], sorted.Select(card => card.Id));
@@ -721,14 +721,14 @@ public sealed class BoardSortModelTests
     public void SortCardsRejectsUnknownSortKey()
     {
         // Arrange
-        var cards = new[] { Card("a"), Card("b") };
+        BoardCardSnapshot[] cards = new[] { Card("a"), Card("b") };
         var sort = new BoardSort("unknown", "asc");
 
         // Act
-        var exception = Record.Exception(() => BoardSortModel.SortCards(cards, sort));
+        Exception exception = Record.Exception(() => BoardSortModel.SortCards(cards, sort));
 
         // Assert
-        var failure = Assert.IsType<InvalidOperationException>(exception);
+        InvalidOperationException failure = Assert.IsType<InvalidOperationException>(exception);
         Assert.IsType<ArgumentException>(failure.InnerException);
     }
 
@@ -737,10 +737,10 @@ public sealed class BoardSortModelTests
     public void ApplySharedSortsEveryColumnWhenTheChoiceIsOnlyOfferedOnDone()
     {
         // Arrange
-        var state = BoardSortModel.Default();
+        BoardSortState state = BoardSortModel.Default();
 
         // Act
-        var shared = BoardSortModel.ApplyShared(state, "completed", "asc");
+        BoardSortState shared = BoardSortModel.ApplyShared(state, "completed", "asc");
 
         // Assert
         Assert.True(shared.Sync);
@@ -754,10 +754,10 @@ public sealed class BoardSortModelTests
     public void ApplySharedDefaultClearsTheSharedSort()
     {
         // Arrange
-        var state = BoardSortModel.Apply(BoardSortModel.Default(), "doing", "priority");
+        BoardSortState state = BoardSortModel.Apply(BoardSortModel.Default(), "doing", "priority");
 
         // Act
-        var shared = BoardSortModel.ApplyShared(state, "default");
+        BoardSortState shared = BoardSortModel.ApplyShared(state, "default");
 
         // Assert
         Assert.True(shared.Sync);
@@ -770,10 +770,10 @@ public sealed class BoardSortModelTests
     public void ApplySharedEnablesSyncForAChoiceFromAnUnsynchronizedState()
     {
         // Arrange
-        var state = BoardSortModel.ToggleSync(BoardSortModel.Default());
+        BoardSortState state = BoardSortModel.ToggleSync(BoardSortModel.Default());
 
         // Act
-        var shared = BoardSortModel.ApplyShared(state, "title");
+        BoardSortState shared = BoardSortModel.ApplyShared(state, "title");
 
         // Assert
         Assert.True(shared.Sync);
@@ -789,7 +789,7 @@ public sealed class BoardSortModelTests
         BoardSortState state = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardSortModel.ApplyShared(state, "title"));
+        Exception exception = Record.Exception(() => BoardSortModel.ApplyShared(state, "title"));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);
@@ -802,10 +802,10 @@ public sealed class BoardSortModelTests
     public void ApplySharedValidatesChoiceAndDirection(string choice, string? direction)
     {
         // Arrange
-        var state = BoardSortModel.Default();
+        BoardSortState state = BoardSortModel.Default();
 
         // Act
-        var exception = Record.Exception(() => BoardSortModel.ApplyShared(state, choice, direction));
+        Exception exception = Record.Exception(() => BoardSortModel.ApplyShared(state, choice, direction));
 
         // Assert
         Assert.IsType<ArgumentException>(exception);

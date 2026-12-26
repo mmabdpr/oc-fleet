@@ -40,7 +40,7 @@ public sealed class BoardFixtureContractTests
         // Assert
         Assert.Equal(0, exitCode);
         var store = new SqliteBoardStore(temp.Root);
-        using var database = store.Create();
+        using FleetDbContext database = store.Create();
         Assert.Equal(
             ExpectedTaskIds,
             database.Tasks

@@ -18,8 +18,8 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
     {
         // Arrange
         using var temp = new TempBoard();
-        var board = temp.Open();
-        var ready = board.AddTask(new AddTaskRequest
+        FleetBoard board = temp.Open();
+        FleetTask ready = board.AddTask(new AddTaskRequest
         {
             Title = "First ready task",
             Acceptance = "Snapshot shows the ready card.",
@@ -29,7 +29,7 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
             Priority = 10,
             Touches = ["apps/board"],
         });
-        var blocked = board.AddTask(new AddTaskRequest
+        FleetTask blocked = board.AddTask(new AddTaskRequest
         {
             Title = "Blocked follow-up",
             Acceptance = "Snapshot shows the blocked reason.",
@@ -51,7 +51,7 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
         var adapter = new BoardQuerySnapshotReadAdapter(queries);
 
         // Act
-        var snapshot = adapter.Read();
+        BoardSnapshot snapshot = adapter.Read();
 
         // Assert
         Assert.Equal(temp.Root, snapshot.Root);
@@ -64,7 +64,7 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
             ["DOING", "READY", "REVIEW", "BLOCKED", "BACKLOG", "DONE"],
             snapshot.Columns.Select(column => column.Label));
 
-        var readyCard = Assert.Single(snapshot.Columns[1].Cards);
+        BoardCardSnapshot readyCard = Assert.Single(snapshot.Columns[1].Cards);
         Assert.Equal(ready.Id, readyCard.Id);
         Assert.Equal("First ready task", readyCard.Title);
         Assert.Equal("S", readyCard.Size);
@@ -77,7 +77,7 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
         Assert.False(string.IsNullOrWhiteSpace(readyCard.CreatedAt));
         Assert.False(string.IsNullOrWhiteSpace(readyCard.UpdatedAt));
 
-        var blockedCard = Assert.Single(snapshot.Columns[3].Cards);
+        BoardCardSnapshot blockedCard = Assert.Single(snapshot.Columns[3].Cards);
         Assert.Equal(blocked.Id, blockedCard.Id);
         Assert.Equal("Blocked follow-up", blockedCard.Title);
         Assert.Equal("M", blockedCard.Size);
@@ -85,7 +85,7 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
         Assert.Equal([ready.Id], blockedCard.Dependencies);
         Assert.Equal("waiting on review", blockedCard.BlockedReason);
 
-        var backlogCard = Assert.Single(snapshot.Columns[4].Cards);
+        BoardCardSnapshot backlogCard = Assert.Single(snapshot.Columns[4].Cards);
         Assert.Equal("Later backlog task", backlogCard.Title);
         Assert.Equal("XS", backlogCard.Size);
         Assert.Equal(80, backlogCard.Priority);
@@ -97,14 +97,14 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
     {
         // Arrange
         using var temp = new TempBoard();
-        var board = temp.Open();
+        FleetBoard board = temp.Open();
         _ = board.AddTask(new AddTaskRequest { Title = "Backlog task", Size = TaskSize.Xs });
-        var before = board.ListTasks().Select(task => (task.Id, task.Title, task.Status)).ToArray();
+        (string Id, string Title, TaskStatus Status)[] before = board.ListTasks().Select(task => (task.Id, task.Title, task.Status)).ToArray();
         var adapter = new BoardQuerySnapshotReadAdapter(
             new BoardQueryHandler(new FleetBoardReadAdapter(board)));
 
         // Act
-        var snapshot = adapter.Read();
+        BoardSnapshot snapshot = adapter.Read();
 
         // Assert
         Assert.Equal("Backlog task", Assert.Single(snapshot.Columns[4].Cards).Title);
@@ -119,14 +119,14 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
     {
         // Arrange
         using var temp = new TempBoard();
-        var board = temp.Open();
+        FleetBoard board = temp.Open();
         _ = board.AddTask(new AddTaskRequest { Title = "Read-only task", Size = TaskSize.Xs });
         var adapter = new BoardQuerySnapshotReadAdapter(
             new BoardQueryHandler(new FleetBoardReadAdapter(board)));
         var before = temp.Snapshot();
 
         // Act
-        var snapshot = adapter.Read();
+        BoardSnapshot snapshot = adapter.Read();
 
         // Assert
         Assert.Equal("Read-only task", Assert.Single(snapshot.Columns[4].Cards).Title);
@@ -139,8 +139,8 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
     {
         // Arrange
         using var temp = new TempBoard();
-        var board = temp.Open();
-        var task = board.AddTask(new AddTaskRequest
+        FleetBoard board = temp.Open();
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "Detail contract task",
             Acceptance = "Detail shows acceptance.",
@@ -151,9 +151,9 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
             Touches = ["apps/board"],
         });
         var store = new SqliteBoardStore(temp.Root);
-        using (var database = store.Create())
+        using (FleetDbContext database = store.Create())
         {
-            var entity = database.Tasks.Single(item => item.Id == task.Id);
+            TaskEntity entity = database.Tasks.Single(item => item.Id == task.Id);
             entity.Status = TaskStatus.Doing;
             entity.Owner = "worker-a";
             entity.Attempts = 1;
@@ -161,9 +161,9 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
         }
 
         _ = board.Checkpoint(task.Id, "checkpoint note", "next step");
-        using (var database = store.Create())
+        using (FleetDbContext database = store.Create())
         {
-            var entity = database.Tasks.Single(item => item.Id == task.Id);
+            TaskEntity entity = database.Tasks.Single(item => item.Id == task.Id);
             entity.Status = TaskStatus.Review;
             database.SaveChanges();
         }
@@ -175,7 +175,7 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
             modelId: null,
             summary: "looks good",
             findings: "none");
-        var attachment = board.AddAttachment(new AddAttachmentRequest
+        FleetAttachment attachment = board.AddAttachment(new AddAttachmentRequest
         {
             TaskId = task.Id,
             FileName = "note.txt",
@@ -186,7 +186,7 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
             new BoardQueryHandler(new FleetBoardReadAdapter(board)));
 
         // Act
-        var detail = adapter.Read(task.Id);
+        BoardTaskDetailSnapshot detail = adapter.Read(task.Id);
 
         // Assert
         Assert.Equal(task.Id, detail.Id);
@@ -200,12 +200,12 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
         Assert.Contains("checkpoint note", detail.Checkpoint, StringComparison.Ordinal);
         Assert.Null(detail.Branch);
         Assert.Equal(1, detail.Attempts);
-        var review = Assert.Single(detail.Reviews);
+        BoardReviewSnapshot review = Assert.Single(detail.Reviews);
         Assert.Equal("APPROVE", review.Verdict);
         Assert.Equal("primary", review.ModelFamily);
         Assert.Equal("looks good", review.Summary);
         Assert.Equal("none", review.Findings);
-        var stored = Assert.Single(detail.Attachments);
+        BoardAttachmentSnapshot stored = Assert.Single(detail.Attachments);
         Assert.Equal(attachment.DisplayName, stored.DisplayName);
         Assert.Equal("text/plain", stored.MediaType);
         Assert.Equal(5, stored.ByteSize);
@@ -219,14 +219,14 @@ public sealed class BoardQuerySnapshotReadAdapterContractTests
     {
         // Arrange
         using var temp = new TempBoard();
-        var board = temp.Open();
+        FleetBoard board = temp.Open();
         _ = board.AddTask(new AddTaskRequest { Title = "Existing task", Size = TaskSize.Xs });
         var adapter = new BoardQueryDetailReadAdapter(
             new BoardQueryHandler(new FleetBoardReadAdapter(board)));
         var before = temp.Snapshot();
 
         // Act
-        var exception = Record.Exception(() => adapter.Read("missing-task"));
+        Exception exception = Record.Exception(() => adapter.Read("missing-task"));
 
         // Assert
         Assert.IsType<FleetException>(exception);

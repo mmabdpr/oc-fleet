@@ -23,7 +23,7 @@ public sealed class BoardHostControllerTests
 
         // Assert
         Assert.Equal(["Fleet board — demo"], harness.Surface.Titles);
-        var shown = Assert.Single(harness.Surface.Views);
+        BoardView shown = Assert.Single(harness.Surface.Views);
         Assert.Equal("Alpha task", Assert.Single(shown.Columns[0].Cards).Title);
         Assert.False(File.Exists(temp.ReadyFile));
     }
@@ -64,11 +64,11 @@ public sealed class BoardHostControllerTests
         harness.Controller.Start();
 
         // Assert
-        var timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
         Assert.Equal(TimeSpan.FromMilliseconds(250), timer.Interval);
         Assert.Equal(1, timer.StartCalls);
         Assert.Single(harness.Scheduler.Posted);
-        var delayed = Assert.Single(harness.Scheduler.Delayed);
+        (TimeSpan Delay, Action Action) delayed = Assert.Single(harness.Scheduler.Delayed);
         Assert.Equal(TimeSpan.FromMilliseconds(900), delayed.Delay);
         Assert.False(File.Exists(temp.ReadyFile));
     }
@@ -112,7 +112,7 @@ public sealed class BoardHostControllerTests
         var harness = new Harness(options);
         harness.Controller.Attach();
         harness.Controller.Start();
-        var delayed = Assert.Single(harness.Scheduler.Delayed);
+        (TimeSpan Delay, Action Action) delayed = Assert.Single(harness.Scheduler.Delayed);
 
         // Act
         delayed.Action();
@@ -214,12 +214,12 @@ public sealed class BoardHostControllerTests
         harness.Controller.Start();
 
         // Act
-        var exception = Record.Exception(() => harness.Scheduler.RunPosted());
+        Exception exception = Record.Exception(() => harness.Scheduler.RunPosted());
 
         // Assert
         Assert.Null(exception);
         Assert.Equal([temp.ScreenshotPath], harness.Surface.Screenshots);
-        var report = Assert.Single(harness.Diagnostics.Reports);
+        (string Message, Exception Error) report = Assert.Single(harness.Diagnostics.Reports);
         Assert.Contains("screenshot capture", report.Message, StringComparison.Ordinal);
         Assert.Same(failure, report.Error);
         Assert.True(File.Exists(temp.ReadyFile));
@@ -231,7 +231,7 @@ public sealed class BoardHostControllerTests
     {
         // Arrange
         using var temp = new TempEvidence();
-        var failure = NewOutOfMemoryException("capture exhausted");
+        Exception failure = NewOutOfMemoryException("capture exhausted");
         var options = BoardHostOptions.Parse(
             ["--ready-file", temp.ReadyFile, "--screenshot", temp.ScreenshotPath]);
         var harness = new Harness(options);
@@ -240,7 +240,7 @@ public sealed class BoardHostControllerTests
         harness.Controller.Start();
 
         // Act
-        var thrown = Assert.Throws<OutOfMemoryException>(() => harness.Scheduler.RunPosted());
+        OutOfMemoryException thrown = Assert.Throws<OutOfMemoryException>(() => harness.Scheduler.RunPosted());
 
         // Assert
         Assert.Same(failure, thrown);
@@ -260,11 +260,11 @@ public sealed class BoardHostControllerTests
         harness.Controller.Start();
 
         // Act
-        var exception = Record.Exception(() => harness.Scheduler.RunPosted());
+        Exception exception = Record.Exception(() => harness.Scheduler.RunPosted());
 
         // Assert
         Assert.Null(exception);
-        var report = Assert.Single(harness.Diagnostics.Reports);
+        (string Message, Exception Error) report = Assert.Single(harness.Diagnostics.Reports);
         Assert.Contains("ready file write", report.Message, StringComparison.Ordinal);
         Assert.True(report.Error is IOException or UnauthorizedAccessException);
         Assert.False(File.Exists(readyFile));
@@ -283,16 +283,16 @@ public sealed class BoardHostControllerTests
             snapshots);
         harness.Controller.Attach();
         harness.Controller.Start();
-        var timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
 
         // Act
-        var exception = Record.Exception(timer.Tick);
+        Exception exception = Record.Exception(timer.Tick);
 
         // Assert
         Assert.Null(exception);
         Assert.Equal(2, harness.Surface.Views.Count);
         Assert.Equal("Refreshed alpha", Assert.Single(harness.Surface.Views[^1].Columns[0].Cards).Title);
-        var report = Assert.Single(harness.Diagnostics.Reports);
+        (string Message, Exception Error) report = Assert.Single(harness.Diagnostics.Reports);
         Assert.Contains("ready file write", report.Message, StringComparison.Ordinal);
     }
 
@@ -302,7 +302,7 @@ public sealed class BoardHostControllerTests
     {
         // Arrange
         using var temp = new TempEvidence();
-        var failure = NewOutOfMemoryException("ready payload exhausted");
+        Exception failure = NewOutOfMemoryException("ready payload exhausted");
         var harness = new Harness(
             BoardHostOptions.Parse(["--ready-file", temp.ReadyFile]),
             environment: new ThrowingEnvironment(failure));
@@ -310,7 +310,7 @@ public sealed class BoardHostControllerTests
         harness.Controller.Start();
 
         // Act
-        var thrown = Assert.Throws<OutOfMemoryException>(() => harness.Scheduler.RunPosted());
+        OutOfMemoryException thrown = Assert.Throws<OutOfMemoryException>(() => harness.Scheduler.RunPosted());
 
         // Assert
         Assert.Same(failure, thrown);
@@ -348,7 +348,7 @@ public sealed class BoardHostControllerTests
         harness.Controller.Attach();
         harness.Controller.Start();
         harness.Scheduler.RunPosted();
-        var timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
         var initialReady = File.ReadAllText(temp.ReadyFile);
 
         // Act
@@ -373,7 +373,7 @@ public sealed class BoardHostControllerTests
         harness.Controller.Attach();
         harness.Controller.Start();
         harness.Scheduler.RunPosted();
-        var timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
         var initialReady = File.ReadAllText(temp.ReadyFile);
 
         // Act
@@ -396,7 +396,7 @@ public sealed class BoardHostControllerTests
         var harness = new Harness(BoardHostOptions.Parse(["--ready-file", "unused.json"]));
         harness.Controller.Attach();
         harness.Controller.Start();
-        var timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
 
         // Act
         harness.Controller.Stop();
@@ -414,7 +414,7 @@ public sealed class BoardHostControllerTests
         harness.Controller.Attach();
         harness.Controller.Start();
         harness.Controller.Stop();
-        var timer = Assert.Single(harness.Scheduler.Timers);
+        ManualTimer timer = Assert.Single(harness.Scheduler.Timers);
 
         // Act
         harness.Controller.Stop();
@@ -513,8 +513,8 @@ public sealed class BoardHostControllerTests
     public void WiredClearFilterUpdatesTheSurfaceThroughTheClient()
     {
         // Arrange
-        var client = LoadedClient();
-        var initial = client.SetFilter("alpha");
+        BoardClient client = LoadedClient();
+        BoardView initial = client.SetFilter("alpha");
         var harness = new Harness(BoardHostOptions.Parse([]), client: client, initialView: initial);
         harness.Controller.Attach();
 
@@ -566,8 +566,8 @@ public sealed class BoardHostControllerTests
     {
         // Arrange
         var details = new ScriptedDetailReadPort(Detail("sample-task-01", "Alpha detail"));
-        var client = LoadedClient(details: details);
-        var initial = client.OpenDetail("sample-task-01");
+        BoardClient client = LoadedClient(details: details);
+        BoardView initial = client.OpenDetail("sample-task-01");
         var harness = new Harness(BoardHostOptions.Parse([]), client: client, initialView: initial);
         harness.Controller.Attach();
 
@@ -599,10 +599,10 @@ public sealed class BoardHostControllerTests
     {
         // Arrange
         var environment = new SystemBoardHostEnvironment();
-        var before = DateTimeOffset.UtcNow;
+        DateTimeOffset before = DateTimeOffset.UtcNow;
 
         // Act
-        var now = environment.UtcNow;
+        DateTimeOffset now = environment.UtcNow;
 
         // Assert
         Assert.InRange(now, before, DateTimeOffset.UtcNow);
@@ -705,10 +705,10 @@ public sealed class BoardHostControllerTests
             BoardView? initialView = null,
             IBoardHostEnvironment? environment = null)
         {
-            var boardClient = client ?? new BoardClient(
+            BoardClient boardClient = client ?? new BoardClient(
                 snapshots ?? new ScriptedSnapshotReadPort(Snapshot()),
                 details ?? new ScriptedDetailReadPort());
-            var view = initialView ?? boardClient.LoadInitial();
+            BoardView view = initialView ?? boardClient.LoadInitial();
             Surface = new RecordingSurface();
             Scheduler = new ManualScheduler();
             Diagnostics = new RecordingDiagnostics();
@@ -749,7 +749,7 @@ public sealed class BoardHostControllerTests
     {
         public List<(string Message, Exception Error)> Reports { get; } = [];
 
-        public void Report(string message, Exception error) => Reports.Add((message, error));
+        public void Report(string message, Exception exception) => Reports.Add((message, exception));
     }
 
     private sealed class RecordingSurface : IBoardHostSurface
@@ -809,7 +809,7 @@ public sealed class BoardHostControllerTests
 
         public void RunPosted()
         {
-            foreach (var action in Posted.ToArray())
+            foreach (Action action in Posted.ToArray())
             {
                 action();
             }

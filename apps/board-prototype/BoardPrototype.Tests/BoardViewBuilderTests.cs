@@ -25,8 +25,8 @@ public sealed class BoardViewBuilderTests
                         Card(
                             "sample-task-01",
                             "Ship the prototype",
-                            dependencies: ["sample-task-09", "sample-task-10"],
                             blockedReason: "waiting on review",
+                            dependencies: ["sample-task-09", "sample-task-10"],
                             leaseExpired: true,
                             unmerged: true),
                     ]),
@@ -34,7 +34,7 @@ public sealed class BoardViewBuilderTests
             ]);
 
         // Act
-        var view = BoardViewBuilder.Build(snapshot);
+        BoardView view = BoardViewBuilder.Build(snapshot);
 
         // Assert
         Assert.Equal("Fleet board — demo", view.Heading);
@@ -50,7 +50,7 @@ public sealed class BoardViewBuilderTests
         Assert.Null(view.Detail);
         Assert.Equal(2, view.Columns.Count);
 
-        var doing = view.Columns[0];
+        BoardColumnView doing = view.Columns[0];
         Assert.Equal("doing", doing.AccentKey);
         Assert.Equal("DOING", doing.Heading);
         Assert.Equal(1, doing.Count);
@@ -59,14 +59,14 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("Desc ↓", doing.SortDirectionHint);
         Assert.Equal(7, doing.SortOptions.Count);
         Assert.Equal("updated", Assert.Single(doing.SortOptions, option => option.Selected).Key);
-        var card = Assert.Single(doing.Cards);
+        BoardCardView card = Assert.Single(doing.Cards);
         Assert.Equal("sample-task-01", card.Id);
         Assert.Equal("Ship the prototype", card.Title);
         Assert.Equal("M · risky · P12 · reviews 1/2", card.Meta);
         Assert.Equal(["deps: sample-task-09, sample-task-10", "blocked: waiting on review"], card.Details);
         Assert.Equal(["lease expired", "unmerged"], card.Warnings);
 
-        var ready = view.Columns[1];
+        BoardColumnView ready = view.Columns[1];
         Assert.Equal("ready", ready.AccentKey);
         Assert.Equal("READY", ready.Heading);
         Assert.Equal(0, ready.Count);
@@ -93,7 +93,7 @@ public sealed class BoardViewBuilderTests
             ]);
 
         // Act
-        var view = BoardViewBuilder.Build(snapshot);
+        BoardView view = BoardViewBuilder.Build(snapshot);
 
         // Assert
         Assert.Equal("Read-only board snapshot · 2 cards in 1 column", view.Footer);
@@ -125,7 +125,7 @@ public sealed class BoardViewBuilderTests
             ]);
 
         // Act
-        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), " ALPHA ", null, null);
+        BoardView view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), " ALPHA ", null, null);
 
         // Assert
         Assert.Equal(" ALPHA ", view.FilterQuery);
@@ -156,7 +156,7 @@ public sealed class BoardViewBuilderTests
             ]);
 
         // Act
-        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), "alpha", null, null);
+        BoardView view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), "alpha", null, null);
 
         // Assert
         Assert.Equal("Read-only board snapshot · 2 cards match 'alpha' of 2 in 1 column", view.Footer);
@@ -177,10 +177,10 @@ public sealed class BoardViewBuilderTests
                     "DOING",
                     [Card("b", "Second", priority: 20), Card("a", "First", priority: 10)]),
             ]);
-        var sort = BoardSortModel.Apply(BoardSortModel.Default(), "doing", "default");
+        BoardSortState sort = BoardSortModel.Apply(BoardSortModel.Default(), "doing", "default");
 
         // Act
-        var view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
+        BoardView view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
 
         // Assert
         Assert.Equal("Sort: Default order", view.SortSummary);
@@ -206,10 +206,10 @@ public sealed class BoardViewBuilderTests
                     "DOING",
                     [Card("a", "Second", priority: 20, updatedAt: "2026-01-01T09:00:00Z"), Card("b", "First", priority: 10, updatedAt: "2026-01-01T08:00:00Z")]),
             ]);
-        var sort = BoardSortModel.Flip(BoardSortModel.ToggleSync(BoardSortModel.Default()), "doing");
+        BoardSortState sort = BoardSortModel.Flip(BoardSortModel.ToggleSync(BoardSortModel.Default()), "doing");
 
         // Act
-        var view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
+        BoardView view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
 
         // Assert
         Assert.Equal("Sort: Last changed Asc ↑", view.SortSummary);
@@ -234,10 +234,10 @@ public sealed class BoardViewBuilderTests
             [
                 new BoardColumnSnapshot("backlog", "BACKLOG", [Card("a", "One")]),
             ]);
-        var sort = BoardSortModel.Apply(BoardSortModel.Default(), "doing", "completed");
+        BoardSortState sort = BoardSortModel.Apply(BoardSortModel.Default(), "doing", "completed");
 
         // Act
-        var view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
+        BoardView view = BoardViewBuilder.Build(snapshot, sort, null, null, null);
 
         // Assert
         Assert.Equal("Sort Backlog", view.Columns[0].SortDialogTitle);
@@ -254,7 +254,7 @@ public sealed class BoardViewBuilderTests
         var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
 
         // Act
-        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, null, "board unavailable");
+        BoardView view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, null, "board unavailable");
 
         // Assert
         Assert.Equal("board unavailable", view.Error);
@@ -271,7 +271,7 @@ public sealed class BoardViewBuilderTests
         var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
 
         // Act
-        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, null, error);
+        BoardView view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, null, error);
 
         // Assert
         Assert.Null(view.Error);
@@ -285,7 +285,7 @@ public sealed class BoardViewBuilderTests
         BoardSnapshot snapshot = null!;
 
         // Act
-        var exception = Record.Exception(() => BoardViewBuilder.Build(snapshot));
+        Exception exception = Record.Exception(() => BoardViewBuilder.Build(snapshot));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);
@@ -300,7 +300,7 @@ public sealed class BoardViewBuilderTests
         BoardSortState sort = null!;
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => BoardViewBuilder.Build(snapshot, sort, null, null, null));
 
         // Assert
@@ -360,10 +360,10 @@ public sealed class BoardViewBuilderTests
                 Merged: true));
 
         // Act
-        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, detail, null);
+        BoardView view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, detail, null);
 
         // Assert
-        var rendered = Assert.IsType<BoardTaskDetailView>(view.Detail);
+        BoardTaskDetailView rendered = Assert.IsType<BoardTaskDetailView>(view.Detail);
         Assert.Equal("sample-task-01", rendered.Id);
         Assert.Equal("review", rendered.Status);
         Assert.Equal("Sample detail task", rendered.Title);
@@ -486,10 +486,10 @@ public sealed class BoardViewBuilderTests
             new BoardDeliverySnapshot(null, null, "main", "pending", 0, 0, "pending", null, false));
 
         // Act
-        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, detail, null);
+        BoardView view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, detail, null);
 
         // Assert
-        var rendered = Assert.IsType<BoardTaskDetailView>(view.Detail);
+        BoardTaskDetailView rendered = Assert.IsType<BoardTaskDetailView>(view.Detail);
         Assert.Equal(["task", "timeline", "code", "tracking"], rendered.MetaGroups.Select(group => group.Key));
         var fields = rendered.MetaGroups.SelectMany(group => group.Fields)
             .ToDictionary(field => field.Label, field => field.Value, StringComparer.Ordinal);
@@ -505,7 +505,7 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("—", fields["Touches"]);
         Assert.Equal("0", fields["Attempts"]);
         Assert.Equal("—", fields["Remote reference"]);
-        var delivery = Assert.Single(rendered.Sections);
+        BoardDetailSectionView delivery = Assert.Single(rendered.Sections);
         Assert.Equal("delivery", delivery.Key);
         Assert.Equal(["branch main · checks 0/0 pending · review pending · unmerged"], delivery.Lines);
     }
