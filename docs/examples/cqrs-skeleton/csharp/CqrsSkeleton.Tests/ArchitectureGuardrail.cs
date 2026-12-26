@@ -26,7 +26,7 @@ internal static class ArchitectureGuardrail
     /// </summary>
     public static IReadOnlyList<string> CommandHandlerViolations(Type handler)
     {
-        var dependencies = ConstructorDependencies(handler);
+        Type[] dependencies = ConstructorDependencies(handler);
         List<string> violations =
         [
             .. dependencies
@@ -35,7 +35,7 @@ internal static class ArchitectureGuardrail
                     $"{handler.Name} command handler depends on {dependency.Name}, which is not a write port"),
         ];
 
-        if (!dependencies.Any(WritePorts.Contains))
+        if (!Array.Exists(dependencies, WritePorts.Contains))
         {
             violations.Insert(0, $"{handler.Name} command handler has no write port dependency");
         }
