@@ -1691,6 +1691,48 @@ public sealed class LogStorageRecoveryFaultTests
         }
     }
 
+    // Test kind: collaboration test with a fault-injecting layout over a real
+    // temporary file. A restriction failure after the stream opens releases the
+    // unregistered segment handle and preserves the original exception.
+    [Fact]
+    public async Task ActiveSegmentRestrictionFailureDisposesTheUnregisteredStream()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        var expected = new IOException("synthetic restriction failure");
+        var layout = new ThrowingRestrictLayout(root, expected);
+        var sink = new JsonlSegmentSink(
+            clock,
+            layout,
+            LogStorageFixtures.Catalog(),
+            new FleetRedactor(),
+            policy: LogStorageFixtures.Policy());
+        try
+        {
+            // Act
+            var failure = await Record.ExceptionAsync(() => sink.AppendBatchAsync(
+                new[] { LogStorageFixtures.Record(1) },
+                CancellationToken.None).AsTask());
+            var openFile = Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson.open").Single();
+
+            // Assert
+            Assert.Same(expected, failure);
+            Assert.Equal(0, sink.ActiveIdentityCount);
+            using var exclusive = new FileStream(
+                openFile,
+                FileMode.Open,
+                FileAccess.ReadWrite,
+                FileShare.None);
+            Assert.True(exclusive.CanRead);
+        }
+        finally
+        {
+            sink.Dispose();
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
     // Test kind: true external-boundary integration test. A rollback scan that
     // sees a corrupt line seals the segment incomplete, and a seal failure is
     // counted without escaping the rollback.
@@ -1986,6 +2028,30 @@ public sealed class LogStorageRecoveryFaultTests
         public string LockPath => Path.Combine(root, "collector.lock");
 
         public string RetiredPath => Path.Combine(root, "retired");
+    }
+
+    private sealed class ThrowingRestrictLayout(string root, IOException failure)
+        : ILogStoreLayout, ILogFileRestrictor
+    {
+        public string Root => root;
+
+        public string SegmentsDirectory => Path.Combine(root, "segments");
+
+        public string PositionsStatePath => Path.Combine(root, "positions.state");
+
+        public string LockPath => Path.Combine(root, "collector.lock");
+
+        public string RetiredPath => Path.Combine(root, "retired");
+
+        public void RestrictFile(string path)
+        {
+            if (path.EndsWith(".ndjson.open", StringComparison.Ordinal))
+            {
+                throw failure;
+            }
+
+            new LogStoreLayout(root).RestrictFile(path);
+        }
     }
 }
 

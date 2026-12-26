@@ -38,8 +38,9 @@ public sealed class JsonlLogQuery : ILogQuery
     {
         ArgumentNullException.ThrowIfNull(filter);
         var pageLimit = Math.Clamp(limit, 1, MaxPageSize);
-        var started = clock.UtcNow;
-        for (var attempt = 0; ; attempt++)
+        DateTimeOffset started = clock.UtcNow;
+        var attempt = 0;
+        while (true)
         {
             try
             {
@@ -49,6 +50,7 @@ public sealed class JsonlLogQuery : ILogQuery
             {
                 if (attempt == 0 && clock.UtcNow - started <= TimeSpan.FromSeconds(1))
                 {
+                    attempt++;
                     continue;
                 }
 
@@ -69,18 +71,53 @@ public sealed class JsonlLogQuery : ILogQuery
         // that deleted segments before the listing expires the cursor against
         // the new floor instead of returning Available for a removed position.
         _ = reader.ReadState(store);
-        var segments = reader.List(store);
-        var state = reader.ReadState(store);
+        IReadOnlyList<LogSegmentInfo> segments = reader.List(store);
+        LogPositionState? state = reader.ReadState(store);
+        LogPage? early = ValidateReadState(segments, cursor, state);
+        if (early is not null)
+        {
+            return early;
+        }
+
+        var after = cursor?.Position ?? 0;
+        if (cursor is { } supplied && IsCursorExpired(supplied, after, state!))
+        {
+            return new LogPage([], null, LogPageStatus.Expired);
+        }
+
+        if (state!.PublishedThrough == 0)
+        {
+            return new LogPage([], null, LogPageStatus.Available);
+        }
+
+        var cursors = new List<SegmentCursor>();
+        try
+        {
+            PriorityQueue<SegmentCursor, long> queue = BuildQueue(
+                segments,
+                filter,
+                after,
+                state.PublishedThrough,
+                cursors);
+            return DrainQueue(queue, pageLimit, state.Epoch);
+        }
+        finally
+        {
+            foreach (SegmentCursor openCursor in cursors)
+            {
+                openCursor.Dispose();
+            }
+        }
+    }
+
+    private static LogPage? ValidateReadState(
+        IReadOnlyList<LogSegmentInfo> segments,
+        LogCursor? cursor,
+        LogPositionState? state)
+    {
         if (state is null)
         {
-            if (segments.Count > 0)
-            {
-                return new LogPage([], null, LogPageStatus.Unavailable);
-            }
-
-            return cursor is null || cursor.Value.Position == 0
-                ? new LogPage([], null, LogPageStatus.Available)
-                : new LogPage([], null, LogPageStatus.Expired);
+            return MissingStatePage(segments, cursor);
         }
 
         if (state.Retired)
@@ -90,158 +127,144 @@ public sealed class JsonlLogQuery : ILogQuery
                 : new LogPage([], null, LogPageStatus.Expired);
         }
 
-        var after = cursor?.Position ?? 0;
-        if (cursor is { } supplied)
+        return null;
+    }
+
+    private static LogPage MissingStatePage(
+        IReadOnlyList<LogSegmentInfo> segments,
+        LogCursor? cursor)
+    {
+        if (segments.Count > 0)
         {
-            // A cursor with no epoch is a compatibility cursor: it keeps the
-            // bare-long position semantics (floor and watermark checks only).
-            // Every cursor produced by this adapter carries the store epoch.
-            if (supplied.StoreEpoch is { Length: > 0 } cursorEpoch
-                && !string.Equals(cursorEpoch, state.Epoch, StringComparison.Ordinal))
+            return new LogPage([], null, LogPageStatus.Unavailable);
+        }
+
+        return cursor is null || cursor.Value.Position == 0
+            ? new LogPage([], null, LogPageStatus.Available)
+            : new LogPage([], null, LogPageStatus.Expired);
+    }
+
+    private static bool IsCursorExpired(LogCursor cursor, long after, LogPositionState state)
+    {
+        // A cursor with no epoch is a compatibility cursor: it keeps the
+        // bare-long position semantics (floor and watermark checks only).
+        // Every cursor produced by this adapter carries the store epoch.
+        if (cursor.StoreEpoch is { Length: > 0 } cursorEpoch
+            && !string.Equals(cursorEpoch, state.Epoch, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return after < state.RetentionFloor || after > state.PublishedThrough;
+    }
+
+    private PriorityQueue<SegmentCursor, long> BuildQueue(
+        IReadOnlyList<LogSegmentInfo> segments,
+        LogFilter filter,
+        long after,
+        long publishedThrough,
+        List<SegmentCursor> cursors)
+    {
+        var queue = new PriorityQueue<SegmentCursor, long>();
+        foreach (LogSegmentInfo info in segments)
+        {
+            LogSegmentMeta? meta = reader.ReadMeta(info);
+            if (meta is null)
             {
-                return new LogPage([], null, LogPageStatus.Expired);
+                // A seal can rename X.ndjson.open to X.ndjson and remove the
+                // active sidecar after List captured the open name. If the
+                // listed data file no longer exists, feed the page retry
+                // path instead of silently dropping published positions.
+                EnsureSegmentStillListed(info);
+                continue;
             }
 
-            if (after < state.RetentionFloor || after > state.PublishedThrough)
+            if (!CanUseMeta(meta, filter, after))
             {
-                return new LogPage([], null, LogPageStatus.Expired);
+                continue;
+            }
+
+            SegmentCursor segmentCursor = CreateCursor(
+                reader.OpenRead(info),
+                meta,
+                after,
+                publishedThrough,
+                filter);
+            cursors.Add(segmentCursor);
+            if (segmentCursor.TryLoadNext())
+            {
+                queue.Enqueue(segmentCursor, segmentCursor.CurrentPosition);
             }
         }
 
-        if (state.PublishedThrough == 0)
+        return queue;
+    }
+
+    private void EnsureSegmentStillListed(LogSegmentInfo info)
+    {
+        if (!reader.List(store).Any(candidate =>
+            string.Equals(candidate.FileName, info.FileName, StringComparison.Ordinal)))
         {
-            return new LogPage([], null, LogPageStatus.Available);
-        }
-
-        var cursors = new List<SegmentCursor>();
-        try
-        {
-            var queue = new PriorityQueue<SegmentCursor, long>();
-            foreach (var info in segments)
-            {
-                var meta = reader.ReadMeta(info);
-                if (meta is null)
-                {
-                    // A seal can rename X.ndjson.open to X.ndjson and remove the
-                    // active sidecar after List captured the open name. If the
-                    // listed data file no longer exists, feed the page retry
-                    // path instead of silently dropping published positions.
-                    if (!reader.List(store).Any(candidate =>
-                        string.Equals(candidate.FileName, info.FileName, StringComparison.Ordinal)))
-                    {
-                        throw new FileNotFoundException(
-                            "the listed log segment was renamed during the page read");
-                    }
-
-                    continue;
-                }
-
-                if (!meta.HasIntactPositionMap || meta.Records == 0)
-                {
-                    continue;
-                }
-
-                if (meta.Sealed && !meta.Complete)
-                {
-                    continue;
-                }
-
-                if (meta.LastPosition <= after)
-                {
-                    continue;
-                }
-
-                if (!JsonlSegmentPlanner.MayContain(meta, filter))
-                {
-                    continue;
-                }
-
-                var stream = reader.OpenRead(info);
-                SegmentCursor segmentCursor;
-                try
-                {
-                    segmentCursor = new SegmentCursor(
-                        stream,
-                        meta,
-                        after,
-                        state.PublishedThrough,
-                        filter,
-                        catalog);
-                }
-                catch (Exception)
-                {
-                    stream.Dispose();
-                    throw;
-                }
-
-                cursors.Add(segmentCursor);
-                if (segmentCursor.TryLoadNext())
-                {
-                    queue.Enqueue(segmentCursor, segmentCursor.CurrentPosition);
-                }
-            }
-
-            var results = new List<LogRecord>(Math.Min(pageLimit, 64));
-            long lastReturned = 0;
-            while (results.Count < pageLimit && queue.TryDequeue(out var current, out _))
-            {
-                results.Add(current.Current);
-                lastReturned = current.CurrentPosition;
-                if (current.TryLoadNext())
-                {
-                    queue.Enqueue(current, current.CurrentPosition);
-                }
-            }
-
-            return new LogPage(
-                results,
-                results.Count == 0 ? null : new LogCursor(lastReturned, state.Epoch),
-                LogPageStatus.Available);
-        }
-        finally
-        {
-            foreach (var openCursor in cursors)
-            {
-                openCursor.Dispose();
-            }
+            throw new FileNotFoundException(
+                "the listed log segment was renamed during the page read");
         }
     }
 
-    private static bool Matches(LogRecord record, LogFilter filter)
+    private static bool CanUseMeta(LogSegmentMeta meta, LogFilter filter, long after)
     {
-        if (filter.MinimumLevel is { } minimum && record.Level < minimum)
+        return meta.HasIntactPositionMap
+            && meta.Records != 0
+            && !(meta.Sealed && !meta.Complete)
+            && meta.LastPosition > after
+            && JsonlSegmentPlanner.MayContain(meta, filter);
+    }
+
+    private SegmentCursor CreateCursor(
+        Stream stream,
+        LogSegmentMeta meta,
+        long after,
+        long publishedThrough,
+        LogFilter filter)
+    {
+        try
         {
-            return false;
+            return new SegmentCursor(
+                stream,
+                meta,
+                after,
+                publishedThrough,
+                filter,
+                catalog);
+        }
+        catch (Exception)
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private static LogPage DrainQueue(
+        PriorityQueue<SegmentCursor, long> queue,
+        int pageLimit,
+        string epoch)
+    {
+        var results = new List<LogRecord>(Math.Min(pageLimit, 64));
+        long lastReturned = 0;
+        while (results.Count < pageLimit && queue.Count > 0)
+        {
+            SegmentCursor current = queue.Dequeue();
+            results.Add(current.Current);
+            lastReturned = current.CurrentPosition;
+            if (current.TryLoadNext())
+            {
+                queue.Enqueue(current, current.CurrentPosition);
+            }
         }
 
-        if (filter.Subsystem is { } subsystem && record.Subsystem != subsystem)
-        {
-            return false;
-        }
-
-        if (filter.CorrelationId is { } correlation
-            && !string.Equals(record.CorrelationId, correlation, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        if (filter.TaskRef is { } taskRef
-            && !string.Equals(record.TaskRef, taskRef, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        if (filter.Since is { } since && record.Timestamp < since)
-        {
-            return false;
-        }
-
-        if (filter.Until is { } until && record.Timestamp > until)
-        {
-            return false;
-        }
-
-        return true;
+        return new LogPage(
+            results,
+            results.Count == 0 ? null : new LogCursor(lastReturned, epoch),
+            LogPageStatus.Available);
     }
 
     /// <summary>
@@ -302,7 +325,7 @@ public sealed class JsonlLogQuery : ILogQuery
                 index++;
             }
 
-            var run = meta.PositionRuns[index];
+            LogPositionRun run = meta.PositionRuns[index];
             var skip = after < run.FirstPosition ? 0 : after - run.FirstPosition + 1;
             var position = after < run.FirstPosition ? run.FirstPosition : after + 1;
             for (var line = 0L; line < lineIndex + skip; line++)
@@ -322,11 +345,29 @@ public sealed class JsonlLogQuery : ILogQuery
 
         public bool TryLoadNext()
         {
-            if (exhausted || Position > watermark || linesRead >= meta.Records)
+            if (exhausted || AtLimit())
             {
                 return false;
             }
 
+            if (!TryReadRecord(out LogRecord? record))
+            {
+                return false;
+            }
+
+            if (TryAccept(record))
+            {
+                return true;
+            }
+
+            return AdvanceToNextMatch();
+        }
+
+        private bool AtLimit() => Position > watermark || linesRead >= meta.Records;
+
+        private bool TryReadRecord(out LogRecord? record)
+        {
+            record = null;
             var line = text.ReadLine();
             if (line is null)
             {
@@ -334,60 +375,83 @@ public sealed class JsonlLogQuery : ILogQuery
                 return false;
             }
 
-            LogRecord? record;
             try
             {
                 record = LogRecordJson.Deserialize(line);
+                return true;
             }
             catch (System.Text.Json.JsonException)
             {
                 exhausted = true;
                 return false;
             }
+        }
 
-            while (LogRecordValidator.IsValid(record, catalog) && Matches(record!, filter))
+        private bool TryAccept(LogRecord? record)
+        {
+            if (!LogRecordValidator.IsValid(record, catalog) || !Matches(record!, filter))
             {
-                Current = record!;
-                CurrentPosition = Position;
-                MayAdvance();
-                return true;
+                return false;
             }
 
+            Current = record!;
+            CurrentPosition = Position;
+            MayAdvance();
+            return true;
+        }
+
+        private bool AdvanceToNextMatch()
+        {
             while (MayAdvance())
             {
-                if (linesRead >= meta.Records || Position > watermark)
+                if (AtLimit())
                 {
                     return false;
                 }
 
-                var next = text.ReadLine();
-                if (next is null)
+                if (!TryReadRecord(out LogRecord? record))
                 {
-                    exhausted = true;
                     return false;
                 }
 
-                try
+                if (TryAccept(record))
                 {
-                    record = LogRecordJson.Deserialize(next);
-                }
-                catch (System.Text.Json.JsonException)
-                {
-                    exhausted = true;
-                    return false;
-                }
-
-                if (LogRecordValidator.IsValid(record, catalog) && Matches(record!, filter))
-                {
-                    Current = record!;
-                    CurrentPosition = Position;
-                    MayAdvance();
                     return true;
                 }
             }
 
             return false;
         }
+
+        private static bool Matches(LogRecord record, LogFilter filter)
+        {
+            return MatchesLevel(record, filter)
+                && MatchesSubsystem(record, filter)
+                && MatchesCorrelation(record, filter)
+                && MatchesTaskRef(record, filter)
+                && MatchesSince(record, filter)
+                && MatchesUntil(record, filter);
+        }
+
+        private static bool MatchesLevel(LogRecord record, LogFilter filter) =>
+            filter.MinimumLevel is not { } minimum || record.Level >= minimum;
+
+        private static bool MatchesSubsystem(LogRecord record, LogFilter filter) =>
+            filter.Subsystem is not { } subsystem || record.Subsystem == subsystem;
+
+        private static bool MatchesCorrelation(LogRecord record, LogFilter filter) =>
+            filter.CorrelationId is not { } correlation
+            || string.Equals(record.CorrelationId, correlation, StringComparison.Ordinal);
+
+        private static bool MatchesTaskRef(LogRecord record, LogFilter filter) =>
+            filter.TaskRef is not { } taskRef
+            || string.Equals(record.TaskRef, taskRef, StringComparison.Ordinal);
+
+        private static bool MatchesSince(LogRecord record, LogFilter filter) =>
+            filter.Since is not { } since || record.Timestamp >= since;
+
+        private static bool MatchesUntil(LogRecord record, LogFilter filter) =>
+            filter.Until is not { } until || record.Timestamp <= until;
 
         private bool MayAdvance()
         {

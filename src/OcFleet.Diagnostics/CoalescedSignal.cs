@@ -22,7 +22,7 @@ public sealed class CoalescedSignal
     public Task WaitAsync(CancellationToken cancellationToken)
     {
         var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var existing = Interlocked.CompareExchange(ref waiter, source, null);
+        TaskCompletionSource? existing = Interlocked.CompareExchange(ref waiter, source, null);
         if (existing is not null)
         {
             return existing.Task.WaitAsync(cancellationToken);

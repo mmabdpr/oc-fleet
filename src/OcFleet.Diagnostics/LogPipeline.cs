@@ -26,9 +26,9 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     private readonly LogDropCounters drops = new();
     private readonly CoalescedSignal signal = new();
     private readonly CancellationTokenSource abort = new();
-    private readonly object flushGate = new();
-    private readonly object sinkGate = new();
-    private readonly List<FlushGeneration> flushGenerations = new();
+    private readonly Lock flushGate = new();
+    private readonly Lock sinkGate = new();
+    private readonly List<FlushGeneration> flushGenerations = [];
     private readonly TaskCompletionSource disposeCompletion =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Task pump;
@@ -104,7 +104,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
     public LogPipelineStats Stats()
     {
-        var telemetry = drops.Snapshot();
+        LogDropTelemetry telemetry = drops.Snapshot();
         return new LogPipelineStats(
             Interlocked.Read(ref accepted),
             telemetry.TotalFiltered,
@@ -121,6 +121,40 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         LogEventSpec spec,
         OperationContext context,
         LogFields? fields = null)
+    {
+        if (RejectBeforeLookup(spec, context) is { } rejected)
+        {
+            return rejected;
+        }
+
+        if (!catalog.TryGet(spec!.EventCode, out LogEventDefinition definition))
+        {
+            drops.Filtered(spec.Level, LogDropReason.InvalidEvent);
+            return LogAdmission.Filtered;
+        }
+
+        LogFields candidateFields = fields ?? spec.Fields;
+        if (!IsEventValid(definition, spec, candidateFields))
+        {
+            drops.Filtered(spec.Level, LogDropReason.InvalidEvent);
+            return LogAdmission.Filtered;
+        }
+
+        try
+        {
+            return EmitValidated(spec, definition, context!, candidateFields);
+        }
+        catch (Exception)
+        {
+            // A producer emission is never allowed to affect the caller. A
+            // redaction or serialization failure fails closed as a filtered,
+            // schema-invalid record instead of escaping ILogWrite.TryEmit.
+            drops.Filtered(spec.Level, LogDropReason.InvalidRecord);
+            return LogAdmission.Filtered;
+        }
+    }
+
+    private LogAdmission? RejectBeforeLookup(LogEventSpec spec, OperationContext context)
     {
         if (spec is null || context is null)
         {
@@ -146,53 +180,46 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             return LogAdmission.Dropped;
         }
 
-        if (!catalog.TryGet(spec.EventCode, out var definition))
-        {
-            drops.Filtered(spec.Level, LogDropReason.InvalidEvent);
-            return LogAdmission.Filtered;
-        }
+        return null;
+    }
 
-        var candidateFields = fields ?? spec.Fields;
-        if (!definition.AcceptsFields(candidateFields)
-            || !ErrorAllowed(definition, spec.ErrorCode)
-            || !definition.AllowsOutcome(spec.Outcome))
-        {
-            drops.Filtered(spec.Level, LogDropReason.InvalidEvent);
-            return LogAdmission.Filtered;
-        }
+    private static bool IsEventValid(
+        LogEventDefinition definition,
+        LogEventSpec spec,
+        LogFields candidateFields)
+    {
+        return definition.AcceptsFields(candidateFields)
+            && ErrorAllowed(definition, spec.ErrorCode)
+            && definition.AllowsOutcome(spec.Outcome);
+    }
 
-        try
+    private LogAdmission EmitValidated(
+        LogEventSpec spec,
+        LogEventDefinition definition,
+        OperationContext context,
+        LogFields candidateFields)
+    {
+        LogFields safeFields = redactor.Sanitize(candidateFields);
+        if (!definition.AcceptsFields(safeFields))
         {
-            var safeFields = redactor.Sanitize(candidateFields);
-            if (!definition.AcceptsFields(safeFields))
-            {
-                // The redacted record is revalidated against the same typed field
-                // rules the collector applies. A value a redactor removes from a
-                // closed domain never reaches the sink as a schema-invalid record.
-                drops.Filtered(spec.Level, LogDropReason.InvalidRecord);
-                return LogAdmission.Filtered;
-            }
-
-            var record = BuildRecord(spec, definition, context, safeFields);
-            var wireBytes = LogRecordSizing.WireBytes(record);
-            if (wireBytes > LogLimits.RecordMaxBytes
-                && LogRecordJson.Measure(record) + LogLimits.RecordSequenceReserveBytes
-                    > LogLimits.RecordMaxBytes)
-            {
-                drops.Filtered(spec.Level, LogDropReason.InvalidRecord);
-                return LogAdmission.Filtered;
-            }
-
-            return Enqueue(record, wireBytes, LogRecordSizing.RetainedBytes(record));
-        }
-        catch (Exception)
-        {
-            // A producer emission is never allowed to affect the caller. A
-            // redaction or serialization failure fails closed as a filtered,
-            // schema-invalid record instead of escaping ILogWrite.TryEmit.
+            // The redacted record is revalidated against the same typed field
+            // rules the collector applies. A value a redactor removes from a
+            // closed domain never reaches the sink as a schema-invalid record.
             drops.Filtered(spec.Level, LogDropReason.InvalidRecord);
             return LogAdmission.Filtered;
         }
+
+        LogRecord record = BuildRecord(spec, definition, context, safeFields);
+        var wireBytes = LogRecordSizing.WireBytes(record);
+        if (wireBytes > LogLimits.RecordMaxBytes
+            && LogRecordJson.Measure(record) + LogLimits.RecordSequenceReserveBytes
+                > LogLimits.RecordMaxBytes)
+        {
+            drops.Filtered(spec.Level, LogDropReason.InvalidRecord);
+            return LogAdmission.Filtered;
+        }
+
+        return Enqueue(record, wireBytes, LogRecordSizing.RetainedBytes(record));
     }
 
     private LogRecord BuildRecord(
@@ -238,7 +265,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     public Task FlushAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var snapshot = queue.Snapshot();
+        LogQueueSnapshot snapshot = queue.Snapshot();
         return PlanFlush(snapshot.NormalAdmitted, snapshot.ReservedAdmitted, cancellationToken);
     }
 
@@ -263,7 +290,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             }
 
             FlushGeneration? generation = null;
-            foreach (var candidate in flushGenerations)
+            foreach (FlushGeneration candidate in flushGenerations)
             {
                 if (normalBoundary <= candidate.NormalBoundary
                     && reservedBoundary <= candidate.ReservedBoundary)
@@ -443,7 +470,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
     private LogAdmission Enqueue(LogRecord record, int wireBytes, int retainedBytes)
     {
-        var admission = queue.TryEnqueue(new LogEntry(record, wireBytes, retainedBytes));
+        LogQueueAdmission admission = queue.TryEnqueue(new LogEntry(record, wireBytes, retainedBytes));
         switch (admission)
         {
             case LogQueueAdmission.Accepted:
@@ -482,18 +509,10 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
                     continue;
                 }
 
-                var snapshot = queue.Snapshot();
+                LogQueueSnapshot snapshot = queue.Snapshot();
                 if (snapshot.Count > 0)
                 {
-                    var batch = queue.DequeueBatch(
-                        new LogBatchLimits(options.BatchMaxRecords, options.BatchMaxPayloadBytes),
-                        CurrentFlushBoundary());
-                    if (!batch.Records.IsEmpty)
-                    {
-                        await ProcessBatchAsync(batch).ConfigureAwait(false);
-                        Interlocked.Increment(ref batches);
-                    }
-
+                    await ProcessDequeuedBatchAsync().ConfigureAwait(false);
                     continue;
                 }
 
@@ -526,6 +545,18 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
         }
     }
 
+    private async Task ProcessDequeuedBatchAsync()
+    {
+        LogBatch batch = queue.DequeueBatch(
+            new LogBatchLimits(options.BatchMaxRecords, options.BatchMaxPayloadBytes),
+            CurrentFlushBoundary());
+        if (!batch.Records.IsEmpty)
+        {
+            await ProcessBatchAsync(batch).ConfigureAwait(false);
+            Interlocked.Increment(ref batches);
+        }
+    }
+
     private LogFlushBoundary CurrentFlushBoundary()
     {
         lock (flushGate)
@@ -541,12 +572,13 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     private async Task ProcessBatchAsync(LogBatch batch)
     {
         ThrowIfSinkCallsClosed();
-        var assigned = AssignSequence(batch);
+        LogBatch assigned = AssignSequence(batch);
         var started = timeSource.GetTimestamp();
-        for (var attempt = 1; ; attempt++)
+        var attempt = 1;
+        while (true)
         {
             ThrowIfSinkCallsClosed();
-            var elapsed = timeSource.GetElapsedTime(started);
+            TimeSpan elapsed = timeSource.GetElapsedTime(started);
             if (elapsed >= options.SinkRetryBudget)
             {
                 // Classify elapsed exhaustion before the attempt cap: a retry
@@ -556,7 +588,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
                 return;
             }
 
-            var remaining = options.SinkRetryBudget - elapsed;
+            TimeSpan remaining = options.SinkRetryBudget - elapsed;
             using var deadline = new CancellationTokenSource();
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(abort.Token, deadline.Token);
             deadline.CancelAfter(remaining);
@@ -599,8 +631,8 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
                     return;
                 }
 
-                var delay = options.SinkRetryDelay;
-                var budgetRemaining = options.SinkRetryBudget - elapsed;
+                TimeSpan delay = options.SinkRetryDelay;
+                TimeSpan budgetRemaining = options.SinkRetryBudget - elapsed;
                 if (delay > budgetRemaining)
                 {
                     delay = budgetRemaining;
@@ -620,6 +652,8 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
                     return;
                 }
             }
+
+            attempt++;
         }
     }
 
@@ -658,7 +692,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             return;
         }
 
-        foreach (var record in assigned.Records.Span)
+        foreach (LogRecord record in assigned.Records.Span)
         {
             drops.Dropped(record.Level, reason);
         }
@@ -749,7 +783,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
             {
                 flushedNormal = Volatile.Read(ref settledNormal);
                 flushedReserved = Volatile.Read(ref settledReserved);
-                foreach (var generation in flushGenerations)
+                foreach (FlushGeneration generation in flushGenerations)
                 {
                     generation.Completion.TrySetResult();
                 }
@@ -760,7 +794,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
                 // uncovered boundary reports the real failure, even when no flush
                 // waiter was alive to observe this final attempt.
                 Volatile.Write(ref terminalFailure, failure);
-                foreach (var generation in flushGenerations)
+                foreach (FlushGeneration generation in flushGenerations)
                 {
                     generation.Completion.TrySetException(new LogFlushException(
                         "the log sink flush failed",
@@ -776,7 +810,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
     {
         lock (flushGate)
         {
-            foreach (var generation in flushGenerations)
+            foreach (FlushGeneration generation in flushGenerations)
             {
                 generation.Completion.TrySetException(exception);
             }
@@ -787,7 +821,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
     private LogFlushException ShutdownFlushException()
     {
-        var failure = Volatile.Read(ref terminalFailure);
+        Exception? failure = Volatile.Read(ref terminalFailure);
         return failure is null
             ? new LogFlushException("the logging pipeline shut down before the flush boundary was reached")
             : new LogFlushException(
@@ -797,7 +831,7 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
     private LogFlushException TerminalFlushException()
     {
-        var failure = Volatile.Read(ref terminalFailure);
+        Exception? failure = Volatile.Read(ref terminalFailure);
         return failure is null
             ? new LogFlushException("the logging pipeline stopped before the flush boundary was reached")
             : new LogFlushException(
@@ -815,13 +849,13 @@ public sealed class LogPipeline : ILogWrite, IAsyncDisposable
 
     private void AbandonRemaining()
     {
-        var remainder = queue.DrainRemaining();
-        foreach (var level in remainder.Queued)
+        LogQueueRemainder remainder = queue.DrainRemaining();
+        foreach (LogLevel level in remainder.Queued)
         {
             drops.Dropped(level, LogDropReason.ShutdownAbandoned);
         }
 
-        foreach (var level in remainder.InFlight)
+        foreach (LogLevel level in remainder.InFlight)
         {
             drops.Dropped(level, LogDropReason.ShutdownInFlight);
         }

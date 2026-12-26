@@ -26,8 +26,8 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
     private readonly LogStoreLeases leases;
     private readonly bool windows;
     private readonly SemaphoreSlim gate = new(1, 1);
-    private readonly Dictionary<string, ActiveSegment> active = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, long> dedupeHighWater = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ActiveSegment> active = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, long> dedupeHighWater = [with(StringComparer.Ordinal)];
     private long publishedThrough;
     private long retentionFloor;
     private long nextPosition;
@@ -69,9 +69,9 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     private void DisposeAfterConstructionFailure()
     {
-        foreach (var segment in active.Values)
+        foreach (ActiveSegment segment in active.Values)
         {
-            segment.Stream.Dispose();
+            segment.Dispose();
         }
 
         active.Clear();
@@ -92,7 +92,9 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     public int ActiveIdentityCount => active.Count;
 
-    public IReadOnlyCollection<string> ActiveIdentities => active.Keys.ToArray();
+    public IReadOnlyCollection<string> ActiveIdentities => SnapshotActiveIdentities();
+
+    private string[] SnapshotActiveIdentities() => active.Keys.ToArray();
 
     /// <summary>
     /// Last producer sequence committed for one instance. This is the bounded
@@ -131,7 +133,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         gate.Wait(cancellationToken);
         try
         {
-            foreach (var segment in active.Values)
+            foreach (ActiveSegment segment in active.Values)
             {
                 LogStoreDurability.FlushFile(segment.Stream);
             }
@@ -157,7 +159,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
                 ApplyRetentionCore(throwOnPressure: false);
             }
 
-            foreach (var segment in active.Values)
+            foreach (ActiveSegment segment in active.Values)
             {
                 LogStoreDurability.FlushFile(segment.Stream);
             }
@@ -215,9 +217,9 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         }
 
         disposed = true;
-        foreach (var segment in active.Values)
+        foreach (ActiveSegment segment in active.Values)
         {
-            segment.Stream.Dispose();
+            segment.Dispose();
         }
 
         active.Clear();
@@ -232,43 +234,9 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             return;
         }
 
-        var prepared = new List<PreparedRecord>(records.Length);
         var provisional = new Dictionary<string, long>(dedupeHighWater, StringComparer.Ordinal);
-        var identities = new HashSet<string>(active.Keys, StringComparer.Ordinal);
         var committed = new HashSet<string>(StringComparer.Ordinal);
-        long incomingBytes = 0;
-        foreach (var record in records)
-        {
-            if (!TryPrepare(record, out var stamped, out var line))
-            {
-                counters.RecordRevalidated();
-                continue;
-            }
-
-            if (provisional.TryGetValue(stamped.Instance, out var highWater)
-                && stamped.Sequence <= highWater)
-            {
-                counters.RecordDuplicate();
-                continue;
-            }
-
-            if (!identities.Contains(stamped.Instance))
-            {
-                if (identities.Count >= policy.MaxActiveIdentities)
-                {
-                    counters.RecordIdentityRejected();
-                    continue;
-                }
-
-                identities.Add(stamped.Instance);
-            }
-
-            provisional[stamped.Instance] = stamped.Sequence;
-            committed.Add(stamped.Instance);
-            prepared.Add(new PreparedRecord(stamped, line));
-            incomingBytes += line.Length + 1;
-        }
-
+        List<PreparedRecord> prepared = PrepareBatch(records, committed, provisional, out var incomingBytes);
         if (prepared.Count == 0)
         {
             return;
@@ -279,30 +247,8 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         long lastPosition = 0;
         try
         {
-            foreach (var item in prepared)
-            {
-                var segment = GetOrCreateActive(item.Record, item.Line.Length + 1);
-                touched.Add(segment);
-                var position = nextPosition;
-                nextPosition++;
-                AppendLine(segment, item.Record, position, item.Line);
-                lastPosition = position;
-            }
-
-            touched.RemoveWhere(segment =>
-                !ReferenceEquals(active.GetValueOrDefault(segment.Instance), segment));
-            foreach (var segment in touched)
-            {
-                LogStoreDurability.FlushFile(segment.Stream);
-            }
-
-            foreach (var segment in touched)
-            {
-                PublishMeta(segment);
-            }
-
-            LogStoreDurability.FsyncDirectory(layout.SegmentsDirectory, windows);
-            CommitState(lastPosition);
+            AppendPrepared(prepared, touched, out lastPosition);
+            PublishPrepared(touched, lastPosition);
         }
         catch (Exception)
         {
@@ -317,6 +263,98 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             // this batch instead of restoring stale provisional entries.
             AdvanceHighWater(identity, provisional[identity]);
         }
+    }
+
+    private List<PreparedRecord> PrepareBatch(
+        ReadOnlySpan<LogRecord> records,
+        HashSet<string> committed,
+        Dictionary<string, long> provisional,
+        out long incomingBytes)
+    {
+        var prepared = new List<PreparedRecord>(records.Length);
+        var identities = new HashSet<string>(active.Keys, StringComparer.Ordinal);
+        incomingBytes = 0;
+        foreach (LogRecord record in records)
+        {
+            if (!TryPrepare(record, out LogRecord stamped, out var line))
+            {
+                counters.RecordRevalidated();
+                continue;
+            }
+
+            if (provisional.TryGetValue(stamped.Instance, out var highWater)
+                && stamped.Sequence <= highWater)
+            {
+                counters.RecordDuplicate();
+                continue;
+            }
+
+            if (!TryAddIdentity(identities, stamped.Instance))
+            {
+                continue;
+            }
+
+            provisional[stamped.Instance] = stamped.Sequence;
+            committed.Add(stamped.Instance);
+            prepared.Add(new PreparedRecord(stamped, line));
+            incomingBytes += line.Length + 1;
+        }
+
+        return prepared;
+    }
+
+    private bool TryAddIdentity(HashSet<string> identities, string instance)
+    {
+        if (identities.Contains(instance))
+        {
+            return true;
+        }
+
+        if (identities.Count >= policy.MaxActiveIdentities)
+        {
+            counters.RecordIdentityRejected();
+            return false;
+        }
+
+        identities.Add(instance);
+        return true;
+    }
+
+    private void AppendPrepared(
+        List<PreparedRecord> prepared,
+        HashSet<ActiveSegment> touched,
+        out long lastPosition)
+    {
+        long last = 0;
+        foreach (PreparedRecord item in prepared)
+        {
+            ActiveSegment segment = GetOrCreateActive(item.Record, item.Line.Length + 1);
+            touched.Add(segment);
+            var position = nextPosition;
+            nextPosition++;
+            AppendLine(segment, item.Record, position, item.Line);
+            last = position;
+        }
+
+        lastPosition = last;
+    }
+
+    private void PublishPrepared(HashSet<ActiveSegment> touched, long lastPosition)
+    {
+        touched.RemoveWhere(segment =>
+            !ReferenceEquals(active.GetValueOrDefault(segment.Instance), segment));
+        foreach (ActiveSegment segment in touched)
+        {
+            LogStoreDurability.FlushFile(segment.Stream);
+        }
+
+        foreach (ActiveSegment segment in touched)
+        {
+            PublishMeta(segment);
+        }
+
+        LogStoreDurability.FsyncDirectory(layout.SegmentsDirectory, windows);
+        CommitState(lastPosition);
     }
 
     private bool TryPrepare(LogRecord? record, out LogRecord stamped, out byte[] line)
@@ -373,7 +411,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     private ActiveSegment GetOrCreateActive(LogRecord record, int lineBytes)
     {
-        if (active.TryGetValue(record.Instance, out var existing))
+        if (active.TryGetValue(record.Instance, out ActiveSegment? existing))
         {
             if (!JsonlSegmentPlanner.ShouldRotate(
                 existing.Bytes,
@@ -396,18 +434,44 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         var stem = NextStem(record);
         var fileName = stem + ".ndjson.open";
         var path = Path.Combine(layout.SegmentsDirectory, fileName);
+        ActiveSegment segment = OpenActiveSegment(path, stem, record, fileName);
+        return RegisterActive(segment, () =>
+        {
+            if (layout is ILogFileRestrictor restrictor)
+            {
+                restrictor.RestrictFile(path);
+            }
+        });
+    }
+
+    private ActiveSegment RegisterActive(ActiveSegment segment, Action prepare)
+    {
+        try
+        {
+            prepare();
+            active[segment.Instance] = segment;
+            return segment;
+        }
+        catch
+        {
+            segment.Dispose();
+            throw;
+        }
+    }
+
+    private static ActiveSegment OpenActiveSegment(
+        string path,
+        string stem,
+        LogRecord record,
+        string fileName)
+    {
         var stream = new FileStream(
             path,
             FileMode.CreateNew,
             FileAccess.Write,
             FileShare.ReadWrite | FileShare.Delete);
-        if (layout is LogStoreLayout concrete)
-        {
-            concrete.RestrictFile(path);
-        }
-
-        var receipt = record.ReceiptTimestamp!.Value;
-        var segment = new ActiveSegment(
+        DateTimeOffset receipt = record.ReceiptTimestamp!.Value;
+        return new ActiveSegment(
             stem,
             record.Process.ToString().ToLowerInvariant(),
             record.Instance,
@@ -417,8 +481,6 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             CreatedDate = receipt,
             LastWrite = receipt,
         };
-        active[record.Instance] = segment;
-        return segment;
     }
 
     private string NextStem(LogRecord record)
@@ -527,7 +589,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         string? sha256)
     {
         var levels = new Dictionary<LogLevel, long>();
-        foreach (var level in Enum.GetValues<LogLevel>())
+        foreach (LogLevel level in Enum.GetValues<LogLevel>())
         {
             levels[level] = segment.Levels[(int)level];
         }
@@ -569,7 +631,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         var sealedMetaPath = sealedPath + ".meta.json";
         var openPath = Path.Combine(layout.SegmentsDirectory, segment.FileName);
         var openMetaPath = openPath + ".meta.json";
-        var sealedMeta = BuildMeta(
+        LogSegmentMeta sealedMeta = BuildMeta(
             segment,
             isSealed: true,
             complete: true,
@@ -582,10 +644,10 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         var dataRenamed = false;
         try
         {
-            // Publish the sealed metadata before the data rename. A query that
-            // lists the open file in this window still sees its active prefix;
-            // a crash before the data rename leaves only an orphan meta that
-            // recovery sweeps.
+            // Publish the sealed metadata before the data rename so a query
+            // listing the open file in this window still sees its active
+            // prefix. A crash before the data rename leaves only an orphan
+            // meta that recovery sweeps.
             File.Move(tempPath, sealedMetaPath, overwrite: true);
             File.Move(openPath, sealedPath, overwrite: true);
             dataRenamed = true;
@@ -601,7 +663,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             if (dataRenamed)
             {
                 active.Remove(identity);
-                segment.Stream.Dispose();
+                segment.Dispose();
                 TryCompleteSeal(sealedMeta, sealedMetaPath, openMetaPath);
             }
             else
@@ -613,7 +675,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             throw;
         }
 
-        segment.Stream.Dispose();
+        segment.Dispose();
         active.Remove(identity);
     }
 
@@ -658,9 +720,9 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         Volatile.Write(ref publishedThrough, lastPosition);
         try
         {
-            if (layout is LogStoreLayout concrete)
+            if (layout is ILogFileRestrictor restrictor)
             {
-                concrete.RestrictFile(path);
+                restrictor.RestrictFile(path);
             }
 
             LogStoreDurability.FsyncDirectory(layout.Root, windows);
@@ -679,9 +741,10 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     private void Rollback(HashSet<ActiveSegment> touched)
     {
-        foreach (var segment in touched)
+        foreach (ActiveSegment segment in touched)
         {
-            if (!active.TryGetValue(segment.Instance, out var current) || !ReferenceEquals(current, segment))
+            if (!active.TryGetValue(segment.Instance, out ActiveSegment? current)
+                || !ReferenceEquals(current, segment))
             {
                 continue;
             }
@@ -716,11 +779,10 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
     private void RollbackSegment(ActiveSegment segment)
     {
         var metaPath = Path.Combine(layout.SegmentsDirectory, segment.MetaFileName);
-        var existing = ReadMetaFile(metaPath, segment.FileName);
-        var keptRuns = KeptRuns(segment.Runs, publishedThrough);
+        LogSegmentMeta? existing = ReadMetaFile(metaPath, segment.FileName);
+        List<LogPositionRun> keptRuns = KeptRuns(segment.Runs, publishedThrough);
         var kept = keptRuns.Sum(run => run.Count);
-        if (existing is not null
-            && existing.HasIntactPositionMap
+        if (existing?.HasIntactPositionMap == true
             && !existing.Sealed
             && existing.Records <= kept
             && existing.LastPosition <= publishedThrough)
@@ -744,7 +806,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             throw new IOException("the active segment is shorter than its metadata");
         }
 
-        var scanned = ScanPrefix(path, meta, publishedThrough, meta.Bytes);
+        ScannedPrefix? scanned = ScanPrefix(path, meta, publishedThrough, meta.Bytes);
         if (scanned is null)
         {
             throw new IOException("the active segment prefix is not readable");
@@ -756,8 +818,8 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
     private bool NarrowToWatermark(ActiveSegment segment)
     {
         var path = Path.Combine(layout.SegmentsDirectory, segment.FileName);
-        var meta = BuildMeta(segment, isSealed: false, complete: false, sha256: null);
-        var scanned = ScanPrefix(path, meta, publishedThrough, long.MaxValue);
+        LogSegmentMeta meta = BuildMeta(segment, isSealed: false, complete: false, sha256: null);
+        ScannedPrefix? scanned = ScanPrefix(path, meta, publishedThrough, long.MaxValue);
         if (scanned is null)
         {
             return false;
@@ -776,7 +838,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         ResetStats(segment);
         segment.Runs = scanned.Runs.ToList();
         segment.Bytes = scanned.Bytes;
-        foreach (var entry in scanned.Entries)
+        foreach ((long Position, LogRecord Record) entry in scanned.Entries)
         {
             segment.Records++;
             ApplyStats(segment, entry.Position, entry.Record);
@@ -788,7 +850,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     private static ScannedPrefix? ScanPrefix(string path, LogSegmentMeta meta, long watermark, long maxBytes)
     {
-        var runs = KeptRuns(meta.PositionRuns, watermark);
+        List<LogPositionRun> runs = KeptRuns(meta.PositionRuns, watermark);
         var wanted = runs.Sum(run => run.Count);
         var entries = new List<(long Position, LogRecord Record)>();
         long consumed = 0;
@@ -803,7 +865,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             var withinRun = 0L;
             for (var index = 0L; index < wanted; index++)
             {
-                var line = ReadLine(stream);
+                (string Text, long Consumed)? line = ReadLine(stream);
                 if (line is null)
                 {
                     return null;
@@ -815,7 +877,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
                     return null;
                 }
 
-                var record = ParseRecord(line.Value.Text);
+                LogRecord? record = ParseRecord(line.Value.Text);
                 if (record is null)
                 {
                     return null;
@@ -848,7 +910,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
         try
         {
-            var record = LogRecordJson.Deserialize(line);
+            LogRecord record = LogRecordJson.Deserialize(line);
             return record.Version == LogLimits.SchemaVersion ? record : null;
         }
         catch (System.Text.Json.JsonException)
@@ -882,7 +944,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         long watermark)
     {
         var kept = new List<LogPositionRun>();
-        foreach (var run in runs)
+        foreach (LogPositionRun run in runs)
         {
             if (run.FirstPosition > watermark)
             {
@@ -905,10 +967,10 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         try
         {
             var openPath = Path.Combine(layout.SegmentsDirectory, segment.FileName);
-            var meta = BuildMeta(segment, isSealed: true, complete: false, sha256: null);
+            LogSegmentMeta meta = BuildMeta(segment, isSealed: true, complete: false, sha256: null);
             SealFileIncomplete(openPath, meta);
             active.Remove(segment.Instance);
-            segment.Stream.Dispose();
+            segment.Dispose();
         }
         catch (Exception)
         {
@@ -922,7 +984,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         var sealedPath = openPath[..^".open".Length];
         File.Move(openPath, sealedPath, overwrite: true);
         var sealedMetaPath = sealedPath + ".meta.json";
-        var incomplete = meta is null
+        LogSegmentMeta incomplete = meta is null
             ? MinimalMeta(Path.GetFileName(sealedPath), new FileInfo(sealedPath).Length)
             : meta with
             {
@@ -977,8 +1039,8 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             return;
         }
 
-        var now = clock.UtcNow;
-        foreach (var segment in active.Values.ToArray())
+        DateTimeOffset now = clock.UtcNow;
+        foreach (ActiveSegment segment in active.Values.ToArray())
         {
             if (now - segment.LastWrite > policy.StaleSealAge)
             {
@@ -989,9 +1051,34 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     private void ApplyRetentionCore(bool throwOnPressure, long incomingBytes = 0)
     {
-        var stored = ListStoredSegments();
+        List<JsonlSegmentPlanner.StoredSegment> stored = ListStoredSegments();
+        List<JsonlSegmentPlanner.StoredSegment> deletable = CollectDeletable(stored);
+        var accounted = MeasureAccountedBytes();
+        JsonlSegmentPlanner.RetentionPlan plan = JsonlSegmentPlanner.SelectRetention(
+            deletable,
+            accounted + incomingBytes,
+            policy,
+            clock.UtcNow);
+        if (DeletePlannedSegments(plan))
+        {
+            LogStoreDurability.FsyncDirectory(layout.SegmentsDirectory, windows);
+        }
+
+        UpdateFloorAfterRetention();
+        PruneDedupeHighWater();
+        var after = MeasureAccountedBytes();
+        if (throwOnPressure && after + incomingBytes > policy.MaxAccountedBytes)
+        {
+            counters.RecordPressure();
+            throw new LogStorePressureException("retention could not reclaim the required store budget");
+        }
+    }
+
+    private List<JsonlSegmentPlanner.StoredSegment> CollectDeletable(
+        List<JsonlSegmentPlanner.StoredSegment> stored)
+    {
         var deletable = new List<JsonlSegmentPlanner.StoredSegment>();
-        foreach (var segment in stored)
+        foreach (JsonlSegmentPlanner.StoredSegment segment in stored)
         {
             if (!segment.Info.Sealed)
             {
@@ -1004,7 +1091,8 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
                 continue;
             }
 
-            if (segment.Meta is null || !segment.Meta.HasIntactPositionMap || segment.Meta.Sealed && !segment.Meta.Complete)
+            if (segment.Meta?.HasIntactPositionMap != true
+                || (segment.Meta.Sealed && !segment.Meta.Complete))
             {
                 counters.RecordCorruptSegment();
             }
@@ -1012,14 +1100,13 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             deletable.Add(segment);
         }
 
-        var accounted = MeasureAccountedBytes();
-        var plan = JsonlSegmentPlanner.SelectRetention(
-            deletable,
-            accounted + incomingBytes,
-            policy,
-            clock.UtcNow);
+        return deletable;
+    }
+
+    private bool DeletePlannedSegments(JsonlSegmentPlanner.RetentionPlan plan)
+    {
         var deleted = false;
-        foreach (var info in plan.Delete)
+        foreach (LogSegmentInfo info in plan.Delete)
         {
             var path = Path.Combine(layout.SegmentsDirectory, info.FileName);
             try
@@ -1035,31 +1122,23 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             }
         }
 
-        if (deleted)
-        {
-            LogStoreDurability.FsyncDirectory(layout.SegmentsDirectory, windows);
-        }
+        return deleted;
+    }
 
+    private void UpdateFloorAfterRetention()
+    {
         var floor = ComputeFloor();
         if (floor != retentionFloor)
         {
             retentionFloor = floor;
             WriteState(publishedThrough, retentionFloor);
         }
-
-        PruneDedupeHighWater();
-        var after = MeasureAccountedBytes();
-        if (throwOnPressure && after + incomingBytes > policy.MaxAccountedBytes)
-        {
-            counters.RecordPressure();
-            throw new LogStorePressureException("retention could not reclaim the required store budget");
-        }
     }
 
     private long ComputeFloor()
     {
         var minimum = long.MaxValue;
-        foreach (var segment in active.Values)
+        foreach (ActiveSegment segment in active.Values)
         {
             if (segment.Records > 0 && segment.FirstPosition < minimum)
             {
@@ -1075,14 +1154,21 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
                 continue;
             }
 
-            var meta = ReadMetaFile(path + ".meta.json", name);
-            if (meta is not null && meta.HasIntactPositionMap && meta.Records > 0 && meta.FirstPosition < minimum)
-            {
-                minimum = meta.FirstPosition;
-            }
+            LogSegmentMeta? meta = ReadMetaFile(path + ".meta.json", name);
+            minimum = MinimumPositionFromMeta(minimum, meta);
         }
 
         return minimum == long.MaxValue ? publishedThrough : minimum - 1;
+    }
+
+    private static long MinimumPositionFromMeta(long minimum, LogSegmentMeta? meta)
+    {
+        if (meta?.HasIntactPositionMap != true || meta.Records <= 0)
+        {
+            return minimum;
+        }
+
+        return meta.FirstPosition < minimum ? meta.FirstPosition : minimum;
     }
 
     private List<JsonlSegmentPlanner.StoredSegment> ListStoredSegments()
@@ -1097,7 +1183,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             }
 
             var metaPath = path + ".meta.json";
-            var meta = ReadMetaFile(metaPath, name);
+            LogSegmentMeta? meta = ReadMetaFile(metaPath, name);
             var segmentBytes = new FileInfo(path).Length;
             var accounted = segmentBytes + (File.Exists(metaPath) ? new FileInfo(metaPath).Length : 0);
             stored.Add(new JsonlSegmentPlanner.StoredSegment(
@@ -1152,9 +1238,9 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         WriteFileBytes(temp, bytes);
         var directory = Path.GetDirectoryName(path)!;
         File.Move(temp, path, overwrite: true);
-        if (layout is LogStoreLayout concrete)
+        if (layout is ILogFileRestrictor restrictor)
         {
-            concrete.RestrictFile(path);
+            restrictor.RestrictFile(path);
         }
 
         LogStoreDurability.FsyncDirectory(directory, windows);
@@ -1230,7 +1316,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     private void Recover()
     {
-        var state = ReadStateFile();
+        LogPositionState? state = ReadStateFile();
         var hasData = SegmentFiles().Any();
         retired = File.Exists(layout.RetiredPath);
         if (retired)
@@ -1283,7 +1369,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
             using var document = System.Text.Json.JsonDocument.Parse(
                 File.ReadAllText(layout.PositionsStatePath));
-            var root = document.RootElement;
+            System.Text.Json.JsonElement root = document.RootElement;
             if (root.GetProperty("v").GetInt32() != LogLimits.SchemaVersion)
             {
                 return null;
@@ -1318,7 +1404,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         {
             try
             {
-                var meta = ReadMetaFile(path + ".meta.json", Path.GetFileName(path));
+                LogSegmentMeta? meta = ReadMetaFile(path + ".meta.json", Path.GetFileName(path));
                 SealFileIncomplete(path, meta);
             }
             catch (Exception)
@@ -1347,47 +1433,52 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
                 continue;
             }
 
-            var sealedMetaPath = path + ".meta.json";
-            var openMetaPath = path + ".open.meta.json";
-            var tempPath = sealedMetaPath + ".tmp";
-            var sealedMeta = ReadMetaFile(sealedMetaPath, name);
-            if (sealedMeta is not null && sealedMeta.HasIntactPositionMap && sealedMeta.Sealed)
-            {
-                TryDelete(openMetaPath);
-                TryDelete(tempPath);
-                continue;
-            }
+            RecoverSealPair(path, name);
+        }
+    }
 
-            var candidate = ReadMetaFile(tempPath, name);
-            if (candidate is null || !candidate.HasIntactPositionMap)
-            {
-                candidate = ReadMetaFile(openMetaPath, name + ".open");
-            }
-
-            if (candidate is not null && candidate.HasIntactPositionMap)
-            {
-                var scanned = ScanPrefix(path, candidate, publishedThrough, long.MaxValue);
-                if (scanned is not null)
-                {
-                    var sha = ComputeDigestPrefix(path, scanned.Bytes);
-                    var completed = MetaFromPrefix(path, candidate, scanned, isSealed: true, complete: true, sha);
-                    WriteFileDurable(sealedMetaPath, JsonlSegmentMeta.Serialize(completed));
-                    TruncateFile(path, scanned.Bytes);
-                    TryDelete(openMetaPath);
-                    TryDelete(tempPath);
-                    continue;
-                }
-            }
-
-            // An unparseable sealed sidecar is replaced with an explicit
-            // complete=false marker. This never reconstructs positions or
-            // payloads; it records that the segment is unavailable so repeated
-            // starts are idempotent and the segment is never scanned.
-            var minimal = MinimalMeta(name, new FileInfo(path).Length);
-            WriteFileDurable(sealedMetaPath, JsonlSegmentMeta.Serialize(minimal));
+    private void RecoverSealPair(string path, string name)
+    {
+        var sealedMetaPath = path + ".meta.json";
+        var openMetaPath = path + ".open.meta.json";
+        var tempPath = sealedMetaPath + ".tmp";
+        LogSegmentMeta? sealedMeta = ReadMetaFile(sealedMetaPath, name);
+        if (sealedMeta?.HasIntactPositionMap == true && sealedMeta.Sealed)
+        {
             TryDelete(openMetaPath);
             TryDelete(tempPath);
+            return;
         }
+
+        LogSegmentMeta? candidate = ReadMetaFile(tempPath, name);
+        if (candidate?.HasIntactPositionMap != true)
+        {
+            candidate = ReadMetaFile(openMetaPath, name + ".open");
+        }
+
+        if (candidate?.HasIntactPositionMap == true)
+        {
+            ScannedPrefix? scanned = ScanPrefix(path, candidate, publishedThrough, long.MaxValue);
+            if (scanned is not null)
+            {
+                var sha = ComputeDigestPrefix(path, scanned.Bytes);
+                LogSegmentMeta completed = MetaFromPrefix(path, candidate, scanned, isSealed: true, complete: true, sha);
+                WriteFileDurable(sealedMetaPath, JsonlSegmentMeta.Serialize(completed));
+                TruncateFile(path, scanned.Bytes);
+                TryDelete(openMetaPath);
+                TryDelete(tempPath);
+                return;
+            }
+        }
+
+        // An unparseable sealed sidecar is replaced with an explicit
+        // complete=false marker. This never reconstructs positions or
+        // payloads; it records that the segment is unavailable so repeated
+        // starts are idempotent and the segment is never scanned.
+        LogSegmentMeta minimal = MinimalMeta(name, new FileInfo(path).Length);
+        WriteFileDurable(sealedMetaPath, JsonlSegmentMeta.Serialize(minimal));
+        TryDelete(openMetaPath);
+        TryDelete(tempPath);
     }
 
     private void RecoverActiveSegments()
@@ -1400,49 +1491,73 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
                 continue;
             }
 
-            var meta = ReadMetaFile(path + ".meta.json", name);
-            if (meta is null || !meta.HasIntactPositionMap || meta.Sealed || meta.Complete)
-            {
-                SealFileIncomplete(path, meta);
-                continue;
-            }
-
-            var length = new FileInfo(path).Length;
-            if (length < meta.Bytes)
-            {
-                SealFileIncomplete(path, meta);
-                continue;
-            }
-
-            var scanned = ScanPrefix(path, meta, publishedThrough, meta.Bytes);
-            if (scanned is null)
-            {
-                SealFileIncomplete(path, meta);
-                continue;
-            }
-
-            var narrowed = MetaFromPrefix(path, meta, scanned, isSealed: false, complete: false, sha256: null);
-            WriteFileDurable(path + ".meta.json", JsonlSegmentMeta.Serialize(narrowed));
-            TruncateFile(path, scanned.Bytes);
-            var stream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Write,
-                FileShare.ReadWrite | FileShare.Delete);
-            stream.Position = scanned.Bytes;
-            var segment = new ActiveSegment(
-                name[..^".ndjson.open".Length],
-                narrowed.Process,
-                narrowed.Instance,
-                name,
-                stream)
-            {
-                CreatedDate = narrowed.FirstReceiptTimestamp ?? clock.UtcNow,
-                LastWrite = narrowed.LastReceiptTimestamp ?? clock.UtcNow,
-            };
-            ApplyPrefix(segment, scanned);
-            active[narrowed.Instance] = segment;
+            RecoverActiveSegment(path, name);
         }
+    }
+
+    private void RecoverActiveSegment(string path, string name)
+    {
+        LogSegmentMeta? meta = ReadMetaFile(path + ".meta.json", name);
+        if (meta?.HasIntactPositionMap != true || meta.Sealed || meta.Complete)
+        {
+            SealFileIncomplete(path, meta);
+            return;
+        }
+
+        var length = new FileInfo(path).Length;
+        if (length < meta.Bytes)
+        {
+            SealFileIncomplete(path, meta);
+            return;
+        }
+
+        ScannedPrefix? scanned = ScanPrefix(path, meta, publishedThrough, meta.Bytes);
+        if (scanned is null)
+        {
+            SealFileIncomplete(path, meta);
+            return;
+        }
+
+        LogSegmentMeta narrowed = MetaFromPrefix(path, meta, scanned, isSealed: false, complete: false, sha256: null);
+        WriteFileDurable(path + ".meta.json", JsonlSegmentMeta.Serialize(narrowed));
+        TruncateFile(path, scanned.Bytes);
+        OpenRecoveredActiveSegment(path, name, narrowed, scanned);
+    }
+
+    private void OpenRecoveredActiveSegment(
+        string path,
+        string name,
+        LogSegmentMeta narrowed,
+        ScannedPrefix scanned)
+    {
+        ActiveSegment segment = CreateRecoveredSegment(path, name, narrowed);
+        RegisterActive(segment, () =>
+        {
+            segment.Stream.Position = scanned.Bytes;
+            ApplyPrefix(segment, scanned);
+        });
+    }
+
+    private ActiveSegment CreateRecoveredSegment(
+        string path,
+        string name,
+        LogSegmentMeta narrowed)
+    {
+        var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Write,
+            FileShare.ReadWrite | FileShare.Delete);
+        return new ActiveSegment(
+            name[..^".ndjson.open".Length],
+            narrowed.Process,
+            narrowed.Instance,
+            name,
+            stream)
+        {
+            CreatedDate = narrowed.FirstReceiptTimestamp ?? clock.UtcNow,
+            LastWrite = narrowed.LastReceiptTimestamp ?? clock.UtcNow,
+        };
     }
 
     /// <summary>
@@ -1461,60 +1576,65 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
                 continue;
             }
 
-            var metaPath = path + ".meta.json";
-            var meta = ReadMetaFile(metaPath, name);
-            if (meta is null || !meta.HasIntactPositionMap || !meta.Sealed || !meta.Complete)
-            {
-                continue;
-            }
-
-            var length = new FileInfo(path).Length;
-            if (meta.LastPosition <= publishedThrough)
-            {
-                if (length > meta.Bytes)
-                {
-                    TruncateFile(path, meta.Bytes);
-                }
-
-                continue;
-            }
-
-            var scanned = ScanPrefix(path, meta, publishedThrough, meta.Bytes);
-            if (scanned is null)
-            {
-                // No trustworthy committed prefix can be derived. Mark the
-                // segment unavailable rather than let a ghost position surface
-                // after the watermark advances.
-                WriteFileDurable(
-                    metaPath,
-                    JsonlSegmentMeta.Serialize(meta with
-                    {
-                        Complete = false,
-                        Bytes = length,
-                        Sha256 = null,
-                    }));
-                continue;
-            }
-
-            if (scanned.Runs.Count == 0)
-            {
-                TryDelete(path);
-                TryDelete(metaPath);
-                LogStoreDurability.FsyncDirectory(layout.SegmentsDirectory, windows);
-                continue;
-            }
-
-            var narrowed = MetaFromPrefix(
-                path,
-                meta,
-                scanned,
-                isSealed: true,
-                complete: true,
-                sha256: ComputeDigestPrefix(path, scanned.Bytes));
-            WriteFileDurable(metaPath, JsonlSegmentMeta.Serialize(narrowed));
-            TruncateFile(path, scanned.Bytes);
-            LogStoreDurability.FsyncDirectory(layout.SegmentsDirectory, windows);
+            NarrowSealedSegment(path, name);
         }
+    }
+
+    private void NarrowSealedSegment(string path, string name)
+    {
+        var metaPath = path + ".meta.json";
+        LogSegmentMeta? meta = ReadMetaFile(metaPath, name);
+        if (meta?.HasIntactPositionMap != true || !meta.Sealed || !meta.Complete)
+        {
+            return;
+        }
+
+        var length = new FileInfo(path).Length;
+        if (meta.LastPosition <= publishedThrough)
+        {
+            if (length > meta.Bytes)
+            {
+                TruncateFile(path, meta.Bytes);
+            }
+
+            return;
+        }
+
+        ScannedPrefix? scanned = ScanPrefix(path, meta, publishedThrough, meta.Bytes);
+        if (scanned is null)
+        {
+            // No trustworthy committed prefix can be derived. Mark the
+            // segment unavailable rather than let a ghost position surface
+            // after the watermark advances.
+            WriteFileDurable(
+                metaPath,
+                JsonlSegmentMeta.Serialize(meta with
+                {
+                    Complete = false,
+                    Bytes = length,
+                    Sha256 = null,
+                }));
+            return;
+        }
+
+        if (scanned.Runs.Count == 0)
+        {
+            TryDelete(path);
+            TryDelete(metaPath);
+            LogStoreDurability.FsyncDirectory(layout.SegmentsDirectory, windows);
+            return;
+        }
+
+        LogSegmentMeta narrowed = MetaFromPrefix(
+            path,
+            meta,
+            scanned,
+            isSealed: true,
+            complete: true,
+            sha256: ComputeDigestPrefix(path, scanned.Bytes));
+        WriteFileDurable(metaPath, JsonlSegmentMeta.Serialize(narrowed));
+        TruncateFile(path, scanned.Bytes);
+        LogStoreDurability.FsyncDirectory(layout.SegmentsDirectory, windows);
     }
 
     /// <summary>
@@ -1563,8 +1683,8 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
                 continue;
             }
 
-            var meta = ReadMetaFile(path + ".meta.json", name);
-            if (meta is not null && meta.HasIntactPositionMap)
+            LogSegmentMeta? meta = ReadMetaFile(path + ".meta.json", name);
+            if (meta?.HasIntactPositionMap == true)
             {
                 retained.Add(meta.Instance);
             }
@@ -1585,8 +1705,8 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         foreach (var path in SegmentFiles())
         {
             var name = Path.GetFileName(path);
-            var meta = ReadMetaFile(path + ".meta.json", name);
-            if (meta is null || !meta.HasIntactPositionMap)
+            LogSegmentMeta? meta = ReadMetaFile(path + ".meta.json", name);
+            if (meta is not { HasIntactPositionMap: true })
             {
                 continue;
             }
@@ -1658,7 +1778,7 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
             FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
         var buffer = new byte[Math.Min(bytes, 64 * 1024)];
-        long remaining = bytes;
+        var remaining = bytes;
         using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
             System.Security.Cryptography.HashAlgorithmName.SHA256);
         while (remaining > 0)
@@ -1715,8 +1835,8 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
         private static Dictionary<LogLevel, long> BuildLevels(
             IReadOnlyList<(long Position, LogRecord Record)> entries)
         {
-            var levels = Enum.GetValues<LogLevel>().ToDictionary(level => level, _ => 0L);
-            foreach (var entry in entries)
+            Dictionary<LogLevel, long> levels = Enum.GetValues<LogLevel>().ToDictionary(level => level, _ => 0L);
+            foreach ((long Position, LogRecord Record) entry in entries)
             {
                 levels[entry.Record.Level]++;
             }
@@ -1734,24 +1854,35 @@ public sealed class JsonlSegmentSink : ILogSink, ILogMaintenance, IDisposable
 
     private sealed record PreparedRecord(LogRecord Record, byte[] Line);
 
-    private sealed class ActiveSegment(
-        string stem,
-        string process,
-        string instance,
-        string fileName,
-        FileStream stream)
+    private sealed class ActiveSegment : IDisposable
     {
-        public string Stem { get; } = stem;
+        public ActiveSegment(
+            string stem,
+            string process,
+            string instance,
+            string fileName,
+            FileStream stream)
+        {
+            Stem = stem;
+            Process = process;
+            Instance = instance;
+            FileName = fileName;
+            Stream = stream;
+        }
 
-        public string Process { get; } = process;
+        public void Dispose() => Stream.Dispose();
 
-        public string Instance { get; } = instance;
+        public string Stem { get; }
 
-        public string FileName { get; } = fileName;
+        public string Process { get; }
+
+        public string Instance { get; }
+
+        public string FileName { get; }
 
         public string MetaFileName => FileName + ".meta.json";
 
-        public FileStream Stream { get; } = stream;
+        public FileStream Stream { get; }
 
         public long Bytes { get; set; }
 

@@ -12,54 +12,27 @@ namespace OcFleet.Diagnostics;
 /// maximum length the value collapses to a fixed marker instead of a partial,
 /// potentially leaking prefix.
 /// </summary>
-public sealed class FleetRedactor : ILogRedactor
+public sealed partial class FleetRedactor : ILogRedactor
 {
     private const string Redacted = "[redacted]";
 
-    private static readonly Regex SecretValue = new(
-        @"\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{10,}|sk_test_[A-Za-z0-9]{10,}|npm_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})\b",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
-    private static readonly Regex SecretPair = new(
-        @"\b(token|secret|password|passwd|api[_-]?key|authorization)\s*[:=]\s*(?:(?:basic|bearer|digest|negotiate)\s+)?(""[^""]*""|'[^']*'|\S+)",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
-    private static readonly Regex Url = new(
-        @"\b(?:https?|wss?|file)://[^\s""']+",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-
-    private static readonly Regex UncPath = new(
-        @"\\\\[^\s""']+",
-        RegexOptions.CultureInvariant);
-
-    private static readonly Regex AbsolutePath = new(
-        @"(?<![\w.-])(?:[A-Za-z]:\\|/)[^\s""']+",
-        RegexOptions.CultureInvariant);
-
-    private static readonly Regex RelativePath = new(
-        @"(?<![\w.-])(?:\.{1,2}/|[\w.-]+/)[^\s""']+",
-        RegexOptions.CultureInvariant);
+    private readonly Regex secretValueRegex = SecretValueRegex();
+    private readonly Regex secretPairRegex = SecretPairRegex();
+    private readonly Regex urlRegex = UrlRegex();
+    private readonly Regex uncPathRegex = UncPathRegex();
+    private readonly Regex absolutePathRegex = AbsolutePathRegex();
+    private readonly Regex relativePathRegex = RelativePathRegex();
 
     public LogFields Sanitize(LogFields fields)
     {
         ArgumentNullException.ThrowIfNull(fields);
-        var changed = false;
-        foreach (var pair in fields.Values)
-        {
-            if (!ReferenceEquals(Sanitize(pair.Value), pair.Value))
-            {
-                changed = true;
-                break;
-            }
-        }
-
-        if (!changed)
+        if (fields.Values.All(pair => ReferenceEquals(Sanitize(pair.Value), pair.Value)))
         {
             return fields;
         }
 
         var sanitized = new List<KeyValuePair<string, LogValue>>(fields.Values.Count);
-        foreach (var pair in fields.Values)
+        foreach (KeyValuePair<string, LogValue> pair in fields.Values)
         {
             sanitized.Add(new KeyValuePair<string, LogValue>(pair.Key, Sanitize(pair.Value)));
         }
@@ -67,9 +40,7 @@ public sealed class FleetRedactor : ILogRedactor
         return new LogFields(sanitized);
     }
 
-#pragma warning disable CA1822 // Injected adapter shape; shared redaction behavior has no per-call state.
     public LogValue Sanitize(LogValue value)
-#pragma warning restore CA1822
     {
         ArgumentNullException.ThrowIfNull(value);
         if (value.Kind == LogValueKind.Text)
@@ -82,47 +53,81 @@ public sealed class FleetRedactor : ILogRedactor
 
         if (value.Kind == LogValueKind.Array)
         {
-            List<LogValue>? items = null;
-            for (var index = 0; index < value.Items!.Count; index++)
-            {
-                var item = value.Items[index];
-                var safe = Sanitize(item);
-                if (items is null)
-                {
-                    if (ReferenceEquals(safe, item))
-                    {
-                        continue;
-                    }
-
-                    items = new List<LogValue>(value.Items.Count);
-                    for (var prior = 0; prior < index; prior++)
-                    {
-                        items.Add(value.Items[prior]);
-                    }
-                }
-
-                items.Add(safe);
-            }
-
+            List<LogValue>? items = SanitizeArray(value);
             return items is null ? value : LogValue.FromArray([.. items]);
         }
 
         return value;
     }
 
-#pragma warning disable CA1822 // Shared redaction behavior is exposed through the injected adapter.
     public string SanitizeText(string text)
-#pragma warning restore CA1822
     {
         ArgumentNullException.ThrowIfNull(text);
-        var sanitized = SecretValue.Replace(text, Redacted);
-        sanitized = SecretPair.Replace(
+        var sanitized = secretValueRegex.Replace(text, Redacted);
+        sanitized = secretPairRegex.Replace(
             sanitized,
             match => $"{match.Groups[1].Value}={Redacted}");
-        sanitized = Url.Replace(sanitized, Redacted);
-        sanitized = UncPath.Replace(sanitized, Redacted);
-        sanitized = AbsolutePath.Replace(sanitized, Redacted);
-        sanitized = RelativePath.Replace(sanitized, Redacted);
+        sanitized = urlRegex.Replace(sanitized, Redacted);
+        sanitized = uncPathRegex.Replace(sanitized, Redacted);
+        sanitized = absolutePathRegex.Replace(sanitized, Redacted);
+        sanitized = relativePathRegex.Replace(sanitized, Redacted);
         return sanitized.Length <= LogLimits.TextMaxLength ? sanitized : Redacted;
     }
+
+    private List<LogValue>? SanitizeArray(LogValue value)
+    {
+        List<LogValue>? items = null;
+        for (var index = 0; index < value.Items!.Count; index++)
+        {
+            LogValue item = value.Items[index];
+            LogValue safe = Sanitize(item);
+            if (items is null)
+            {
+                if (ReferenceEquals(safe, item))
+                {
+                    continue;
+                }
+
+                items = [with(capacity: value.Items.Count)];
+                for (var prior = 0; prior < index; prior++)
+                {
+                    items.Add(value.Items[prior]);
+                }
+            }
+
+            items.Add(safe);
+        }
+
+        return items;
+    }
+
+    [GeneratedRegex(
+        @"\b(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{10,}|sk_test_[A-Za-z0-9]{10,}|npm_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})\b",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex SecretValueRegex();
+
+    [GeneratedRegex(
+        @"\b(token|secret|password|passwd|api[_-]?key|authorization)\s*[:=]\s*(?:(?:basic|bearer|digest|negotiate)\s+)?(""[^""]*""|'[^']*'|\S+)",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex SecretPairRegex();
+
+    [GeneratedRegex(
+        @"\b(?:https?|wss?|file)://[^\s""']+",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    private static partial Regex UrlRegex();
+
+    [GeneratedRegex(
+        @"\\\\[^\s""']+",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex UncPathRegex();
+
+    [GeneratedRegex(
+        @"(?<![\w.-])(?:[A-Za-z]:\\|/)[^\s""']+",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex AbsolutePathRegex();
+
+    [GeneratedRegex(
+        @"(?<![\w.-])(?:\.{1,2}/|[\w.-]+/)[^\s""']+",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex RelativePathRegex();
 }

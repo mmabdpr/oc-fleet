@@ -34,9 +34,9 @@ public static class JsonlSegmentPlanner
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(metas);
         var maximum = state.PublishedThrough;
-        foreach (var meta in metas)
+        foreach (LogSegmentMeta? meta in metas)
         {
-            if (meta is not null && meta.HasIntactPositionMap && meta.LastPosition > maximum)
+            if (meta?.HasIntactPositionMap == true && meta.LastPosition > maximum)
             {
                 maximum = meta.LastPosition;
             }
@@ -63,7 +63,7 @@ public static class JsonlSegmentPlanner
 
         if (merged.Count > 0)
         {
-            var last = merged[^1];
+            LogPositionRun last = merged[^1];
             if (last.FirstPosition + last.Count == position)
             {
                 merged[^1] = last with { Count = last.Count + 1 };
@@ -89,9 +89,9 @@ public static class JsonlSegmentPlanner
     {
         ArgumentNullException.ThrowIfNull(metas);
         long? minimum = null;
-        foreach (var meta in metas)
+        foreach (LogSegmentMeta? meta in metas)
         {
-            if (meta is null || !meta.HasIntactPositionMap || meta.Records == 0)
+            if (meta?.HasIntactPositionMap != true || meta.Records == 0)
             {
                 continue;
             }
@@ -123,7 +123,7 @@ public static class JsonlSegmentPlanner
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentOutOfRangeException.ThrowIfNegative(accountedBytes);
 
-        var sealedSegments = segments
+        StoredSegment[] sealedSegments = segments
             .Where(segment => segment.Info.Sealed)
             .OrderBy(
                 segment => segment.Meta?.FirstReceiptTimestamp ?? DateTimeOffset.MinValue)
@@ -134,14 +134,9 @@ public static class JsonlSegmentPlanner
         var sealedBytes = sealedSegments.Sum(segment => segment.SegmentBytes);
         var sealedCount = sealedSegments.Length;
         var delete = new List<LogSegmentInfo>();
-        foreach (var segment in sealedSegments)
+        foreach (StoredSegment segment in sealedSegments)
         {
-            var aged = segment.Meta?.FirstReceiptTimestamp is { } firstReceipt
-                && now - firstReceipt > policy.MaxAge;
-            var bytesOver = accounted > policy.MaxAccountedBytes;
-            var sealedBytesOver = sealedBytes > policy.MaxSealedBytes;
-            var countOver = sealedCount > policy.MaxSealedSegments;
-            if (!aged && !bytesOver && !sealedBytesOver && !countOver)
+            if (!HasRetentionTrigger(segment, accounted, sealedBytes, sealedCount, policy, now))
             {
                 break;
             }
@@ -153,6 +148,22 @@ public static class JsonlSegmentPlanner
         }
 
         return new RetentionPlan(delete, accounted > policy.MaxAccountedBytes);
+    }
+
+    private static bool HasRetentionTrigger(
+        StoredSegment segment,
+        long accounted,
+        long sealedBytes,
+        int sealedCount,
+        LogRetentionPolicy policy,
+        DateTimeOffset now)
+    {
+        var aged = segment.Meta?.FirstReceiptTimestamp is { } firstReceipt
+            && now - firstReceipt > policy.MaxAge;
+        return aged
+            || accounted > policy.MaxAccountedBytes
+            || sealedBytes > policy.MaxSealedBytes
+            || sealedCount > policy.MaxSealedSegments;
     }
 
     /// <summary>
@@ -192,43 +203,36 @@ public static class JsonlSegmentPlanner
             return false;
         }
 
-        if (meta.PruningIntact)
-        {
-            if (filter.MinimumLevel is { } minimum
-                && !meta.Levels.Any(pair => pair.Key >= minimum && pair.Value > 0))
-            {
-                return false;
-            }
-
-            if (filter.Subsystem is { } subsystem && !meta.Subsystems.Contains(subsystem))
-            {
-                return false;
-            }
-
-            if (filter.CorrelationId is { } correlation
-                && meta.CorrelationBloom is { } bloom
-                && !BloomMayContain(bloom, correlation))
-            {
-                return false;
-            }
-
-            if (filter.Since is { } since
-                && meta.LastTimestamp is { } lastTimestamp
-                && since > lastTimestamp)
-            {
-                return false;
-            }
-
-            if (filter.Until is { } until
-                && meta.FirstTimestamp is { } firstTimestamp
-                && until < firstTimestamp)
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return !meta.PruningIntact || MatchesPruning(meta, filter);
     }
+
+    private static bool MatchesPruning(LogSegmentMeta meta, LogFilter filter)
+    {
+        return HasMatchingLevel(meta, filter)
+            && HasMatchingSubsystem(meta, filter)
+            && MayContainCorrelation(meta, filter)
+            && MatchesTimeRange(meta, filter);
+    }
+
+    private static bool HasMatchingLevel(LogSegmentMeta meta, LogFilter filter) =>
+        filter.MinimumLevel is not { } minimum
+        || meta.Levels.Any(pair => pair.Key >= minimum && pair.Value > 0);
+
+    private static bool HasMatchingSubsystem(LogSegmentMeta meta, LogFilter filter) =>
+        filter.Subsystem is not { } subsystem || meta.Subsystems.Contains(subsystem);
+
+    private static bool MayContainCorrelation(LogSegmentMeta meta, LogFilter filter) =>
+        filter.CorrelationId is not { } correlation
+        || meta.CorrelationBloom is not { } bloom
+        || BloomMayContain(bloom, correlation);
+
+    private static bool MatchesTimeRange(LogSegmentMeta meta, LogFilter filter) =>
+        (filter.Since is not { } since
+            || meta.LastTimestamp is not { } lastTimestamp
+            || since <= lastTimestamp)
+        && (filter.Until is not { } until
+            || meta.FirstTimestamp is not { } firstTimestamp
+            || until >= firstTimestamp);
 
     /// <summary>Builds the deterministic 524,288-bit, two-hash Bloom filter.</summary>
     public static CorrelationBloom BuildBloom(IEnumerable<string> correlations)
@@ -237,12 +241,9 @@ public static class JsonlSegmentPlanner
         const int bits = 524_288;
         const int hashes = 2;
         var bytes = new byte[bits / 8];
-        foreach (var correlation in correlations)
+        foreach (var correlation in correlations.Where(static correlation => correlation is not null))
         {
-            if (correlation is not null)
-            {
-                AddToBloom(bytes, correlation);
-            }
+            AddToBloom(bytes, correlation);
         }
 
         return new CorrelationBloom(bits, hashes, "base64", Convert.ToBase64String(bytes));

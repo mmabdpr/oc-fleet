@@ -8,7 +8,7 @@ namespace OcFleet.Diagnostics.LogStorage;
 /// directory fsync. The platform flag is explicit so both decisions are unit
 /// tested on every host.
 /// </summary>
-public static class LogStoreDurability
+public static partial class LogStoreDurability
 {
     public static void FlushFile(FileStream stream)
     {
@@ -48,16 +48,14 @@ public static class LogStoreDurability
         }
     }
 
-#pragma warning disable CA2101 // POSIX paths are marshaled explicitly as UTF-8.
-    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
-    private static extern int NativeOpen([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
-#pragma warning restore CA2101
+    [LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int NativeOpen(string path, int flags);
 
-    [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
-    private static extern int NativeFsync(int descriptor);
+    [LibraryImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    private static partial int NativeFsync(int descriptor);
 
-    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
-    private static extern int NativeClose(int descriptor);
+    [LibraryImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static partial int NativeClose(int descriptor);
 }
 
 /// <summary>
@@ -67,7 +65,7 @@ public static class LogStoreDurability
 /// </summary>
 public sealed class LogStoreLeases
 {
-    private readonly Dictionary<string, int> counts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> counts = [with(StringComparer.Ordinal)];
 
     public IDisposable AcquireShared(string fileName)
     {

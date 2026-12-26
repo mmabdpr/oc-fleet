@@ -10,16 +10,8 @@ namespace OcFleet.Diagnostics;
 /// build strings are semantic versions, so a path, credential, or free text can
 /// never reach the default sink through configuration.
 /// </summary>
-public sealed record LogPipelineOptions
+public sealed partial record LogPipelineOptions
 {
-    private static readonly Regex InstancePattern = new(
-        @"\A[0-9a-f]{32}\z",
-        RegexOptions.CultureInvariant);
-
-    private static readonly Regex BuildPattern = new(
-        @"\A(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})(?:-(?:alpha|beta|rc)(?:\.[0-9]{1,4})?)?(?:\+[0-9a-f]{7,40})?\z",
-        RegexOptions.CultureInvariant);
-
     /// <summary>Opaque installation instance identifier.</summary>
     public string Instance { get; init; } = string.Empty;
 
@@ -58,81 +50,147 @@ public sealed record LogPipelineOptions
 
     public void Validate()
     {
-        if (Instance is null || Instance.Length != 32 || !InstancePattern.IsMatch(Instance))
+        ValidateInstance();
+        ValidateBuild();
+        ValidateProcess();
+        ValidateMinimumLevel();
+        ValidateBatchMaxRecords();
+        ValidateBatchMaxPayloadBytes();
+        ValidateSinkRetryAttempts();
+        ValidateSinkRetryDelay();
+        ValidateSinkRetryBudget();
+        ValidateSinkRetryDelayBudget();
+        ValidateDrainTimeProvider();
+        ValidateDrainTimeout();
+    }
+
+    private void ValidateInstance()
+    {
+        if (Instance is null || Instance.Length != 32 || !InstancePattern().IsMatch(Instance))
         {
-            throw new ArgumentException(
+            throw InvalidArgumentException(
                 "instance must be a generated 32-character lowercase hexadecimal identifier",
                 nameof(Instance));
         }
+    }
 
-        if (Build is null
-            || Build.Length == 0
-            || Build.Length > 64
-            || !BuildPattern.IsMatch(Build))
+    private void ValidateBuild()
+    {
+        if (string.IsNullOrEmpty(Build) || Build.Length > 64 || !BuildPattern().IsMatch(Build))
         {
-            throw new ArgumentException(
+            throw InvalidArgumentException(
                 "build must be a semantic version with an optional alpha, beta, or rc prerelease and an optional lowercase hexadecimal build stamp",
                 nameof(Build));
         }
+    }
 
+    private void ValidateProcess()
+    {
         if (!Enum.IsDefined(Process))
         {
-            throw new ArgumentOutOfRangeException(nameof(Process));
+            throw OutOfRange(nameof(Process));
         }
+    }
 
+    private void ValidateMinimumLevel()
+    {
         if (!Enum.IsDefined(MinimumLevel))
         {
-            throw new ArgumentOutOfRangeException(nameof(MinimumLevel));
+            throw OutOfRange(nameof(MinimumLevel));
         }
+    }
 
+    private void ValidateBatchMaxRecords()
+    {
         if (BatchMaxRecords <= 0 || BatchMaxRecords > LogLimits.BatchMaxRecords)
         {
-            throw new ArgumentOutOfRangeException(nameof(BatchMaxRecords));
+            throw OutOfRange(nameof(BatchMaxRecords));
         }
+    }
 
+    private void ValidateBatchMaxPayloadBytes()
+    {
         if (BatchMaxPayloadBytes < LogLimits.RecordMaxBytes
             || BatchMaxPayloadBytes > LogLimits.PayloadMaxBytes)
         {
-            throw new ArgumentOutOfRangeException(nameof(BatchMaxPayloadBytes));
+            throw OutOfRange(nameof(BatchMaxPayloadBytes));
         }
+    }
 
+    private void ValidateSinkRetryAttempts()
+    {
         if (SinkRetryAttempts < 1)
         {
-            throw new ArgumentOutOfRangeException(nameof(SinkRetryAttempts));
+            throw OutOfRange(nameof(SinkRetryAttempts));
         }
+    }
 
+    private void ValidateSinkRetryDelay()
+    {
         if (SinkRetryDelay <= TimeSpan.Zero)
         {
-            throw new ArgumentOutOfRangeException(nameof(SinkRetryDelay));
+            throw OutOfRange(nameof(SinkRetryDelay));
         }
+    }
 
+    private void ValidateSinkRetryBudget()
+    {
         if (SinkRetryBudget <= TimeSpan.Zero
             || SinkRetryBudget > TimeSpan.FromSeconds(1))
         {
-            throw new ArgumentOutOfRangeException(
+            throw OutOfRange(
                 nameof(SinkRetryBudget),
                 "the sink retry budget must be positive and must not exceed one second");
         }
+    }
 
+    private void ValidateSinkRetryDelayBudget()
+    {
         if (SinkRetryDelay >= SinkRetryBudget)
         {
-            throw new ArgumentOutOfRangeException(
+            throw OutOfRange(
                 nameof(SinkRetryDelay),
                 "the sink retry delay must be shorter than the retry budget");
         }
+    }
 
+    private void ValidateDrainTimeProvider()
+    {
         if (DrainTimeProvider is null)
         {
-            throw new ArgumentNullException(nameof(DrainTimeProvider));
+            throw NullArgument(nameof(DrainTimeProvider));
         }
+    }
 
+    private void ValidateDrainTimeout()
+    {
         if (DrainTimeout <= TimeSpan.Zero || DrainTimeout > TimeSpan.FromSeconds(5))
         {
-            throw new ArgumentOutOfRangeException(
+            throw OutOfRange(
                 nameof(DrainTimeout),
                 "the drain timeout must be positive and must not exceed five seconds");
         }
     }
+
+    [GeneratedRegex(
+        @"\A[0-9a-f]{32}\z",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex InstancePattern();
+
+    [GeneratedRegex(
+        @"\A(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})(?:-(?:alpha|beta|rc)(?:\.[0-9]{1,4})?)?(?:\+[0-9a-f]{7,40})?\z",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex BuildPattern();
+
+    private static ArgumentException InvalidArgumentException(string paramName, string message) =>
+        new(message, paramName);
+
+    private static ArgumentOutOfRangeException OutOfRange(string paramName) => new(paramName);
+
+    private static ArgumentOutOfRangeException OutOfRange(string paramName, string message) =>
+        new(paramName, message);
+
+    private static ArgumentNullException NullArgument(string paramName) => new(paramName);
 }
 
 /// <summary>Point-in-time pipeline accounting.</summary>

@@ -196,6 +196,65 @@ public sealed class LogStorageReaderTests
         }
     }
 
+    // Test kind: true external-boundary integration test. An inaccessible store
+    // directory cannot mask positions.state as an absent store.
+    [Fact]
+    public void ReaderStateThrowsWhenTheStoreDirectoryIsInaccessible()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // POSIX sharing and mode-bit semantics do not exist on Windows;
+            // the platform-neutral path and lock tests cover that host.
+            return;
+        }
+
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var layout = new LogStoreLayout(root);
+        File.WriteAllText(layout.PositionsStatePath, "{}");
+        var reader = new FileLogSegmentReader(layout, new LogStoreLeases());
+        File.SetUnixFileMode(root, UnixFileMode.None);
+        try
+        {
+            // Act
+            var failure = Record.Exception(
+                () => reader.ReadState(new LogStoreDescriptor(root)));
+
+            // Assert
+            Assert.IsType<UnauthorizedAccessException>(failure);
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                root,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: state-based unit test. A missing store directory is absence.
+    [Fact]
+    public void ReaderStateTreatsAMissingStoreDirectoryAsAbsent()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var missingRoot = Path.Combine(root, "absent");
+        var layout = new LogStoreLayout(missingRoot);
+        var reader = new FileLogSegmentReader(layout, new LogStoreLeases());
+        try
+        {
+            // Act
+            var state = reader.ReadState(new LogStoreDescriptor(missingRoot));
+
+            // Assert
+            Assert.Null(state);
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
     // Test kind: true external-boundary integration test. A retired marker
     // cannot mask an unreadable positions.state as a synthetic retired state.
     [Fact]
@@ -579,6 +638,44 @@ public sealed class LogStorageReaderTests
         }
     }
 
+    // Test kind: true external-boundary integration test. An inaccessible
+    // segments directory cannot mask an existing sidecar as an absent sidecar.
+    [Fact]
+    public void UnreadableSegmentDirectoryThrowsUnauthorizedAccessForMeta()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // POSIX sharing and mode-bit semantics do not exist on Windows;
+            // the platform-neutral path and lock tests cover that host.
+            return;
+        }
+
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var segments = Path.Combine(root, "segments");
+        Directory.CreateDirectory(segments);
+        File.WriteAllText(Path.Combine(segments, "a.ndjson"), "line\n");
+        File.WriteAllText(Path.Combine(segments, "a.ndjson.meta.json"), "{}");
+        var reader = new FileLogSegmentReader(new LogStoreLayout(root), new LogStoreLeases());
+        File.SetUnixFileMode(segments, UnixFileMode.None);
+        try
+        {
+            // Act
+            var failure = Record.Exception(
+                () => reader.ReadMeta(new LogSegmentInfo("a.ndjson", Sealed: true)));
+
+            // Assert
+            Assert.IsType<UnauthorizedAccessException>(failure);
+        }
+        finally
+        {
+            File.SetUnixFileMode(
+                segments,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
     // Test kind: state-based unit test. The cursor stops when the file ends
     // before the recorded count.
     [Fact]
@@ -778,6 +875,32 @@ public sealed class LogStorageReaderWindowTests
         var root = LogStorageFixtures.NewRoot();
         Directory.CreateDirectory(Path.Combine(root, "segments"));
         var reader = new FileLogSegmentReader(new LogStoreLayout(root), new LogStoreLeases());
+        try
+        {
+            // Act
+            var failure = Record.Exception(
+                () => reader.ReadMeta(new LogSegmentInfo("gone.ndjson", Sealed: true)));
+
+            // Assert
+            Assert.IsType<FileNotFoundException>(failure);
+        }
+        finally
+        {
+            LogStorageFixtures.DeleteQuietly(root);
+        }
+    }
+
+    // Test kind: state-based unit test. A missing segments directory is the
+    // same absent sidecar and missing data rename race.
+    [Fact]
+    public void MissingSegmentsDirectoryThrowsFileNotFound()
+    {
+        // Arrange
+        var root = LogStorageFixtures.NewRoot();
+        var missingRoot = Path.Combine(root, "absent");
+        var reader = new FileLogSegmentReader(
+            new LogStoreLayout(missingRoot),
+            new LogStoreLeases());
         try
         {
             // Act
