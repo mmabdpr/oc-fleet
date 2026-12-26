@@ -2,8 +2,6 @@ using System.Collections.Concurrent;
 using OcFleet.Core;
 using OcFleet.Engine;
 
-#pragma warning disable CA1707 // Test names use underscores as readable separators
-
 namespace OcFleet.Tests;
 
 /// <summary>
@@ -69,7 +67,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunCommandAsync_WhileAnotherCommandRunsOnTheRoot_FailsBusyNamingTheRunningMethod()
+    public async Task RunCommandAsyncWhileAnotherCommandRunsOnTheRootFailsBusyNamingTheRunningMethod()
     {
         // Arrange
         using RootGate gate = Gate(Impatient);
@@ -89,7 +87,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunCommandAsync_WhileTheLockIsHeld_RunsAfterItIsReleased()
+    public async Task RunCommandAsyncWhileTheLockIsHeldRunsAfterItIsReleased()
     {
         // Arrange
         using RootGate gate = Gate(Patient);
@@ -113,7 +111,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunCommandAsync_OnDifferentRoots_RunsTogether()
+    public async Task RunCommandAsyncOnDifferentRootsRunsTogether()
     {
         // Arrange
         using RootGate gate = Gate(Impatient);
@@ -131,7 +129,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunQueryAsync_WhileACommandRunsOnTheRoot_NeverWaitsForIt()
+    public async Task RunQueryAsyncWhileACommandRunsOnTheRootNeverWaitsForIt()
     {
         // Arrange
         using RootGate gate = Gate(Impatient);
@@ -150,7 +148,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunQueryAsync_OnAFreshRoot_PreparesItOnceThroughTheRootLock()
+    public async Task RunQueryAsyncOnAFreshRootPreparesItOnceThroughTheRootLock()
     {
         // Arrange
         using RootGate gate = Gate(Patient);
@@ -172,7 +170,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunQueryAsync_WhenPreparingFails_RetriesOnTheNextQuery()
+    public async Task RunQueryAsyncWhenPreparingFailsRetriesOnTheNextQuery()
     {
         // Arrange
         using RootGate gate = Gate(Patient);
@@ -196,7 +194,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunQueryAsync_WhilePreparingIsBlockedByACommand_FailsBusyNamingIt()
+    public async Task RunQueryAsyncWhilePreparingIsBlockedByACommandFailsBusyNamingIt()
     {
         // Arrange
         using RootGate gate = Gate(Impatient);
@@ -215,7 +213,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunExclusiveAsync_WhileAQueryRuns_WaitsForItToFinish()
+    public async Task RunExclusiveAsyncWhileAQueryRunsWaitsForItToFinish()
     {
         // Arrange
         using RootGate gate = Gate(Patient);
@@ -239,7 +237,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunQueryAsync_WhileExclusiveWaitsOrRuns_StartsOnlyAfterIt()
+    public async Task RunQueryAsyncWhileExclusiveWaitsOrRunsStartsOnlyAfterIt()
     {
         // Arrange
         using RootGate gate = Gate(Patient);
@@ -267,7 +265,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunCommandAsync_WhileExclusiveRuns_FailsBusyNamingTheExclusiveMethod()
+    public async Task RunCommandAsyncWhileExclusiveRunsFailsBusyNamingTheExclusiveMethod()
     {
         // Arrange
         using RootGate gate = Gate(Impatient);
@@ -292,7 +290,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunExclusiveAsync_WhileAnotherExclusiveRuns_FailsBusyNamingIt()
+    public async Task RunExclusiveAsyncWhileAnotherExclusiveRunsFailsBusyNamingIt()
     {
         // Arrange
         using RootGate gate = Gate(Impatient);
@@ -317,7 +315,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunExclusiveAsync_WhenAQueryOutlastsTheWait_FailsBusyNamingTheQuery()
+    public async Task RunExclusiveAsyncWhenAQueryOutlastsTheWaitFailsBusyNamingTheQuery()
     {
         // Arrange
         using RootGate gate = Gate(Impatient);
@@ -336,7 +334,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunExclusiveAsync_AfterAnAdmissionFailure_RunsOnceTheQueryFinishes()
+    public async Task RunExclusiveAsyncAfterAnAdmissionFailureRunsOnceTheQueryFinishes()
     {
         // Arrange
         using RootGate gate = Gate(Impatient);
@@ -355,7 +353,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunExclusiveAsync_WhenTheDeadlineFiresAfterTheTurnAndPermitsWereTaken_FailsBusy()
+    public async Task RunExclusiveAsyncWhenTheDeadlineFiresAfterTheTurnAndPermitsWereTakenFailsBusy()
     {
         // Arrange
         var time = new ManualTimeProvider();
@@ -376,7 +374,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunQueryAsync_WhenEveryPermitIsInUse_FailsBusy()
+    public async Task RunQueryAsyncWhenEveryPermitIsInUseFailsBusy()
     {
         // Arrange
         var time = new ManualTimeProvider();
@@ -403,7 +401,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunCommandAsync_WhenTheRootLockOutlastsTheDeadline_FailsBusyNamingTheRunningMethod()
+    public async Task RunCommandAsyncWhenTheRootLockOutlastsTheDeadlineFailsBusyNamingTheRunningMethod()
     {
         // Arrange
         var time = new ManualTimeProvider();
@@ -427,7 +425,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunQueryAsync_WhenAnExclusiveRequestHoldsTheTurnPastTheDeadline_FailsBusy()
+    public async Task RunQueryAsyncWhenAnExclusiveRequestHoldsTheTurnPastTheDeadlineFailsBusy()
     {
         // Arrange
         var time = new ManualTimeProvider();
@@ -456,7 +454,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunExclusiveAsync_WhenTheDeadlineFiresAfterALateQueryWasRejected_FailsBusy()
+    public async Task RunExclusiveAsyncWhenTheDeadlineFiresAfterALateQueryWasRejectedFailsBusy()
     {
         // Arrange
         var time = new ManualTimeProvider();
@@ -482,7 +480,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunExclusiveAsync_AfterAQueryWasRejectedBusy_StillTakesTheTurn()
+    public async Task RunExclusiveAsyncAfterAQueryWasRejectedBusyStillTakesTheTurn()
     {
         // Arrange
         var time = new ManualTimeProvider();
@@ -509,7 +507,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task ActiveMethods_WhileRequestsRun_ListsThemAndForgetsThemAfterwards()
+    public async Task ActiveMethodsWhileRequestsRunListsThemAndForgetsThemAfterwards()
     {
         // Arrange
         using RootGate gate = Gate(Patient);
@@ -527,7 +525,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunQueryAsync_OnADifferentRootThanTheOneBeingPrepared_PreparesItIndependently()
+    public async Task RunQueryAsyncOnADifferentRootThanTheOneBeingPreparedPreparesItIndependently()
     {
         // Arrange
         using RootGate gate = Gate(Patient);
@@ -542,7 +540,7 @@ public sealed class RootGateTests
     }
 
     [Fact]
-    public async Task RunQueryAsync_AfterAnExclusiveRequest_PreparesTheRootAgain()
+    public async Task RunQueryAsyncAfterAnExclusiveRequestPreparesTheRootAgain()
     {
         // Arrange
         using RootGate gate = Gate(Patient);

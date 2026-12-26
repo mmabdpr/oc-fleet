@@ -3,8 +3,6 @@ using OcFleet.Engine;
 
 namespace OcFleet.Tests;
 
-#pragma warning disable CA1707 // Test names use underscores as readable separators
-
 /// <summary>Collaboration tests for the effort decision log adapter and the owned filesystem port.</summary>
 public sealed class EngineEffortDecisionLogTests : IDisposable
 {
@@ -13,7 +11,7 @@ public sealed class EngineEffortDecisionLogTests : IDisposable
     public EngineEffortDecisionLogTests() => Directory.CreateDirectory(_root);
 
     [Fact]
-    public void Record_AppendsStructuredLineWithoutModelIdentifiers()
+    public void RecordAppendsStructuredLineWithoutModelIdentifiers()
     {
         // Arrange
         var log = new EngineEffortDecisionLog(TestFiles.FileSystem, TestClocks.Fixed("2026-12-08T00:00:00Z"));
@@ -31,7 +29,7 @@ public sealed class EngineEffortDecisionLogTests : IDisposable
     }
 
     [Fact]
-    public void Record_RotatesAnOversizedLogBeforeAppending()
+    public void RecordRotatesAnOversizedLogBeforeAppending()
     {
         // Arrange
         var logs = Path.Combine(_root, FleetRoot.FleetDir, "logs");
@@ -50,7 +48,7 @@ public sealed class EngineEffortDecisionLogTests : IDisposable
     }
 
     [Fact]
-    public void Record_SwallowsFilesystemFailures()
+    public void RecordSwallowsFilesystemFailures()
     {
         // Arrange
         File.WriteAllText(Path.Combine(_root, FleetRoot.FleetDir), "blocker");

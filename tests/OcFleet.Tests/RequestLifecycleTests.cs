@@ -2,8 +2,6 @@ using System.Diagnostics;
 using OcFleet.Core.Logging;
 using OcFleet.Engine;
 
-#pragma warning disable CA1707 // Test names use underscores as readable separators
-
 namespace OcFleet.Tests;
 
 /// <summary>Request lifecycle tracker, log adapter, and catalog contract tests.</summary>
@@ -13,7 +11,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void MeasureStart_BelowThreshold_OmitsBusyFields()
+    public void MeasureStartBelowThresholdOmitsBusyFields()
     {
         // Arrange
         var busy = new BusyRequest("add", Ms(0));
@@ -32,7 +30,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void MeasureStart_AboveThreshold_ReportsBusyMethodAndAge()
+    public void MeasureStartAboveThresholdReportsBusyMethodAndAge()
     {
         // Arrange
         var busy = new BusyRequest("sync", Ms(10));
@@ -48,7 +46,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void MeasureStart_AboveThresholdWithoutBusyEntry_OmitsBusyFields()
+    public void MeasureStartAboveThresholdWithoutBusyEntryOmitsBusyFields()
     {
         // Arrange
         var receivedAt = Ms(0);
@@ -63,7 +61,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void ElapsedMs_BackwardsTimestamps_ClampToZero()
+    public void ElapsedMsBackwardsTimestampsClampToZero()
     {
         // Arrange
         var later = Ms(50);
@@ -77,7 +75,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void Begin_AllocatesSequentialRequestIds()
+    public void BeginAllocatesSequentialRequestIds()
     {
         // Arrange
         var tracker = new RequestLifecycleTracker();
@@ -91,7 +89,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: collaboration test with a recording log.
     [Fact]
-    public void Lifecycle_FinishedTwice_EmitsOneFinishedAndRemembersBusy()
+    public void LifecycleFinishedTwiceEmitsOneFinishedAndRemembersBusy()
     {
         // Arrange
         var tracker = new RequestLifecycleTracker();
@@ -116,7 +114,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: collaboration test with a recording log.
     [Fact]
-    public void Lifecycle_FinishedWithoutStart_ReceivesFirstAndKeepsNoBusyEntry()
+    public void LifecycleFinishedWithoutStartReceivesFirstAndKeepsNoBusyEntry()
     {
         // Arrange
         var tracker = new RequestLifecycleTracker();
@@ -136,7 +134,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void RequestReceived_WithMethod_EmitsDebugEventWithIdAndMethod()
+    public void RequestReceivedWithMethodEmitsDebugEventWithIdAndMethod()
     {
         // Arrange
         var write = new RecordingWrite();
@@ -155,7 +153,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void RequestStarted_WithBusy_EmitsWaitAndBusyFields()
+    public void RequestStartedWithBusyEmitsWaitAndBusyFields()
     {
         // Arrange
         var write = new RecordingWrite();
@@ -173,7 +171,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void RequestStarted_WithoutBusy_OmitsBusyFields()
+    public void RequestStartedWithoutBusyOmitsBusyFields()
     {
         // Arrange
         var write = new RecordingWrite();
@@ -190,7 +188,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void RequestFinished_Error_EmitsOutcomeErrorDurationAndWait()
+    public void RequestFinishedErrorEmitsOutcomeErrorDurationAndWait()
     {
         // Arrange
         var write = new RecordingWrite();
@@ -210,7 +208,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void RequestFinished_NeverStarted_OmitsMethodAndWait()
+    public void RequestFinishedNeverStartedOmitsMethodAndWait()
     {
         // Arrange
         var write = new RecordingWrite();
@@ -227,7 +225,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void LifecycleEvents_DebugDisabled_BuildAndEmitNothing()
+    public void LifecycleEventsDebugDisabledBuildAndEmitNothing()
     {
         // Arrange
         var write = new RecordingWrite { DebugEnabled = false };
@@ -245,7 +243,7 @@ public sealed class RequestLifecycleTests
 
     // Test kind: state-based unit test.
     [Fact]
-    public void NullEngineLog_LifecycleEvents_AreNoOps()
+    public void NullEngineLogLifecycleEventsAreNoOps()
     {
         // Arrange
         var log = new NullEngineLog();
@@ -266,7 +264,7 @@ public sealed class RequestLifecycleTests
     // Test kind: contract test. The shipped catalog admits every emitted
     // lifecycle record at Debug level and carries no parameter fields.
     [Fact]
-    public void Catalog_LifecycleEvents_AreDebugWithClosedNonSensitiveFields()
+    public void CatalogLifecycleEventsAreDebugWithClosedNonSensitiveFields()
     {
         // Arrange
         var catalog = LogCatalog.CreateCore();

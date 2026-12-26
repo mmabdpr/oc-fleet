@@ -3,8 +3,6 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 using OcFleet.Core;
 
-#pragma warning disable CA1707 // Test names use underscores as readable separators
-
 namespace OcFleet.Tests;
 
 /// <summary>
@@ -31,7 +29,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     public void Dispose() => Directory.Delete(_base, recursive: true);
 
     [Fact]
-    public void Read_RelativePathInsideRoot_ReturnsNameAndBytes()
+    public void ReadRelativePathInsideRootReturnsNameAndBytes()
     {
         // Arrange
         Directory.CreateDirectory(Path.Combine(_root, "shots"));
@@ -46,7 +44,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_AbsolutePathInsideRoot_ReturnsBytes()
+    public void ReadAbsolutePathInsideRootReturnsBytes()
     {
         // Arrange
         var file = Path.Combine(_root, "b.png");
@@ -62,7 +60,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    public void Read_BlankPath_IsRejected(string path)
+    public void ReadBlankPathIsRejected(string path)
     {
         // Act
         FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, path));
@@ -72,7 +70,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_MissingFile_ReportsMissing()
+    public void ReadMissingFileReportsMissing()
     {
         // Act
         FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "nope.png"));
@@ -82,7 +80,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_Directory_IsRejected()
+    public void ReadDirectoryIsRejected()
     {
         // Arrange
         Directory.CreateDirectory(Path.Combine(_root, "dir"));
@@ -95,7 +93,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_ParentSegmentEscape_IsRejected()
+    public void ReadParentSegmentEscapeIsRejected()
     {
         // Arrange
         File.WriteAllBytes(Path.Combine(_outside, "secret.png"), [1]);
@@ -109,7 +107,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_AbsolutePathOutsideRoot_IsRejected()
+    public void ReadAbsolutePathOutsideRootIsRejected()
     {
         // Arrange
         var file = Path.Combine(_outside, "secret.png");
@@ -123,7 +121,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_SiblingDirectorySharingRootPrefix_IsRejected()
+    public void ReadSiblingDirectorySharingRootPrefixIsRejected()
     {
         // Arrange
         var sibling = _root + "-evil";
@@ -139,7 +137,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_FileSymlinkPointingOutside_IsRejected()
+    public void ReadFileSymlinkPointingOutsideIsRejected()
     {
         // Arrange
         var target = Path.Combine(_outside, "secret.png");
@@ -154,7 +152,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_DirectorySymlinkPointingOutside_IsRejected()
+    public void ReadDirectorySymlinkPointingOutsideIsRejected()
     {
         // Arrange
         File.WriteAllBytes(Path.Combine(_outside, "secret.png"), [1]);
@@ -169,7 +167,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_SymlinkStayingInsideRoot_ReturnsTargetBytes()
+    public void ReadSymlinkStayingInsideRootReturnsTargetBytes()
     {
         // Arrange
         File.WriteAllBytes(Path.Combine(_root, "real.png"), [7]);
@@ -184,7 +182,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_RootReachedThroughSymlink_StillContainsItsFiles()
+    public void ReadRootReachedThroughSymlinkStillContainsItsFiles()
     {
         // Arrange
         File.WriteAllBytes(Path.Combine(_root, "c.png"), [5]);
@@ -199,7 +197,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_FileOverTheCap_IsRejectedAfterBoundedRead()
+    public void ReadFileOverTheCapIsRejectedAfterBoundedRead()
     {
         // Arrange
         var file = Path.Combine(_root, "big.bin");
@@ -216,7 +214,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_SymlinkLoop_IsReportedAsInvalidPath()
+    public void ReadSymlinkLoopIsReportedAsInvalidPath()
     {
         // Arrange
         File.CreateSymbolicLink(Path.Combine(_root, "a.png"), Path.Combine(_root, "b.png"));
@@ -231,7 +229,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_SelfReferencingSymlink_IsReportedAsInvalidPath()
+    public void ReadSelfReferencingSymlinkIsReportedAsInvalidPath()
     {
         // Arrange
         var loop = Path.Combine(_root, "self.png");
@@ -245,7 +243,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_FileInsideSubdirectoryViaDotDot_ReturnsBytes()
+    public void ReadFileInsideSubdirectoryViaDotDotReturnsBytes()
     {
         // Arrange
         Directory.CreateDirectory(Path.Combine(_root, "a"));
@@ -260,7 +258,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Acquire_RootReplacedAfterwards_StillReadsTheOriginalDirectory()
+    public void AcquireRootReplacedAfterwardsStillReadsTheOriginalDirectory()
     {
         // Arrange
         File.WriteAllBytes(Path.Combine(_root, "a.png"), [1]);
@@ -280,7 +278,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Acquire_RootReplacedAfterwards_DoesNotSeeFilesOnlyInTheReplacement()
+    public void AcquireRootReplacedAfterwardsDoesNotSeeFilesOnlyInTheReplacement()
     {
         // Arrange
         using IAttachmentRootAnchor anchor = _files.Acquire(_root);
@@ -296,7 +294,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void OpenFile_DirectorySwappedForEscapingLinkBeforeOpen_ReturnsNoReplacementBytes()
+    public void OpenFileDirectorySwappedForEscapingLinkBeforeOpenReturnsNoReplacementBytes()
     {
         // Arrange
         Directory.CreateDirectory(Path.Combine(_root, "sub"));
@@ -320,7 +318,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void OpenFile_FileSwappedForEscapingLinkBeforeOpen_IsRejected()
+    public void OpenFileFileSwappedForEscapingLinkBeforeOpenIsRejected()
     {
         // Arrange
         File.WriteAllBytes(Path.Combine(_root, "x.png"), [1]);
@@ -343,7 +341,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Acquire_MissingRoot_ReportsMissing()
+    public void AcquireMissingRootReportsMissing()
     {
         // Act
         AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => _files.Acquire(Path.Combine(_base, "nope")));
@@ -353,7 +351,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Acquire_RootThatIsAFile_ReportsMissing()
+    public void AcquireRootThatIsAFileReportsMissing()
     {
         // Arrange
         var file = Path.Combine(_base, "file.txt");
@@ -367,7 +365,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void OpenFile_RootItself_ReportsDirectory()
+    public void OpenFileRootItselfReportsDirectory()
     {
         // Arrange
         using IAttachmentRootAnchor anchor = _files.Acquire(_root);
@@ -380,7 +378,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     }
 
     [Fact]
-    public void Read_FileUnderAFileComponent_ReportsMissing()
+    public void ReadFileUnderAFileComponentReportsMissing()
     {
         // Arrange
         File.WriteAllBytes(Path.Combine(_root, "plain"), [1]);
@@ -441,7 +439,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_NestedRelativePath_ReturnsNameAndBytes()
+    public void OpenFileNestedRelativePathReturnsNameAndBytes()
     {
         // Arrange
         _tree.Dir("a");
@@ -458,7 +456,7 @@ public sealed class AnchoredWalkerTests
     [Theory]
     [InlineData("given")]
     [InlineData("live")]
-    public void OpenFile_AbsolutePathUnderEitherRootName_IsRebased(string which)
+    public void OpenFileAbsolutePathUnderEitherRootNameIsRebased(string which)
     {
         // Arrange
         _tree.File("x.bin", [5]);
@@ -474,7 +472,7 @@ public sealed class AnchoredWalkerTests
     [Theory]
     [InlineData("other")]
     [InlineData("sibling")]
-    public void OpenFile_AbsolutePathOutsideRoot_Escapes(string which)
+    public void OpenFileAbsolutePathOutsideRootEscapes(string which)
     {
         // Arrange
         var path = which == "other" ? Path.Combine(Other, "x.bin") : Given + "-evil" + Path.DirectorySeparatorChar + "x.bin";
@@ -487,7 +485,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_DotDotWithinTree_ReturnsTargetBytes()
+    public void OpenFileDotDotWithinTreeReturnsTargetBytes()
     {
         // Arrange
         _tree.Dir("a");
@@ -501,7 +499,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_DotDotAboveRoot_Escapes()
+    public void OpenFileDotDotAboveRootEscapes()
     {
         // Act
         AttachmentOpenFailure failure = OpenFails("../x.bin");
@@ -511,7 +509,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_RelativeLinkInsideTree_ReturnsTargetNameAndBytes()
+    public void OpenFileRelativeLinkInsideTreeReturnsTargetNameAndBytes()
     {
         // Arrange
         _tree.Dir("d");
@@ -527,7 +525,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_AbsoluteLinkIntoTree_IsRebasedToTheAnchor()
+    public void OpenFileAbsoluteLinkIntoTreeIsRebasedToTheAnchor()
     {
         // Arrange
         _tree.Dir("d");
@@ -543,7 +541,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_LinkToDirectoryThenFile_FollowsTheRestOfThePath()
+    public void OpenFileLinkToDirectoryThenFileFollowsTheRestOfThePath()
     {
         // Arrange
         _tree.Dir("d");
@@ -560,7 +558,7 @@ public sealed class AnchoredWalkerTests
     [Theory]
     [InlineData("/outside/x.bin")]
     [InlineData("../x.bin")]
-    public void OpenFile_LinkLeavingTheTree_Escapes(string target)
+    public void OpenFileLinkLeavingTheTreeEscapes(string target)
     {
         // Arrange
         var link = Path.IsPathRooted(target) ? Path.Combine(Other, "x.bin") : target;
@@ -574,7 +572,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_LinkChainBeyondTheHopLimit_ReportsTooManyLinksNotALoop()
+    public void OpenFileLinkChainBeyondTheHopLimitReportsTooManyLinksNotALoop()
     {
         // Arrange
         _tree.Link("a", "b");
@@ -588,7 +586,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_LinkChangedToAFileOnce_RetriesUnderTheSameAnchor()
+    public void OpenFileLinkChangedToAFileOnceRetriesUnderTheSameAnchor()
     {
         // Arrange
         _tree.File("x.bin", [6]);
@@ -602,7 +600,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_LinkKeepsChanging_FailsClosed()
+    public void OpenFileLinkKeepsChangingFailsClosed()
     {
         // Arrange
         _tree.File("x.bin", [6]);
@@ -616,7 +614,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_LinkVanishesBetweenOpenAndLookup_ReportsMissing()
+    public void OpenFileLinkVanishesBetweenOpenAndLookupReportsMissing()
     {
         // Arrange
         _tree.Link("l", "x");
@@ -630,7 +628,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_LinkLookupLoopError_PropagatesAsConfirmedLoop()
+    public void OpenFileLinkLookupLoopErrorPropagatesAsConfirmedLoop()
     {
         // Arrange
         _tree.Link("l", "x");
@@ -648,7 +646,7 @@ public sealed class AnchoredWalkerTests
     [InlineData("f/inner", AttachmentOpenFailure.Missing)]
     [InlineData("d", AttachmentOpenFailure.Directory)]
     [InlineData("pipe", AttachmentOpenFailure.NotRegular)]
-    public void OpenFile_UnusableEntry_ReportsWhy(string path, AttachmentOpenFailure expected)
+    public void OpenFileUnusableEntryReportsWhy(string path, AttachmentOpenFailure expected)
     {
         // Arrange
         _tree.File("f", [1]);
@@ -663,7 +661,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_PathEndingWithoutAFile_ReportsDirectory()
+    public void OpenFilePathEndingWithoutAFileReportsDirectory()
     {
         // Arrange
         const string path = ".";
@@ -676,7 +674,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_LinkResolvingToTheRoot_ReportsDirectory()
+    public void OpenFileLinkResolvingToTheRootReportsDirectory()
     {
         // Arrange
         _tree.Link("up", ".");
@@ -692,7 +690,7 @@ public sealed class AnchoredWalkerTests
     [InlineData("outside")]
     [InlineData("empty")]
     [InlineData("parent")]
-    public void OpenFile_HandleLocationNotProvablyInside_RejectsWithoutReadingAndDisposes(string lie)
+    public void OpenFileHandleLocationNotProvablyInsideRejectsWithoutReadingAndDisposes(string lie)
     {
         // Arrange
         _tree.Dir("d");
@@ -715,7 +713,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_ParentOutsideRoot_Escapes()
+    public void OpenFileParentOutsideRootEscapes()
     {
         // Arrange
         _tree.Dir("d");
@@ -730,7 +728,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_RootLocationUnknown_FailsClosed()
+    public void OpenFileRootLocationUnknownFailsClosed()
     {
         // Arrange
         _tree.File("x.bin", [1]);
@@ -744,7 +742,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void OpenFile_Success_DisposesDirectoriesButKeepsTheFileOpenUntilDisposed()
+    public void OpenFileSuccessDisposesDirectoriesButKeepsTheFileOpenUntilDisposed()
     {
         // Arrange
         _tree.Dir("a");
@@ -761,7 +759,7 @@ public sealed class AnchoredWalkerTests
     }
 
     [Fact]
-    public void Anchor_Disposed_ReleasesTheRootHandle()
+    public void AnchorDisposedReleasesTheRootHandle()
     {
         // Arrange
         IAttachmentRootAnchor anchor = new AnchoredAttachmentFileSystem(_tree).Acquire(Given);
@@ -893,7 +891,7 @@ public sealed class AttachmentSourceResolverPortTests
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(AttachmentRules.MaxByteSize)]
-    public void Read_ContentUpToTheCap_IsReturnedInFull(int size)
+    public void ReadContentUpToTheCapIsReturnedInFull(int size)
     {
         // Arrange
         using var port = new RecordingPort(new byte[size]);
@@ -909,7 +907,7 @@ public sealed class AttachmentSourceResolverPortTests
     }
 
     [Fact]
-    public void Read_ContentOnePastTheCap_IsRejected()
+    public void ReadContentOnePastTheCapIsRejected()
     {
         // Arrange
         using var port = new RecordingPort(new byte[AttachmentRules.MaxByteSize + 1]);
@@ -923,7 +921,7 @@ public sealed class AttachmentSourceResolverPortTests
     }
 
     [Fact]
-    public void Read_FileThatKeepsGrowing_StopsAtOneByteOverTheCap()
+    public void ReadFileThatKeepsGrowingStopsAtOneByteOverTheCap()
     {
         // Arrange
         using var port = new RecordingPort(null);
@@ -937,7 +935,7 @@ public sealed class AttachmentSourceResolverPortTests
     }
 
     [Fact]
-    public void Read_ShortReads_AreAssembledIntoTheFullContent()
+    public void ReadShortReadsAreAssembledIntoTheFullContent()
     {
         // Arrange
         using var port = new RecordingPort([1, 2, 3, 4, 5]) { ChunkLimit = 2 };
@@ -957,7 +955,7 @@ public sealed class AttachmentSourceResolverPortTests
     [InlineData(AttachmentOpenFailure.NotRegular, "invalid_attachment_path", "not a regular file")]
     [InlineData(AttachmentOpenFailure.Changed, "invalid_attachment_path", "changed while")]
     [InlineData(AttachmentOpenFailure.Escapes, "invalid_attachment_path", "inside the task worktree")]
-    public void Read_FailureFromThePort_MapsToItsStableCode(AttachmentOpenFailure failure, string code, string message)
+    public void ReadFailureFromThePortMapsToItsStableCode(AttachmentOpenFailure failure, string code, string message)
     {
         // Arrange
         using var port = new RecordingPort([1]) { OpenFailure = new AttachmentOpenException(failure) };
@@ -972,7 +970,7 @@ public sealed class AttachmentSourceResolverPortTests
     }
 
     [Fact]
-    public void Read_FailureWhileAcquiringTheRoot_IsMapped()
+    public void ReadFailureWhileAcquiringTheRootIsMapped()
     {
         // Arrange
         using var port = new RecordingPort([1]) { AcquireFailure = new AttachmentOpenException(AttachmentOpenFailure.Missing) };
@@ -985,7 +983,7 @@ public sealed class AttachmentSourceResolverPortTests
     }
 
     [Fact]
-    public void Read_UnrelatedIoFailure_PropagatesUnchanged()
+    public void ReadUnrelatedIoFailurePropagatesUnchanged()
     {
         // Arrange
         var failure = new IOException("disk on fire");
@@ -1001,7 +999,7 @@ public sealed class AttachmentSourceResolverPortTests
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    public void Read_BlankPath_IsRejectedBeforeTouchingTheFileSystem(string path)
+    public void ReadBlankPathIsRejectedBeforeTouchingTheFileSystem(string path)
     {
         // Arrange
         using var port = new RecordingPort([1]);
@@ -1075,7 +1073,7 @@ public sealed class HandleLocatorTests
     [InlineData(-1)]
     [InlineData(0)]
     [InlineData(PathOffset)]
-    public void Vnode_IncompleteNativeResult_ReturnsEmpty(int returned)
+    public void VnodeIncompleteNativeResultReturnsEmpty(int returned)
     {
         // Arrange
         var locator = new VnodePathHandleLocator((int _, int _, int _, byte[] buffer, int _) =>
@@ -1093,7 +1091,7 @@ public sealed class HandleLocatorTests
     }
 
     [Fact]
-    public void Vnode_CompleteTerminatedResult_ReturnsThePath()
+    public void VnodeCompleteTerminatedResultReturnsThePath()
     {
         // Arrange
         var locator = new VnodePathHandleLocator((int _, int _, int _, byte[] buffer, int size) =>
@@ -1111,7 +1109,7 @@ public sealed class HandleLocatorTests
     }
 
     [Fact]
-    public void Vnode_PathWithoutTerminatorInsideTheReportedBytes_ReturnsEmpty()
+    public void VnodePathWithoutTerminatorInsideTheReportedBytesReturnsEmpty()
     {
         // Arrange
         var locator = new VnodePathHandleLocator((int _, int _, int _, byte[] buffer, int size) =>
@@ -1131,7 +1129,7 @@ public sealed class HandleLocatorTests
     [Theory]
     [InlineData(typeof(DllNotFoundException))]
     [InlineData(typeof(EntryPointNotFoundException))]
-    public void Vnode_MissingNativeLibrary_ReturnsEmpty(Type failure)
+    public void VnodeMissingNativeLibraryReturnsEmpty(Type failure)
     {
         // Arrange
         var locator = new VnodePathHandleLocator((int _, int _, int _, byte[] _, int _) =>
@@ -1146,7 +1144,7 @@ public sealed class HandleLocatorTests
     }
 
     [Fact]
-    public void Vnode_ClosedHandle_ThrowsWithoutCallingNativeQuery()
+    public void VnodeClosedHandleThrowsWithoutCallingNativeQuery()
     {
         // Arrange
         var handle = new SafeFileHandle(new IntPtr(3), ownsHandle: false);
@@ -1167,7 +1165,7 @@ public sealed class HandleLocatorTests
     }
 
     [Fact]
-    public void Vnode_OpenHandle_PassesItsDescriptorToTheNativeQuery()
+    public void VnodeOpenHandlePassesItsDescriptorToTheNativeQuery()
     {
         // Arrange
         using var handle = new SafeFileHandle(new IntPtr(3), ownsHandle: false);
@@ -1186,7 +1184,7 @@ public sealed class HandleLocatorTests
     }
 
     [Fact]
-    public void ProcFd_DescriptorLink_ReturnsItsTarget()
+    public void ProcFdDescriptorLinkReturnsItsTarget()
     {
         // Arrange
         if (OperatingSystem.IsWindows())
@@ -1213,7 +1211,7 @@ public sealed class HandleLocatorTests
     }
 
     [Fact]
-    public void ProcFd_NoDescriptorLink_ReturnsEmpty()
+    public void ProcFdNoDescriptorLinkReturnsEmpty()
     {
         // Arrange
         DirectoryInfo directory = Directory.CreateTempSubdirectory("oc-fleet-fd-");
@@ -1236,7 +1234,7 @@ public sealed class HandleLocatorTests
     [InlineData(@"\\?\C:\work\a.txt", @"C:\work\a.txt")]
     [InlineData(@"\\?\UNC\server\share\a.txt", @"\\server\share\a.txt")]
     [InlineData(@"C:\plain\a.txt", @"C:\plain\a.txt")]
-    public void FinalPath_StripsTheExtendedPrefix(string native, string expected)
+    public void FinalPathStripsTheExtendedPrefix(string native, string expected)
     {
         // Arrange
         var locator = new FinalPathHandleLocator((SafeFileHandle _, char[] buffer, int _, int _) =>
@@ -1254,7 +1252,7 @@ public sealed class HandleLocatorTests
     }
 
     [Fact]
-    public void FinalPath_ZeroLength_ReturnsEmpty()
+    public void FinalPathZeroLengthReturnsEmpty()
     {
         // Arrange
         var locator = new FinalPathHandleLocator((SafeFileHandle _, char[] _, int _, int _) => 0);
@@ -1268,7 +1266,7 @@ public sealed class HandleLocatorTests
     }
 
     [Fact]
-    public void FinalPath_PathLongerThanTheFirstBuffer_IsRetriedWithTheNeededSize()
+    public void FinalPathPathLongerThanTheFirstBufferIsRetriedWithTheNeededSize()
     {
         // Arrange
         var longPath = @"C:\" + new string('a', 2000);
@@ -1301,7 +1299,7 @@ public sealed class HandleLocatorTests
     [InlineData(AttachmentPlatform.Windows, 40, false)]
     [InlineData(AttachmentPlatform.Windows, 62, false)]
     [InlineData(AttachmentPlatform.Linux, 1921, false)]
-    public void IsLinkLoop_ClassifiesNativeCodesPerPlatform(AttachmentPlatform platform, int code, bool expected)
+    public void IsLinkLoopClassifiesNativeCodesPerPlatform(AttachmentPlatform platform, int code, bool expected)
     {
         // Arrange
         // (inputs above)
@@ -1318,7 +1316,7 @@ public sealed class HandleLocatorTests
     [InlineData(AttachmentPlatform.Linux, Architecture.Arm64, 0x84000, 0x88800)]
     [InlineData(AttachmentPlatform.Linux, Architecture.Arm, 0x84000, 0x88800)]
     [InlineData(AttachmentPlatform.Linux, Architecture.X64, 0x90000, 0xA0800)]
-    public void OpenFlags_DifferByPlatformAndArchitecture(AttachmentPlatform platform, Architecture architecture, int root, int child)
+    public void OpenFlagsDifferByPlatformAndArchitecture(AttachmentPlatform platform, Architecture architecture, int root, int child)
     {
         // Arrange
         // (inputs above)
@@ -1336,7 +1334,7 @@ public sealed class HandleLocatorTests
     [InlineData(true, true, AttachmentPlatform.Windows)]
     [InlineData(false, true, AttachmentPlatform.MacOs)]
     [InlineData(false, false, AttachmentPlatform.Linux)]
-    public void Detect_ChoosesThePlatform(bool windows, bool macOs, AttachmentPlatform expected)
+    public void DetectChoosesThePlatform(bool windows, bool macOs, AttachmentPlatform expected)
     {
         // Arrange
         // (inputs above)
@@ -1352,7 +1350,7 @@ public sealed class HandleLocatorTests
     [InlineData(AttachmentPlatform.Windows, typeof(WindowsAnchorOps))]
     [InlineData(AttachmentPlatform.MacOs, typeof(UnixAnchorOps))]
     [InlineData(AttachmentPlatform.Linux, typeof(UnixAnchorOps))]
-    public void CreateOps_WiresTheAdapterForThePlatform(AttachmentPlatform platform, Type adapter)
+    public void CreateOpsWiresTheAdapterForThePlatform(AttachmentPlatform platform, Type adapter)
     {
         // Arrange
         // (inputs above)
@@ -1365,7 +1363,7 @@ public sealed class HandleLocatorTests
     }
 
     [Fact]
-    public void CreateOps_ForTheHost_ComparesPathsAsTheHostDoes()
+    public void CreateOpsForTheHostComparesPathsAsTheHostDoes()
     {
         // Arrange
         StringComparison expected = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -1428,7 +1426,7 @@ public sealed class HandleNodeTests : IDisposable
     public void Dispose() => _scratch.Dispose();
 
     [Fact]
-    public void Read_ConsecutiveCalls_AdvanceThroughTheFile()
+    public void ReadConsecutiveCallsAdvanceThroughTheFile()
     {
         // Arrange
         using SafeFileHandle handle = _scratch.OpenFile();
@@ -1447,7 +1445,7 @@ public sealed class HandleNodeTests : IDisposable
     }
 
     [Fact]
-    public void Classify_UnseekableFile_IsNotRegularAndDisposed()
+    public void ClassifyUnseekableFileIsNotRegularAndDisposed()
     {
         // Arrange
         using SafeFileHandle handle = _scratch.OpenFile();
@@ -1466,7 +1464,7 @@ public sealed class HandleNodeTests : IDisposable
     [InlineData(true, false, "NotDirectory")]
     [InlineData(false, true, "IsDirectory")]
     [InlineData(false, false, "Opened")]
-    public void Classify_ByKind_ReportsTheOutcome(bool wantDirectory, bool isDirectory, string expected)
+    public void ClassifyByKindReportsTheOutcome(bool wantDirectory, bool isDirectory, string expected)
     {
         // Arrange
         var location = isDirectory ? _scratch.DirectoryPath : _scratch.FilePath;
@@ -1489,7 +1487,7 @@ public sealed class LinkLookupTests
     private static readonly string Dir = Path.Combine(Path.GetTempPath(), "lookup-dir");
 
     [Fact]
-    public void Read_LinkEntry_ReturnsItsTargetFromTheHeldDirectoryLocation()
+    public void ReadLinkEntryReturnsItsTargetFromTheHeldDirectoryLocation()
     {
         // Arrange
         string? asked = null;
@@ -1506,7 +1504,7 @@ public sealed class LinkLookupTests
 
     [Theory]
     [InlineData(true, null)]
-    public void Read_ExistingNonLink_ReturnsNull(bool exists, string? expected)
+    public void ReadExistingNonLinkReturnsNull(bool exists, string? expected)
     {
         // Arrange
         var lookup = new LinkLookup(AttachmentPlatform.Linux, _ => null, _ => exists);
@@ -1520,7 +1518,7 @@ public sealed class LinkLookupTests
     }
 
     [Fact]
-    public void Read_VanishedEntry_ReportsMissing()
+    public void ReadVanishedEntryReportsMissing()
     {
         // Arrange
         var lookup = new LinkLookup(AttachmentPlatform.Linux, _ => null, _ => false);
@@ -1537,7 +1535,7 @@ public sealed class LinkLookupTests
     [InlineData(AttachmentPlatform.MacOs, 62, true)]
     [InlineData(AttachmentPlatform.Linux, 62, false)]
     [InlineData(AttachmentPlatform.MacOs, 40, false)]
-    public void Read_LoopCodeOfThePlatform_IsALoopAndOthersPropagate(AttachmentPlatform platform, int code, bool isLoop)
+    public void ReadLoopCodeOfThePlatformIsALoopAndOthersPropagate(AttachmentPlatform platform, int code, bool isLoop)
     {
         // Arrange
         var lookup = new LinkLookup(platform, _ => throw new IOException("native", code), _ => true);
@@ -1550,7 +1548,7 @@ public sealed class LinkLookupTests
     }
 
     [Fact]
-    public void Read_DirectoryWithUnknownLocation_FailsClosed()
+    public void ReadDirectoryWithUnknownLocationFailsClosed()
     {
         // Arrange
         var lookup = new LinkLookup(AttachmentPlatform.Linux, _ => "t", _ => true);
@@ -1563,7 +1561,7 @@ public sealed class LinkLookupTests
     }
 
     [Fact]
-    public void Host_ReadsTheRealFileSystem()
+    public void HostReadsTheRealFileSystem()
     {
         // Arrange
         using var scratch = new ScratchHandles();
@@ -1609,7 +1607,7 @@ public sealed class UnixAnchorOpsTests : IDisposable
         new LinkLookup(platform, _ => "target", _ => true));
 
     [Fact]
-    public void PathComparison_IsOrdinal()
+    public void PathComparisonIsOrdinal()
     {
         // Arrange
         UnixAnchorOps ops = Ops();
@@ -1622,7 +1620,7 @@ public sealed class UnixAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void OpenRoot_Success_HoldsTheDescriptorWithItsLocation()
+    public void OpenRootSuccessHoldsTheDescriptorWithItsLocation()
     {
         // Arrange
         UnixAnchorOps ops = Ops(location: "/live");
@@ -1639,7 +1637,7 @@ public sealed class UnixAnchorOpsTests : IDisposable
     [InlineData(AttachmentPlatform.Linux, 20, AttachmentOpenFailure.Missing)]
     [InlineData(AttachmentPlatform.Linux, 40, AttachmentOpenFailure.LinkLoop)]
     [InlineData(AttachmentPlatform.MacOs, 62, AttachmentOpenFailure.LinkLoop)]
-    public void OpenRoot_KnownErrno_MapsToAFailure(AttachmentPlatform platform, int errno, AttachmentOpenFailure expected)
+    public void OpenRootKnownErrnoMapsToAFailure(AttachmentPlatform platform, int errno, AttachmentOpenFailure expected)
     {
         // Arrange
         UnixAnchorOps ops = Ops(open: (_, _) => Fail(errno), platform: platform);
@@ -1655,7 +1653,7 @@ public sealed class UnixAnchorOpsTests : IDisposable
     [InlineData(AttachmentPlatform.Linux, 62)]
     [InlineData(AttachmentPlatform.MacOs, 40)]
     [InlineData(AttachmentPlatform.Linux, 13)]
-    public void OpenRoot_OtherErrno_PropagatesAsAnIoFailure(AttachmentPlatform platform, int errno)
+    public void OpenRootOtherErrnoPropagatesAsAnIoFailure(AttachmentPlatform platform, int errno)
     {
         // Arrange
         UnixAnchorOps ops = Ops(open: (_, _) => Fail(errno), platform: platform);
@@ -1669,7 +1667,7 @@ public sealed class UnixAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void OpenChild_RegularFile_IsOpenedWithItsLocation()
+    public void OpenChildRegularFileIsOpenedWithItsLocation()
     {
         // Arrange
         UnixAnchorOps ops = Ops(location: _scratch.FilePath);
@@ -1685,7 +1683,7 @@ public sealed class UnixAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void OpenChild_OpenAt_ReceivesTheHeldRootDescriptor()
+    public void OpenChildOpenAtReceivesTheHeldRootDescriptor()
     {
         // Arrange
         var rootDescriptor = _scratch.DetachedDescriptor();
@@ -1710,7 +1708,7 @@ public sealed class UnixAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void OpenChild_FileWhereADirectoryIsWanted_IsNotADirectory()
+    public void OpenChildFileWhereADirectoryIsWantedIsNotADirectory()
     {
         // Arrange
         UnixAnchorOps ops = Ops(location: _scratch.FilePath);
@@ -1728,7 +1726,7 @@ public sealed class UnixAnchorOpsTests : IDisposable
     [InlineData(AttachmentPlatform.Linux, 20, "Missing")]
     [InlineData(AttachmentPlatform.Linux, 40, "Link")]
     [InlineData(AttachmentPlatform.MacOs, 62, "Link")]
-    public void OpenChild_KnownErrno_MapsToAnOutcome(AttachmentPlatform platform, int errno, string expected)
+    public void OpenChildKnownErrnoMapsToAnOutcome(AttachmentPlatform platform, int errno, string expected)
     {
         // Arrange
         UnixAnchorOps ops = Ops(openAt: (_, _, _) => Fail(errno), platform: platform);
@@ -1746,7 +1744,7 @@ public sealed class UnixAnchorOpsTests : IDisposable
     [InlineData(AttachmentPlatform.Linux, 62)]
     [InlineData(AttachmentPlatform.MacOs, 40)]
     [InlineData(AttachmentPlatform.Linux, 13)]
-    public void OpenChild_OtherErrno_PropagatesAsAnIoFailure(AttachmentPlatform platform, int errno)
+    public void OpenChildOtherErrnoPropagatesAsAnIoFailure(AttachmentPlatform platform, int errno)
     {
         // Arrange
         UnixAnchorOps ops = Ops(openAt: (_, _, _) => Fail(errno), platform: platform);
@@ -1760,7 +1758,7 @@ public sealed class UnixAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void ReadLink_UsesTheSharedLookupOnTheHeldDirectory()
+    public void ReadLinkUsesTheSharedLookupOnTheHeldDirectory()
     {
         // Arrange
         UnixAnchorOps ops = Ops(location: _scratch.DirectoryPath);
@@ -1801,7 +1799,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void PathComparison_IgnoresCase()
+    public void PathComparisonIgnoresCase()
     {
         // Arrange
         WindowsAnchorOps ops = Ops();
@@ -1814,7 +1812,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void OpenRoot_Directory_IsHeldWithItsLocation()
+    public void OpenRootDirectoryIsHeldWithItsLocation()
     {
         // Arrange
         WindowsAnchorOps ops = Ops(location: _scratch.DirectoryPath);
@@ -1827,7 +1825,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void OpenRoot_HandleThatIsNotADirectory_IsMissingAndDisposed()
+    public void OpenRootHandleThatIsNotADirectoryIsMissingAndDisposed()
     {
         // Arrange
         using SafeFileHandle handle = _scratch.OpenFile();
@@ -1846,7 +1844,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     [InlineData(3, AttachmentOpenFailure.Missing)]
     [InlineData(1921, AttachmentOpenFailure.LinkLoop)]
     [InlineData(unchecked((int)0x80070781), AttachmentOpenFailure.LinkLoop)]
-    public void OpenRoot_KnownCreateFileError_MapsToAFailure(int error, AttachmentOpenFailure expected)
+    public void OpenRootKnownCreateFileErrorMapsToAFailure(int error, AttachmentOpenFailure expected)
     {
         // Arrange
         WindowsAnchorOps ops = Ops(createFile: (_, _, _, _, _, _, _) => Invalid(error));
@@ -1859,7 +1857,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void OpenRoot_OtherCreateFileError_PropagatesAsAnIoFailure()
+    public void OpenRootOtherCreateFileErrorPropagatesAsAnIoFailure()
     {
         // Arrange
         WindowsAnchorOps ops = Ops(createFile: (_, _, _, _, _, _, _) => Invalid(5));
@@ -1875,7 +1873,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     [Theory]
     [InlineData(typeof(FileNotFoundException))]
     [InlineData(typeof(DirectoryNotFoundException))]
-    public void OpenChild_EntryGone_IsMissing(Type failure)
+    public void OpenChildEntryGoneIsMissing(Type failure)
     {
         // Arrange
         WindowsAnchorOps ops = Ops(attributesOf: _ => throw (Exception)Activator.CreateInstance(failure)!);
@@ -1890,7 +1888,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     [Theory]
     [InlineData(FileAttributes.ReparsePoint)]
     [InlineData(FileAttributes.ReparsePoint | FileAttributes.Directory)]
-    public void OpenChild_ReparsePoint_IsALink(FileAttributes attributes)
+    public void OpenChildReparsePointIsALink(FileAttributes attributes)
     {
         // Arrange
         WindowsAnchorOps ops = Ops(attributesOf: _ => attributes);
@@ -1905,7 +1903,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     [Theory]
     [InlineData(true, FileAttributes.Normal, "NotDirectory")]
     [InlineData(false, FileAttributes.Directory, "IsDirectory")]
-    public void OpenChild_WrongKind_IsReported(bool wantDirectory, FileAttributes attributes, string expected)
+    public void OpenChildWrongKindIsReported(bool wantDirectory, FileAttributes attributes, string expected)
     {
         // Arrange
         WindowsAnchorOps ops = Ops(attributesOf: _ => attributes);
@@ -1919,7 +1917,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void OpenChild_Directory_IsOpenedBeneathTheHeldLocation()
+    public void OpenChildDirectoryIsOpenedBeneathTheHeldLocation()
     {
         // Arrange
         string? opened = null;
@@ -1938,7 +1936,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void OpenChild_RegularFile_IsOpenedForReading()
+    public void OpenChildRegularFileIsOpenedForReading()
     {
         // Arrange
         WindowsAnchorOps ops = Ops(location: _scratch.FilePath);
@@ -1954,7 +1952,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     [Theory]
     [InlineData(typeof(FileNotFoundException))]
     [InlineData(typeof(DirectoryNotFoundException))]
-    public void OpenChild_FileGoneBeforeOpen_IsMissing(Type failure)
+    public void OpenChildFileGoneBeforeOpenIsMissing(Type failure)
     {
         // Arrange
         WindowsAnchorOps ops = Ops(openRead: _ => throw (Exception)Activator.CreateInstance(failure)!);
@@ -1967,7 +1965,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void OpenChild_NativeLoopWhileOpening_IsALoop()
+    public void OpenChildNativeLoopWhileOpeningIsALoop()
     {
         // Arrange
         WindowsAnchorOps ops = Ops(openRead: _ => throw new IOException("loop", 1921));
@@ -1980,7 +1978,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void OpenChild_UnrelatedIoFailureWhileOpening_Propagates()
+    public void OpenChildUnrelatedIoFailureWhileOpeningPropagates()
     {
         // Arrange
         WindowsAnchorOps ops = Ops(openRead: _ => throw new IOException("denied", 5));
@@ -1993,7 +1991,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     }
 
     [Fact]
-    public void ReadLink_UsesTheSharedLookup()
+    public void ReadLinkUsesTheSharedLookup()
     {
         // Arrange
         WindowsAnchorOps ops = Ops();

@@ -3,8 +3,6 @@ using System.Text.Json;
 using OcFleet.Core;
 using OcFleet.Engine;
 
-#pragma warning disable CA1707 // Test names use underscores as readable separators
-
 namespace OcFleet.Tests;
 
 /// <summary>
@@ -88,7 +86,7 @@ public sealed partial class EngineTests
 
     [Theory]
     [MemberData(nameof(GateRouting))]
-    public async Task Host_RoutesEachMethodThroughItsAdmissionEntryPoint(string method, string expected)
+    public async Task HostRoutesEachMethodThroughItsAdmissionEntryPoint(string method, string expected)
     {
         // Arrange
         var harness = new HostHarness();
@@ -108,7 +106,7 @@ public sealed partial class EngineTests
     [InlineData("fleet_add", "command", "add")]
     [InlineData("fleet_restore", "exclusive", "restore")]
     [InlineData("other", "command", "tool")]
-    public async Task Host_RoutesToolRequestsByTheWrappedMethod(string name, string expected, string logical)
+    public async Task HostRoutesToolRequestsByTheWrappedMethod(string name, string expected, string logical)
     {
         // Arrange
         var harness = new HostHarness();
@@ -124,7 +122,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_ServesParallelQueriesWhileASlowCommandRuns_AndAnswersEachRequestOnce()
+    public async Task HostServesParallelQueriesWhileASlowCommandRunsAndAnswersEachRequestOnce()
     {
         // Arrange
         const int Queries = 8;
@@ -177,7 +175,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_CreatesAFreshEnginePerQueryAndPreparesTheBoardOnce()
+    public async Task HostCreatesAFreshEnginePerQueryAndPreparesTheBoardOnce()
     {
         // Arrange
         var harness = new HostHarness();
@@ -195,7 +193,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_WithoutOptIn_WaitsForRequestsInFlightBeforeServingTheNext()
+    public async Task HostWithoutOptInWaitsForRequestsInFlightBeforeServingTheNext()
     {
         // Arrange
         var harness = new HostHarness();
@@ -232,7 +230,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_AtEndOfInput_FinishesRequestsInFlightBeforeReturning()
+    public async Task HostAtEndOfInputFinishesRequestsInFlightBeforeReturning()
     {
         // Arrange
         var harness = new HostHarness();
@@ -261,7 +259,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_WhenACommandStaysQueuedTooLong_AnswersBusyNamingTheRunningMethod()
+    public async Task HostWhenACommandStaysQueuedTooLongAnswersBusyNamingTheRunningMethod()
     {
         // Arrange
         var harness = new HostHarness();
@@ -301,7 +299,7 @@ public sealed partial class EngineTests
     // codes, followed by alternates, matching the CLI JSON error codes for the
     // same failure (the CLI test pins the identical literal list).
     [Fact]
-    public async Task Host_DispatchFleetExceptionWithAlternates_ReturnsPrimaryThenAlternateCodes()
+    public async Task HostDispatchFleetExceptionWithAlternatesReturnsPrimaryThenAlternateCodes()
     {
         // Arrange
         var harness = new HostHarness();
@@ -323,7 +321,7 @@ public sealed partial class EngineTests
     // Test kind: contract test. A failure without alternates still carries codes
     // holding exactly the primary code.
     [Fact]
-    public async Task Host_DispatchFleetExceptionWithoutAlternates_ReturnsOnlyPrimaryInCodes()
+    public async Task HostDispatchFleetExceptionWithoutAlternatesReturnsOnlyPrimaryInCodes()
     {
         // Arrange
         var harness = new HostHarness();
@@ -345,7 +343,7 @@ public sealed partial class EngineTests
     // Test kind: contract test. The log-ingest catch site shares the payload
     // builder, so alternates reach log clients too.
     [Fact]
-    public async Task Host_LogIngestFleetExceptionWithAlternates_ReturnsCodes()
+    public async Task HostLogIngestFleetExceptionWithAlternatesReturnsCodes()
     {
         // Arrange
         var harness = new HostHarness();
@@ -368,7 +366,7 @@ public sealed partial class EngineTests
     // Test kind: contract test. Generic and invalid-request payloads keep the
     // exact { message, code } shape, so the codes field stays specific to fleet errors.
     [Fact]
-    public async Task Host_NonFleetErrors_KeepMessageAndCodeOnly()
+    public async Task HostNonFleetErrorsKeepMessageAndCodeOnly()
     {
         // Arrange
         var harness = new HostHarness();
@@ -390,7 +388,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_WhenLoggingFailsWhileRejectingARequest_StillAnswersWithAnError()
+    public async Task HostWhenLoggingFailsWhileRejectingARequestStillAnswersWithAnError()
     {
         // Arrange
         var harness = new HostHarness();
@@ -410,7 +408,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task ResponseWriter_WithConcurrentWriters_WritesWholeLines()
+    public async Task ResponseWriterWithConcurrentWritersWritesWholeLines()
     {
         // Arrange
         await using var output = new MemoryStream();

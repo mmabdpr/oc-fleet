@@ -1,7 +1,5 @@
 using OcFleet.Core;
 
-#pragma warning disable CA1707 // Test names use underscores as readable separators
-
 namespace OcFleet.Tests;
 
 /// <summary>Contract tests for the adapter that reads shell rules through the file port.</summary>
@@ -23,7 +21,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     }
 
     [Fact]
-    public void ReadGlobalRules_JsoncWithCommentsAndTrailingCommas_ReturnsShellRulesInOrder()
+    public void ReadGlobalRulesJsoncWithCommentsAndTrailingCommasReturnsShellRulesInOrder()
     {
         // Arrange
         Write("opencode.jsonc", """
@@ -49,7 +47,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     }
 
     [Fact]
-    public void ReadGlobalRules_JsonFallbackWithoutPermissions_ReturnsNoRules()
+    public void ReadGlobalRulesJsonFallbackWithoutPermissionsReturnsNoRules()
     {
         // Arrange
         Write("opencode.json", "{\"permissions\": 5}");
@@ -63,7 +61,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     }
 
     [Fact]
-    public void ReadGlobalRules_NonObjectRoot_ReturnsNoRules()
+    public void ReadGlobalRulesNonObjectRootReturnsNoRules()
     {
         // Arrange
         Write("opencode.jsonc", "[]");
@@ -77,7 +75,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     }
 
     [Fact]
-    public void ReadGlobalRules_Missing_ReportsNotFound()
+    public void ReadGlobalRulesMissingReportsNotFound()
     {
         // Arrange / Act
         ShellRulesRead read = Source().ReadGlobalRules(_dir);
@@ -89,7 +87,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     }
 
     [Fact]
-    public void ReadGlobalRules_Malformed_ReportsErrorWithoutThrowing()
+    public void ReadGlobalRulesMalformedReportsErrorWithoutThrowing()
     {
         // Arrange
         Write("opencode.jsonc", "{ not json");
@@ -104,7 +102,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     }
 
     [Fact]
-    public void ReadWorkerRules_Missing_ReportsNotFound()
+    public void ReadWorkerRulesMissingReportsNotFound()
     {
         // Arrange / Act
         ShellRulesRead read = Source().ReadWorkerRules(_dir);
@@ -114,7 +112,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     }
 
     [Fact]
-    public void ReadWorkerRules_Unreadable_ReportsErrorWithoutThrowing()
+    public void ReadWorkerRulesUnreadableReportsErrorWithoutThrowing()
     {
         // Arrange
         Write("agents/fleet-worker.md", "---\n---\n");
@@ -128,7 +126,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     }
 
     [Fact]
-    public void ReadWorkerRules_Frontmatter_ReturnsOnlyShellRulesBeforeBody()
+    public void ReadWorkerRulesFrontmatterReturnsOnlyShellRulesBeforeBody()
     {
         // Arrange
         Write("agents/fleet-worker.md", "---\npermissions:\n  - action: read\n    resource: \"*\"\n    effect: allow\n"
@@ -144,7 +142,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     }
 
     [Fact]
-    public void ShippedWorkerAgent_AllowsCommitProbesAndDeniesPush()
+    public void ShippedWorkerAgentAllowsCommitProbesAndDeniesPush()
     {
         // Arrange
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
@@ -172,7 +170,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     [InlineData("git -C d push origin", "deny")]
     [InlineData("git --no-pager push", "deny")]
     [InlineData("git -C repo commit -m \"fix: push the retry\"", "allow")]
-    public void ShippedWorkerAgent_ResolvesPushVariants(string command, string expected)
+    public void ShippedWorkerAgentResolvesPushVariants(string command, string expected)
     {
         // Arrange
         ShellRule[] rules = ShippedWorkerRules();
@@ -185,7 +183,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     }
 
     [Fact]
-    public void ShippedWorkerAgent_DoctorProbesGitDirectoryCommitWithPushInMessage()
+    public void ShippedWorkerAgentDoctorProbesGitDirectoryCommitWithPushInMessage()
     {
         // Arrange
         const string command = "git -C repo commit -m \"fix: push the retry\"";
@@ -201,7 +199,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     [Theory]
     [InlineData("git -c user.name=x push origin")]
     [InlineData("git --git-dir=x push origin")]
-    public void ShippedWorkerAgent_DoesNotMatchUnanchoredPushForms(string command)
+    public void ShippedWorkerAgentDoesNotMatchUnanchoredPushForms(string command)
     {
         // Arrange: characterizes a documented limit; no anchored deny rule can match these forms.
         ShellRule[] rules = ShippedWorkerRules();
