@@ -152,6 +152,23 @@ test("command call rejects glossary before touching the transport", () => {
     assert.equal(calls.length, 0)
 })
 
+test("settings reads are queries and settings writes are commands", () => {
+    // Arrange
+    const query = new Set(bridgeModule.QUERY_METHODS)
+    const command = new Set(bridgeModule.COMMAND_METHODS)
+
+    // Act
+    const classification = {
+        load: query.has("model_selections"),
+        save: command.has("set_model_selections"),
+        recover: command.has("model_recover"),
+        restart: command.has("loop_restart"),
+    }
+
+    // Assert
+    assert.deepEqual(classification, { load: true, save: true, recover: true, restart: true })
+})
+
 function bridgeFailure(options: unknown): string {
     try {
         bridgeModule.createRpcBridge(options as { transport?: RpcTransport })

@@ -18,6 +18,9 @@ const REQUIRED_PORTS = [
 const PLACEHOLDER = "—"
 const CANCELLED = { cancelled: true }
 const SYNC_MAPPING_KEYS = ["backlog", "ready", "doing", "review", "blocked", "done"]
+const EFFORT_ROLES = ["primary", "secondary", "fallback", "architect"]
+const OTHER_MODEL = "__other__"
+const CLEAR_EFFORT = "__default__"
 const DEFAULT_SYNC_MAPPING = {
     backlog: "Todo",
     ready: "Todo",
@@ -1619,6 +1622,7 @@ function createBoardController(ports) {
                 { value: "rules", label: "Project rules" },
                 { value: "maintenance", label: "Maintenance" },
                 { value: "sync", label: "Board sync" },
+                { value: "settings", label: "Settings" },
                 { value: "open_glossary", label: "Open glossary" },
             ],
         })
@@ -1634,7 +1638,167 @@ function createBoardController(ports) {
         }
         if (choice === "rules") return rulesMenu()
         if (choice === "maintenance") return maintenanceMenu()
+        if (choice === "settings") return settingsMenu()
         return syncMenu()
+    }
+
+    function deriveSettings(source) {
+        const roles = (Array.isArray(source.roles) ? source.roles : []).map((item) => ({
+            role: item.role,
+            model: item.model ?? null,
+            effort: item.effort ?? null,
+            supportsEffort: EFFORT_ROLES.includes(item.role),
+            conflicted: Array.isArray(item.conflicts) && item.conflicts.length > 0,
+        }))
+        const modelOptions = []
+        for (const role of roles) {
+            if (role.model && !modelOptions.includes(role.model)) modelOptions.push(role.model)
+        }
+        modelOptions.sort()
+        return {
+            roles,
+            conflicts: Array.isArray(source.conflicts) ? source.conflicts : [],
+            effortLevels: Array.isArray(source.effort_levels) ? source.effort_levels : [],
+            modelOptions,
+            needsRecovery: source.needs_recovery === true,
+            recoveryHint: source.recovery_hint ?? null,
+        }
+    }
+
+    function settingsRoleLabel(role) {
+        const effort = role.supportsEffort ? ` · effort ${role.effort ?? "default"}` : ""
+        return `${role.role}: ${role.model ?? "unset"}${effort}${role.conflicted ? " · overridden globally" : ""}`
+    }
+
+    function settingsConflictLines(state) {
+        return state.conflicts.map(
+            (conflict) =>
+                `Global override for ${conflict.role ?? "a role"} (${conflict.model ?? "unknown model"}) in ${
+                    conflict.source_path ?? "an unknown file"
+                } is ignored; the fleet config wins.`,
+        )
+    }
+
+    async function offerRecovery(root, hint) {
+        const apply = await ports.dialogs.confirm({
+            title: "Loop recovery needed",
+            body: `${hint ?? "The live Fleet loop does not use the configured model."}\n\nApply the configured models now?`,
+            confirmLabel: "Recover",
+        })
+        if (apply !== true) return
+        try {
+            await ports.bridge.command.call(root, "model_recover", {})
+            ports.notify("Loop recovered", "success")
+        } catch (error) {
+            ports.notify(`Loop recovery failed: ${message(error)}`, "error")
+        }
+    }
+
+    async function saveSelection(root, selection) {
+        try {
+            const response = await ports.bridge.command.call(root, "set_model_selections", selection)
+            const saved = deriveSettings(response.result || {})
+            ports.notify("Settings saved", "success")
+            if (saved.needsRecovery) await offerRecovery(root, saved.recoveryHint)
+            return null
+        } catch (error) {
+            const failure = `Settings not saved: ${message(error)}`
+            ports.notify(failure, "error")
+            return failure
+        }
+    }
+
+    async function settingsMenu() {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        let notice = null
+        for (;;) {
+            let state
+            try {
+                const response = await ports.bridge.query.call(root, "model_selections", {})
+                state = deriveSettings(response.result || {})
+            } catch (error) {
+                ports.notify(`Settings unavailable: ${message(error)}`, "error")
+                return snapshot()
+            }
+            const options = [
+                ...state.roles.map((role) => ({ value: `role:${role.role}`, label: settingsRoleLabel(role) })),
+                ...(state.needsRecovery ? [{ value: "recover", label: "Recover loop" }] : []),
+                { value: "restart", label: "Restart Fleet loop" },
+            ]
+            const titleLines = ["Fleet settings", ...(notice ? [notice] : []), ...settingsConflictLines(state)]
+            if (state.needsRecovery) {
+                titleLines.push(`Loop recovery needed${state.recoveryHint ? `: ${state.recoveryHint}` : ""}`)
+            }
+            if (notice) titleLines.push(notice)
+            const choice = await ports.dialogs.select({
+                title: titleLines.join("\n"),
+                options,
+            })
+            if (typeof choice !== "string") return snapshot()
+            if (choice === "recover") {
+                await offerRecovery(root, state.recoveryHint)
+                continue
+            }
+            if (choice === "restart") {
+                const confirmed = await ports.dialogs.confirm({
+                    title: "Restart loop",
+                    body: "Replace the live Fleet loop with a fresh one?",
+                })
+                if (confirmed !== true) continue
+                try {
+                    await ports.bridge.command.call(root, "loop_restart", {})
+                    ports.notify("Loop restarted", "success")
+                } catch (error) {
+                    ports.notify(`Loop restart failed: ${message(error)}`, "error")
+                }
+                continue
+            }
+            const role = state.roles.find((item) => `role:${item.role}` === choice)
+            if (!role) continue
+            const field = role.supportsEffort
+                ? await ports.dialogs.select({
+                      title: "Change",
+                      options: [
+                          { value: "model", label: "Model" },
+                          { value: "effort", label: "Effort" },
+                      ],
+                  })
+                : "model"
+            if (field === "model") {
+                const choice = await ports.dialogs.select({
+                    title: `Model for ${role.role}`,
+                    options: [
+                        ...state.modelOptions.map((value) => ({ value, label: value })),
+                        { value: OTHER_MODEL, label: "Other model…" },
+                    ],
+                    value: role.model ?? undefined,
+                })
+                let model = choice
+                if (choice === OTHER_MODEL) {
+                    const typed = await ports.dialogs.prompt({
+                        title: `Model for ${role.role}`,
+                        placeholder: "provider/model",
+                        initial: role.model ?? "",
+                    })
+                    model = typeof typed === "string" ? typed.trim() : undefined
+                }
+                if (model) notice = await saveSelection(root, { models: { [role.role]: model } })
+            } else if (field === "effort") {
+                const choice = await ports.dialogs.select({
+                    title: `Effort for ${role.role}`,
+                    options: [
+                        ...state.effortLevels.map((value) => ({ value, label: value })),
+                        { value: CLEAR_EFFORT, label: "Default" },
+                    ],
+                    value: role.effort ?? CLEAR_EFFORT,
+                })
+                if (typeof choice === "string") {
+                    const effort = choice === CLEAR_EFFORT ? "" : choice
+                    notice = await saveSelection(root, { efforts: { [role.role]: effort } })
+                }
+            }
+        }
     }
 
     function openLoop() {

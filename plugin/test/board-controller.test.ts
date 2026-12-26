@@ -5563,3 +5563,442 @@ test("tag filters survive a board refresh", async () => {
     assert.equal(state.loaded, true)
     assert.deepEqual(state.tagFilters, tagFilters)
 })
+
+const SETTINGS_VIEW = {
+    roles: [
+        { role: "worker", model: "p/a-model", effort: "low", conflicts: [] },
+        {
+            role: "architect",
+            model: "p/b-model",
+            effort: "high",
+            conflicts: [{ role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" }],
+        },
+        { role: "primary", model: "p/a-model", effort: "medium" },
+        { role: "scout", model: null, effort: null, conflicts: [{}] },
+    ],
+    conflicts: [{ role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" }, {}],
+    effort_levels: ["low", "medium", "high"],
+    needs_recovery: true,
+    recovery_hint: "the live loop uses p/old-model",
+}
+
+test("fleetActions opens settings with effective values, conflicts, and recovery", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    const menu = harness.calls.selects[1]
+    assert.equal(
+        menu?.title,
+        "Fleet settings\nGlobal override for architect (p/x-model) in global/opencode.jsonc is ignored; the fleet config wins.\nGlobal override for a role (unknown model) in an unknown file is ignored; the fleet config wins.\nLoop recovery needed: the live loop uses p/old-model",
+    )
+    assert.deepEqual(
+        menu?.options.map((option) => option.label),
+        [
+            "worker: p/a-model",
+            "architect: p/b-model · effort high · overridden globally",
+            "primary: p/a-model · effort medium",
+            "scout: unset · overridden globally",
+            "Recover loop",
+            "Restart Fleet loop",
+        ],
+    )
+})
+
+test("settingsMenu requires a workspace before loading", async () => {
+    // Arrange
+    const harness = createBoardHarness({ selects: ["settings"] })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+    assert.equal(
+        harness.calls.query.some((call) => call.method === "model_selections"),
+        false,
+    )
+})
+
+test("settingsMenu reports a load failure", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryErrors: { model_selections: new Error("offline") },
+        selects: ["settings"],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "Settings unavailable: offline", variant: "error" }])
+})
+
+test("settingsMenu handles an empty view with only restart available", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: null },
+        selects: ["settings", null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    const menu = harness.calls.selects[1]
+    assert.equal(menu?.title, "Fleet settings")
+    assert.deepEqual(menu?.options, [{ value: "restart", label: "Restart Fleet loop" }])
+})
+
+test("settingsMenu recovers the loop after confirmation", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: { ...SETTINGS_VIEW, recovery_hint: null } },
+        selects: ["settings", "recover", null],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.confirms[0], {
+        title: "Loop recovery needed",
+        body: "The live Fleet loop does not use the configured model.\n\nApply the configured models now?",
+        confirmLabel: "Recover",
+    })
+    assert.deepEqual(
+        harness.calls.command.map((call) => call.method),
+        ["model_recover"],
+    )
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Loop recovered", variant: "success" })
+})
+
+test("settingsMenu reports a recovery failure", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "recover", null],
+        confirms: [true],
+        commandErrors: { model_recover: new Error("not ready") },
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Loop recovery failed: not ready", variant: "error" })
+})
+
+test("settingsMenu leaves recovery alone when declined", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "recover", null],
+        confirms: [false],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.command.length, 0)
+    assert.equal(harness.calls.confirms.length, 1)
+})
+
+test("settingsMenu restarts the loop only after confirmation", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "restart", null],
+        confirms: [false],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.command.length, 0)
+})
+
+test("settingsMenu restarts the loop", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "restart", null],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(
+        harness.calls.command.map((call) => call.method),
+        ["loop_restart"],
+    )
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Loop restarted", variant: "success" })
+})
+
+test("settingsMenu reports a restart failure", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "restart", null],
+        confirms: [true],
+        commandErrors: { loop_restart: new Error("busy") },
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Loop restart failed: busy", variant: "error" })
+})
+
+test("settingsMenu saves a model choice through the validated command", async () => {
+    // Arrange
+    const saved = { ...SETTINGS_VIEW, needs_recovery: false }
+    const harness = await readyHarness({
+        queryResults: { model_selections: saved },
+        commandResults: { set_model_selections: saved },
+        selects: ["settings", "role:primary", "model", "p/b-model", null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    const picker = harness.calls.selects[3]
+    assert.equal(picker?.title, "Model for primary")
+    assert.equal(picker?.value, "p/a-model")
+    assert.deepEqual(
+        picker?.options.map((option) => option.value),
+        ["p/a-model", "p/b-model", "__other__"],
+    )
+    assert.deepEqual(harness.calls.command, [
+        { root: "/repo", method: "set_model_selections", params: { models: { primary: "p/b-model" } } },
+    ])
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Settings saved", variant: "success" })
+    assert.equal(harness.calls.confirms.length, 0)
+})
+
+test("settingsMenu saves a typed other model after trimming", async () => {
+    // Arrange
+    const saved = { ...SETTINGS_VIEW, needs_recovery: false }
+    const harness = await readyHarness({
+        queryResults: { model_selections: saved },
+        commandResults: { set_model_selections: saved },
+        selects: ["settings", "role:primary", "model", "__other__", null],
+        prompts: ["  p/c-model  "],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.prompts[0], {
+        title: "Model for primary",
+        placeholder: "provider/model",
+        initial: "p/a-model",
+    })
+    assert.deepEqual(harness.calls.command[0]?.params, { models: { primary: "p/c-model" } })
+})
+
+test("settingsMenu skips a cancelled typed model and keeps looping", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "role:primary", "model", "__other__", null],
+        prompts: [null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.command.length, 0)
+    assert.equal(harness.calls.selects.length, 5)
+})
+
+test("settingsMenu skips a cancelled model choice", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "role:primary", "model", null, null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.command.length, 0)
+})
+
+test("settingsMenu saves a model for a role without effort support", async () => {
+    // Arrange
+    const saved = { ...SETTINGS_VIEW, needs_recovery: false }
+    const harness = await readyHarness({
+        queryResults: { model_selections: saved },
+        commandResults: { set_model_selections: saved },
+        selects: ["settings", "role:scout", "p/a-model", null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.selects[2]?.title, "Model for scout")
+    assert.equal(harness.calls.selects[2]?.value, undefined)
+    assert.deepEqual(harness.calls.command[0]?.params, { models: { scout: "p/a-model" } })
+})
+
+test("settingsMenu starts a typed model prompt with an empty value when the role is unset", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "role:scout", "__other__", null],
+        prompts: [null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.prompts[0]?.initial, "")
+    assert.equal(harness.calls.command.length, 0)
+})
+
+test("settingsMenu saves an effort level", async () => {
+    // Arrange
+    const saved = { ...SETTINGS_VIEW, needs_recovery: false }
+    const harness = await readyHarness({
+        queryResults: { model_selections: saved },
+        commandResults: { set_model_selections: saved },
+        selects: ["settings", "role:primary", "effort", "high", null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    const picker = harness.calls.selects[3]
+    assert.equal(picker?.title, "Effort for primary")
+    assert.equal(picker?.value, "medium")
+    assert.deepEqual(
+        picker?.options.map((option) => option.value),
+        ["low", "medium", "high", "__default__"],
+    )
+    assert.deepEqual(harness.calls.command[0]?.params, { efforts: { primary: "high" } })
+})
+
+test("settingsMenu clears an effort to the built-in default", async () => {
+    // Arrange
+    const view = {
+        ...SETTINGS_VIEW,
+        roles: [{ role: "primary", model: "p/a-model", effort: null, conflicts: [] }],
+    }
+    const saved = { ...view, needs_recovery: false }
+    const harness = await readyHarness({
+        queryResults: { model_selections: view },
+        commandResults: { set_model_selections: saved },
+        selects: ["settings", "role:primary", "effort", "__default__", null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.selects[3]?.value, "__default__")
+    assert.deepEqual(harness.calls.command[0]?.params, { efforts: { primary: "" } })
+})
+
+test("settingsMenu skips a cancelled effort choice", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "role:primary", "effort", null, null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.command.length, 0)
+})
+
+test("settingsMenu ignores unknown roles and fields", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "role:missing", "role:primary", "other", "role:primary", null, null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.command.length, 0)
+    assert.equal(harness.calls.selects.length, 7)
+})
+
+test("settingsMenu reports an engine rejection and reloads the unchanged view", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        selects: ["settings", "role:primary", "model", "p/missing-model", null],
+        commandErrors: { set_model_selections: new Error("worker: model p/missing-model is not in the catalog") },
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Settings not saved: worker: model p/missing-model is not in the catalog",
+        variant: "error",
+    })
+    assert.equal(harness.calls.query.filter((call) => call.method === "model_selections").length, 2)
+})
+
+test("settingsMenu offers recovery when a saved view still needs it", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        commandResults: { set_model_selections: { ...SETTINGS_VIEW, recovery_hint: "saved hint" } },
+        selects: ["settings", "role:primary", "model", "p/b-model", null],
+        confirms: [true],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(harness.calls.confirms[0]?.body, "saved hint\n\nApply the configured models now?")
+    assert.deepEqual(
+        harness.calls.command.map((call) => call.method),
+        ["set_model_selections", "model_recover"],
+    )
+})
+
+test("settingsMenu treats a missing saved view as empty", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        queryResults: { model_selections: SETTINGS_VIEW },
+        commandResults: { set_model_selections: null },
+        selects: ["settings", "role:primary", "model", "p/b-model", null],
+    })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify.at(-1), { text: "Settings saved", variant: "success" })
+    assert.equal(harness.calls.confirms.length, 0)
+})

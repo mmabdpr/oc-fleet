@@ -111,7 +111,9 @@ export function conflictLines(state: SettingsState): string[] {
 }
 
 function reason(error: unknown): string {
-    return error instanceof Error ? error.message : String(error)
+    if (error instanceof Error) return error.message
+    if (typeof error === "object" && error !== null && "message" in error) return String(error.message)
+    return String(error)
 }
 
 async function pickModel(api: ActionApi, state: SettingsState, role: SettingsState["roles"][number]) {
@@ -139,15 +141,16 @@ async function pickEffort(api: ActionApi, state: SettingsState, role: SettingsSt
 }
 
 /** Save through the port once; a rejection shows the engine reason and changes nothing. */
-async function saveSelection(api: ActionApi, port: SettingsPort, selection: SettingsSelection): Promise<boolean> {
+async function saveSelection(api: ActionApi, port: SettingsPort, selection: SettingsSelection): Promise<string | null> {
     try {
         const saved = deriveSettingsState(await port.save(selection))
         api.toast("Settings saved", "success")
         if (saved.needsRecovery) await offerRecovery(api, port, saved.recoveryHint)
-        return true
+        return null
     } catch (error) {
-        api.toast(`Settings not saved: ${reason(error)}`, "error")
-        return false
+        const failure = `Settings not saved: ${reason(error)}`
+        api.toast(failure, "error")
+        return failure
     }
 }
 
@@ -169,6 +172,7 @@ export async function offerRecovery(api: ActionApi, port: SettingsPort, hint: st
 
 /** The settings menu: loop until the user leaves. */
 export async function settingsMenu(api: ActionApi, port: SettingsPort): Promise<void> {
+    let notice: string | null = null
     for (;;) {
         let state: SettingsState
         try {
@@ -177,13 +181,13 @@ export async function settingsMenu(api: ActionApi, port: SettingsPort): Promise<
             api.toast(`Settings unavailable: ${reason(error)}`, "error")
             return
         }
-        const lines = conflictLines(state)
+        const lines = [...(notice ? [notice] : []), ...conflictLines(state)]
         const options: SelectOption<string>[] = [
             ...state.roles.map((role) => ({ value: `role:${role.role}`, title: roleLabel(role) })),
             ...(state.needsRecovery
                 ? [{ value: "recover", title: "Recover loop", description: state.recoveryHint ?? undefined }]
                 : []),
-            { value: "restart", title: "Restart loop session" },
+            { value: "restart", title: "Restart Fleet loop" },
         ]
         const choice = await api.select(["Fleet settings", ...lines].join("\n"), options)
         if (!choice) return
@@ -192,7 +196,7 @@ export async function settingsMenu(api: ActionApi, port: SettingsPort): Promise<
             continue
         }
         if (choice === "restart") {
-            if (!(await api.confirm("Restart loop", "Replace the live Fleet loop session with a fresh one?"))) continue
+            if (!(await api.confirm("Restart loop", "Replace the live Fleet loop with a fresh one?"))) continue
             try {
                 await port.restart()
                 api.toast("Loop restarted", "success")
@@ -211,10 +215,10 @@ export async function settingsMenu(api: ActionApi, port: SettingsPort): Promise<
             : "model"
         if (field === "model") {
             const model = await pickModel(api, state, role)
-            if (model) await saveSelection(api, port, { models: { [role.role]: model } })
+            if (model) notice = await saveSelection(api, port, { models: { [role.role]: model } })
         } else if (field === "effort") {
             const effort = await pickEffort(api, state, role)
-            if (effort !== undefined) await saveSelection(api, port, { efforts: { [role.role]: effort } })
+            if (effort !== undefined) notice = await saveSelection(api, port, { efforts: { [role.role]: effort } })
         }
     }
 }

@@ -328,6 +328,18 @@ test("a non-error rejection is shown as text", async () => {
     assert.equal(toasts[0].message, "Settings not saved: rejected")
 })
 
+test("a transport rejection object is shown by its message", async () => {
+    // Arrange
+    const { api, toasts } = recordingApi({ selects: ["role:worker", "p/a-model", undefined] })
+    const { port } = recordingPort({ saveError: { message: "worker: model unknown" } })
+
+    // Act
+    await settingsMenu(api, port)
+
+    // Assert
+    assert.equal(toasts[0].message, "Settings not saved: worker: model unknown")
+})
+
 test("a save that leaves the loop stale offers recovery and applies it on confirm", async () => {
     // Arrange
     const { api, confirms, toasts } = recordingApi({
@@ -411,15 +423,23 @@ test("a failed restart reports the reason", async () => {
     assert.deepEqual(toasts, [{ message: "Loop restart failed: busy", variant: "error" }])
 })
 
-test("guardrail: the settings module never references config file writes", () => {
+test("guardrail: the settings UI never references config file writes", () => {
     // Arrange
-    const source = readFileSync(new URL("../src/settings-model.ts", import.meta.url), "utf8")
+    const sources = [
+        new URL("../src/settings-model.ts", import.meta.url),
+        new URL("../src/ui-actions.ts", import.meta.url),
+        new URL("../src/tui-controller.ts", import.meta.url),
+        new URL("../gui/board-controller.js", import.meta.url),
+        new URL("../gui/bridge.js", import.meta.url),
+    ].map((url) => readFileSync(url, "utf8"))
 
     // Act
-    const offending = source.match(/config\.json|writeFile|node:fs|appendFile|renameSync/g)
+    const offending = sources.flatMap(
+        (source) => source.match(/config\.json|writeFile|node:fs|appendFile|renameSync/g) ?? [],
+    )
 
     // Assert
-    assert.equal(offending, null)
+    assert.deepEqual(offending, [])
 })
 
 test("a role without a model offers an empty typed value and no current model", async () => {
