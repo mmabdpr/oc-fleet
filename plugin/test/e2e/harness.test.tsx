@@ -1551,7 +1551,7 @@ describe("mutable workflow board fixture (state-based unit tests)", () => {
 })
 
 describe("model selection fixture state (state-based unit tests)", () => {
-    it("answers model selection reads and writes on the deterministic port", () => {
+    it("answers model selection reads on the deterministic port", () => {
         // Arrange
         const port = createBoardDataPort()
 
@@ -1560,23 +1560,50 @@ describe("model selection fixture state (state-based unit tests)", () => {
             needs_recovery: boolean
             roles: Array<{ role: string; model: string | null }>
         }
-        const updated = port.call("set_model_selections", {
-            models: { worker: "p/c-model" },
-            efforts: { primary: "high" },
-        }) as { roles: Array<{ role: string; model: string | null; effort: string | null }> }
-        const recovered = port.call("model_recover")
-        const restarted = port.call("loop_restart")
 
         // Assert
         expect(initial.needs_recovery).toBe(true)
         expect(initial.roles.find((role) => role.role === "worker")?.model).toBe("p/a-model")
+    })
+
+    it("applies model and effort writes on the deterministic port", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const updated = port.call("set_model_selections", {
+            models: { worker: "p/c-model" },
+            efforts: { primary: "high" },
+        }) as { roles: Array<{ role: string; model: string | null; effort: string | null }> }
+
+        // Assert
         expect(updated.roles.find((role) => role.role === "worker")?.model).toBe("p/c-model")
         expect(updated.roles.find((role) => role.role === "primary")?.effort).toBe("high")
+    })
+
+    it("recovers the Fleet loop on the deterministic port", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const recovered = port.call("model_recover")
+
+        // Assert
         expect(recovered).toEqual({
             ok: true,
             action: "retargeted",
             next_step: "The live loop session now uses the configured model.",
         })
+    })
+
+    it("restarts the Fleet loop on the deterministic port", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const restarted = port.call("loop_restart")
+
+        // Assert
         expect(restarted).toEqual({
             ok: true,
             action: "restarted",

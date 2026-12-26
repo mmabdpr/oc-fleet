@@ -1089,6 +1089,7 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
             await host.clickKey("fleet-fleet-actions")
             await host.waitForKey("host-select-dialog")
             await waitForSelectTitle(host, (title) => title === "Fleet actions")
+            expect(await host.text("host-select-option-8")).toBe("Settings")
             await host.clickKey("host-select-option-8")
             await waitForSelectTitle(host, (title) => title.startsWith("Fleet settings"))
         }
@@ -1146,10 +1147,10 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                         expect(title).not.toContain("Loop recovery needed")
                         expect(await host.text("host-select-option-0")).toBe("fleet: p/a-model")
                         expect(await host.text("host-select-option-2")).toBe(
-                            "architect: p/b-model · effort high · overridden globally",
+                            "architect: p/b-model · effort high · override",
                         )
                         expect(await host.text("host-select-option-7")).toBe("primary: p/b-model · effort medium")
-                        expect(await host.text("host-select-option-10")).toBe("Recover loop")
+                        expect(await host.text("host-select-option-10")).toBe("Model differs")
                         expect(await host.text("host-select-option-11")).toBe("Restart Fleet loop")
                         expect(await host.exists("host-select-option-12")).toBe(false)
                         await expectSettingsDialogInsideViewport(host)

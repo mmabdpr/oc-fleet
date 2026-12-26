@@ -1666,7 +1666,7 @@ function createBoardController(ports) {
 
     function settingsRoleLabel(role) {
         const effort = role.supportsEffort ? ` · effort ${role.effort ?? "default"}` : ""
-        return `${role.role}: ${role.model ?? "unset"}${effort}${role.conflicted ? " · overridden globally" : ""}`
+        return `${role.role}: ${role.model ?? "unset"}${effort}${role.conflicted ? " · override" : ""}`
     }
 
     function settingsConflictLines(state) {
@@ -1732,11 +1732,18 @@ function createBoardController(ports) {
                 ports.notify(settingsFailure("Loop recovery failed", reply), "error")
                 return
             }
-            if (reply.action === "no-live-session") {
+            if (reply.action === "noop") {
                 ports.notify(
                     typeof reply.next_step === "string" && reply.next_step
                         ? reply.next_step
-                        : "No live Fleet loop session.",
+                        : "No loop recovery needed.",
+                    "default",
+                )
+                return
+            }
+            if (reply.action === "no-live-session") {
+                ports.notify(
+                    typeof reply.next_step === "string" && reply.next_step ? reply.next_step : "No live Fleet loop.",
                     "default",
                 )
                 return
@@ -1776,15 +1783,7 @@ function createBoardController(ports) {
             }
             const options = [
                 ...state.roles.map((role) => ({ value: `role:${role.role}`, label: settingsRoleLabel(role) })),
-                ...(state.needsRecovery
-                    ? [
-                          {
-                              value: "recover",
-                              label: "Recover loop",
-                              description: state.recoveryHint ?? undefined,
-                          },
-                      ]
-                    : []),
+                ...(state.needsRecovery ? [{ value: "recover", label: "Model differs" }] : []),
                 { value: "restart", label: "Restart Fleet loop" },
             ]
             const titleLines = ["Fleet settings", ...(notice ? [notice] : []), ...settingsConflictLines(state)]

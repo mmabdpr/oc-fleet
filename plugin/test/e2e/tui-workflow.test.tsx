@@ -411,6 +411,8 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
 
                             // Act
                             await host.waitForText("Fleet settings")
+                            await host.waitForText("Model differs")
+                            await host.waitForText("Restart Fleet loop")
                             const screen = host.text()
                             artifacts.write("settings-open.txt", screen)
                             artifacts.log("settings-open", "Settings opened through the registered /fleet command")
@@ -420,9 +422,9 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                                 view === "panel" ? "[ host panel: panel ]" : "[ host panel: fullscreen ]",
                             )
                             expect(screen).toContain("fleet: p/a-model")
-                            expect(screen).toContain("architect: p/b-model · effort high · overridden glob")
+                            expect(screen).toContain("architect: p/b-model · effort high · override")
                             expect(screen).toContain("primary: p/b-model · effort medium")
-                            expect(screen).toContain("Recover loop")
+                            expect(screen).toContain("Model differs")
                             expect(screen).toContain("Restart Fleet loop")
                             expect(screen).toContain("Global override for architect (p/x-model)")
                             expect(screen).not.toContain("Default")
@@ -574,7 +576,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                         undefined,
                         async ({ host, statePath, artifacts }) => {
                             // Arrange
-                            await clickText(host, "Recover loop")
+                            await clickText(host, "Model differs")
                             await host.waitForText("Loop recovery needed")
                             expect(host.text()).toContain("Apply the configured models now?")
 
@@ -589,7 +591,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                             expect(recovered.calls.filter((call) => call.method === "model_recover")).toHaveLength(1)
                             await host.waitForText("Loop recovered")
                             await host.waitForText("Fleet settings")
-                            await host.waitForTextGone("Recover loop")
+                            await host.waitForTextGone("Model differs")
                             expect(host.text()).not.toContain("Loop recovery needed")
                             artifacts.write("settings-recovered.txt", host.text())
                             artifacts.log("settings-recovered", "Loop recovery applied from the settings flow")
@@ -609,7 +611,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                         async ({ host, statePath, artifacts }) => {
                             // Arrange
                             const before = await waitForState(statePath, (snapshot) => snapshot.tasks.length === 6)
-                            await clickText(host, "Recover loop")
+                            await clickText(host, "Model differs")
                             await host.waitForText("Loop recovery needed")
 
                             // Act

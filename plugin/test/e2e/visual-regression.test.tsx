@@ -595,10 +595,8 @@ describe("Desktop Fleet GUI visual layout regression", () => {
 
             // Assert
             expect(await wideHost.text("host-select-title")).toContain("Fleet settings")
-            expect(await wideHost.text("host-select-option-2")).toBe(
-                "architect: p/b-model · effort high · overridden globally",
-            )
-            expect(await wideHost.text("host-select-option-10")).toBe("Recover loop")
+            expect(await wideHost.text("host-select-option-2")).toBe("architect: p/b-model · effort high · override")
+            expect(await wideHost.text("host-select-option-10")).toBe("Model differs")
             await expectGuiBaseline("gui-settings-side", capture)
         },
         TEST_TIMEOUT_MS,
@@ -698,7 +696,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
 
             // Assert
             expect(await narrowHost.text("host-select-title")).toContain("Fleet settings")
-            expect(await narrowHost.text("host-select-option-10")).toBe("Recover loop")
+            expect(await narrowHost.text("host-select-option-10")).toBe("Model differs")
             await expectGuiBaseline("gui-settings-inbox", capture)
         },
         TEST_TIMEOUT_MS,
@@ -1187,9 +1185,11 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             }
 
             // Act
-            const frame = await captureTui(options, ["Fleet settings", "Recover loop"])
+            const frame = await captureTui(options, ["Fleet settings", "Model differs", "· override"])
 
             // Assert
+            expect(frame).toContain("architect: p/b-model · effort high · override")
+            expect(frame).toContain("Model differs")
             await expectTuiBaseline("tui-settings-panel", frame, options)
         },
         TEST_TIMEOUT_MS,
@@ -1209,9 +1209,16 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             }
 
             // Act
-            const frame = await captureTui(options, ["Fleet settings", "Restart Fleet loop"])
+            const frame = await captureTui(options, [
+                "Fleet settings",
+                "Model differs",
+                "Restart Fleet loop",
+                "· override",
+            ])
 
             // Assert
+            expect(frame).toContain("architect: p/b-model · effort high · override")
+            expect(frame).toContain("Model differs")
             await expectTuiBaseline("tui-settings-popup", frame, options)
         },
         TEST_TIMEOUT_MS,

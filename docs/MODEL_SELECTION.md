@@ -78,9 +78,12 @@ GUI and the terminal board.
 The view lists every role with its effective model, effort, and source. Choose
 a role, then pick a model from the dropdown (the models already configured, plus
 "Other model…" to type one) and, for roles that support it, an effort level.
-Global-override conflicts are shown with their source file, and the view reports
-when the live Fleet loop needs recovery and offers a confirmation to run model
-recovery or a Fleet loop restart.
+Global-override conflicts are shown with their full explanation and source file
+in the menu title; a conflicted role carries the compact `· override` marker,
+and when recovery is needed the menu offers `Model differs` with the full engine
+hint kept in the confirmation prompt. The view reports when the live Fleet loop
+needs recovery and offers a confirmation to run model recovery or a Fleet loop
+restart.
 
 The effort menu lists only the accepted effort levels; it has no "Default"
 entry. A role with no effort pin has nothing preselected, and its label reads
@@ -100,9 +103,11 @@ Recovery and restart run only after the confirmation prompt is accepted;
 cancelling makes no engine call. Success is reported only when the engine reply
 has `ok: true`. Otherwise the view shows an error toast or message built from
 the reply's `error` (or `action` when no error is present) and `next_step`. A
-recovery reply with action `no-live-session` shows its `next_step` instead of
-claiming "Loop recovered". A successful restart uses the shared loop restart
-wording, for example "Loop restarted. New session ...".
+successful recovery with action `noop` is informational and shows the engine
+`next_step` or "No loop recovery needed.", never "Loop recovered"; action
+`no-live-session` shows its `next_step` or "No live Fleet loop." A successful
+restart uses the shared loop restart wording, for example "Loop restarted. New
+session ...".
 
 The Desktop GUI Settings menu lives in the shipped host-loaded GUI runtime, and
 the terminal board reaches the same flow through its `/fleet settings` command.

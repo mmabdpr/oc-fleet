@@ -2870,6 +2870,7 @@ test("fleetActions appends Open glossary after the existing actions", async () =
             { value: "rules", label: "Project rules" },
             { value: "maintenance", label: "Maintenance" },
             { value: "sync", label: "Board sync" },
+            { value: "settings", label: "Settings" },
             { value: "open_glossary", label: "Open glossary" },
         ],
     })
@@ -5610,15 +5611,15 @@ test("fleetActions opens settings with effective values, conflicts, and recovery
         menu?.options.map((option) => option.label),
         [
             "worker: p/a-model",
-            "architect: p/b-model · effort high · overridden globally",
+            "architect: p/b-model · effort high · override",
             "primary: p/a-model · effort medium",
-            "scout: unset · overridden globally",
-            "Recover loop",
+            "scout: unset · override",
+            "Model differs",
             "Restart Fleet loop",
         ],
     )
     const recoverOption = menu?.options[4] as { label: string; description?: string } | undefined
-    assert.equal(recoverOption?.description, "the live loop uses p/old-model")
+    assert.equal(recoverOption?.description, undefined)
 })
 
 test("settingsMenu requires a workspace before loading", async () => {
@@ -5748,6 +5749,28 @@ const GUI_RECOVERY_REPLIES: Array<{
         variant: "success",
     },
     {
+        name: "ok true noop shows the engine guidance",
+        result: {
+            ok: true,
+            action: "noop",
+            next_step: "The loop session already uses the configured model; no recovery is needed.",
+        },
+        text: "The loop session already uses the configured model; no recovery is needed.",
+        variant: "default",
+    },
+    {
+        name: "ok true noop without next step",
+        result: { ok: true, action: "noop" },
+        text: "No loop recovery needed.",
+        variant: "default",
+    },
+    {
+        name: "ok false takes precedence over noop guidance",
+        result: { ok: false, action: "noop", error: "not applied", next_step: "retry later." },
+        text: "Loop recovery failed: not applied. retry later.",
+        variant: "error",
+    },
+    {
         name: "ok true no live session shows next step",
         result: { ok: true, action: "no-live-session", next_step: "Run fleet_tick to start one." },
         text: "Run fleet_tick to start one.",
@@ -5756,7 +5779,7 @@ const GUI_RECOVERY_REPLIES: Array<{
     {
         name: "ok true no live session without next step",
         result: { ok: true, action: "no-live-session" },
-        text: "No live Fleet loop session.",
+        text: "No live Fleet loop.",
         variant: "default",
     },
 ]
@@ -6221,7 +6244,7 @@ test("settingsMenu treats a missing saved view as empty", async () => {
 
 type CapturedSelect = { title: string; options: readonly SelectOption<unknown>[]; current?: unknown }
 
-async function runSettingsFlowForParity(view: SettingsView, selects: unknown[]) {
+function createParityFlow(view: SettingsView, selects: unknown[]) {
     const captured: CapturedSelect[] = []
     const toasts: Array<{ message: string; variant?: string }> = []
     let index = 0
@@ -6259,81 +6282,118 @@ async function runSettingsFlowForParity(view: SettingsView, selects: unknown[]) 
             return { ok: true, action: "restarted", session: "ses_loop", next_step: "ready" }
         },
     }
-    await settingsMenuFlow(api, port)
-    return { captured, toasts }
+    return { api, port, captured, toasts }
 }
 
-test("the shipped GUI menu and the shared settings flow keep identical titles and options", async () => {
-    // Arrange
-    const view: SettingsView = {
-        roles: [
-            { role: "worker", model: "p/a-model", effort: "low", conflicts: [] },
-            {
-                role: "architect",
-                model: "p/b-model",
-                effort: "high",
-                conflicts: [{ role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" }],
-            },
-            { role: "primary", model: "p/a-model", effort: "medium" },
-            { role: "scout", model: null, effort: null, conflicts: [{}] },
-        ],
-        conflicts: [{ role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" }, {}],
-        effort_levels: ["low", "medium", "high"],
-        needs_recovery: true,
-        recovery_hint: "the live loop uses p/old-model",
-    }
-    const tsRole = await runSettingsFlowForParity(view, [undefined])
-    const guiRoleHarness = await readyHarness({
-        queryResults: { model_selections: view },
-        selects: ["settings", null],
-    })
-    await guiRoleHarness.controller.fleetActions()
-    const tsEffort = await runSettingsFlowForParity(view, ["role:primary", "effort", undefined])
-    const guiEffortHarness = await readyHarness({
-        queryResults: { model_selections: view },
-        selects: ["settings", "role:primary", "effort", null, null],
-    })
-    await guiEffortHarness.controller.fleetActions()
-    const tsModel = await runSettingsFlowForParity(view, ["role:primary", "model", undefined])
-    const guiModelHarness = await readyHarness({
-        queryResults: { model_selections: view },
-        selects: ["settings", "role:primary", "model", null, null],
-    })
-    await guiModelHarness.controller.fleetActions()
+const SETTINGS_MENU_PARITY_VIEW: SettingsView = {
+    roles: [
+        { role: "worker", model: "p/a-model", effort: "low", conflicts: [] },
+        {
+            role: "architect",
+            model: "p/b-model",
+            effort: "high",
+            conflicts: [{ role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" }],
+        },
+        { role: "primary", model: "p/a-model", effort: "medium" },
+        { role: "scout", model: null, effort: null, conflicts: [{}] },
+    ],
+    conflicts: [{ role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" }, {}],
+    effort_levels: ["low", "medium", "high"],
+    needs_recovery: true,
+    recovery_hint: "the live loop uses p/old-model",
+}
 
-    // Act
-    const normalizeGui = (select: BoardDialogSelect | undefined) => ({
-        title: select?.title,
-        options: (select?.options ?? []).map((option) => {
-            const described = option as { value: string; label: string; description?: string }
-            return {
-                value: described.value,
-                title: described.label,
-                description: described.description,
-            }
-        }),
-        current: select?.value,
-    })
-    const normalizeTs = (select: CapturedSelect) => ({
-        title: select.title,
-        options: select.options.map((option) => ({
-            value: option.value,
-            title: option.title,
-            description: option.description,
-        })),
-        current: select.current,
-    })
+const SETTINGS_MENU_PARITY_CASES = [
+    {
+        name: "role menu",
+        tsSelects: [undefined],
+        guiSelects: ["settings", null],
+        tsCapture: 0,
+        guiCapture: 1,
+        title: "Fleet settings\nGlobal override for architect (p/x-model) in global/opencode.jsonc is ignored; the fleet config wins.\nGlobal override for a role (unknown model) in an unknown file is ignored; the fleet config wins.",
+        current: undefined,
+        values: ["role:worker", "role:architect", "role:primary", "role:scout", "recover", "restart"],
+    },
+    {
+        name: "effort menu",
+        tsSelects: ["role:primary", "effort", undefined],
+        guiSelects: ["settings", "role:primary", "effort", null, null],
+        tsCapture: 2,
+        guiCapture: 3,
+        title: "Effort for primary",
+        current: "medium",
+        values: ["low", "medium", "high"],
+    },
+    {
+        name: "model menu",
+        tsSelects: ["role:primary", "model", undefined],
+        guiSelects: ["settings", "role:primary", "model", null, null],
+        tsCapture: 2,
+        guiCapture: 3,
+        title: "Model for primary",
+        current: "p/a-model",
+        values: ["p/a-model", "p/b-model", "__other__"],
+    },
+] as const
 
-    // Assert
-    assert.deepEqual(normalizeGui(guiRoleHarness.calls.selects[1]), normalizeTs(tsRole.captured[0]))
-    assert.deepEqual(normalizeGui(guiEffortHarness.calls.selects[3]), normalizeTs(tsEffort.captured[2]))
-    assert.deepEqual(normalizeGui(guiModelHarness.calls.selects[3]), normalizeTs(tsModel.captured[2]))
-})
+for (const menuCase of SETTINGS_MENU_PARITY_CASES) {
+    test(`the shipped GUI menu and the shared settings flow match the ${menuCase.name}`, async () => {
+        // Arrange
+        const tsFlow = createParityFlow(SETTINGS_MENU_PARITY_VIEW, [...menuCase.tsSelects])
+        const guiHarness = await readyHarness({
+            queryResults: { model_selections: SETTINGS_MENU_PARITY_VIEW },
+            selects: [...menuCase.guiSelects],
+        })
+        const normalizeGui = (select: BoardDialogSelect | undefined) => ({
+            title: select?.title,
+            options: (select?.options ?? []).map((option) => {
+                const described = option as { value: string; label: string; description?: string }
+                return {
+                    value: described.value,
+                    title: described.label,
+                    description: described.description,
+                }
+            }),
+            current: select?.value,
+        })
+        const normalizeTs = (select: CapturedSelect) => ({
+            title: select.title,
+            options: select.options.map((option) => ({
+                value: option.value,
+                title: option.title,
+                description: option.description,
+            })),
+            current: select.current,
+        })
+
+        // Act
+        await settingsMenuFlow(tsFlow.api, tsFlow.port)
+        await guiHarness.controller.fleetActions()
+
+        // Assert
+        const tsMenu = normalizeTs(tsFlow.captured[menuCase.tsCapture])
+        const guiMenu = normalizeGui(guiHarness.calls.selects[menuCase.guiCapture])
+        assert.deepEqual(tsMenu, guiMenu)
+        assert.equal(tsMenu.title, menuCase.title)
+        assert.equal(tsMenu.current, menuCase.current)
+        assert.deepEqual(
+            tsMenu.options.map((option) => option.value),
+            [...menuCase.values],
+        )
+    })
+}
 
 const PARITY_TOAST_CASES = [
     { name: "missing reply", result: undefined },
     { name: "ok false busy", result: { ok: false, action: "busy", error: "busy now", next_step: "retry later." } },
+    {
+        name: "ok false noop action keeps failure precedence",
+        result: { ok: false, action: "noop", error: "not applied", next_step: "retry later." },
+    },
+    { name: "ok true noop guidance", result: { ok: true, action: "noop", next_step: "already configured." } },
+    { name: "ok true noop fallback", result: { ok: true, action: "noop" } },
     { name: "ok true no live session", result: { ok: true, action: "no-live-session", next_step: "run fleet_tick." } },
+    { name: "ok true no live session fallback", result: { ok: true, action: "no-live-session" } },
 ] as const
 
 for (const scenario of PARITY_TOAST_CASES) {

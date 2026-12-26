@@ -135,7 +135,9 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   Inbox layouts for the GUI (`gui-settings-side`, `gui-settings-popup`,
   `gui-settings-inbox`) and the panel and popup views for the terminal board
   (`tui-settings-panel`, `tui-settings-popup`). The captured menus show the
-  per-role effective models and effort levels, conflict and recovery flags.
+  per-role effective models and effort levels, the compact `· override` marker,
+  the `Model differs` recovery option, and the full conflict explanation in the
+  title.
   Workflow tests run one-Act scenarios in each layout and view for effective
   values, model and effort dropdowns without a Default entry, invalid-selection
   rejection with unchanged fixture state, saving a model and an effort, recovery

@@ -1112,6 +1112,7 @@ test("Fleet actions appends Open glossary after the existing actions", async () 
         { value: "rules", label: "Project rules" },
         { value: "maintenance", label: "Maintenance" },
         { value: "sync", label: "Board sync" },
+        { value: "settings", label: "Settings" },
         { value: "open_glossary", label: "Open glossary" },
     ])
 })

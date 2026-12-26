@@ -156,7 +156,7 @@ test("roleLabel shows model, effort and the global override flag", () => {
     // Assert
     assert.deepEqual(labels, [
         "worker: p/b-model",
-        "primary: p/a-model · effort high · overridden globally",
+        "primary: p/a-model · effort high · override",
         "architect: unset · effort default",
     ])
 })
@@ -175,24 +175,52 @@ test("conflictLines names the role, model and source file, with fallbacks", () =
     ])
 })
 
-test("createSettingsPort maps each operation to one server call", async () => {
+test("createSettingsPort reads model selections", async () => {
     // Arrange
     const { api, calls } = recordingApi()
     const port = createSettingsPort(api)
 
     // Act
     await port.load()
+
+    // Assert
+    assert.deepEqual(calls, [{ method: "model_selections", params: undefined }])
+})
+
+test("createSettingsPort saves model selections once", async () => {
+    // Arrange
+    const { api, calls } = recordingApi()
+    const port = createSettingsPort(api)
+
+    // Act
     await port.save({ models: { worker: "p/a-model" } })
+
+    // Assert
+    assert.deepEqual(calls, [{ method: "set_model_selections", params: { models: { worker: "p/a-model" } } }])
+})
+
+test("createSettingsPort recovers the Fleet loop", async () => {
+    // Arrange
+    const { api, calls } = recordingApi()
+    const port = createSettingsPort(api)
+
+    // Act
     await port.recover()
+
+    // Assert
+    assert.deepEqual(calls, [{ method: "model_recover", params: undefined }])
+})
+
+test("createSettingsPort restarts the Fleet loop", async () => {
+    // Arrange
+    const { api, calls } = recordingApi()
+    const port = createSettingsPort(api)
+
+    // Act
     await port.restart()
 
     // Assert
-    assert.deepEqual(calls, [
-        { method: "model_selections", params: undefined },
-        { method: "set_model_selections", params: { models: { worker: "p/a-model" } } },
-        { method: "model_recover", params: undefined },
-        { method: "loop_restart", params: undefined },
-    ])
+    assert.deepEqual(calls, [{ method: "loop_restart", params: undefined }])
 })
 
 test("settingsMenu reports an unavailable read model and shows no menu", async () => {
@@ -452,6 +480,28 @@ const RECOVERY_REPLIES: Array<{ name: string; reply: unknown; text: string; vari
         variant: "success",
     },
     {
+        name: "ok true noop shows the engine guidance",
+        reply: {
+            ok: true,
+            action: "noop",
+            next_step: "The loop session already uses the configured model; no recovery is needed.",
+        },
+        text: "The loop session already uses the configured model; no recovery is needed.",
+        variant: "info",
+    },
+    {
+        name: "ok true noop without next step",
+        reply: { ok: true, action: "noop" },
+        text: "No loop recovery needed.",
+        variant: "info",
+    },
+    {
+        name: "ok false takes precedence over noop guidance",
+        reply: { ok: false, action: "noop", error: "not applied", next_step: "retry later." },
+        text: "Loop recovery failed: not applied. retry later.",
+        variant: "error",
+    },
+    {
         name: "ok true no live session shows next step",
         reply: { ok: true, action: "no-live-session", next_step: "Run fleet_tick to start one." },
         text: "Run fleet_tick to start one.",
@@ -460,7 +510,7 @@ const RECOVERY_REPLIES: Array<{ name: string; reply: unknown; text: string; vari
     {
         name: "ok true no live session without next step",
         reply: { ok: true, action: "no-live-session" },
-        text: "No live Fleet loop session.",
+        text: "No live Fleet loop.",
         variant: "info",
     },
 ]
@@ -561,7 +611,7 @@ for (const scenario of RESTART_REPLIES) {
 
 test("the recover entry appears only when recovery is needed and offers it", async () => {
     // Arrange
-    const { api, selects } = recordingApi({ selects: ["recover", undefined], confirms: [true] })
+    const { api, selects, confirms } = recordingApi({ selects: ["recover", undefined], confirms: [true] })
     const { port, events } = recordingPort({
         views: [RECOVERY_VIEW],
         recoverReply: { ok: true, action: "retargeted", next_step: "done" },
@@ -571,7 +621,14 @@ test("the recover entry appears only when recovery is needed and offers it", asy
     await settingsMenu(api, port)
 
     // Assert
-    assert.ok(selects[0].options.some((option) => option.value === "recover"))
+    const recover = selects[0].options.find((option) => option.value === "recover")
+    assert.equal(
+        selects[0].title,
+        "Fleet settings\nGlobal override for primary (x/pin) in /user/opencode.jsonc is ignored; the fleet config wins.",
+    )
+    assert.equal(recover?.title, "Model differs")
+    assert.equal(recover?.description, undefined)
+    assert.equal(confirms[0]?.message, "run recovery\n\nApply the configured models now?")
     assert.deepEqual(events, ["load", "recover", "load"])
 })
 

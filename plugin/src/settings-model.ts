@@ -45,7 +45,7 @@ export type SettingsPort = {
     save(selection: SettingsSelection): Promise<SettingsView>
     /** Command: apply configured models to the live Fleet loop. */
     recover(): Promise<unknown>
-    /** Command: replace the live Fleet loop session. */
+    /** Command: replace the live Fleet loop. */
     restart(): Promise<unknown>
 }
 
@@ -97,7 +97,7 @@ export function deriveSettingsState(view: SettingsView): SettingsState {
 /** One line per role for the role dropdown. */
 export function roleLabel(role: SettingsState["roles"][number]): string {
     const effort = role.supportsEffort ? ` · effort ${role.effort ?? "default"}` : ""
-    return `${role.role}: ${role.model ?? "unset"}${effort}${role.conflicted ? " · overridden globally" : ""}`
+    return `${role.role}: ${role.model ?? "unset"}${effort}${role.conflicted ? " · override" : ""}`
 }
 
 /** The conflicts report shown above the role list. */
@@ -182,9 +182,14 @@ export async function offerRecovery(api: ActionApi, port: SettingsPort, hint: st
             api.toast(failureText("Loop recovery failed", reply), "error")
             return
         }
+        if (reply.action === "noop") {
+            const nextStep = typeof reply.next_step === "string" ? reply.next_step : ""
+            api.toast(nextStep || "No loop recovery needed.", "info")
+            return
+        }
         if (reply.action === "no-live-session") {
             const nextStep = typeof reply.next_step === "string" ? reply.next_step : ""
-            api.toast(nextStep || "No live Fleet loop session.", "info")
+            api.toast(nextStep || "No live Fleet loop.", "info")
             return
         }
         api.toast("Loop recovered", "success")
@@ -207,9 +212,7 @@ export async function settingsMenu(api: ActionApi, port: SettingsPort): Promise<
         const lines = [...(notice ? [notice] : []), ...conflictLines(state)]
         const options: SelectOption<string>[] = [
             ...state.roles.map((role) => ({ value: `role:${role.role}`, title: roleLabel(role) })),
-            ...(state.needsRecovery
-                ? [{ value: "recover", title: "Recover loop", description: state.recoveryHint ?? undefined }]
-                : []),
+            ...(state.needsRecovery ? [{ value: "recover", title: "Model differs" }] : []),
             { value: "restart", title: "Restart Fleet loop" },
         ]
         const choice = await api.select(["Fleet settings", ...lines].join("\n"), options)
