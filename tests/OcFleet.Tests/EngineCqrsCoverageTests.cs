@@ -337,86 +337,163 @@ public sealed class EngineCqrsCoverageTests
 
     private static void RunRead(OcFleet.Engine.FleetBoardAdapter board, string command)
     {
+        if (TryRunCoreRead(board, command))
+        {
+            return;
+        }
+
+        if (TryRunDetailRead(board, command))
+        {
+            return;
+        }
+
+        if (TryRunDeliveryRead(board, command))
+        {
+            return;
+        }
+
+        throw new InvalidOperationException($"unknown read command {command}");
+    }
+
+    private static bool TryRunCoreRead(OcFleet.Engine.FleetBoardAdapter board, string command)
+    {
         switch (command)
         {
             case "list":
                 _ = board.ListTasks(TaskStatus.Ready, ready: true, limit: 10, includeArchived: true, offset: 2);
-                break;
+                return true;
             case "show":
                 _ = board.GetTask("T-0001", includeReviews: true, includeAttachments: true);
-                break;
+                return true;
             case "status":
                 _ = board.StatusSummary();
-                break;
+                return true;
             case "board-tasks":
                 _ = board.BoardTasks();
-                break;
+                return true;
             case "render":
                 _ = board.Render("text");
-                break;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryRunDetailRead(OcFleet.Engine.FleetBoardAdapter board, string command)
+    {
+        switch (command)
+        {
             case "attachments":
                 _ = board.ListAttachments("T-0001");
-                break;
+                return true;
             case "attachment":
                 _ = board.GetAttachment("T-0001", "A-1");
-                break;
+                return true;
             case "attachment-content":
                 _ = board.OpenAttachment("T-0001", "A-1");
-                break;
+                return true;
             case "assumptions":
                 _ = board.ListAssumptions();
-                break;
+                return true;
             case "quota-waiting":
                 _ = board.QuotaWaiting();
-                break;
+                return true;
             case "stats":
                 _ = board.Stats();
-                break;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryRunDeliveryRead(OcFleet.Engine.FleetBoardAdapter board, string command)
+    {
+        switch (command)
+        {
             case "delivery-status":
                 _ = board.DeliveryStatus("T-0001");
-                break;
+                return true;
             case "delivery-list":
                 _ = board.DeliveryList();
-                break;
+                return true;
             default:
-                throw new InvalidOperationException($"unknown read command {command}");
+                return false;
         }
     }
 
     private static void RunCommand(OcFleet.Engine.FleetBoardAdapter board, string command)
     {
+        if (TryRunTaskCreationCommand(board, command))
+        {
+            return;
+        }
+
+        if (TryRunTaskAssociationCommand(board, command))
+        {
+            return;
+        }
+
+        if (TryRunTaskProgressCommand(board, command))
+        {
+            return;
+        }
+
+        if (TryRunTaskRecoveryCommand(board, command))
+        {
+            return;
+        }
+
+        if (TryRunRestoreAndDeliveryCommand(board, command))
+        {
+            return;
+        }
+
+        throw new InvalidOperationException($"unknown command {command}");
+    }
+
+    private static bool TryRunTaskCreationCommand(OcFleet.Engine.FleetBoardAdapter board, string command)
+    {
         switch (command)
         {
             case "add":
                 _ = board.AddTask(new AddTaskRequest { Title = "Task" });
-                break;
+                return true;
             case "refine":
                 _ = board.Refine("T-0001", ready: true, "worker", new UpdateTaskRequest());
-                break;
+                return true;
             case "claim-next":
                 _ = board.ClaimNext("worker", "session", 10);
-                break;
+                return true;
             case "claim":
                 _ = board.ClaimTask("T-0001", "worker", "session", 10);
-                break;
+                return true;
             case "submit":
                 _ = board.Submit("T-0001", "summary", "head", "evidence", ["test => ok"]);
-                break;
+                return true;
             case "finish":
                 _ = board.Finish("T-0001", "summary", degradedReview: null, force: false);
-                break;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryRunTaskAssociationCommand(OcFleet.Engine.FleetBoardAdapter board, string command)
+    {
+        switch (command)
+        {
             case "block":
                 _ = board.BlockTask("T-0001", "reason", "worker");
-                break;
+                return true;
             case "archive":
                 _ = board.ArchiveTask("T-0001", "reason", "worker");
-                break;
+                return true;
             case "dep":
                 _ = board.AddDependency("T-0001", "T-0000");
-                break;
+                return true;
             case "attach":
                 _ = board.AttachSession("T-0001", "session");
-                break;
+                return true;
             case "attach-file":
                 _ = board.AddAttachment(new AddAttachmentRequest
                 {
@@ -425,22 +502,31 @@ public sealed class EngineCqrsCoverageTests
                     MediaType = "text/plain",
                     Content = [1, 2, 3],
                 });
-                break;
+                return true;
             case "remove-attachment":
                 board.RemoveAttachment("T-0001", "A-1", "worker");
-                break;
+                return true;
             case "heartbeat":
                 _ = board.Heartbeat("T-0001", 10);
-                break;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryRunTaskProgressCommand(OcFleet.Engine.FleetBoardAdapter board, string command)
+    {
+        switch (command)
+        {
             case "record-tdd":
                 _ = board.RecordTdd("T-0001", new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
-                break;
+                return true;
             case "checkpoint":
                 _ = board.Checkpoint("T-0001", "note", "next", "worker", extendLease: true);
-                break;
+                return true;
             case "handoff":
                 _ = board.Handoff("T-0001", "note", "next");
-                break;
+                return true;
             case "review":
                 _ = board.RecordReview(
                     "T-0001",
@@ -450,10 +536,10 @@ public sealed class EngineCqrsCoverageTests
                     "summary",
                     "findings",
                     "session");
-                break;
+                return true;
             case "verify":
                 _ = board.RecordVerification("T-0001", VerificationStatus.Pass, "evidence", "session");
-                break;
+                return true;
             case "integrate":
                 _ = board.Integrate(
                     ["T-0001"],
@@ -462,40 +548,58 @@ public sealed class EngineCqrsCoverageTests
                     promote: null,
                     createConflictTasks: true,
                     "worker");
-                break;
+                return true;
             case "gc":
                 _ = board.GarbageCollect(force: false, dryRun: true, "worker");
-                break;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryRunTaskRecoveryCommand(OcFleet.Engine.FleetBoardAdapter board, string command)
+    {
+        switch (command)
+        {
             case "cancel":
                 _ = board.CancelTask("T-0001", "reason", "worker");
-                break;
+                return true;
             case "unblock":
                 _ = board.Unblock("T-0001", "worker");
-                break;
+                return true;
             case "quota-wait":
                 _ = board.WaitForQuota("T-0001", "reviewer", "review", "exhausted", "worker");
-                break;
+                return true;
             case "quota-resume":
                 _ = board.ResumeFromQuota("T-0001", "worker");
-                break;
+                return true;
             case "retry":
                 _ = board.Retry("T-0001", "worker");
-                break;
+                return true;
             case "recover":
                 _ = board.Recover("worker");
-                break;
+                return true;
             case "assume":
                 _ = board.AddAssumption("text", "why", "T-0001", reversible: true, "worker");
-                break;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryRunRestoreAndDeliveryCommand(OcFleet.Engine.FleetBoardAdapter board, string command)
+    {
+        switch (command)
+        {
             case "restore":
                 _ = board.RestoreTask("T-0001", "worker");
-                break;
+                return true;
             case "deliver":
                 _ = board.Deliver("T-0001", "worker");
-                break;
+                return true;
             case "refresh-delivery":
                 _ = board.RefreshDelivery("T-0001", "worker");
-                break;
+                return true;
             case "record-delivery-review":
                 _ = board.RecordDeliveryReview(
                     "T-0001",
@@ -503,12 +607,12 @@ public sealed class EngineCqrsCoverageTests
                     "reviewer",
                     "summary",
                     "worker");
-                break;
+                return true;
             case "merge-delivery":
                 _ = board.MergeDelivery("T-0001", "worker");
-                break;
+                return true;
             default:
-                throw new InvalidOperationException($"unknown command {command}");
+                return false;
         }
     }
 
