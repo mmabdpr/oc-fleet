@@ -85,7 +85,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         var content = new byte[AttachmentRules.MaxByteSize + 1];
 
-        var error = Assert.Throws<FleetException>(() => _store.Write("T-0001", "A-one", content));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Write("T-0001", "A-one", content));
 
         Assert.Equal("attachment_too_large", error.Code);
         Assert.False(Directory.Exists(Path.Combine(_store.Root, "T-0001")));
@@ -113,7 +113,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
         File.WriteAllText(outside, "outside");
         File.CreateSymbolicLink(Path.Combine(taskDirectory, "A-link"), outside);
 
-        var error = Assert.Throws<FleetException>(() => _store.Exists("T-0001", "A-link"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Exists("T-0001", "A-link"));
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -134,7 +134,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         _store.Write("T-0001", "A-one", "data"u8.ToArray());
 
-        var error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-other"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-other"));
 
         Assert.Equal("attachment_integrity", error.Code);
     }
@@ -142,7 +142,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     [Fact]
     public void ReadMissingTaskDirectoryReturnsIntegrityError()
     {
-        var error = Assert.Throws<FleetException>(() => _store.Read("T-0009", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Read("T-0009", "A-one"));
 
         Assert.Equal("attachment_integrity", error.Code);
     }
@@ -150,7 +150,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     [Fact]
     public void RemoveMissingFileReturnsIntegrityError()
     {
-        var error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
 
         Assert.Equal("attachment_integrity", error.Code);
     }
@@ -161,7 +161,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
         var taskDirectory = CreateTaskDirectory("T-0001");
         Directory.CreateDirectory(Path.Combine(taskDirectory, "A-one"));
 
-        var error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
 
         Assert.Equal("attachment_io", error.Code);
     }
@@ -170,12 +170,12 @@ public sealed class AttachmentFileStoreTests : IDisposable
     public void ReadRejectsAnOversizedFileWithoutLoadingIt()
     {
         var taskDirectory = CreateTaskDirectory("T-0001");
-        using (var stream = File.Create(Path.Combine(taskDirectory, "A-one")))
+        using (FileStream stream = File.Create(Path.Combine(taskDirectory, "A-one")))
         {
             stream.SetLength(AttachmentRules.MaxByteSize + 1);
         }
 
-        var error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
 
         Assert.Equal("attachment_too_large", error.Code);
     }
@@ -192,7 +192,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
         var path = Path.Combine(_store.Root, "T-0001", "A-one");
         File.SetUnixFileMode(path, UnixFileMode.None);
 
-        var error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
 
         Assert.Equal("attachment_io", error.Code);
     }
@@ -203,7 +203,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
         var taskDirectory = CreateTaskDirectory("T-0001");
         Directory.CreateDirectory(Path.Combine(taskDirectory, "A-one"));
 
-        var error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
 
         Assert.Equal("attachment_io", error.Code);
     }
@@ -216,7 +216,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
         File.WriteAllText(outside, "outside");
         File.CreateSymbolicLink(Path.Combine(taskDirectory, "A-one"), outside);
 
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => _store.Write("T-0001", "A-one", "data"u8.ToArray()));
 
         Assert.Equal("invalid_attachment_path", error.Code);
@@ -227,7 +227,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicTaskDirectory("T-0001");
 
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => _store.Write("T-0001", "A-one", "data"u8.ToArray()));
 
         Assert.Equal("invalid_attachment_path", error.Code);
@@ -238,7 +238,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicTaskDirectory("T-0001");
 
-        var error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -248,7 +248,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicTaskDirectory("T-0001");
 
-        var error = Assert.Throws<FleetException>(() => _store.Exists("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Exists("T-0001", "A-one"));
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -258,7 +258,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicTaskDirectory("T-0001");
 
-        var error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -268,7 +268,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicRoot();
 
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => _store.Write("T-0001", "A-one", "data"u8.ToArray()));
 
         Assert.Equal("invalid_attachment_path", error.Code);
@@ -279,7 +279,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicRoot();
 
-        var error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -289,7 +289,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicRoot();
 
-        var error = Assert.Throws<FleetException>(() => _store.Exists("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Exists("T-0001", "A-one"));
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -299,7 +299,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicRoot();
 
-        var error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -310,7 +310,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
         Directory.CreateDirectory(_store.Root);
         File.WriteAllText(Path.Combine(_store.Root, "T-0001"), "not a directory");
 
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => _store.Write("T-0001", "A-one", "data"u8.ToArray()));
 
         Assert.Equal("attachment_io", error.Code);
@@ -322,7 +322,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
         var taskDirectory = CreateTaskDirectory("T-0001");
         Directory.CreateDirectory(Path.Combine(taskDirectory, "A-one"));
 
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => _store.Write("T-0001", "A-one", "data"u8.ToArray()));
 
         Assert.Equal("attachment_io", error.Code);
@@ -337,7 +337,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
         File.WriteAllText(outside, "outside");
         File.CreateSymbolicLink(Path.Combine(taskDirectory, "A-one"), outside);
 
-        var error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Read("T-0001", "A-one"));
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -350,7 +350,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
         File.WriteAllText(outside, "outside");
         File.CreateSymbolicLink(Path.Combine(taskDirectory, "A-one"), outside);
 
-        var error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.Remove("T-0001", "A-one"));
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -364,7 +364,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     [InlineData("T-0001", "")]
     public void WriteRejectsTraversalAndAbsoluteSegments(string taskId, string attachmentId)
     {
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => _store.Write(taskId, attachmentId, "data"u8.ToArray()));
 
         Assert.Equal("invalid_attachment_path", error.Code);
@@ -397,7 +397,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
             Path.Combine(_store.Root, "T-9999"),
             outsideDirectory);
 
-        var files = _store.ListFiles();
+        IReadOnlyList<AttachmentFileEntry> files = _store.ListFiles();
 
         Assert.Equal(
             [("T-0001", "A-one"), ("T-0002", "A-two")],
@@ -414,7 +414,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
         Directory.CreateDirectory(outside);
         Directory.CreateSymbolicLink(Path.Combine(_store.Root, "T-0003"), outside);
 
-        var directories = _store.ListTaskDirectories();
+        IReadOnlyList<string> directories = _store.ListTaskDirectories();
 
         Assert.Equal(["T-0001", "T-0002"], directories);
     }
@@ -436,7 +436,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicRoot();
 
-        var error = Assert.Throws<FleetException>(() => _store.ListFiles());
+        FleetException error = Assert.Throws<FleetException>(() => _store.ListFiles());
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -446,7 +446,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicRoot();
 
-        var error = Assert.Throws<FleetException>(() => _store.ListTaskDirectories());
+        FleetException error = Assert.Throws<FleetException>(() => _store.ListTaskDirectories());
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -456,7 +456,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         var missing = Path.Combine(_store.Root, "vanished");
 
-        var directories = FileSystemAttachmentStore.EnumerateDirectoriesOrEmpty(missing);
+        IReadOnlyList<string> directories = FileSystemAttachmentStore.EnumerateDirectoriesOrEmpty(missing);
 
         Assert.Empty(directories);
     }
@@ -466,7 +466,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         var missing = Path.Combine(_store.Root, "T-0001");
 
-        var files = FileSystemAttachmentStore.EnumerateFilesOrEmpty(missing);
+        IReadOnlyList<string> files = FileSystemAttachmentStore.EnumerateFilesOrEmpty(missing);
 
         Assert.Empty(files);
     }
@@ -499,7 +499,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicTaskDirectory("T-0001");
 
-        var error = Assert.Throws<FleetException>(() => _store.PruneEmptyTaskDirectory("T-0001"));
+        FleetException error = Assert.Throws<FleetException>(() => _store.PruneEmptyTaskDirectory("T-0001"));
 
         Assert.Equal("invalid_attachment_path", error.Code);
     }
@@ -617,7 +617,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
         var stale = Path.Combine(taskDirectory, ".A-one.tmp");
         File.WriteAllText(stale, "stale");
         File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-2));
-        var originalMode = File.GetUnixFileMode(taskDirectory);
+        UnixFileMode originalMode = File.GetUnixFileMode(taskDirectory);
         try
         {
             File.SetUnixFileMode(taskDirectory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
@@ -638,7 +638,7 @@ public sealed class AttachmentFileStoreTests : IDisposable
     {
         CreateSymbolicRoot();
 
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => _store.RemoveStaleTemporaryFiles(DateTimeOffset.UtcNow));
 
         Assert.Equal("invalid_attachment_path", error.Code);

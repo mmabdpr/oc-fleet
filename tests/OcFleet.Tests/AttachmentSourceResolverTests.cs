@@ -38,7 +38,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.WriteAllBytes(Path.Combine(_root, "shots", "a.png"), [1, 2, 3]);
 
         // Act
-        var source = _resolver.Read(_root, "shots/a.png");
+        AttachmentSource source = _resolver.Read(_root, "shots/a.png");
 
         // Assert
         Assert.Equal("a.png", source.FileName);
@@ -53,7 +53,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.WriteAllBytes(file, [9]);
 
         // Act
-        var source = _resolver.Read(_root, file);
+        AttachmentSource source = _resolver.Read(_root, file);
 
         // Assert
         Assert.Equal(new byte[] { 9 }, source.Content);
@@ -65,7 +65,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     public void Read_BlankPath_IsRejected(string path)
     {
         // Act
-        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, path));
+        FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, path));
 
         // Assert
         Assert.Equal("invalid_attachment_path", exception.Code);
@@ -75,7 +75,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     public void Read_MissingFile_ReportsMissing()
     {
         // Act
-        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "nope.png"));
+        FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "nope.png"));
 
         // Assert
         Assert.Equal("attachment_source_missing", exception.Code);
@@ -88,7 +88,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_root, "dir"));
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "dir"));
+        FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "dir"));
 
         // Assert
         Assert.Equal("invalid_attachment_path", exception.Code);
@@ -101,7 +101,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.WriteAllBytes(Path.Combine(_outside, "secret.png"), [1]);
 
         // Act
-        var exception = Assert.Throws<FleetException>(
+        FleetException exception = Assert.Throws<FleetException>(
             () => _resolver.Read(_root, "../outside/secret.png"));
 
         // Assert
@@ -116,7 +116,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.WriteAllBytes(file, [1]);
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, file));
+        FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, file));
 
         // Assert
         Assert.Equal("invalid_attachment_path", exception.Code);
@@ -132,7 +132,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.WriteAllBytes(file, [1]);
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, file));
+        FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, file));
 
         // Assert
         Assert.Equal("invalid_attachment_path", exception.Code);
@@ -147,7 +147,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.CreateSymbolicLink(Path.Combine(_root, "link.png"), target);
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "link.png"));
+        FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "link.png"));
 
         // Assert
         Assert.Equal("invalid_attachment_path", exception.Code);
@@ -161,7 +161,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         Directory.CreateSymbolicLink(Path.Combine(_root, "linkdir"), _outside);
 
         // Act
-        var exception = Assert.Throws<FleetException>(
+        FleetException exception = Assert.Throws<FleetException>(
             () => _resolver.Read(_root, "linkdir/secret.png"));
 
         // Assert
@@ -176,7 +176,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.CreateSymbolicLink(Path.Combine(_root, "alias.png"), Path.Combine(_root, "real.png"));
 
         // Act
-        var source = _resolver.Read(_root, "alias.png");
+        AttachmentSource source = _resolver.Read(_root, "alias.png");
 
         // Assert
         Assert.Equal("real.png", source.FileName);
@@ -192,7 +192,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         Directory.CreateSymbolicLink(alias, _root);
 
         // Act
-        var source = _resolver.Read(alias, "c.png");
+        AttachmentSource source = _resolver.Read(alias, "c.png");
 
         // Assert
         Assert.Equal(new byte[] { 5 }, source.Content);
@@ -203,13 +203,13 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     {
         // Arrange
         var file = Path.Combine(_root, "big.bin");
-        using (var stream = File.Create(file))
+        using (FileStream stream = File.Create(file))
         {
             stream.SetLength(AttachmentRules.MaxByteSize + 1L);
         }
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "big.bin"));
+        FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "big.bin"));
 
         // Assert
         Assert.Equal("attachment_too_large", exception.Code);
@@ -223,7 +223,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.CreateSymbolicLink(Path.Combine(_root, "b.png"), Path.Combine(_root, "a.png"));
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "a.png"));
+        FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "a.png"));
 
         // Assert
         Assert.Equal("invalid_attachment_path", exception.Code);
@@ -238,7 +238,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.CreateSymbolicLink(loop, loop);
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "self.png"));
+        FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "self.png"));
 
         // Assert
         Assert.Equal("invalid_attachment_path", exception.Code);
@@ -253,7 +253,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.WriteAllBytes(Path.Combine(_root, "b", "x.bin"), [4]);
 
         // Act
-        var source = _resolver.Read(_root, "a/../b/./x.bin");
+        AttachmentSource source = _resolver.Read(_root, "a/../b/./x.bin");
 
         // Assert
         Assert.Equal(new byte[] { 4 }, source.Content);
@@ -264,14 +264,14 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     {
         // Arrange
         File.WriteAllBytes(Path.Combine(_root, "a.png"), [1]);
-        using var anchor = _files.Acquire(_root);
+        using IAttachmentRootAnchor anchor = _files.Acquire(_root);
         var moved = _root + "-moved";
         Directory.Move(_root, moved);
         Directory.CreateDirectory(_root);
         File.WriteAllBytes(Path.Combine(_root, "a.png"), [2]);
 
         // Act
-        using var file = anchor.OpenFile("a.png");
+        using IAttachmentSourceFile file = anchor.OpenFile("a.png");
         var buffer = new byte[4];
         var count = file.Read(buffer);
 
@@ -283,13 +283,13 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     public void Acquire_RootReplacedAfterwards_DoesNotSeeFilesOnlyInTheReplacement()
     {
         // Arrange
-        using var anchor = _files.Acquire(_root);
+        using IAttachmentRootAnchor anchor = _files.Acquire(_root);
         Directory.Move(_root, _root + "-moved");
         Directory.CreateDirectory(_root);
         File.WriteAllBytes(Path.Combine(_root, "only-new.png"), [2]);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile("only-new.png"));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile("only-new.png"));
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Missing, failure.Failure);
@@ -310,10 +310,10 @@ public sealed class AttachmentSourceResolverTests : IDisposable
                 Directory.Move(Path.Combine(_root, "sub"), Path.Combine(_root, "sub-old"));
                 Directory.CreateSymbolicLink(Path.Combine(_root, "sub"), _outside);
             });
-        using var anchor = new AnchoredAttachmentFileSystem(swap).Acquire(_root);
+        using IAttachmentRootAnchor anchor = new AnchoredAttachmentFileSystem(swap).Acquire(_root);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile("sub/x.png"));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile("sub/x.png"));
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Escapes, failure.Failure);
@@ -333,10 +333,10 @@ public sealed class AttachmentSourceResolverTests : IDisposable
                 File.Delete(Path.Combine(_root, "x.png"));
                 File.CreateSymbolicLink(Path.Combine(_root, "x.png"), Path.Combine(_outside, "x.png"));
             });
-        using var anchor = new AnchoredAttachmentFileSystem(swap).Acquire(_root);
+        using IAttachmentRootAnchor anchor = new AnchoredAttachmentFileSystem(swap).Acquire(_root);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile("x.png"));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile("x.png"));
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Escapes, failure.Failure);
@@ -346,7 +346,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     public void Acquire_MissingRoot_ReportsMissing()
     {
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => _files.Acquire(Path.Combine(_base, "nope")));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => _files.Acquire(Path.Combine(_base, "nope")));
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Missing, failure.Failure);
@@ -360,7 +360,7 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.WriteAllBytes(file, [1]);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => _files.Acquire(file));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => _files.Acquire(file));
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Missing, failure.Failure);
@@ -370,10 +370,10 @@ public sealed class AttachmentSourceResolverTests : IDisposable
     public void OpenFile_RootItself_ReportsDirectory()
     {
         // Arrange
-        using var anchor = _files.Acquire(_root);
+        using IAttachmentRootAnchor anchor = _files.Acquire(_root);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile(_root));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile(_root));
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Directory, failure.Failure);
@@ -386,29 +386,29 @@ public sealed class AttachmentSourceResolverTests : IDisposable
         File.WriteAllBytes(Path.Combine(_root, "plain"), [1]);
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "plain/inner"));
+        FleetException exception = Assert.Throws<FleetException>(() => _resolver.Read(_root, "plain/inner"));
 
         // Assert
         Assert.Equal("attachment_source_missing", exception.Code);
     }
 
-    private sealed class SwappingOps(IAnchorOps inner, string name, Action swap) : IAnchorOps
+    private sealed class SwappingOps(IAnchorOps inner, string swappedName, Action swap) : IAnchorOps
     {
         public StringComparison PathComparison => inner.PathComparison;
 
         public IAnchorNode OpenRoot(string path) => inner.OpenRoot(path);
 
-        public ChildOpen OpenChild(IAnchorNode directory, string child, bool wantDirectory)
+        public ChildOpen OpenChild(IAnchorNode directory, string name, bool wantDirectory)
         {
-            if (child == name)
+            if (name == swappedName)
             {
                 swap();
             }
 
-            return inner.OpenChild(directory, child, wantDirectory);
+            return inner.OpenChild(directory, name, wantDirectory);
         }
 
-        public string? ReadLink(IAnchorNode directory, string child) => inner.ReadLink(directory, child);
+        public string? ReadLink(IAnchorNode directory, string name) => inner.ReadLink(directory, name);
     }
 }
 
@@ -430,13 +430,13 @@ public sealed class AnchoredWalkerTests
 
     private IAttachmentSourceFile Open(string path, int maxHops = 3, int maxChanges = 2)
     {
-        var anchor = new AnchoredAttachmentFileSystem(_tree, maxHops, maxChanges).Acquire(Given);
+        IAttachmentRootAnchor anchor = new AnchoredAttachmentFileSystem(_tree, maxHops, maxChanges).Acquire(Given);
         return anchor.OpenFile(path);
     }
 
     private AttachmentOpenFailure OpenFails(string path, int maxHops = 3, int maxChanges = 2)
     {
-        var anchor = new AnchoredAttachmentFileSystem(_tree, maxHops, maxChanges).Acquire(Given);
+        IAttachmentRootAnchor anchor = new AnchoredAttachmentFileSystem(_tree, maxHops, maxChanges).Acquire(Given);
         return Assert.Throws<AttachmentOpenException>(() => anchor.OpenFile(path)).Failure;
     }
 
@@ -448,7 +448,7 @@ public sealed class AnchoredWalkerTests
         _tree.File("a/x.bin", [1, 2]);
 
         // Act
-        using var file = Open("a/x.bin");
+        using IAttachmentSourceFile file = Open("a/x.bin");
 
         // Assert
         Assert.Equal("x.bin", file.FileName);
@@ -465,7 +465,7 @@ public sealed class AnchoredWalkerTests
         var path = Path.Combine(which == "given" ? Given : Live, "x.bin");
 
         // Act
-        using var file = Open(path);
+        using IAttachmentSourceFile file = Open(path);
 
         // Assert
         Assert.Equal(new byte[] { 5 }, ReadAll(file));
@@ -480,7 +480,7 @@ public sealed class AnchoredWalkerTests
         var path = which == "other" ? Path.Combine(Other, "x.bin") : Given + "-evil" + Path.DirectorySeparatorChar + "x.bin";
 
         // Act
-        var failure = OpenFails(path);
+        AttachmentOpenFailure failure = OpenFails(path);
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Escapes, failure);
@@ -494,7 +494,7 @@ public sealed class AnchoredWalkerTests
         _tree.File("b.bin", [3]);
 
         // Act
-        using var file = Open("a/../././b.bin");
+        using IAttachmentSourceFile file = Open("a/../././b.bin");
 
         // Assert
         Assert.Equal(new byte[] { 3 }, ReadAll(file));
@@ -504,7 +504,7 @@ public sealed class AnchoredWalkerTests
     public void OpenFile_DotDotAboveRoot_Escapes()
     {
         // Act
-        var failure = OpenFails("../x.bin");
+        AttachmentOpenFailure failure = OpenFails("../x.bin");
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Escapes, failure);
@@ -519,7 +519,7 @@ public sealed class AnchoredWalkerTests
         _tree.Link("alias.bin", "d/real.bin");
 
         // Act
-        using var file = Open("alias.bin");
+        using IAttachmentSourceFile file = Open("alias.bin");
 
         // Assert
         Assert.Equal("real.bin", file.FileName);
@@ -536,7 +536,7 @@ public sealed class AnchoredWalkerTests
         _tree.Link("e/alias.bin", Path.Combine(Given, "d", "real.bin"));
 
         // Act
-        using var file = Open("e/alias.bin");
+        using IAttachmentSourceFile file = Open("e/alias.bin");
 
         // Assert
         Assert.Equal(new byte[] { 8 }, ReadAll(file));
@@ -551,7 +551,7 @@ public sealed class AnchoredWalkerTests
         _tree.Link("dl", "d");
 
         // Act
-        using var file = Open("dl/f.bin");
+        using IAttachmentSourceFile file = Open("dl/f.bin");
 
         // Assert
         Assert.Equal(new byte[] { 2 }, ReadAll(file));
@@ -567,7 +567,7 @@ public sealed class AnchoredWalkerTests
         _tree.Link("l", link);
 
         // Act
-        var failure = OpenFails("l");
+        AttachmentOpenFailure failure = OpenFails("l");
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Escapes, failure);
@@ -581,7 +581,7 @@ public sealed class AnchoredWalkerTests
         _tree.Link("b", "a");
 
         // Act
-        var failure = OpenFails("a");
+        AttachmentOpenFailure failure = OpenFails("a");
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.TooManyLinks, failure);
@@ -595,7 +595,7 @@ public sealed class AnchoredWalkerTests
         _tree.Phantom("x.bin", 1);
 
         // Act
-        using var file = Open("x.bin");
+        using IAttachmentSourceFile file = Open("x.bin");
 
         // Assert
         Assert.Equal(new byte[] { 6 }, ReadAll(file));
@@ -609,7 +609,7 @@ public sealed class AnchoredWalkerTests
         _tree.Phantom("x.bin", 100);
 
         // Act
-        var failure = OpenFails("x.bin", maxHops: 50);
+        AttachmentOpenFailure failure = OpenFails("x.bin", maxHops: 50);
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Changed, failure);
@@ -623,7 +623,7 @@ public sealed class AnchoredWalkerTests
         _tree.Vanishing("l");
 
         // Act
-        var failure = OpenFails("l");
+        AttachmentOpenFailure failure = OpenFails("l");
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Missing, failure);
@@ -637,7 +637,7 @@ public sealed class AnchoredWalkerTests
         _tree.LookupFails("l", AttachmentOpenFailure.LinkLoop);
 
         // Act
-        var failure = OpenFails("l");
+        AttachmentOpenFailure failure = OpenFails("l");
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.LinkLoop, failure);
@@ -656,7 +656,7 @@ public sealed class AnchoredWalkerTests
         _tree.Pipe("pipe");
 
         // Act
-        var failure = OpenFails(path);
+        AttachmentOpenFailure failure = OpenFails(path);
 
         // Assert
         Assert.Equal(expected, failure);
@@ -666,10 +666,10 @@ public sealed class AnchoredWalkerTests
     public void OpenFile_PathEndingWithoutAFile_ReportsDirectory()
     {
         // Arrange
-        var path = ".";
+        const string path = ".";
 
         // Act
-        var failure = OpenFails(path);
+        AttachmentOpenFailure failure = OpenFails(path);
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Directory, failure);
@@ -682,7 +682,7 @@ public sealed class AnchoredWalkerTests
         _tree.Link("up", ".");
 
         // Act
-        var failure = OpenFails("up");
+        AttachmentOpenFailure failure = OpenFails("up");
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Directory, failure);
@@ -697,10 +697,16 @@ public sealed class AnchoredWalkerTests
         // Arrange
         _tree.Dir("d");
         _tree.File("d/x.bin", [1]);
-        _tree.Lie(Path.Combine("d", "x.bin"), lie == "outside" ? Path.Combine(Other, "x.bin") : lie == "empty" ? string.Empty : Path.Combine(Live, "d-other", "x.bin"));
+        var lieLocation = lie switch
+        {
+            "outside" => Path.Combine(Other, "x.bin"),
+            "empty" => string.Empty,
+            _ => Path.Combine(Live, "d-other", "x.bin"),
+        };
+        _tree.Lie(Path.Combine("d", "x.bin"), lieLocation);
 
         // Act
-        var failure = OpenFails("d/x.bin");
+        AttachmentOpenFailure failure = OpenFails("d/x.bin");
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Escapes, failure);
@@ -717,7 +723,7 @@ public sealed class AnchoredWalkerTests
         _tree.Lie("d", Path.Combine(Other, "d"));
 
         // Act
-        var failure = OpenFails("d/x.bin");
+        AttachmentOpenFailure failure = OpenFails("d/x.bin");
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Escapes, failure);
@@ -731,7 +737,7 @@ public sealed class AnchoredWalkerTests
         _tree.Lie(string.Empty, string.Empty);
 
         // Act
-        var failure = OpenFails("x.bin");
+        AttachmentOpenFailure failure = OpenFails("x.bin");
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Escapes, failure);
@@ -745,7 +751,7 @@ public sealed class AnchoredWalkerTests
         _tree.File("a/x.bin", [1]);
 
         // Act
-        var file = Open("a/x.bin");
+        IAttachmentSourceFile file = Open("a/x.bin");
         var disposedWhileOpen = _tree.DisposedNodes;
         file.Dispose();
 
@@ -758,7 +764,7 @@ public sealed class AnchoredWalkerTests
     public void Anchor_Disposed_ReleasesTheRootHandle()
     {
         // Arrange
-        var anchor = new AnchoredAttachmentFileSystem(_tree).Acquire(Given);
+        IAttachmentRootAnchor anchor = new AnchoredAttachmentFileSystem(_tree).Acquire(Given);
 
         // Act
         anchor.Dispose();
@@ -774,6 +780,7 @@ public sealed class AnchoredWalkerTests
         private readonly Dictionary<string, string> _lies = [];
         private readonly HashSet<string> _vanishing = [];
         private readonly Dictionary<string, AttachmentOpenFailure> _lookupFailures = [];
+        private FakeNode? _opened;
 
         public StringComparison PathComparison => StringComparison.Ordinal;
 
@@ -804,19 +811,19 @@ public sealed class AnchoredWalkerTests
         public ChildOpen OpenChild(IAnchorNode directory, string name, bool wantDirectory)
         {
             var path = Path.Combine(((FakeNode)directory).Path, name);
-            if (!_entries.TryGetValue(path, out var entry))
+            if (!_entries.TryGetValue(path, out (char Kind, byte[] Bytes, string Target) entry))
             {
                 return new ChildOpen(ChildOutcome.Missing, null);
             }
 
-            if (entry.Kind == 'l' || _phantoms.TryGetValue(path, out var left) && left-- > 0 && Store(path, left))
+            if (entry.Kind == 'l' || (_phantoms.TryGetValue(path, out var left) && left-- > 0 && Store(path, left)))
             {
                 return new ChildOpen(ChildOutcome.Link, null);
             }
 
             return (wantDirectory, entry.Kind) switch
             {
-                (true, 'd') or (false, 'f') => new ChildOpen(ChildOutcome.Opened, Node(path, entry.Bytes)),
+                (true, 'd') or (false, 'f') => Opened(path, entry.Bytes),
                 (true, _) => new ChildOpen(ChildOutcome.NotDirectory, null),
                 (false, 'd') => new ChildOpen(ChildOutcome.IsDirectory, null),
                 _ => new ChildOpen(ChildOutcome.NotRegular, null),
@@ -826,7 +833,7 @@ public sealed class AnchoredWalkerTests
         public string? ReadLink(IAnchorNode directory, string name)
         {
             var path = Path.Combine(((FakeNode)directory).Path, name);
-            if (_lookupFailures.TryGetValue(path, out var failure))
+            if (_lookupFailures.TryGetValue(path, out AttachmentOpenFailure failure))
             {
                 throw new AttachmentOpenException(failure);
             }
@@ -846,6 +853,12 @@ public sealed class AnchoredWalkerTests
         }
 
         private string Full(string path) => path.Length == 0 ? live : Path.Combine(live, path.Replace('/', Path.DirectorySeparatorChar));
+
+        private ChildOpen Opened(string path, byte[] bytes)
+        {
+            _opened = Node(path, bytes);
+            return new ChildOpen(ChildOutcome.Opened, _opened);
+        }
 
         private FakeNode Node(string path, byte[] bytes)
         {
@@ -883,10 +896,10 @@ public sealed class AttachmentSourceResolverPortTests
     public void Read_ContentUpToTheCap_IsReturnedInFull(int size)
     {
         // Arrange
-        var port = new RecordingPort(new byte[size]);
+        using var port = new RecordingPort(new byte[size]);
 
         // Act
-        var source = new AttachmentSourceResolver(port).Read(Root, "a.bin");
+        AttachmentSource source = new AttachmentSourceResolver(port).Read(Root, "a.bin");
 
         // Assert
         Assert.Equal(size, source.Content.Length);
@@ -899,10 +912,10 @@ public sealed class AttachmentSourceResolverPortTests
     public void Read_ContentOnePastTheCap_IsRejected()
     {
         // Arrange
-        var port = new RecordingPort(new byte[AttachmentRules.MaxByteSize + 1]);
+        using var port = new RecordingPort(new byte[AttachmentRules.MaxByteSize + 1]);
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
+        FleetException exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
 
         // Assert
         Assert.Equal("attachment_too_large", exception.Code);
@@ -913,10 +926,10 @@ public sealed class AttachmentSourceResolverPortTests
     public void Read_FileThatKeepsGrowing_StopsAtOneByteOverTheCap()
     {
         // Arrange
-        var port = new RecordingPort(null);
+        using var port = new RecordingPort(null);
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
+        FleetException exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
 
         // Assert
         Assert.Equal("attachment_too_large", exception.Code);
@@ -927,10 +940,10 @@ public sealed class AttachmentSourceResolverPortTests
     public void Read_ShortReads_AreAssembledIntoTheFullContent()
     {
         // Arrange
-        var port = new RecordingPort([1, 2, 3, 4, 5]) { ChunkLimit = 2 };
+        using var port = new RecordingPort([1, 2, 3, 4, 5]) { ChunkLimit = 2 };
 
         // Act
-        var source = new AttachmentSourceResolver(port).Read(Root, "a.bin");
+        AttachmentSource source = new AttachmentSourceResolver(port).Read(Root, "a.bin");
 
         // Assert
         Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, source.Content);
@@ -947,10 +960,10 @@ public sealed class AttachmentSourceResolverPortTests
     public void Read_FailureFromThePort_MapsToItsStableCode(AttachmentOpenFailure failure, string code, string message)
     {
         // Arrange
-        var port = new RecordingPort([1]) { OpenFailure = new AttachmentOpenException(failure) };
+        using var port = new RecordingPort([1]) { OpenFailure = new AttachmentOpenException(failure) };
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
+        FleetException exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
 
         // Assert
         Assert.Equal(code, exception.Code);
@@ -962,10 +975,10 @@ public sealed class AttachmentSourceResolverPortTests
     public void Read_FailureWhileAcquiringTheRoot_IsMapped()
     {
         // Arrange
-        var port = new RecordingPort([1]) { AcquireFailure = new AttachmentOpenException(AttachmentOpenFailure.Missing) };
+        using var port = new RecordingPort([1]) { AcquireFailure = new AttachmentOpenException(AttachmentOpenFailure.Missing) };
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
+        FleetException exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
 
         // Assert
         Assert.Equal("attachment_source_missing", exception.Code);
@@ -976,10 +989,10 @@ public sealed class AttachmentSourceResolverPortTests
     {
         // Arrange
         var failure = new IOException("disk on fire");
-        var port = new RecordingPort([1]) { OpenFailure = failure };
+        using var port = new RecordingPort([1]) { OpenFailure = failure };
 
         // Act
-        var thrown = Assert.Throws<IOException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
+        IOException thrown = Assert.Throws<IOException>(() => new AttachmentSourceResolver(port).Read(Root, "a.bin"));
 
         // Assert
         Assert.Same(failure, thrown);
@@ -991,10 +1004,10 @@ public sealed class AttachmentSourceResolverPortTests
     public void Read_BlankPath_IsRejectedBeforeTouchingTheFileSystem(string path)
     {
         // Arrange
-        var port = new RecordingPort([1]);
+        using var port = new RecordingPort([1]);
 
         // Act
-        var exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, path));
+        FleetException exception = Assert.Throws<FleetException>(() => new AttachmentSourceResolver(port).Read(Root, path));
 
         // Assert
         Assert.Equal("invalid_attachment_path", exception.Code);
@@ -1065,14 +1078,15 @@ public sealed class HandleLocatorTests
     public void Vnode_IncompleteNativeResult_ReturnsEmpty(int returned)
     {
         // Arrange
-        var locator = new VnodePathHandleLocator((int pid, int fd, int flavor, byte[] buffer, int size) =>
+        var locator = new VnodePathHandleLocator((int _, int _, int _, byte[] buffer, int _) =>
         {
             Encoding.UTF8.GetBytes("/tmp/x").CopyTo(buffer, PathOffset);
             return returned;
         });
 
         // Act
-        var location = locator.Locate(Handle());
+        using SafeFileHandle handle = Handle();
+        var location = locator.Locate(handle);
 
         // Assert
         Assert.Equal(string.Empty, location);
@@ -1082,14 +1096,15 @@ public sealed class HandleLocatorTests
     public void Vnode_CompleteTerminatedResult_ReturnsThePath()
     {
         // Arrange
-        var locator = new VnodePathHandleLocator((int pid, int fd, int flavor, byte[] buffer, int size) =>
+        var locator = new VnodePathHandleLocator((int _, int _, int _, byte[] buffer, int size) =>
         {
             Encoding.UTF8.GetBytes("/tmp/x").CopyTo(buffer, PathOffset);
             return size;
         });
 
         // Act
-        var location = locator.Locate(Handle());
+        using SafeFileHandle handle = Handle();
+        var location = locator.Locate(handle);
 
         // Assert
         Assert.Equal("/tmp/x", location);
@@ -1099,14 +1114,15 @@ public sealed class HandleLocatorTests
     public void Vnode_PathWithoutTerminatorInsideTheReportedBytes_ReturnsEmpty()
     {
         // Arrange
-        var locator = new VnodePathHandleLocator((int pid, int fd, int flavor, byte[] buffer, int size) =>
+        var locator = new VnodePathHandleLocator((int _, int _, int _, byte[] buffer, int size) =>
         {
             Array.Fill(buffer, (byte)'a', PathOffset, buffer.Length - PathOffset);
             return size;
         });
 
         // Act
-        var location = locator.Locate(Handle());
+        using SafeFileHandle handle = Handle();
+        var location = locator.Locate(handle);
 
         // Assert
         Assert.Equal(string.Empty, location);
@@ -1118,11 +1134,12 @@ public sealed class HandleLocatorTests
     public void Vnode_MissingNativeLibrary_ReturnsEmpty(Type failure)
     {
         // Arrange
-        var locator = new VnodePathHandleLocator((int pid, int fd, int flavor, byte[] buffer, int size) =>
+        var locator = new VnodePathHandleLocator((int _, int _, int _, byte[] _, int _) =>
             throw (Exception)Activator.CreateInstance(failure)!);
 
         // Act
-        var location = locator.Locate(Handle());
+        using SafeFileHandle handle = Handle();
+        var location = locator.Locate(handle);
 
         // Assert
         Assert.Equal(string.Empty, location);
@@ -1137,13 +1154,14 @@ public sealed class HandleLocatorTests
             return;
         }
 
-        var directory = Directory.CreateTempSubdirectory("oc-fleet-fd-");
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("oc-fleet-fd-");
         try
         {
             File.CreateSymbolicLink(Path.Combine(directory.FullName, "3"), "/some/where");
 
             // Act
-            var location = new ProcFdHandleLocator(directory.FullName).Locate(Handle());
+            using SafeFileHandle handle = Handle();
+            var location = new ProcFdHandleLocator(directory.FullName).Locate(handle);
 
             // Assert
             Assert.Equal("/some/where", location);
@@ -1158,11 +1176,12 @@ public sealed class HandleLocatorTests
     public void ProcFd_NoDescriptorLink_ReturnsEmpty()
     {
         // Arrange
-        var directory = Directory.CreateTempSubdirectory("oc-fleet-fd-");
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("oc-fleet-fd-");
         try
         {
             // Act
-            var location = new ProcFdHandleLocator(directory.FullName).Locate(Handle());
+            using SafeFileHandle handle = Handle();
+            var location = new ProcFdHandleLocator(directory.FullName).Locate(handle);
 
             // Assert
             Assert.Equal(string.Empty, location);
@@ -1180,14 +1199,15 @@ public sealed class HandleLocatorTests
     public void FinalPath_StripsTheExtendedPrefix(string native, string expected)
     {
         // Arrange
-        var locator = new FinalPathHandleLocator((SafeFileHandle handle, char[] buffer, int size, int flags) =>
+        var locator = new FinalPathHandleLocator((SafeFileHandle _, char[] buffer, int _, int _) =>
         {
             native.CopyTo(0, buffer, 0, native.Length);
             return native.Length;
         });
 
         // Act
-        var location = locator.Locate(Handle());
+        using SafeFileHandle handle = Handle();
+        var location = locator.Locate(handle);
 
         // Assert
         Assert.Equal(expected, location);
@@ -1197,10 +1217,11 @@ public sealed class HandleLocatorTests
     public void FinalPath_ZeroLength_ReturnsEmpty()
     {
         // Arrange
-        var locator = new FinalPathHandleLocator((SafeFileHandle handle, char[] buffer, int size, int flags) => 0);
+        var locator = new FinalPathHandleLocator((SafeFileHandle _, char[] _, int _, int _) => 0);
 
         // Act
-        var location = locator.Locate(Handle());
+        using SafeFileHandle handle = Handle();
+        var location = locator.Locate(handle);
 
         // Assert
         Assert.Equal(string.Empty, location);
@@ -1211,7 +1232,7 @@ public sealed class HandleLocatorTests
     {
         // Arrange
         var longPath = @"C:\" + new string('a', 2000);
-        var locator = new FinalPathHandleLocator((SafeFileHandle handle, char[] buffer, int size, int flags) =>
+        var locator = new FinalPathHandleLocator((SafeFileHandle _, char[] buffer, int size, int _) =>
         {
             if (size <= longPath.Length)
             {
@@ -1223,7 +1244,8 @@ public sealed class HandleLocatorTests
         });
 
         // Act
-        var location = locator.Locate(Handle());
+        using SafeFileHandle handle = Handle();
+        var location = locator.Locate(handle);
 
         // Assert
         Assert.Equal(longPath, location);
@@ -1280,7 +1302,7 @@ public sealed class HandleLocatorTests
         // (inputs above)
 
         // Act
-        var platform = HostAttachmentFileSystem.Detect(windows, macOs);
+        AttachmentPlatform platform = HostAttachmentFileSystem.Detect(windows, macOs);
 
         // Assert
         Assert.Equal(expected, platform);
@@ -1296,7 +1318,7 @@ public sealed class HandleLocatorTests
         // (inputs above)
 
         // Act
-        var ops = HostAttachmentFileSystem.CreateOps(platform, Architecture.X64);
+        IAnchorOps ops = HostAttachmentFileSystem.CreateOps(platform, Architecture.X64);
 
         // Assert
         Assert.IsType(adapter, ops);
@@ -1306,10 +1328,10 @@ public sealed class HandleLocatorTests
     public void CreateOps_ForTheHost_ComparesPathsAsTheHostDoes()
     {
         // Arrange
-        var expected = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        StringComparison expected = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
         // Act
-        var ops = HostAttachmentFileSystem.CreateOps();
+        IAnchorOps ops = HostAttachmentFileSystem.CreateOps();
 
         // Assert
         Assert.Equal(expected, ops.PathComparison);
@@ -1369,7 +1391,8 @@ public sealed class HandleNodeTests : IDisposable
     public void Read_ConsecutiveCalls_AdvanceThroughTheFile()
     {
         // Arrange
-        using var node = new HandleNode(_scratch.OpenFile(), new FixedLocator(_scratch.FilePath));
+        using SafeFileHandle handle = _scratch.OpenFile();
+        using var node = new HandleNode(handle, new FixedLocator(_scratch.FilePath));
         var first = new byte[2];
         var second = new byte[2];
 
@@ -1387,11 +1410,11 @@ public sealed class HandleNodeTests : IDisposable
     public void Classify_UnseekableFile_IsNotRegularAndDisposed()
     {
         // Arrange
-        var handle = _scratch.OpenFile();
-        var node = new HandleNode(handle, new FixedLocator(_scratch.FilePath));
+        using SafeFileHandle handle = _scratch.OpenFile();
+        using var node = new HandleNode(handle, new FixedLocator(_scratch.FilePath));
 
         // Act
-        var result = node.Classify(wantDirectory: false, _ => throw new NotSupportedException());
+        ChildOpen result = node.Classify(wantDirectory: false, _ => throw new NotSupportedException());
 
         // Assert
         Assert.Equal(ChildOutcome.NotRegular, result.Outcome);
@@ -1407,10 +1430,11 @@ public sealed class HandleNodeTests : IDisposable
     {
         // Arrange
         var location = isDirectory ? _scratch.DirectoryPath : _scratch.FilePath;
-        var node = new HandleNode(_scratch.OpenFile(), new FixedLocator(location));
+        using SafeFileHandle handle = _scratch.OpenFile();
+        using var node = new HandleNode(handle, new FixedLocator(location));
 
         // Act
-        var result = node.Classify(wantDirectory, RandomAccess.GetLength);
+        ChildOpen result = node.Classify(wantDirectory, RandomAccess.GetLength);
 
         // Assert
         Assert.Equal(expected, result.Outcome.ToString());
@@ -1430,9 +1454,10 @@ public sealed class LinkLookupTests
         // Arrange
         string? asked = null;
         var lookup = new LinkLookup(AttachmentPlatform.Linux, entry => { asked = entry; return "t"; }, _ => true);
+        using var node = new StubNode(Dir);
 
         // Act
-        var target = lookup.Read(new StubNode(Dir), "l");
+        var target = lookup.Read(node, "l");
 
         // Assert
         Assert.Equal("t", target);
@@ -1445,9 +1470,10 @@ public sealed class LinkLookupTests
     {
         // Arrange
         var lookup = new LinkLookup(AttachmentPlatform.Linux, _ => null, _ => exists);
+        using var node = new StubNode(Dir);
 
         // Act
-        var target = lookup.Read(new StubNode(Dir), "f");
+        var target = lookup.Read(node, "f");
 
         // Assert
         Assert.Equal(expected, target);
@@ -1460,7 +1486,7 @@ public sealed class LinkLookupTests
         var lookup = new LinkLookup(AttachmentPlatform.Linux, _ => null, _ => false);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => lookup.Read(new StubNode(Dir), "f"));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => lookup.Read(new StubNode(Dir), "f"));
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Missing, failure.Failure);
@@ -1477,7 +1503,7 @@ public sealed class LinkLookupTests
         var lookup = new LinkLookup(platform, _ => throw new IOException("native", code), _ => true);
 
         // Act
-        var thrown = Assert.ThrowsAny<IOException>(() => lookup.Read(new StubNode(Dir), "l"));
+        IOException thrown = Assert.ThrowsAny<IOException>(() => lookup.Read(new StubNode(Dir), "l"));
 
         // Assert
         Assert.Equal(isLoop, thrown is AttachmentOpenException { Failure: AttachmentOpenFailure.LinkLoop });
@@ -1490,7 +1516,7 @@ public sealed class LinkLookupTests
         var lookup = new LinkLookup(AttachmentPlatform.Linux, _ => "t", _ => true);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => lookup.Read(new StubNode(string.Empty), "l"));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => lookup.Read(new StubNode(string.Empty), "l"));
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Escapes, failure.Failure);
@@ -1502,10 +1528,11 @@ public sealed class LinkLookupTests
         // Arrange
         using var scratch = new ScratchHandles();
         var lookup = LinkLookup.Host(AttachmentPlatform.Linux);
+        using var directory = new StubNode(scratch.DirectoryPath);
 
         // Act
-        var existing = lookup.Read(new StubNode(scratch.DirectoryPath), "file.bin");
-        var missing = Assert.Throws<AttachmentOpenException>(() => lookup.Read(new StubNode(scratch.DirectoryPath), "nope"));
+        var existing = lookup.Read(directory, "file.bin");
+        AttachmentOpenException missing = Assert.Throws<AttachmentOpenException>(() => lookup.Read(new StubNode(scratch.DirectoryPath), "nope"));
 
         // Assert
         Assert.Null(existing);
@@ -1545,10 +1572,10 @@ public sealed class UnixAnchorOpsTests : IDisposable
     public void PathComparison_IsOrdinal()
     {
         // Arrange
-        var ops = Ops();
+        UnixAnchorOps ops = Ops();
 
         // Act
-        var comparison = ops.PathComparison;
+        StringComparison comparison = ops.PathComparison;
 
         // Assert
         Assert.Equal(StringComparison.Ordinal, comparison);
@@ -1558,10 +1585,10 @@ public sealed class UnixAnchorOpsTests : IDisposable
     public void OpenRoot_Success_HoldsTheDescriptorWithItsLocation()
     {
         // Arrange
-        var ops = Ops(location: "/live");
+        UnixAnchorOps ops = Ops(location: "/live");
 
         // Act
-        using var node = ops.OpenRoot("/given");
+        using IAnchorNode node = ops.OpenRoot("/given");
 
         // Assert
         Assert.Equal("/live", node.Location);
@@ -1575,10 +1602,10 @@ public sealed class UnixAnchorOpsTests : IDisposable
     public void OpenRoot_KnownErrno_MapsToAFailure(AttachmentPlatform platform, int errno, AttachmentOpenFailure expected)
     {
         // Arrange
-        var ops = Ops(open: (_, _) => Fail(errno), platform: platform);
+        UnixAnchorOps ops = Ops(open: (_, _) => Fail(errno), platform: platform);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenRoot("/given"));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenRoot("/given"));
 
         // Assert
         Assert.Equal(expected, failure.Failure);
@@ -1591,10 +1618,10 @@ public sealed class UnixAnchorOpsTests : IDisposable
     public void OpenRoot_OtherErrno_PropagatesAsAnIoFailure(AttachmentPlatform platform, int errno)
     {
         // Arrange
-        var ops = Ops(open: (_, _) => Fail(errno), platform: platform);
+        UnixAnchorOps ops = Ops(open: (_, _) => Fail(errno), platform: platform);
 
         // Act
-        var thrown = Assert.Throws<IOException>(() => ops.OpenRoot("/given"));
+        IOException thrown = Assert.Throws<IOException>(() => ops.OpenRoot("/given"));
 
         // Assert
         Assert.IsNotType<AttachmentOpenException>(thrown);
@@ -1605,11 +1632,11 @@ public sealed class UnixAnchorOpsTests : IDisposable
     public void OpenChild_RegularFile_IsOpenedWithItsLocation()
     {
         // Arrange
-        var ops = Ops(location: _scratch.FilePath);
-        using var root = ops.OpenRoot("/given");
+        UnixAnchorOps ops = Ops(location: _scratch.FilePath);
+        using IAnchorNode root = ops.OpenRoot("/given");
 
         // Act
-        var child = ops.OpenChild(root, "file.bin", wantDirectory: false);
+        ChildOpen child = ops.OpenChild(root, "file.bin", wantDirectory: false);
 
         // Assert
         Assert.Equal(ChildOutcome.Opened, child.Outcome);
@@ -1621,11 +1648,11 @@ public sealed class UnixAnchorOpsTests : IDisposable
     public void OpenChild_FileWhereADirectoryIsWanted_IsNotADirectory()
     {
         // Arrange
-        var ops = Ops(location: _scratch.FilePath);
-        using var root = ops.OpenRoot("/given");
+        UnixAnchorOps ops = Ops(location: _scratch.FilePath);
+        using IAnchorNode root = ops.OpenRoot("/given");
 
         // Act
-        var child = ops.OpenChild(root, "file.bin", wantDirectory: true);
+        ChildOpen child = ops.OpenChild(root, "file.bin", wantDirectory: true);
 
         // Assert
         Assert.Equal(ChildOutcome.NotDirectory, child.Outcome);
@@ -1639,11 +1666,11 @@ public sealed class UnixAnchorOpsTests : IDisposable
     public void OpenChild_KnownErrno_MapsToAnOutcome(AttachmentPlatform platform, int errno, string expected)
     {
         // Arrange
-        var ops = Ops(openAt: (_, _, _) => Fail(errno), platform: platform);
-        using var root = ops.OpenRoot("/given");
+        UnixAnchorOps ops = Ops(openAt: (_, _, _) => Fail(errno), platform: platform);
+        using IAnchorNode root = ops.OpenRoot("/given");
 
         // Act
-        var child = ops.OpenChild(root, "x", wantDirectory: false);
+        ChildOpen child = ops.OpenChild(root, "x", wantDirectory: false);
 
         // Assert
         Assert.Equal(expected, child.Outcome.ToString());
@@ -1657,11 +1684,11 @@ public sealed class UnixAnchorOpsTests : IDisposable
     public void OpenChild_OtherErrno_PropagatesAsAnIoFailure(AttachmentPlatform platform, int errno)
     {
         // Arrange
-        var ops = Ops(openAt: (_, _, _) => Fail(errno), platform: platform);
-        using var root = ops.OpenRoot("/given");
+        UnixAnchorOps ops = Ops(openAt: (_, _, _) => Fail(errno), platform: platform);
+        using IAnchorNode root = ops.OpenRoot("/given");
 
         // Act
-        var thrown = Assert.Throws<IOException>(() => ops.OpenChild(root, "x", wantDirectory: false));
+        IOException thrown = Assert.Throws<IOException>(() => ops.OpenChild(root, "x", wantDirectory: false));
 
         // Assert
         Assert.Equal(errno, thrown.HResult);
@@ -1671,8 +1698,8 @@ public sealed class UnixAnchorOpsTests : IDisposable
     public void ReadLink_UsesTheSharedLookupOnTheHeldDirectory()
     {
         // Arrange
-        var ops = Ops(location: _scratch.DirectoryPath);
-        using var root = ops.OpenRoot("/given");
+        UnixAnchorOps ops = Ops(location: _scratch.DirectoryPath);
+        using IAnchorNode root = ops.OpenRoot("/given");
 
         // Act
         var target = ops.ReadLink(root, "l");
@@ -1712,10 +1739,10 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void PathComparison_IgnoresCase()
     {
         // Arrange
-        var ops = Ops();
+        WindowsAnchorOps ops = Ops();
 
         // Act
-        var comparison = ops.PathComparison;
+        StringComparison comparison = ops.PathComparison;
 
         // Assert
         Assert.Equal(StringComparison.OrdinalIgnoreCase, comparison);
@@ -1725,10 +1752,10 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void OpenRoot_Directory_IsHeldWithItsLocation()
     {
         // Arrange
-        var ops = Ops(location: _scratch.DirectoryPath);
+        WindowsAnchorOps ops = Ops(location: _scratch.DirectoryPath);
 
         // Act
-        using var node = ops.OpenRoot("C:\\given");
+        using IAnchorNode node = ops.OpenRoot("C:\\given");
 
         // Assert
         Assert.Equal(_scratch.DirectoryPath, node.Location);
@@ -1738,11 +1765,11 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void OpenRoot_HandleThatIsNotADirectory_IsMissingAndDisposed()
     {
         // Arrange
-        var handle = _scratch.OpenFile();
-        var ops = Ops(location: _scratch.FilePath, createFile: (_, _, _, _, _, _, _) => handle);
+        using SafeFileHandle handle = _scratch.OpenFile();
+        WindowsAnchorOps ops = Ops(location: _scratch.FilePath, createFile: (_, _, _, _, _, _, _) => handle);
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenRoot("C:\\given"));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenRoot("C:\\given"));
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.Missing, failure.Failure);
@@ -1757,10 +1784,10 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void OpenRoot_KnownCreateFileError_MapsToAFailure(int error, AttachmentOpenFailure expected)
     {
         // Arrange
-        var ops = Ops(createFile: (_, _, _, _, _, _, _) => Invalid(error));
+        WindowsAnchorOps ops = Ops(createFile: (_, _, _, _, _, _, _) => Invalid(error));
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenRoot("C:\\given"));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenRoot("C:\\given"));
 
         // Assert
         Assert.Equal(expected, failure.Failure);
@@ -1770,10 +1797,10 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void OpenRoot_OtherCreateFileError_PropagatesAsAnIoFailure()
     {
         // Arrange
-        var ops = Ops(createFile: (_, _, _, _, _, _, _) => Invalid(5));
+        WindowsAnchorOps ops = Ops(createFile: (_, _, _, _, _, _, _) => Invalid(5));
 
         // Act
-        var thrown = Assert.Throws<IOException>(() => ops.OpenRoot("C:\\given"));
+        IOException thrown = Assert.Throws<IOException>(() => ops.OpenRoot("C:\\given"));
 
         // Assert
         Assert.IsNotType<AttachmentOpenException>(thrown);
@@ -1786,10 +1813,10 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void OpenChild_EntryGone_IsMissing(Type failure)
     {
         // Arrange
-        var ops = Ops(attributesOf: _ => throw (Exception)Activator.CreateInstance(failure)!);
+        WindowsAnchorOps ops = Ops(attributesOf: _ => throw (Exception)Activator.CreateInstance(failure)!);
 
         // Act
-        var child = ops.OpenChild(_directory, "x", wantDirectory: false);
+        ChildOpen child = ops.OpenChild(_directory, "x", wantDirectory: false);
 
         // Assert
         Assert.Equal(ChildOutcome.Missing, child.Outcome);
@@ -1801,10 +1828,10 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void OpenChild_ReparsePoint_IsALink(FileAttributes attributes)
     {
         // Arrange
-        var ops = Ops(attributesOf: _ => attributes);
+        WindowsAnchorOps ops = Ops(attributesOf: _ => attributes);
 
         // Act
-        var child = ops.OpenChild(_directory, "x", wantDirectory: false);
+        ChildOpen child = ops.OpenChild(_directory, "x", wantDirectory: false);
 
         // Assert
         Assert.Equal(ChildOutcome.Link, child.Outcome);
@@ -1816,10 +1843,10 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void OpenChild_WrongKind_IsReported(bool wantDirectory, FileAttributes attributes, string expected)
     {
         // Arrange
-        var ops = Ops(attributesOf: _ => attributes);
+        WindowsAnchorOps ops = Ops(attributesOf: _ => attributes);
 
         // Act
-        var child = ops.OpenChild(_directory, "x", wantDirectory);
+        ChildOpen child = ops.OpenChild(_directory, "x", wantDirectory);
 
         // Assert
         Assert.Equal(expected, child.Outcome.ToString());
@@ -1831,13 +1858,13 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     {
         // Arrange
         string? opened = null;
-        var ops = Ops(
+        WindowsAnchorOps ops = Ops(
             location: _scratch.DirectoryPath,
-            attributesOf: _ => FileAttributes.Directory,
-            createFile: (path, _, _, _, _, _, _) => { opened = path; return _scratch.OpenFile(); });
+            createFile: (path, _, _, _, _, _, _) => { opened = path; return _scratch.OpenFile(); },
+            attributesOf: _ => FileAttributes.Directory);
 
         // Act
-        var child = ops.OpenChild(_directory, "sub", wantDirectory: true);
+        ChildOpen child = ops.OpenChild(_directory, "sub", wantDirectory: true);
 
         // Assert
         Assert.Equal(ChildOutcome.Opened, child.Outcome);
@@ -1849,10 +1876,10 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void OpenChild_RegularFile_IsOpenedForReading()
     {
         // Arrange
-        var ops = Ops(location: _scratch.FilePath);
+        WindowsAnchorOps ops = Ops(location: _scratch.FilePath);
 
         // Act
-        var child = ops.OpenChild(_directory, "x", wantDirectory: false);
+        ChildOpen child = ops.OpenChild(_directory, "x", wantDirectory: false);
 
         // Assert
         Assert.Equal(ChildOutcome.Opened, child.Outcome);
@@ -1865,10 +1892,10 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void OpenChild_FileGoneBeforeOpen_IsMissing(Type failure)
     {
         // Arrange
-        var ops = Ops(openRead: _ => throw (Exception)Activator.CreateInstance(failure)!);
+        WindowsAnchorOps ops = Ops(openRead: _ => throw (Exception)Activator.CreateInstance(failure)!);
 
         // Act
-        var child = ops.OpenChild(_directory, "x", wantDirectory: false);
+        ChildOpen child = ops.OpenChild(_directory, "x", wantDirectory: false);
 
         // Assert
         Assert.Equal(ChildOutcome.Missing, child.Outcome);
@@ -1878,10 +1905,10 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void OpenChild_NativeLoopWhileOpening_IsALoop()
     {
         // Arrange
-        var ops = Ops(openRead: _ => throw new IOException("loop", 1921));
+        WindowsAnchorOps ops = Ops(openRead: _ => throw new IOException("loop", 1921));
 
         // Act
-        var failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenChild(_directory, "x", wantDirectory: false));
+        AttachmentOpenException failure = Assert.Throws<AttachmentOpenException>(() => ops.OpenChild(_directory, "x", wantDirectory: false));
 
         // Assert
         Assert.Equal(AttachmentOpenFailure.LinkLoop, failure.Failure);
@@ -1891,10 +1918,10 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void OpenChild_UnrelatedIoFailureWhileOpening_Propagates()
     {
         // Arrange
-        var ops = Ops(openRead: _ => throw new IOException("denied", 5));
+        WindowsAnchorOps ops = Ops(openRead: _ => throw new IOException("denied", 5));
 
         // Act
-        var thrown = Assert.Throws<IOException>(() => ops.OpenChild(_directory, "x", wantDirectory: false));
+        IOException thrown = Assert.Throws<IOException>(() => ops.OpenChild(_directory, "x", wantDirectory: false));
 
         // Assert
         Assert.IsNotType<AttachmentOpenException>(thrown);
@@ -1904,7 +1931,7 @@ public sealed class WindowsAnchorOpsTests : IDisposable
     public void ReadLink_UsesTheSharedLookup()
     {
         // Arrange
-        var ops = Ops();
+        WindowsAnchorOps ops = Ops();
 
         // Act
         var target = ops.ReadLink(_directory, "l");

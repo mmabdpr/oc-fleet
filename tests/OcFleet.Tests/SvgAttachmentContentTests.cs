@@ -20,7 +20,7 @@ public sealed class SvgAttachmentContentTests
     {
         var content = File.ReadAllBytes(Path.Combine(ScreenshotDirectory(), fileName));
 
-        var error = Record.Exception(() => SvgAttachmentContent.Validate(content));
+        Exception error = Record.Exception(() => SvgAttachmentContent.Validate(content));
 
         Assert.Null(error);
     }
@@ -35,7 +35,7 @@ public sealed class SvgAttachmentContentTests
             + """<g font-family="monospace" font-size="14" font-weight="bold">"""
             + """<text x="1" y="1" xml:space="preserve"><tspan><![CDATA[<a>]]></tspan></text></g><svg/></svg>""");
 
-        var error = Record.Exception(() => SvgAttachmentContent.Validate(content));
+        Exception error = Record.Exception(() => SvgAttachmentContent.Validate(content));
 
         Assert.Null(error);
     }
@@ -55,7 +55,7 @@ public sealed class SvgAttachmentContentTests
     [InlineData(Open + "&undeclared;</svg>")]
     [InlineData("""<?xml-stylesheet href="a.css"?><svg xmlns="http://www.w3.org/2000/svg"/>""")]
     [InlineData("""<g xmlns="http://www.w3.org/2000/svg"/>""")]
-    [InlineData("""<svg/>""")]
+    [InlineData("<svg/>")]
     [InlineData("""<svg xmlns="http://www.w3.org/1999/xhtml"/>""")]
     [InlineData(Open + """<rect xmlns="urn:other"/></svg>""")]
     [InlineData("""<svg xmlns="http://www.w3.org/2000/svg" xmlns:l="http://www.w3.org/1999/xlink" l:href="a"/>""")]
@@ -69,7 +69,7 @@ public sealed class SvgAttachmentContentTests
     {
         var content = Encoding.UTF8.GetBytes(svg);
 
-        var error = Assert.Throws<FleetException>(() => SvgAttachmentContent.Validate(content));
+        FleetException error = Assert.Throws<FleetException>(() => SvgAttachmentContent.Validate(content));
 
         Assert.Equal("invalid_attachment_content", error.Code);
     }
@@ -79,7 +79,7 @@ public sealed class SvgAttachmentContentTests
     {
         var content = Encoding.UTF8.GetBytes(Open + "<secretmarker></svg>");
 
-        var error = Assert.Throws<FleetException>(() => SvgAttachmentContent.Validate(content));
+        FleetException error = Assert.Throws<FleetException>(() => SvgAttachmentContent.Validate(content));
 
         Assert.DoesNotContain("secretmarker", error.Message, StringComparison.Ordinal);
     }
