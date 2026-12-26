@@ -15,6 +15,8 @@ import {
     UI_ISOLATION_RUN_ENV,
     type IsolationMarker,
     type IsolationRuntimeProbe,
+    type ProcessCommand,
+    type ProcessRunner,
 } from "./e2e/harness/runtime-isolation.ts"
 
 // Boundary kinds (R-0003): state-based unit tests for the owned verifier and
@@ -342,43 +344,72 @@ test("readSystemFile treats a missing file as absent", () => {
     }
 })
 
-test("readMacVirtualization reports a virtualized kernel from the sysctl answer", () => {
+test("readMacVirtualization queries the fixed system sysctl executable by default", () => {
     // Arrange
-    const directory = mkdtempSync(join(tmpdir(), "oc-fleet-sysctl-"))
-    const sysctl = join(directory, "sysctl")
-    writeFileSync(sysctl, "#!/bin/sh\nprintf '1\\n'\n", { mode: 0o755 })
-
-    try {
-        // Act
-        const result = readMacVirtualization(sysctl)
-
-        // Assert
-        assert.equal(result, "hypervisor")
-    } finally {
-        rmSync(directory, { recursive: true, force: true })
+    const commands: ProcessCommand[] = []
+    const run: ProcessRunner = (command) => {
+        commands.push(command)
+        return "0\n"
     }
+
+    // Act
+    const result = readMacVirtualization(undefined, run)
+
+    // Assert
+    assert.equal(result, null)
+    assert.deepEqual(commands, [{ executable: "/usr/sbin/sysctl", args: ["-n", "kern.hv_vmm_present"] }])
 })
 
-test("readMacVirtualization reports bare metal when the sysctl answer is zero", () => {
-    // Arrange
-    const directory = mkdtempSync(join(tmpdir(), "oc-fleet-sysctl-"))
-    const sysctl = join(directory, "sysctl")
-    writeFileSync(sysctl, "#!/bin/sh\nprintf '0\\n'\n", { mode: 0o755 })
+test(
+    "readMacVirtualization reports a virtualized kernel from a non-executable sysctl fixture",
+    { skip: process.platform === "win32" },
+    () => {
+        // Arrange
+        const directory = mkdtempSync(join(tmpdir(), "oc-fleet-sysctl-"))
+        const script = join(directory, "sysctl")
+        writeFileSync(script, "printf '1\\n'\n", "utf8")
+        const command: ProcessCommand = { executable: "/bin/sh", args: [script] }
 
-    try {
-        // Act
-        const result = readMacVirtualization(sysctl)
+        try {
+            // Act
+            const result = readMacVirtualization(command)
 
-        // Assert
-        assert.equal(result, null)
-    } finally {
-        rmSync(directory, { recursive: true, force: true })
-    }
-})
+            // Assert
+            assert.equal(result, "hypervisor")
+        } finally {
+            rmSync(directory, { recursive: true, force: true })
+        }
+    },
+)
+
+test(
+    "readMacVirtualization reports bare metal from a non-executable sysctl fixture",
+    { skip: process.platform === "win32" },
+    () => {
+        // Arrange
+        const directory = mkdtempSync(join(tmpdir(), "oc-fleet-sysctl-"))
+        const script = join(directory, "sysctl")
+        writeFileSync(script, "printf '0\\n'\n", "utf8")
+        const command: ProcessCommand = { executable: "/bin/sh", args: [script] }
+
+        try {
+            // Act
+            const result = readMacVirtualization(command)
+
+            // Assert
+            assert.equal(result, null)
+        } finally {
+            rmSync(directory, { recursive: true, force: true })
+        }
+    },
+)
 
 test("readMacVirtualization reports no signal when sysctl cannot run", () => {
+    // Arrange
+    const command: ProcessCommand = { executable: "/nonexistent/oc-fleet-sysctl", args: ["-n", "kern.hv_vmm_present"] }
+
     // Act
-    const result = readMacVirtualization("/nonexistent/oc-fleet-sysctl")
+    const result = readMacVirtualization(command)
 
     // Assert
     assert.equal(result, null)
