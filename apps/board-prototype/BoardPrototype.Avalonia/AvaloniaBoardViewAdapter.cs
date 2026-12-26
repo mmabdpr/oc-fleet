@@ -136,7 +136,7 @@ internal static class AvaloniaBoardViewAdapter
             Orientation = Orientation.Horizontal,
             Spacing = 12,
         };
-        foreach (var column in view.Columns)
+        foreach (BoardColumnView column in view.Columns)
         {
             columns.Children.Add(BuildColumn(column, actions));
         }
@@ -151,13 +151,13 @@ internal static class AvaloniaBoardViewAdapter
         var body = new Grid
         {
             ColumnDefinitions = view.Detail is null
-                ? new ColumnDefinitions("*")
-                : new ColumnDefinitions("*,Auto"),
+                ? [with("*")]
+                : [with("*,Auto")],
         };
         body.Children.Add(boardScroll);
         if (view.Detail is { } detail)
         {
-            var panel = BuildDetail(detail, actions);
+            Border panel = BuildDetail(detail, actions);
             Grid.SetColumn(panel, 1);
             body.Children.Add(panel);
         }
@@ -171,7 +171,7 @@ internal static class AvaloniaBoardViewAdapter
 
         var layout = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto"),
+            RowDefinitions = [with("Auto,Auto,*,Auto")],
             RowSpacing = 12,
         };
         layout.Children.Add(header);
@@ -193,7 +193,7 @@ internal static class AvaloniaBoardViewAdapter
 
     private static Border BuildColumn(BoardColumnView column, BoardViewActions actions)
     {
-        var accent = AccentBrush(column.AccentKey);
+        IBrush accent = AccentBrush(column.AccentKey);
         var label = new TextBlock
         {
             Text = column.Heading,
@@ -211,12 +211,12 @@ internal static class AvaloniaBoardViewAdapter
         };
         var header = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnDefinitions = [with("*,Auto")],
             Children = { label, count },
         };
         Grid.SetColumn(count, 1);
 
-        var options = column.SortOptions;
+        IReadOnlyList<BoardSortOptionView> options = column.SortOptions;
         var combo = new ComboBox
         {
             ItemsSource = options.Select(option => option.Label).ToArray(),
@@ -287,7 +287,7 @@ internal static class AvaloniaBoardViewAdapter
         }
         else
         {
-            foreach (var card in column.Cards)
+            foreach (BoardCardView card in column.Cards)
             {
                 stack.Children.Add(BuildCard(card, accent, actions));
             }
@@ -404,7 +404,7 @@ internal static class AvaloniaBoardViewAdapter
             TextWrapping = TextWrapping.Wrap,
         });
 
-        foreach (var group in detail.MetaGroups)
+        foreach (BoardDetailMetaGroupView group in detail.MetaGroups)
         {
             stack.Children.Add(new TextBlock
             {
@@ -414,11 +414,11 @@ internal static class AvaloniaBoardViewAdapter
                 FontWeight = FontWeight.SemiBold,
                 Foreground = Muted,
             });
-            foreach (var field in group.Fields)
+            foreach (BoardDetailFieldView field in group.Fields)
             {
                 var row = new Grid
                 {
-                    ColumnDefinitions = new ColumnDefinitions("108,*"),
+                    ColumnDefinitions = [with("108,*")],
                 };
                 var label = new TextBlock
                 {
@@ -440,7 +440,7 @@ internal static class AvaloniaBoardViewAdapter
             }
         }
 
-        foreach (var section in detail.Sections)
+        foreach (BoardDetailSectionView section in detail.Sections)
         {
             var sectionStack = new StackPanel { Spacing = 4 };
             sectionStack.Children.Add(new TextBlock
