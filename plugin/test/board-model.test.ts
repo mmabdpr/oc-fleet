@@ -11,7 +11,6 @@ import {
     availableTaskActions as sharedAvailableTaskActions,
     TASK_ACTION_LABELS as SHARED_TASK_ACTION_LABELS,
 } from "../src/ui-actions.ts"
-import { riskRole as sharedRiskRole } from "../src/tui-format.ts"
 import { projectGlossary } from "../src/glossary-view.ts"
 import {
     displayWidth as sharedDisplayWidth,

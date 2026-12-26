@@ -2304,9 +2304,10 @@ describe("gui board interactions (collaboration tests)", () => {
             tasks: [
                 boardTask({ id: "T-0001", title: "Alpha", tags: ["gui"] }),
                 boardTask({ id: "T-0002", title: "Beta" }),
+                boardTask({ id: "T-0003", title: "Toml", tags: ["gui"] }),
             ],
         })
-        harness.dialogs.prompt.mockResolvedValueOnce("gui").mockResolvedValueOnce("")
+        harness.dialogs.prompt.mockResolvedValueOnce("gui").mockResolvedValueOnce("a")
         const mounted = mount(() => <Board ctx={harness.shell} session={session()} />)
         try {
             await flush()
@@ -2319,7 +2320,9 @@ describe("gui board interactions (collaboration tests)", () => {
 
             // Assert
             expect(hasButton(mounted.container, "Tags: #gui")).toBe(true)
+            expect(mounted.container.textContent).toContain("Alpha")
             expect(mounted.container.textContent).not.toContain("Beta")
+            expect(mounted.container.textContent).not.toContain("Toml")
         } finally {
             mounted.dispose()
         }

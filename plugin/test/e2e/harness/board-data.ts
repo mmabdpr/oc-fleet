@@ -50,6 +50,7 @@ function makeTask(overrides: Partial<BoardTask> & Pick<BoardTask, "id" | "title"
         verified: false,
         lease_expired: false,
         can_finish: false,
+        tags: [],
         ...overrides,
     }
 }
