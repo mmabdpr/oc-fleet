@@ -8,6 +8,10 @@ namespace OcFleet.Tests;
 [CollectionDefinition(Name, DisableParallelization = true)]
 public sealed class LoggingBenchmarkSuite
 {
+    private LoggingBenchmarkSuite()
+    {
+    }
+
     public const string Name = "LoggingBenchmarks";
 }
 
@@ -29,11 +33,11 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
     public async Task DisabledAdmissionIsAllocationFreeAndFast()
     {
         // Arrange
-        await using var pipeline = LoggingPipelineTests.CreatePipeline(
+        await using LogPipeline pipeline = LoggingPipelineTests.CreatePipeline(
             new TestLogSink(),
             LoggingPipelineTests.Options(minimumLevel: LogLevel.Fatal));
-        var spec = LoggingPipelineTests.FlushSpec();
-        var context = LoggingFixtures.Context();
+        LogEventSpec spec = LoggingPipelineTests.FlushSpec();
+        OperationContext context = LoggingFixtures.Context();
         WarmUntilAllocationFree(pipeline, spec, context);
         var noGc = GC.TryStartNoGCRegion(1_000_000);
 
@@ -60,7 +64,7 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
             Environment.GetEnvironmentVariable("OC_FLEET_STRICT_PERF"),
             "1",
             StringComparison.Ordinal);
-        var budget = strict
+        TimeSpan budget = strict
             ? TimeSpan.FromMilliseconds(20)
             : TimeSpan.FromSeconds(2);
         Assert.True(
@@ -99,9 +103,9 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
     {
         // Arrange
         var sink = new TestLogSink();
-        await using var pipeline = LoggingPipelineTests.CreatePipeline(sink);
-        var spec = LoggingPipelineTests.FlushSpec();
-        var context = LoggingFixtures.Context();
+        await using LogPipeline pipeline = LoggingPipelineTests.CreatePipeline(sink);
+        LogEventSpec spec = LoggingPipelineTests.FlushSpec();
+        OperationContext context = LoggingFixtures.Context();
         for (var warmup = 0; warmup < 2_000; warmup++)
         {
             pipeline.TryEmit(spec, context);
@@ -114,9 +118,7 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
         var dropped = 0;
         var accepted = 0;
         var p99Ticks = long.MaxValue;
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
+        CollectGarbage();
         var noGc = false;
         try
         {
@@ -137,25 +139,13 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
                 samples.Clear();
                 for (var chunk = 0; chunk < 20; chunk++)
                 {
-                    for (var index = 0; index < 100; index++)
-                    {
-                        var start = Stopwatch.GetTimestamp();
-                        var admission = pipeline.TryEmit(spec, context);
-                        var elapsed = Stopwatch.GetTimestamp() - start;
-                        if (admission == LogAdmission.Accepted)
-                        {
-                            samples.Add(elapsed);
-                        }
-                        else if (admission == LogAdmission.Filtered)
-                        {
-                            filtered++;
-                        }
-                        else
-                        {
-                            dropped++;
-                        }
-                    }
-
+                    (int Filtered, int Dropped) sampled = SampleChunk(
+                        pipeline,
+                        spec,
+                        context,
+                        samples);
+                    filtered += sampled.Filtered;
+                    dropped += sampled.Dropped;
                     await pipeline.FlushAsync();
                 }
 
@@ -183,7 +173,7 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
             Environment.GetEnvironmentVariable("OC_FLEET_STRICT_PERF"),
             "1",
             StringComparison.Ordinal);
-        var budget = strict
+        TimeSpan budget = strict
             ? TimeSpan.FromMicroseconds(20)
             : TimeSpan.FromMilliseconds(20);
         Assert.True(
@@ -201,11 +191,11 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
     public async Task FilteredAdmissionKeepsItsOwnP99Ceiling()
     {
         // Arrange
-        await using var pipeline = LoggingPipelineTests.CreatePipeline(
+        await using LogPipeline pipeline = LoggingPipelineTests.CreatePipeline(
             new TestLogSink(),
             LoggingPipelineTests.Options(minimumLevel: LogLevel.Fatal));
-        var spec = LoggingPipelineTests.FlushSpec();
-        var context = LoggingFixtures.Context();
+        LogEventSpec spec = LoggingPipelineTests.FlushSpec();
+        OperationContext context = LoggingFixtures.Context();
         for (var warmup = 0; warmup < 2_000; warmup++)
         {
             pipeline.TryEmit(spec, context);
@@ -232,7 +222,7 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
             Environment.GetEnvironmentVariable("OC_FLEET_STRICT_PERF"),
             "1",
             StringComparison.Ordinal);
-        var budget = strict
+        TimeSpan budget = strict
             ? TimeSpan.FromMicroseconds(20)
             : TimeSpan.FromMilliseconds(20);
         Assert.True(
@@ -247,9 +237,9 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
     {
         // Arrange
         var sink = new TestLogSink();
-        await using var pipeline = LoggingPipelineTests.CreatePipeline(sink);
-        var spec = LoggingPipelineTests.FlushSpec();
-        var context = LoggingFixtures.Context();
+        await using LogPipeline pipeline = LoggingPipelineTests.CreatePipeline(sink);
+        LogEventSpec spec = LoggingPipelineTests.FlushSpec();
+        OperationContext context = LoggingFixtures.Context();
         var accepted = 0;
         var stopwatch = Stopwatch.StartNew();
 
@@ -288,22 +278,22 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
         // Arrange
         const int recordCount = 20_000;
         const int chunk = 100;
-        await using var pipeline = LoggingPipelineTests.CreatePipeline(
+        await using LogPipeline pipeline = LoggingPipelineTests.CreatePipeline(
             new NullLogSink(),
             LoggingPipelineTests.Options());
-        var spec = LoggingPipelineTests.FlushSpec();
-        var context = LoggingFixtures.Context();
+        LogEventSpec spec = LoggingPipelineTests.FlushSpec();
+        OperationContext context = LoggingFixtures.Context();
         for (var warmup = 0; warmup < 1_000; warmup++)
         {
             pipeline.TryEmit(spec, context);
         }
 
         await pipeline.FlushAsync();
-        var statsBefore = pipeline.Stats();
+        LogPipelineStats statsBefore = pipeline.Stats();
         CollectGarbage();
         var retainedBefore = GC.GetTotalMemory(forceFullCollection: true);
         var process = Process.GetCurrentProcess();
-        var processorBefore = process.TotalProcessorTime;
+        TimeSpan processorBefore = process.TotalProcessorTime;
         var accepted = 0;
 
         // Act
@@ -320,10 +310,10 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
             await pipeline.FlushAsync();
         }
 
-        var processor = process.TotalProcessorTime - processorBefore;
+        TimeSpan processor = process.TotalProcessorTime - processorBefore;
         CollectGarbage();
         var retained = GC.GetTotalMemory(forceFullCollection: true) - retainedBefore;
-        var stats = pipeline.Stats();
+        LogPipelineStats stats = pipeline.Stats();
 
         // Assert
         Assert.True(accepted > 0);
@@ -358,11 +348,11 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
         const int attempts = 4_000;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { AppendGate = gate };
-        await using var pipeline = LoggingPipelineTests.CreatePipeline(
+        await using LogPipeline pipeline = LoggingPipelineTests.CreatePipeline(
             sink,
             LoggingPipelineTests.Options(drainTimeout: TimeSpan.FromSeconds(2)));
-        var spec = LoggingPipelineTests.FlushSpec();
-        var context = LoggingFixtures.Context();
+        LogEventSpec spec = LoggingPipelineTests.FlushSpec();
+        OperationContext context = LoggingFixtures.Context();
         CollectGarbage();
         var retainedBefore = GC.GetTotalMemory(forceFullCollection: true);
         var accepted = 0;
@@ -374,7 +364,7 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
             // Act
             for (var index = 0; index < attempts; index++)
             {
-                var admission = pipeline.TryEmit(spec, context);
+                LogAdmission admission = pipeline.TryEmit(spec, context);
                 if (admission == LogAdmission.Accepted)
                 {
                     accepted++;
@@ -429,10 +419,40 @@ public sealed class LoggingBenchmarkTests(ITestOutputHelper output)
         "1",
         StringComparison.Ordinal);
 
+    private static (int Filtered, int Dropped) SampleChunk(
+        LogPipeline pipeline,
+        LogEventSpec spec,
+        OperationContext context,
+        List<long> samples)
+    {
+        var filtered = 0;
+        var dropped = 0;
+        for (var index = 0; index < 100; index++)
+        {
+            var start = Stopwatch.GetTimestamp();
+            LogAdmission admission = pipeline.TryEmit(spec, context);
+            var elapsed = Stopwatch.GetTimestamp() - start;
+            if (admission == LogAdmission.Accepted)
+            {
+                samples.Add(elapsed);
+            }
+            else if (admission == LogAdmission.Filtered)
+            {
+                filtered++;
+            }
+            else
+            {
+                dropped++;
+            }
+        }
+
+        return (filtered, dropped);
+    }
+
     private static void CollectGarbage()
     {
-        GC.Collect();
+        _ = GC.GetTotalMemory(forceFullCollection: true);
         GC.WaitForPendingFinalizers();
-        GC.Collect();
+        _ = GC.GetTotalMemory(forceFullCollection: true);
     }
 }

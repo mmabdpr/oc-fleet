@@ -14,13 +14,14 @@ public sealed class LoggingSignalTests
     {
         // Arrange
         var signal = new CoalescedSignal();
-        var wait = signal.WaitAsync(CancellationToken.None);
+        Task wait = signal.WaitAsync(CancellationToken.None);
 
         // Act
         signal.Pulse();
 
         // Assert
         await wait.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(wait.IsCompletedSuccessfully);
     }
 
     // Test kind: state-based unit test.
@@ -32,7 +33,7 @@ public sealed class LoggingSignalTests
         signal.Pulse();
 
         // Act
-        var wait = signal.WaitAsync(CancellationToken.None);
+        Task wait = signal.WaitAsync(CancellationToken.None);
 
         // Assert
         Assert.True(wait.IsCompletedSuccessfully);
@@ -49,8 +50,8 @@ public sealed class LoggingSignalTests
         using var cancellation = new CancellationTokenSource();
 
         // Act
-        var wait = signal.WaitAsync(cancellation.Token);
-        cancellation.Cancel();
+        Task wait = signal.WaitAsync(cancellation.Token);
+        await cancellation.CancelAsync();
 
         // Assert
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
@@ -62,7 +63,7 @@ public sealed class LoggingSignalTests
     {
         // Arrange
         var signal = new CoalescedSignal();
-        var waits = Enumerable.Range(0, 8)
+        Task[] waits = Enumerable.Range(0, 8)
             .Select(_ => signal.WaitAsync(CancellationToken.None))
             .ToArray();
 
@@ -71,6 +72,7 @@ public sealed class LoggingSignalTests
 
         // Assert
         await Task.WhenAll(waits).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.All(waits, pending => Assert.True(pending.IsCompletedSuccessfully));
     }
 
     // Test kind: state-based unit test.
@@ -80,12 +82,12 @@ public sealed class LoggingSignalTests
         // Arrange
         var signal = new CoalescedSignal();
         using var cancellation = new CancellationTokenSource();
-        var canceled = signal.WaitAsync(cancellation.Token);
-        cancellation.Cancel();
+        Task canceled = signal.WaitAsync(cancellation.Token);
+        await cancellation.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled);
 
         // Act
-        var wait = signal.WaitAsync(CancellationToken.None);
+        Task wait = signal.WaitAsync(CancellationToken.None);
         signal.Pulse();
 
         // Assert
@@ -99,10 +101,10 @@ public sealed class LoggingSignalTests
         // Arrange
         var signal = new CoalescedSignal();
         using var cancellation = new CancellationTokenSource();
-        cancellation.Cancel();
+        await cancellation.CancelAsync();
 
         // Act
-        var wait = signal.WaitAsync(cancellation.Token);
+        Task wait = signal.WaitAsync(cancellation.Token);
 
         // Assert
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
@@ -120,7 +122,7 @@ public sealed class LoggingSignalTests
         // Act
         for (var index = 0; index < 500; index++)
         {
-            var wait = signal.WaitAsync(CancellationToken.None);
+            Task wait = signal.WaitAsync(CancellationToken.None);
             await Task.Run(signal.Pulse);
             await wait.WaitAsync(TimeSpan.FromSeconds(2));
             completed++;
@@ -137,7 +139,7 @@ public sealed class LoggingSignalTests
     {
         // Arrange
         var signal = new CoalescedSignal();
-        var wait = signal.WaitAsync(CancellationToken.None);
+        Task wait = signal.WaitAsync(CancellationToken.None);
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
 
         // Act

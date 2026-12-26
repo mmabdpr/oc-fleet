@@ -99,7 +99,7 @@ public sealed class LogRefHasherBoundaryTests
         var expected = writer.Hash(LogRefKind.Task, "raw-task");
         var path = LogRefHasher.SaltPath(layout);
         var before = File.ReadAllBytes(path);
-        var writeTime = File.GetLastWriteTimeUtc(path);
+        DateTime writeTime = File.GetLastWriteTimeUtc(path);
         try
         {
             // Act
@@ -160,7 +160,7 @@ public sealed class LogRefHasherBoundaryTests
         try
         {
             // Act
-            var exception = Record.Exception(() => LogRefHasher.OpenExisting(layout));
+            Exception exception = Record.Exception(() => LogRefHasher.OpenExisting(layout));
 
             // Assert
             Assert.NotNull(exception);

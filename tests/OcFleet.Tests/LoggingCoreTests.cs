@@ -97,14 +97,14 @@ public sealed class LoggingCoreTests
     public void LogValueFactoriesRoundTripTypedValues()
     {
         // Arrange
-        var values = new[]
+        LogValue[] values = new[]
         {
             LogValue.FromInteger(7),
             LogValue.FromBoolean(true),
             LogValue.FromText("hello"),
             LogValue.FromArray(LogValue.FromInteger(1), LogValue.FromText("two")),
         };
-        var options = ValueJsonOptions;
+        JsonSerializerOptions options = ValueJsonOptions;
 
         // Act
         var json = values.Select(value => JsonSerializer.Serialize(value, options)).ToArray();
@@ -135,7 +135,7 @@ public sealed class LoggingCoreTests
     public void LogValueTextRejectsAnOverlongValue()
     {
         // Act
-        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+        ArgumentOutOfRangeException exception = Assert.Throws<ArgumentOutOfRangeException>(
             () => LogValue.FromText(new string('a', 401)));
 
         // Assert
@@ -146,7 +146,7 @@ public sealed class LoggingCoreTests
     public void LogValueTextRejectsNull()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => LogValue.FromText(null!));
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => LogValue.FromText(null!));
 
         // Assert
         Assert.Equal("value", exception.ParamName);
@@ -156,7 +156,7 @@ public sealed class LoggingCoreTests
     public void LogValueArrayCopiesItsInput()
     {
         // Arrange
-        var source = new[] { LogValue.FromInteger(1), LogValue.FromInteger(2) };
+        LogValue[] source = new[] { LogValue.FromInteger(1), LogValue.FromInteger(2) };
 
         // Act
         var value = LogValue.FromArray(source);
@@ -171,7 +171,7 @@ public sealed class LoggingCoreTests
     public void LogValueArrayRejectsMoreThanTwentyItems()
     {
         // Act
-        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+        ArgumentOutOfRangeException exception = Assert.Throws<ArgumentOutOfRangeException>(
             () => LogValue.FromArray([.. Enumerable.Repeat(LogValue.FromInteger(1), 21)]));
 
         // Assert
@@ -182,7 +182,7 @@ public sealed class LoggingCoreTests
     public void LogValueArrayRejectsNullItems()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => LogValue.FromArray(null!));
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => LogValue.FromArray(null!));
 
         // Assert
         Assert.Equal("items", exception.ParamName);
@@ -192,8 +192,8 @@ public sealed class LoggingCoreTests
     public void LogValueArrayRejectsANullElement()
     {
         // Act
-        var exception = Assert.Throws<ArgumentException>(
-            () => LogValue.FromArray([LogValue.FromInteger(1), null!]));
+        ArgumentException exception = Assert.Throws<ArgumentException>(
+            () => LogValue.FromArray(LogValue.FromInteger(1), null!));
 
         // Assert
         Assert.Equal("items", exception.ParamName);
@@ -207,7 +207,7 @@ public sealed class LoggingCoreTests
         var depth3 = LogValue.FromArray(LogValue.FromArray(LogValue.FromInteger(1)));
 
         // Act
-        var valid = LoggingFixtures.Fields(
+        LogFields valid = LoggingFixtures.Fields(
             ("count", scalar),
             ("deep", depth3),
             ("pair", LogValue.FromArray(LogValue.FromInteger(1), LogValue.FromInteger(2))));
@@ -224,10 +224,10 @@ public sealed class LoggingCoreTests
     public void LogFieldsConstructorRejectsInvalidPairs(FieldPairCase pairCase, string? paramName)
     {
         // Arrange
-        var entries = InvalidFieldEntries(pairCase);
+        KeyValuePair<string, LogValue>[] entries = InvalidFieldEntries(pairCase);
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(() => new LogFields(entries));
+        ArgumentException exception = Assert.Throws<ArgumentException>(() => new LogFields(entries));
 
         // Assert
         Assert.Equal(paramName, exception.ParamName);
@@ -241,10 +241,10 @@ public sealed class LoggingCoreTests
     public void LogFieldsFromRejectsInvalidPairs(FieldPairCase pairCase, string? paramName)
     {
         // Arrange
-        var pairs = InvalidFieldPairs(pairCase);
+        (string Key, LogValue Value)[] pairs = InvalidFieldPairs(pairCase);
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(() => LogFields.From(pairs));
+        ArgumentException exception = Assert.Throws<ArgumentException>(() => LogFields.From(pairs));
 
         // Assert
         Assert.Equal(paramName, exception.ParamName);
@@ -254,7 +254,7 @@ public sealed class LoggingCoreTests
     public void LogFieldsConstructorRejectsNullEntries()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(
             () => new LogFields((IEnumerable<KeyValuePair<string, LogValue>>)null!));
 
         // Assert
@@ -265,7 +265,7 @@ public sealed class LoggingCoreTests
     public void LogFieldsFromRejectsNullPairs()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => LogFields.From(null!));
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => LogFields.From(null!));
 
         // Assert
         Assert.Equal("fields", exception.ParamName);
@@ -275,7 +275,7 @@ public sealed class LoggingCoreTests
     public void LogFieldsSupportsEmptyMaps()
     {
         // Act
-        var keys = LogFields.From().Values.Keys;
+        IEnumerable<string> keys = LogFields.From().Values.Keys;
 
         // Assert
         Assert.Empty(keys);
@@ -289,7 +289,7 @@ public sealed class LoggingCoreTests
         var value = LogValue.FromInteger(1);
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(
+        ArgumentException exception = Assert.Throws<ArgumentException>(
             () => new LogFields([new KeyValuePair<string, LogValue>("count\n", value)]));
 
         // Assert
@@ -303,7 +303,7 @@ public sealed class LoggingCoreTests
         var value = LogValue.FromInteger(1);
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(
+        ArgumentException exception = Assert.Throws<ArgumentException>(
             () => LogFields.From(("count\n", value)));
 
         // Assert
@@ -320,7 +320,7 @@ public sealed class LoggingCoreTests
         };
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(
+        ArgumentException exception = Assert.Throws<ArgumentException>(
             () => JsonSerializer.Deserialize<LogFields>("{\"count\\n\":3}", options));
 
         // Assert
@@ -332,10 +332,10 @@ public sealed class LoggingCoreTests
     public void LogValueJsonRejectsAnEmptyObjectToken()
     {
         // Arrange
-        var options = ValueJsonOptions;
+        JsonSerializerOptions options = ValueJsonOptions;
 
         // Act
-        var exception = Assert.Throws<JsonException>(
+        JsonException exception = Assert.Throws<JsonException>(
             () => JsonSerializer.Deserialize<LogValue>("{}", options));
 
         // Assert
@@ -346,10 +346,10 @@ public sealed class LoggingCoreTests
     public void LogValueJsonDeserializesABooleanToken()
     {
         // Arrange
-        var options = ValueJsonOptions;
+        JsonSerializerOptions options = ValueJsonOptions;
 
         // Act
-        var value = JsonSerializer.Deserialize<LogValue>("false", options)!;
+        LogValue value = JsonSerializer.Deserialize<LogValue>("false", options)!;
 
         // Assert
         Assert.Equal(LogValueKind.Boolean, value.Kind);
@@ -360,11 +360,11 @@ public sealed class LoggingCoreTests
     public void LogValueJsonRejectsAnOversizedArray()
     {
         // Arrange
-        var options = ValueJsonOptions;
+        JsonSerializerOptions options = ValueJsonOptions;
         var oversized = $"[{string.Join(',', Enumerable.Repeat("1", 21))}]";
 
         // Act
-        var exception = Assert.Throws<JsonException>(
+        JsonException exception = Assert.Throws<JsonException>(
             () => JsonSerializer.Deserialize<LogValue>(oversized, options));
 
         // Assert
@@ -375,16 +375,16 @@ public sealed class LoggingCoreTests
     public void LogValueJsonRejectsUnknownRuntimeKind()
     {
         // Arrange
-        var constructor = typeof(LogValue).GetConstructor(
+        ConstructorInfo constructor = typeof(LogValue).GetConstructor(
             BindingFlags.Instance | BindingFlags.NonPublic,
             binder: null,
             [typeof(LogValueKind), typeof(long), typeof(bool), typeof(string), typeof(IReadOnlyList<LogValue>)],
             modifiers: null)!;
         var invalid = (LogValue)constructor.Invoke([(LogValueKind)99, 0L, false, null, null]);
-        var options = ValueJsonOptions;
+        JsonSerializerOptions options = ValueJsonOptions;
 
         // Act
-        var exception = Assert.Throws<JsonException>(
+        JsonException exception = Assert.Throws<JsonException>(
             () => JsonSerializer.Serialize(invalid, options));
 
         // Assert
@@ -395,10 +395,10 @@ public sealed class LoggingCoreTests
     public void LogFieldsJsonDeserializesAValidObject()
     {
         // Arrange
-        var options = FieldsJsonOptions();
+        JsonSerializerOptions options = FieldsJsonOptions();
 
         // Act
-        var parsed = JsonSerializer.Deserialize<LogFields>("{\"count\":3}", options)!;
+        LogFields parsed = JsonSerializer.Deserialize<LogFields>("{\"count\":3}", options)!;
 
         // Assert
         Assert.Equal(3, parsed.Values["count"].IntegerValue);
@@ -408,10 +408,10 @@ public sealed class LoggingCoreTests
     public void LogFieldsJsonRejectsANonObjectPayload()
     {
         // Arrange
-        var options = FieldsJsonOptions();
+        JsonSerializerOptions options = FieldsJsonOptions();
 
         // Act
-        var exception = Assert.Throws<JsonException>(
+        JsonException exception = Assert.Throws<JsonException>(
             () => JsonSerializer.Deserialize<LogFields>("[]", options));
 
         // Assert
@@ -424,10 +424,10 @@ public sealed class LoggingCoreTests
     public void LogFieldsJsonRejectsInvalidFieldNames(string json)
     {
         // Arrange
-        var options = FieldsJsonOptions();
+        JsonSerializerOptions options = FieldsJsonOptions();
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(
+        ArgumentException exception = Assert.Throws<ArgumentException>(
             () => JsonSerializer.Deserialize<LogFields>(json, options));
 
         // Assert
@@ -438,7 +438,7 @@ public sealed class LoggingCoreTests
     public void LogFieldsJsonSerializesAnEmptyFieldSetAsAnObject()
     {
         // Arrange
-        var options = FieldsJsonOptions();
+        JsonSerializerOptions options = FieldsJsonOptions();
 
         // Act
         var json = JsonSerializer.Serialize(LogFields.Empty, options);
@@ -509,10 +509,10 @@ public sealed class LoggingCoreTests
     public void OperationContextRejectsInvalidIdentifiers(OperationContextCase contextCase)
     {
         // Arrange
-        var create = InvalidContext(contextCase);
+        Func<object?> create = InvalidContext(contextCase);
 
         // Act
-        var exception = Assert.ThrowsAny<ArgumentException>(() => create());
+        ArgumentException exception = Assert.ThrowsAny<ArgumentException>(() => create());
 
         // Assert
         Assert.NotNull(exception);
@@ -522,7 +522,7 @@ public sealed class LoggingCoreTests
     public void EventSpecExposesCatalogShapedInput()
     {
         // Arrange
-        var fields = LoggingFixtures.Fields(("count", LogValue.FromInteger(1)));
+        LogFields fields = LoggingFixtures.Fields(("count", LogValue.FromInteger(1)));
         var minimal = new LogEventSpec("logging.pipeline.flush", LogLevel.Info);
 
         // Act
@@ -558,10 +558,10 @@ public sealed class LoggingCoreTests
     public void EventSpecRejectsInvalidInput(EventSpecCase specCase)
     {
         // Arrange
-        var create = InvalidSpec(specCase);
+        Func<object?> create = InvalidSpec(specCase);
 
         // Act
-        var exception = Assert.ThrowsAny<ArgumentException>(() => create());
+        ArgumentException exception = Assert.ThrowsAny<ArgumentException>(() => create());
 
         // Assert
         Assert.NotNull(exception);
@@ -580,7 +580,7 @@ public sealed class LoggingCoreTests
         var catalog = new LogCatalog([definition]);
 
         // Act
-        var found = catalog.TryGet("logging.pipeline.flush", out var match);
+        var found = catalog.TryGet("logging.pipeline.flush", out LogEventDefinition? match);
 
         // Assert
         Assert.True(found);
@@ -677,10 +677,10 @@ public sealed class LoggingCoreTests
     public void CatalogRejectsInvalidDefinitions(CatalogCase catalogCase)
     {
         // Arrange
-        var create = InvalidCatalog(catalogCase);
+        Func<object?> create = InvalidCatalog(catalogCase);
 
         // Act
-        var exception = Assert.ThrowsAny<ArgumentException>(() => create());
+        ArgumentException exception = Assert.ThrowsAny<ArgumentException>(() => create());
 
         // Assert
         Assert.NotNull(exception);
@@ -727,7 +727,7 @@ public sealed class LoggingCoreTests
     public void LogFieldDefinitionAppliesItsTypeAndDomain(FieldValueCase valueCase, bool expected)
     {
         // Arrange
-        var (rule, value) = FieldValueProbe(valueCase);
+        (LogFieldDefinition? rule, LogValue? value) = FieldValueProbe(valueCase);
 
         // Act
         var accepted = rule.Accepts(value);
@@ -750,10 +750,10 @@ public sealed class LoggingCoreTests
     public void LogFieldDefinitionFactoriesRejectInvalidRules(FieldRuleCase ruleCase)
     {
         // Arrange
-        var create = InvalidFieldRule(ruleCase);
+        Func<object?> create = InvalidFieldRule(ruleCase);
 
         // Act
-        var exception = Assert.ThrowsAny<ArgumentException>(() => create());
+        ArgumentException exception = Assert.ThrowsAny<ArgumentException>(() => create());
 
         // Assert
         Assert.NotNull(exception);
@@ -775,7 +775,7 @@ public sealed class LoggingCoreTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Number("count", 0)],
             ["error_code"]);
-        var fields = FieldsForCase(fieldsCase);
+        LogFields? fields = FieldsForCase(fieldsCase);
 
         // Act
         var accepted = definition.AcceptsFields(fields!);
@@ -796,7 +796,7 @@ public sealed class LoggingCoreTests
             ["error_code"]);
 
         // Act
-        var identity = (definition.Code, definition.Subsystem, definition.FieldRules.Count);
+        (string Code, LogSubsystem Subsystem, int Count) identity = (definition.Code, definition.Subsystem, definition.FieldRules.Count);
 
         // Assert
         Assert.Equal(("logging.pipeline.flush", LogSubsystem.Logging, 1), identity);
@@ -825,7 +825,7 @@ public sealed class LoggingCoreTests
         var dictionary = (IDictionary<string, LogValue>)fields.Values;
 
         // Act
-        var add = Assert.Throws<NotSupportedException>(() => dictionary.Add("b", scalar));
+        NotSupportedException add = Assert.Throws<NotSupportedException>(() => dictionary.Add("b", scalar));
 
         // Assert
         Assert.True(dictionary.IsReadOnly);
@@ -837,7 +837,7 @@ public sealed class LoggingCoreTests
     public void RecordSizingCoversTheSerializedRecordAndSequenceReserve()
     {
         // Arrange
-        var record = LoggingFixtures.Record();
+        LogRecord record = LoggingFixtures.Record();
         var measured = LogRecordJson.Measure(record);
 
         // Act
@@ -851,8 +851,8 @@ public sealed class LoggingCoreTests
     public void RecordSizingChargesRetainedMemory()
     {
         // Arrange
-        var record = LoggingFixtures.Record();
-        var sparse = record with
+        LogRecord record = LoggingFixtures.Record();
+        LogRecord sparse = record with
         {
             ParentSpanId = null,
             ErrorCode = null,
@@ -862,7 +862,7 @@ public sealed class LoggingCoreTests
         };
 
         // Act
-        var sizes = (
+        (int Retained, int Sparse) sizes = (
             Retained: LogRecordSizing.RetainedBytes(record),
             Sparse: LogRecordSizing.RetainedBytes(sparse));
 
@@ -885,7 +885,7 @@ public sealed class LoggingCoreTests
         };
 
         // Act
-        var exception = Record.Exception(() => { measure(); });
+        Exception exception = Record.Exception(() => measure());
 
         // Assert
         Assert.Equal("record", Assert.IsType<ArgumentNullException>(exception).ParamName);
@@ -895,11 +895,11 @@ public sealed class LoggingCoreTests
     public void RecordSizingRejectsAnUnknownAttributeKind()
     {
         // Arrange
-        var record = LoggingFixtures.Record(
+        LogRecord record = LoggingFixtures.Record(
             attributes: LogFields.From(("count", InvalidLogValue.Value)));
 
         // Act
-        var exception = Assert.Throws<ArgumentOutOfRangeException>(
+        ArgumentOutOfRangeException exception = Assert.Throws<ArgumentOutOfRangeException>(
             () => LogRecordSizing.WireBytes(record));
 
         // Assert
@@ -910,18 +910,18 @@ public sealed class LoggingCoreTests
     public void RecordJsonUsesTheVersionOneFieldContract()
     {
         // Arrange
-        var record = LoggingFixtures.Record();
+        LogRecord record = LoggingFixtures.Record();
 
         // Act
         var json = LogRecordJson.SerializeToString(record);
         using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
+        JsonElement root = document.RootElement;
 
         // Assert
         Assert.Equal(1, root.GetProperty("v").GetInt32());
         Assert.Matches(
             "^2026-01-02T03:04:05\\.123456Z$",
-            root.GetProperty("ts").GetString()!);
+            root.GetProperty("ts").GetString());
         Assert.Equal(42, root.GetProperty("seq").GetInt64());
         Assert.Equal("9f2c1d7a4b6e8c019f2c1d7a4b6e8c01", root.GetProperty("inst").GetString());
         Assert.Equal("engine", root.GetProperty("proc").GetString());
@@ -951,7 +951,7 @@ public sealed class LoggingCoreTests
     public void RecordJsonRoundTripsAStampedRecord()
     {
         // Arrange
-        var record = LoggingFixtures.Record();
+        LogRecord record = LoggingFixtures.Record();
         var json = LogRecordJson.SerializeToString(record);
 
         // Act
@@ -965,7 +965,7 @@ public sealed class LoggingCoreTests
     public void RecordJsonOmitsReceiptWhenNotStamped()
     {
         // Arrange
-        var noReceipt = LoggingFixtures.Record() with { ReceiptTimestamp = null };
+        LogRecord noReceipt = LoggingFixtures.Record() with { ReceiptTimestamp = null };
 
         // Act
         var noReceiptJson = LogRecordJson.SerializeToString(noReceipt);
@@ -978,7 +978,7 @@ public sealed class LoggingCoreTests
     public void RecordJsonMeasureReturnsPositiveBytesForAValidRecord()
     {
         // Arrange
-        var record = LoggingFixtures.Record();
+        LogRecord record = LoggingFixtures.Record();
 
         // Act
         var measured = LogRecordJson.Measure(record);
@@ -991,7 +991,7 @@ public sealed class LoggingCoreTests
     public void RecordJsonSerializeRejectsNull()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => LogRecordJson.Serialize(null!));
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => LogRecordJson.Serialize(null!));
 
         // Assert
         Assert.Equal("record", exception.ParamName);
@@ -1001,7 +1001,7 @@ public sealed class LoggingCoreTests
     public void RecordJsonDeserializeRejectsNullText()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => LogRecordJson.Deserialize(null!));
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => LogRecordJson.Deserialize(null!));
 
         // Assert
         Assert.Equal("json", exception.ParamName);
@@ -1011,7 +1011,7 @@ public sealed class LoggingCoreTests
     public void RecordJsonDeserializeRejectsAJsonNullRecord()
     {
         // Act
-        var exception = Assert.Throws<JsonException>(() => LogRecordJson.Deserialize("null"));
+        JsonException exception = Assert.Throws<JsonException>(() => LogRecordJson.Deserialize("null"));
 
         // Assert
         Assert.NotNull(exception);
@@ -1024,7 +1024,7 @@ public sealed class LoggingCoreTests
         var options = new JsonSerializerOptions { Converters = { new LogTimestampConverter() } };
 
         // Act
-        var exception = Assert.Throws<JsonException>(
+        JsonException exception = Assert.Throws<JsonException>(
             () => JsonSerializer.Deserialize<DateTimeOffset>("null", options));
 
         // Assert
@@ -1035,8 +1035,8 @@ public sealed class LoggingCoreTests
     public void QueryModelsExposeOnlyImmutableReadState()
     {
         // Arrange
-        var since = LoggingFixtures.Timestamp.AddMinutes(-1);
-        var until = LoggingFixtures.Timestamp.AddMinutes(1);
+        DateTimeOffset since = LoggingFixtures.Timestamp.AddMinutes(-1);
+        DateTimeOffset until = LoggingFixtures.Timestamp.AddMinutes(1);
         var filter = new LogFilter(
             LogLevel.Warn,
             LogSubsystem.Rpc,
@@ -1045,7 +1045,7 @@ public sealed class LoggingCoreTests
             since,
             until);
         var cursor = new LogCursor(7);
-        var record = LoggingFixtures.Record();
+        LogRecord record = LoggingFixtures.Record();
 
         // Act
         var page = new LogPage([record], cursor, LogPageStatus.Available);
@@ -1070,7 +1070,7 @@ public sealed class LoggingCoreTests
         var limits = new LogQueueLimits(10, 1_000, 2, 100);
 
         // Act
-        var profiles = (
+        (int NormalRecords, int NormalBytes, LogQueueLimits Producer, LogQueueLimits Collector, LogBatchLimits Batch) profiles = (
             NormalRecords: limits.NormalRecords,
             NormalBytes: limits.NormalBytes,
             Producer: LogQueueLimits.Producer,
@@ -1098,10 +1098,10 @@ public sealed class LoggingCoreTests
     public void QueueLimitsRejectInvalidCapacity(QueueLimitsCase limitsCase)
     {
         // Arrange
-        var create = InvalidQueueLimits(limitsCase);
+        Func<object?> create = InvalidQueueLimits(limitsCase);
 
         // Act
-        var exception = Assert.Throws<ArgumentOutOfRangeException>(() => create());
+        ArgumentOutOfRangeException exception = Assert.Throws<ArgumentOutOfRangeException>(() => create());
 
         // Assert
         Assert.NotNull(exception);
@@ -1111,7 +1111,7 @@ public sealed class LoggingCoreTests
     public void PipelineOptionsAcceptsAValidBudgetConfiguration()
     {
         // Arrange
-        var options = ValidPipelineOptions();
+        LogPipelineOptions options = ValidPipelineOptions();
 
         // Act
         options.Validate();
@@ -1130,7 +1130,7 @@ public sealed class LoggingCoreTests
     public void PipelineOptionsAcceptsKnownVersionQualifiers(string build)
     {
         // Arrange
-        var options = ValidPipelineOptions() with { Build = build };
+        LogPipelineOptions options = ValidPipelineOptions() with { Build = build };
 
         // Act
         options.Validate();
@@ -1183,10 +1183,10 @@ public sealed class LoggingCoreTests
     public void PipelineOptionsRejectInvalidBudgetConfiguration(OptionsCase optionsCase)
     {
         // Arrange
-        var options = InvalidPipelineOptions(optionsCase);
+        LogPipelineOptions options = InvalidPipelineOptions(optionsCase);
 
         // Act
-        var exception = Assert.ThrowsAny<ArgumentException>(() => options.Validate());
+        ArgumentException exception = Assert.ThrowsAny<ArgumentException>(() => options.Validate());
 
         // Assert
         Assert.NotNull(exception);
@@ -1613,7 +1613,7 @@ public sealed class LoggingCoreTests
 
     private static LogPipelineOptions InvalidPipelineOptions(OptionsCase optionsCase)
     {
-        var valid = ValidPipelineOptions();
+        LogPipelineOptions valid = ValidPipelineOptions();
         return optionsCase switch
         {
             OptionsCase.BlankInstance => valid with { Instance = "" },

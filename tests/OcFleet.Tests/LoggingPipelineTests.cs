@@ -11,10 +11,10 @@ public sealed class LoggingPipelineTests
     public void ConstructorRejectsNullSink()
     {
         // Arrange
-        var queue = ProducerQueue();
+        BoundedLogQueue queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
-        var clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
+        TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
 
         // Act / Assert
         Assert.Throws<ArgumentNullException>(
@@ -28,7 +28,7 @@ public sealed class LoggingPipelineTests
         var sink = new TestLogSink();
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
-        var clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
+        TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
 
         // Act / Assert
         Assert.Throws<ArgumentNullException>(
@@ -40,9 +40,9 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        var queue = ProducerQueue();
+        BoundedLogQueue queue = ProducerQueue();
         var redactor = new FleetRedactor();
-        var clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
+        TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
 
         // Act / Assert
         Assert.Throws<ArgumentNullException>(
@@ -54,9 +54,9 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        var queue = ProducerQueue();
+        BoundedLogQueue queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
-        var clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
+        TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
 
         // Act / Assert
         Assert.Throws<ArgumentNullException>(
@@ -68,7 +68,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        var queue = ProducerQueue();
+        BoundedLogQueue queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
 
@@ -82,10 +82,10 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        var queue = ProducerQueue();
+        BoundedLogQueue queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
-        var clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
+        TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
 
         // Act / Assert
         Assert.Throws<ArgumentNullException>(
@@ -97,10 +97,10 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        var queue = ProducerQueue();
+        BoundedLogQueue queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
-        var clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
+        TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
 
         // Act / Assert
         Assert.Throws<ArgumentNullException>(
@@ -112,10 +112,10 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        var queue = ProducerQueue();
+        BoundedLogQueue queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
-        var clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
+        TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
 
         // Act / Assert
         Assert.Throws<ArgumentException>(
@@ -133,11 +133,11 @@ public sealed class LoggingPipelineTests
     public async Task TryEmitFiltersNullSpec()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(new TestLogSink());
-        var context = LoggingFixtures.Context();
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink());
+        OperationContext context = LoggingFixtures.Context();
 
         // Act
-        var admission = pipeline.TryEmit(null!, context);
+        LogAdmission admission = pipeline.TryEmit(null!, context);
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -149,10 +149,10 @@ public sealed class LoggingPipelineTests
     public async Task FlushWithNoAcceptedRecordsReturnsImmediately()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(new TestLogSink());
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink());
 
         // Act
-        var flush = pipeline.FlushAsync();
+        Task flush = pipeline.FlushAsync();
 
         // Assert
         Assert.True(flush.IsCompletedSuccessfully);
@@ -163,10 +163,10 @@ public sealed class LoggingPipelineTests
     public async Task TryEmitFiltersNullContext()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(new TestLogSink());
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink());
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), null!);
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), null!);
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -177,12 +177,12 @@ public sealed class LoggingPipelineTests
     public async Task TryEmitFiltersBelowMinimumLevel()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             options: Options(minimumLevel: LogLevel.Warn));
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -193,11 +193,11 @@ public sealed class LoggingPipelineTests
     public async Task TryEmitFiltersUnknownEvent()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(new TestLogSink());
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink());
         var spec = new LogEventSpec("logging.missing", LogLevel.Info);
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -208,10 +208,10 @@ public sealed class LoggingPipelineTests
     public async Task TryEmitFiltersUnknownField()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(new TestLogSink());
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink());
 
         // Act
-        var admission = pipeline.TryEmit(
+        LogAdmission admission = pipeline.TryEmit(
             FlushSpec(),
             LoggingFixtures.Context(),
             LoggingFixtures.Fields(("bad", LogValue.FromInteger(1))));
@@ -231,13 +231,13 @@ public sealed class LoggingPipelineTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Number("count", 0)],
             ["known_error"]);
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec("logging.test", LogLevel.Info, errorCode: "unknown_error");
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -254,7 +254,7 @@ public sealed class LoggingPipelineTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Number("count", 0)],
             ["known_error"]);
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec(
@@ -264,7 +264,7 @@ public sealed class LoggingPipelineTests
             fields: LoggingFixtures.Fields(("count", LogValue.FromInteger(1))));
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Accepted, admission);
@@ -274,10 +274,10 @@ public sealed class LoggingPipelineTests
     public async Task TryEmitFiltersWrongFieldKind()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(new TestLogSink(), catalog: CountCatalog());
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink(), catalog: CountCatalog());
 
         // Act
-        var admission = pipeline.TryEmit(
+        LogAdmission admission = pipeline.TryEmit(
             CountSpec(),
             LoggingFixtures.Context(),
             LoggingFixtures.Fields(("count", LogValue.FromText("2"))));
@@ -291,10 +291,10 @@ public sealed class LoggingPipelineTests
     public async Task TryEmitFiltersOutOfRangeCount()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(new TestLogSink(), catalog: CountCatalog());
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink(), catalog: CountCatalog());
 
         // Act
-        var admission = pipeline.TryEmit(
+        LogAdmission admission = pipeline.TryEmit(
             CountSpec(),
             LoggingFixtures.Context(),
             LoggingFixtures.Fields(("count", LogValue.FromInteger(-1))));
@@ -313,7 +313,7 @@ public sealed class LoggingPipelineTests
             LogLevel.Info,
             LogSubsystem.Logging,
             [LogFieldDefinition.Text("process", "engine", "plugin")]);
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec(
@@ -322,7 +322,7 @@ public sealed class LoggingPipelineTests
             fields: LoggingFixtures.Fields(("process", LogValue.FromText("other"))));
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -338,7 +338,7 @@ public sealed class LoggingPipelineTests
             LogLevel.Info,
             LogSubsystem.Logging,
             [LogFieldDefinition.Token("name", 4)]);
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec(
@@ -347,7 +347,7 @@ public sealed class LoggingPipelineTests
             fields: LoggingFixtures.Fields(("name", LogValue.FromText("abcdef"))));
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -364,7 +364,7 @@ public sealed class LoggingPipelineTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Text("detail", "safe")]);
         var sink = new TestLogSink();
-        await using var pipeline = CreatePipeline(sink, catalog: new LogCatalog([definition]));
+        await using LogPipeline pipeline = CreatePipeline(sink, catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec(
             "logging.test",
             LogLevel.Info,
@@ -372,7 +372,7 @@ public sealed class LoggingPipelineTests
                 ("detail", LogValue.FromText("Authorization: Basic dXNlcjpwYXNz"))));
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -392,12 +392,12 @@ public sealed class LoggingPipelineTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Token("blob", 400)]);
         var sink = new TestLogSink();
-        await using var pipeline = CreatePipeline(sink, catalog: new LogCatalog([definition]));
+        await using LogPipeline pipeline = CreatePipeline(sink, catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec(
             "logging.test",
             LogLevel.Info,
             fields: LoggingFixtures.Fields(("blob", LogValue.FromText(new string('x', 400)))));
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Act
         await pipeline.FlushAsync();
@@ -411,10 +411,10 @@ public sealed class LoggingPipelineTests
     public async Task TryEmitFiltersRecordsThatExceedTheRecordCap()
     {
         // Arrange
-        var rules = Enumerable.Range(0, 20)
+        LogFieldDefinition[] rules = Enumerable.Range(0, 20)
             .Select(index => LogFieldDefinition.Token($"f{index:00}", 400))
             .ToArray();
-        var values = Enumerable.Range(0, 20)
+        (string, LogValue)[] values = Enumerable.Range(0, 20)
             .Select(index => ($"f{index:00}", LogValue.FromText(new string('x', 400))))
             .ToArray();
         var definition = new LogEventDefinition(
@@ -422,7 +422,7 @@ public sealed class LoggingPipelineTests
             LogLevel.Info,
             LogSubsystem.Logging,
             rules);
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec(
@@ -431,7 +431,7 @@ public sealed class LoggingPipelineTests
             fields: LogFields.From(values));
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -442,10 +442,10 @@ public sealed class LoggingPipelineTests
     public async Task TryEmitAcceptsSchemaValidRecord()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(new TestLogSink());
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink());
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Accepted, admission);
@@ -457,7 +457,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        await using var pipeline = CreatePipeline(sink);
+        await using LogPipeline pipeline = CreatePipeline(sink);
         var spec = new LogEventSpec(
             "logging.pipeline.flush",
             LogLevel.Info,
@@ -471,7 +471,7 @@ public sealed class LoggingPipelineTests
         await pipeline.FlushAsync();
 
         // Assert
-        var record = Assert.Single(sink.Snapshot());
+        LogRecord record = Assert.Single(sink.Snapshot());
         Assert.Equal(1, record.Sequence);
         Assert.Equal(LoggingFixtures.Timestamp, record.Timestamp);
         Assert.Equal("9f2c1d7a4b6e8c019f2c1d7a4b6e8c01", record.Instance);
@@ -498,14 +498,14 @@ public sealed class LoggingPipelineTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Text("text", "token=secret")]);
         var sink = new TestLogSink();
-        await using var pipeline = CreatePipeline(sink, catalog: new LogCatalog([definition]));
+        await using LogPipeline pipeline = CreatePipeline(sink, catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec(
             "logging.test",
             LogLevel.Info,
             fields: LoggingFixtures.Fields(("text", LogValue.FromText("token=secret"))));
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -524,14 +524,14 @@ public sealed class LoggingPipelineTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Text("text", payload)]);
         var sink = new TestLogSink();
-        await using var pipeline = CreatePipeline(sink, catalog: new LogCatalog([definition]));
+        await using LogPipeline pipeline = CreatePipeline(sink, catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec(
             "logging.test",
             LogLevel.Info,
             fields: LoggingFixtures.Fields(("text", LogValue.FromText(payload))));
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -549,14 +549,14 @@ public sealed class LoggingPipelineTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Text("detail", "https://example.com/private")]);
         var sink = new TestLogSink();
-        await using var pipeline = CreatePipeline(sink, catalog: new LogCatalog([definition]));
+        await using LogPipeline pipeline = CreatePipeline(sink, catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec(
             "logging.test",
             LogLevel.Info,
             fields: LoggingFixtures.Fields(("detail", LogValue.FromText("https://example.com/private"))));
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -575,7 +575,7 @@ public sealed class LoggingPipelineTests
             [LogFieldDefinition.Text("detail", "https://example.com/private", "redacted")]);
         var sink = new TestLogSink();
         var redactor = new MappingRedactor("https://example.com/private", "redacted");
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             catalog: new LogCatalog([definition]),
             redactor: redactor);
@@ -589,7 +589,7 @@ public sealed class LoggingPipelineTests
         await pipeline.FlushAsync();
 
         // Assert
-        var record = Assert.Single(sink.Snapshot());
+        LogRecord record = Assert.Single(sink.Snapshot());
         Assert.Equal("redacted", record.Attributes.Values["detail"].Text);
         Assert.True(definition.AcceptsFields(record.Attributes));
     }
@@ -604,7 +604,7 @@ public sealed class LoggingPipelineTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Number("count", 0)],
             allowedOutcomes: [LogOutcome.Ok]);
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec(
@@ -614,7 +614,7 @@ public sealed class LoggingPipelineTests
             fields: LoggingFixtures.Fields(("count", LogValue.FromInteger(1))));
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -631,7 +631,7 @@ public sealed class LoggingPipelineTests
             LogSubsystem.Logging,
             [LogFieldDefinition.Number("count", 0)],
             allowedOutcomes: [LogOutcome.Ok]);
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             catalog: new LogCatalog([definition]));
         var spec = new LogEventSpec(
@@ -641,7 +641,7 @@ public sealed class LoggingPipelineTests
             fields: LoggingFixtures.Fields(("count", LogValue.FromInteger(1))));
 
         // Act
-        var admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(spec, LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Accepted, admission);
@@ -652,7 +652,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        await using var pipeline = CreatePipeline(sink, catalog: CountCatalog());
+        await using LogPipeline pipeline = CreatePipeline(sink, catalog: CountCatalog());
         var spec = new LogEventSpec(
             "logging.test",
             LogLevel.Info,
@@ -675,10 +675,10 @@ public sealed class LoggingPipelineTests
         // Arrange
         var redactor = new ThrowingRedactor();
         var sink = new TestLogSink();
-        await using var pipeline = CreatePipeline(sink, redactor: redactor);
+        await using LogPipeline pipeline = CreatePipeline(sink, redactor: redactor);
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -692,10 +692,10 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var redactor = new PoisonRedactor();
-        await using var pipeline = CreatePipeline(new TestLogSink(), redactor: redactor);
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink(), redactor: redactor);
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Filtered, admission);
@@ -708,13 +708,13 @@ public sealed class LoggingPipelineTests
         // Arrange
         var queue = new StubLogQueue { IsSaturated = true };
         var redactor = new CountingRedactor();
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             queue: queue,
             redactor: redactor);
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Dropped, admission);
@@ -726,11 +726,11 @@ public sealed class LoggingPipelineTests
     public async Task TryEmitDropsWhenThePipelineHasStopped()
     {
         // Arrange
-        var pipeline = CreatePipeline(new TestLogSink());
+        LogPipeline pipeline = CreatePipeline(new TestLogSink());
         await pipeline.DisposeAsync();
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Dropped, admission);
@@ -741,7 +741,7 @@ public sealed class LoggingPipelineTests
     public async Task MinimumLevelSetterChangesEnablement()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(new TestLogSink());
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink());
 
         // Act
         pipeline.MinimumLevel = LogLevel.Warn;
@@ -756,7 +756,7 @@ public sealed class LoggingPipelineTests
     public async Task MinimumLevelRejectsUnknownValue()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(new TestLogSink());
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink());
 
         // Act / Assert
         Assert.Throws<ArgumentOutOfRangeException>(() => pipeline.MinimumLevel = (LogLevel)99);
@@ -766,12 +766,12 @@ public sealed class LoggingPipelineTests
     public async Task QueueFullAdmissionIsDropped()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             queue: new StubLogQueue { Admission = LogQueueAdmission.Full });
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Dropped, admission);
@@ -782,12 +782,12 @@ public sealed class LoggingPipelineTests
     public async Task QueueContentionAdmissionIsDropped()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             queue: new StubLogQueue { Admission = LogQueueAdmission.Contention });
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Dropped, admission);
@@ -798,12 +798,12 @@ public sealed class LoggingPipelineTests
     public async Task QueueClosedAdmissionIsDropped()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             queue: new StubLogQueue { Admission = LogQueueAdmission.Closed });
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Dropped, admission);
@@ -814,12 +814,12 @@ public sealed class LoggingPipelineTests
     public async Task UnknownQueueAdmissionIsDropped()
     {
         // Arrange
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             queue: new StubLogQueue { Admission = (LogQueueAdmission)99 });
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Assert
         Assert.Equal(LogAdmission.Dropped, admission);
@@ -831,7 +831,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var queue = new StubLogQueue { Count = 1, ClearCountOnDequeue = true };
-        await using var pipeline = CreatePipeline(new TestLogSink(), queue: queue);
+        await using LogPipeline pipeline = CreatePipeline(new TestLogSink(), queue: queue);
 
         // Act
         await WaitUntilAsync(() => queue.Count == 0);
@@ -845,7 +845,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink { FailAppends = 1 };
-        await using var pipeline = CreatePipeline(sink, options: Options(attempts: 2));
+        await using LogPipeline pipeline = CreatePipeline(sink, options: Options(attempts: 2));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Act
@@ -862,7 +862,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink { FailAppends = 10 };
-        await using var pipeline = CreatePipeline(sink, options: Options(attempts: 2));
+        await using LogPipeline pipeline = CreatePipeline(sink, options: Options(attempts: 2));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Act
@@ -880,7 +880,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink { FailAppends = 10 };
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(
                 attempts: 1_000,
@@ -904,11 +904,11 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink { FailFlushes = 1 };
-        await using var pipeline = CreatePipeline(sink);
+        await using LogPipeline pipeline = CreatePipeline(sink);
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         // Act
-        var exception = await Assert.ThrowsAsync<LogFlushException>(
+        LogFlushException exception = await Assert.ThrowsAsync<LogFlushException>(
             () => pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10)));
 
         // Assert
@@ -922,7 +922,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink { FailFlushes = 1 };
-        await using var pipeline = CreatePipeline(sink);
+        await using LogPipeline pipeline = CreatePipeline(sink);
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
         await FlushIgnoringFailureAsync(pipeline);
 
@@ -943,23 +943,23 @@ public sealed class LoggingPipelineTests
         {
             AppendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
         };
-        await using var pipeline = CreatePipeline(sink, options: Options(drainTimeout: TimeSpan.FromSeconds(2)));
+        await using LogPipeline pipeline = CreatePipeline(sink, options: Options(drainTimeout: TimeSpan.FromSeconds(2)));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
         await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         using var cancellation = new CancellationTokenSource();
-        var flush = pipeline.FlushAsync(cancellation.Token);
+        Task flush = pipeline.FlushAsync(cancellation.Token);
 
         // Act
-        cancellation.Cancel();
+        await cancellation.CancelAsync();
 
-        var exception = await Record.ExceptionAsync(() => flush);
+        Exception exception = await Record.ExceptionAsync(() => flush);
         var pendingAfterCancel = pipeline.PendingFlushWaiters;
         sink.AppendGate.TrySetResult();
         await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
         var pendingAfterDrain = pipeline.PendingFlushWaiters;
 
         // Assert
-        Assert.IsAssignableFrom<OperationCanceledException>(exception);
+        Assert.IsType<OperationCanceledException>(exception, exactMatch: false);
         Assert.Equal(1, pendingAfterCancel);
         Assert.Equal(0, pendingAfterDrain);
     }
@@ -970,23 +970,23 @@ public sealed class LoggingPipelineTests
         // Arrange
         var flushGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { FlushGate = flushGate };
-        await using var pipeline = CreatePipeline(sink);
-        var context = LoggingFixtures.Context();
+        await using LogPipeline pipeline = CreatePipeline(sink);
+        OperationContext context = LoggingFixtures.Context();
         pipeline.TryEmit(FlushSpec(count: 1), context);
         await WaitUntilAsync(() => sink.Snapshot().Count == 1);
-        var flushTask = pipeline.FlushAsync();
+        Task flushTask = pipeline.FlushAsync();
         await sink.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
         pipeline.TryEmit(FlushSpec(count: 2), context);
 
-        var duringFlush = sink.Snapshot();
+        IReadOnlyList<LogRecord> duringFlush = sink.Snapshot();
         var completedWhileFlushing = flushTask.IsCompleted;
         flushGate.TrySetResult();
         await flushTask.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Assert
-        var record = Assert.Single(duringFlush);
+        LogRecord record = Assert.Single(duringFlush);
         Assert.Equal(1, record.Attributes.Values["count"].IntegerValue);
         Assert.False(completedWhileFlushing);
     }
@@ -996,8 +996,8 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        await using var pipeline = CreatePipeline(sink);
-        var context = LoggingFixtures.Context();
+        await using LogPipeline pipeline = CreatePipeline(sink);
+        OperationContext context = LoggingFixtures.Context();
         pipeline.TryEmit(FlushSpec(count: 1), context);
         await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
         pipeline.TryEmit(FlushSpec(count: 2), context);
@@ -1006,7 +1006,7 @@ public sealed class LoggingPipelineTests
         await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
         // Assert
-        var delivered = sink.Snapshot();
+        IReadOnlyList<LogRecord> delivered = sink.Snapshot();
         Assert.Equal([1, 2], delivered.Select(record => record.Attributes.Values["count"].IntegerValue));
         Assert.Equal([1L, 2L], delivered.Select(record => record.Sequence));
     }
@@ -1017,16 +1017,16 @@ public sealed class LoggingPipelineTests
         // Arrange
         var flushGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { FlushGate = flushGate };
-        await using var pipeline = CreatePipeline(sink);
-        var context = LoggingFixtures.Context();
+        await using LogPipeline pipeline = CreatePipeline(sink);
+        OperationContext context = LoggingFixtures.Context();
         pipeline.TryEmit(FlushSpec(count: 1), context);
         await WaitUntilAsync(() => sink.Snapshot().Count == 1);
-        var firstFlush = pipeline.FlushAsync();
+        Task firstFlush = pipeline.FlushAsync();
         await sink.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         pipeline.TryEmit(FlushSpec(count: 2), context);
 
         // Act
-        var secondFlush = pipeline.FlushAsync();
+        Task secondFlush = pipeline.FlushAsync();
 
         var pending = pipeline.PendingFlushWaiters;
         flushGate.TrySetResult();
@@ -1047,19 +1047,19 @@ public sealed class LoggingPipelineTests
         // Arrange
         var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { AppendGate = appendGate };
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromSeconds(2)));
-        var context = LoggingFixtures.Context();
+        OperationContext context = LoggingFixtures.Context();
         pipeline.TryEmit(FlushSpec(count: 1), context);
         await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var firstFlush = pipeline.FlushAsync();
+        Task firstFlush = pipeline.FlushAsync();
         pipeline.TryEmit(FlushSpec(count: 2), context);
-        var secondFlush = pipeline.FlushAsync();
+        Task secondFlush = pipeline.FlushAsync();
         pipeline.TryEmit(FlushSpec(count: 3), context);
 
         // Act
-        var thirdFlush = pipeline.FlushAsync();
+        Task thirdFlush = pipeline.FlushAsync();
 
         var pending = pipeline.PendingFlushWaiters;
         appendGate.TrySetResult();
@@ -1080,7 +1080,7 @@ public sealed class LoggingPipelineTests
         // Arrange
         var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { AppendGate = appendGate, IgnoreCancellation = true };
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
@@ -1088,7 +1088,7 @@ public sealed class LoggingPipelineTests
         await pipeline.DisposeAsync();
 
         // Act
-        var exception = await Assert.ThrowsAsync<LogFlushException>(() => pipeline.FlushAsync());
+        LogFlushException exception = await Assert.ThrowsAsync<LogFlushException>(() => pipeline.FlushAsync());
 
         appendGate.TrySetResult();
 
@@ -1102,33 +1102,33 @@ public sealed class LoggingPipelineTests
         // Arrange
         var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { AppendGate = appendGate };
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromSeconds(2)));
         pipeline.TryEmit(FlushSpec(count: 1), LoggingFixtures.Context());
         await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var sources = Enumerable.Range(0, 20)
+        CancellationTokenSource[] sources = Enumerable.Range(0, 20)
             .Select(_ => new CancellationTokenSource())
             .ToArray();
-        var flushes = sources.Select(source => pipeline.FlushAsync(source.Token)).ToArray();
+        Task[] flushes = sources.Select(source => pipeline.FlushAsync(source.Token)).ToArray();
 
         // Act
-        foreach (var source in sources)
+        foreach (CancellationTokenSource? source in sources)
         {
-            source.Cancel();
+            await source.CancelAsync();
         }
 
-        var exceptions = await Task.WhenAll(
+        Exception[] exceptions = await Task.WhenAll(
             flushes.Select(flush => Record.ExceptionAsync(() => flush)));
         var pendingAfterCancel = pipeline.PendingFlushWaiters;
         appendGate.TrySetResult();
-        foreach (var source in sources)
+        foreach (CancellationTokenSource? source in sources)
         {
             source.Dispose();
         }
 
         // Assert
-        Assert.All(exceptions, exception => Assert.IsAssignableFrom<OperationCanceledException>(exception));
+        Assert.All(exceptions, exception => Assert.IsType<OperationCanceledException>(exception, exactMatch: false));
         Assert.Equal(20, exceptions.Length);
         Assert.Equal(1, pendingAfterCancel);
     }
@@ -1139,18 +1139,18 @@ public sealed class LoggingPipelineTests
         // Arrange
         var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { AppendGate = appendGate };
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromSeconds(2)));
         pipeline.TryEmit(FlushSpec(count: 1), LoggingFixtures.Context());
         await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var sources = Enumerable.Range(0, 20)
+        CancellationTokenSource[] sources = Enumerable.Range(0, 20)
             .Select(_ => new CancellationTokenSource())
             .ToArray();
-        var flushes = sources.Select(source => pipeline.FlushAsync(source.Token)).ToArray();
-        foreach (var source in sources)
+        Task[] flushes = sources.Select(source => pipeline.FlushAsync(source.Token)).ToArray();
+        foreach (CancellationTokenSource? source in sources)
         {
-            source.Cancel();
+            await source.CancelAsync();
         }
 
         _ = await Task.WhenAll(flushes.Select(flush => Record.ExceptionAsync(() => flush)));
@@ -1160,7 +1160,7 @@ public sealed class LoggingPipelineTests
         await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
         var pendingAfterDrain = pipeline.PendingFlushWaiters;
-        foreach (var source in sources)
+        foreach (CancellationTokenSource? source in sources)
         {
             source.Dispose();
         }
@@ -1179,7 +1179,7 @@ public sealed class LoggingPipelineTests
             AppendGate = appendGate,
             IgnoreCancellation = true,
         };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(count: 1), LoggingFixtures.Context());
@@ -1189,7 +1189,7 @@ public sealed class LoggingPipelineTests
         // Act
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
-        var stats = pipeline.Stats();
+        LogPipelineStats stats = pipeline.Stats();
         appendGate.TrySetResult();
 
         // Assert
@@ -1208,7 +1208,7 @@ public sealed class LoggingPipelineTests
             AppendGate = appendGate,
             IgnoreCancellation = true,
         };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
@@ -1216,7 +1216,7 @@ public sealed class LoggingPipelineTests
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
 
         var stoppedDrops = pipeline.Stats().Drops.Dropped(LogDropReason.Stopped);
         appendGate.TrySetResult();
@@ -1236,7 +1236,7 @@ public sealed class LoggingPipelineTests
             AppendGate = appendGate,
             IgnoreCancellation = true,
         };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
@@ -1263,23 +1263,23 @@ public sealed class LoggingPipelineTests
             AppendGate = appendGate,
             IgnoreCancellation = true,
         };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
         await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var flush = pipeline.FlushAsync();
+        Task flush = pipeline.FlushAsync();
 
         // Act
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
-        var exception = await Record.ExceptionAsync(() => flush);
+        Exception exception = await Record.ExceptionAsync(() => flush);
         var pending = pipeline.PendingFlushWaiters;
-        var stats = pipeline.Stats();
+        LogPipelineStats stats = pipeline.Stats();
         appendGate.TrySetResult();
 
         // Assert
-        var failure = Assert.IsType<LogFlushException>(exception);
+        LogFlushException failure = Assert.IsType<LogFlushException>(exception);
         Assert.Equal(0, pending);
         Assert.Equal(0, stats.Drops.Dropped(LogDropReason.ShutdownAbandoned));
         Assert.Equal(1, stats.Drops.Dropped(LogDropReason.ShutdownInFlight));
@@ -1294,22 +1294,22 @@ public sealed class LoggingPipelineTests
         // Arrange
         var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { AppendGate = appendGate, IgnoreCancellation = true };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(count: 1), LoggingFixtures.Context());
         await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var active = pipeline.FlushAsync();
+        Task active = pipeline.FlushAsync();
         pipeline.TryEmit(FlushSpec(count: 2), LoggingFixtures.Context());
-        var next = pipeline.FlushAsync();
+        Task next = pipeline.FlushAsync();
 
         // Act
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
-        var activeFailure = await Record.ExceptionAsync(() => active);
-        var nextFailure = await Record.ExceptionAsync(() => next);
+        Exception activeFailure = await Record.ExceptionAsync(() => active);
+        Exception nextFailure = await Record.ExceptionAsync(() => next);
         var pending = pipeline.PendingFlushWaiters;
-        var stats = pipeline.Stats();
+        LogPipelineStats stats = pipeline.Stats();
         appendGate.TrySetResult();
 
         // Assert
@@ -1329,18 +1329,18 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new CancellationAwareFlushSink();
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
-        var flush = pipeline.FlushAsync();
+        Task flush = pipeline.FlushAsync();
         await sink.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
         await sink.FlushCancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var failure = await Record.ExceptionAsync(() => flush);
+        Exception failure = await Record.ExceptionAsync(() => flush);
         var sinkFailures = pipeline.Stats().SinkFailures;
 
         // Assert
@@ -1354,13 +1354,13 @@ public sealed class LoggingPipelineTests
         // Arrange
         var sink = new CancellationAwareFlushSink();
         var drainClock = new ManualDrainTimeProvider();
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)) with
             {
                 DrainTimeProvider = drainClock,
             });
-        var disposing = pipeline.DisposeAsync().AsTask();
+        Task disposing = pipeline.DisposeAsync().AsTask();
         await sink.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
@@ -1385,7 +1385,7 @@ public sealed class LoggingPipelineTests
             IgnoreCancellation = true,
             FailAppends = 10,
         };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(
                 attempts: 100,
@@ -1398,7 +1398,7 @@ public sealed class LoggingPipelineTests
         // Act
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
-        var stats = pipeline.Stats();
+        LogPipelineStats stats = pipeline.Stats();
         appendGate.TrySetResult();
 
         // Assert
@@ -1418,18 +1418,20 @@ public sealed class LoggingPipelineTests
             AppendGate = appendGate,
             IgnoreCancellation = true,
         };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
         await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
-        await Task.WhenAll(
-            pipeline.DisposeAsync().AsTask(),
-            pipeline.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(10));
+        ValueTask firstDispose = pipeline.DisposeAsync();
+        Task firstDisposeTask = firstDispose.AsTask();
+        ValueTask secondDispose = DisposeAgainAsync(pipeline);
+        Task secondDisposeTask = secondDispose.AsTask();
+        await Task.WhenAll(firstDisposeTask, secondDisposeTask).WaitAsync(TimeSpan.FromSeconds(10));
 
-        var stats = pipeline.Stats();
+        LogPipelineStats stats = pipeline.Stats();
         appendGate.TrySetResult();
         await WaitUntilAsync(() => sink.Snapshot().Count == 1);
 
@@ -1443,7 +1445,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        var pipeline = CreatePipeline(sink);
+        LogPipeline pipeline = CreatePipeline(sink);
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
         await pipeline.FlushAsync();
         sink.FailFlushes = 1;
@@ -1459,7 +1461,7 @@ public sealed class LoggingPipelineTests
     public async Task FlushAfterStopWaitsForTheCompletedPump()
     {
         // Arrange
-        var pipeline = CreatePipeline(new TestLogSink());
+        LogPipeline pipeline = CreatePipeline(new TestLogSink());
         await pipeline.DisposeAsync();
 
         // Act
@@ -1477,7 +1479,7 @@ public sealed class LoggingPipelineTests
         {
             AppendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
         };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
@@ -1500,14 +1502,14 @@ public sealed class LoggingPipelineTests
             FlushGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
         };
         var drainClock = new ManualDrainTimeProvider();
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)) with
             {
                 DrainTimeProvider = drainClock,
             });
         // The drain deadline is manual, so it cannot fire before the pump reaches the stalled flush.
-        var disposing = pipeline.DisposeAsync().AsTask();
+        Task disposing = pipeline.DisposeAsync().AsTask();
         await sink.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
@@ -1538,7 +1540,7 @@ public sealed class LoggingPipelineTests
             IgnoreCancellation = true,
         };
         var drainClock = new ManualDrainTimeProvider();
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)) with
             {
@@ -1546,7 +1548,7 @@ public sealed class LoggingPipelineTests
             });
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
         await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var disposing = pipeline.DisposeAsync().AsTask();
+        Task disposing = pipeline.DisposeAsync().AsTask();
 
         // Act
         drainClock.FireAll();
@@ -1566,17 +1568,17 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new SynchronousBlockingSink();
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
 
         // Act
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var dispose = pipeline.DisposeAsync().AsTask();
+        Task dispose = pipeline.DisposeAsync().AsTask();
 
         var enteredFlush = sink.Entered.Wait(TimeSpan.FromSeconds(10));
         await dispose.WaitAsync(TimeSpan.FromSeconds(10));
-        var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        TimeSpan elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
         var flushes = sink.Flushes;
         sink.Gate.Set();
 
@@ -1590,22 +1592,24 @@ public sealed class LoggingPipelineTests
     public async Task DisposeIsIdempotent()
     {
         // Arrange
-        var pipeline = CreatePipeline(new TestLogSink());
+        LogPipeline pipeline = CreatePipeline(new TestLogSink());
 
         // Act
         await pipeline.DisposeAsync();
-        await pipeline.DisposeAsync();
+        await DisposeAgainAsync(pipeline);
 
         // Assert
         Assert.Equal(0, pipeline.Stats().Queue.Count);
     }
+
+    private static ValueTask DisposeAgainAsync(LogPipeline pipeline) => pipeline.DisposeAsync();
 
     [Fact]
     public async Task CompositionWiresDefaults()
     {
         // Arrange
         var sink = new TestLogSink();
-        await using var pipeline = LoggingComposition.CreatePipeline(
+        await using LogPipeline pipeline = LoggingComposition.CreatePipeline(
             Options(),
             sink,
             TestClocks.Fixed(LoggingFixtures.Timestamp));
@@ -1632,7 +1636,7 @@ public sealed class LoggingPipelineTests
                 LogSubsystem.Logging,
                 [LogFieldDefinition.Number("count", 0)]),
         ]);
-        await using var pipeline = LoggingComposition.CreatePipeline(
+        await using LogPipeline pipeline = LoggingComposition.CreatePipeline(
             Options(),
             sink,
             TestClocks.Fixed(LoggingFixtures.Timestamp),
@@ -1657,7 +1661,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        var clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
+        TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
 
         // Act / Assert
         Assert.Throws<ArgumentNullException>(
@@ -1668,7 +1672,7 @@ public sealed class LoggingPipelineTests
     public void CompositionRejectsNullSink()
     {
         // Arrange
-        var clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
+        TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
 
         // Act / Assert
         Assert.Throws<ArgumentNullException>(
@@ -1690,7 +1694,7 @@ public sealed class LoggingPipelineTests
     public void CreateCollectorQueueStartsEmpty()
     {
         // Act
-        var queue = LoggingComposition.CreateCollectorQueue();
+        BoundedLogQueue queue = LoggingComposition.CreateCollectorQueue();
 
         // Assert
         Assert.Equal(0, queue.Snapshot().Count);
@@ -1702,10 +1706,10 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new NullLogSink();
-        var record = LoggingFixtures.Record();
+        LogRecord record = LoggingFixtures.Record();
 
         // Act
-        var append = sink.AppendBatchAsync(new[] { record }, CancellationToken.None);
+        ValueTask append = sink.AppendBatchAsync(new[] { record }, CancellationToken.None);
 
         // Assert
         await append;
@@ -1719,7 +1723,7 @@ public sealed class LoggingPipelineTests
         var sink = new NullLogSink();
 
         // Act
-        var flush = sink.FlushAsync(CancellationToken.None);
+        ValueTask flush = sink.FlushAsync(CancellationToken.None);
 
         // Assert
         await flush;
@@ -1731,7 +1735,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options() with { Build = "1.2.3-rc.1" });
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
@@ -1765,16 +1769,23 @@ public sealed class LoggingPipelineTests
     public async Task PumpFaultPropagatesFromDispose()
     {
         // Arrange
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             queue: new StubLogQueue { SnapshotException = new IOException("snapshot failed") });
 
-        // Act
-        var exception = await Assert.ThrowsAsync<IOException>(
-            () => pipeline.DisposeAsync().AsTask());
+        try
+        {
+            // Act
+            IOException exception = await Assert.ThrowsAsync<IOException>(
+                () => pipeline.DisposeAsync().AsTask());
 
-        // Assert
-        Assert.Equal("snapshot failed", exception.Message);
+            // Assert
+            Assert.Equal("snapshot failed", exception.Message);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -1791,7 +1802,7 @@ public sealed class LoggingPipelineTests
             SnapshotEntered = snapshotEntered,
             SnapshotGate = snapshotGate,
         };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             new TestLogSink(),
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)),
             queue: queue);
@@ -1801,10 +1812,10 @@ public sealed class LoggingPipelineTests
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
         snapshotGate.Set();
-        var exception = await WaitForFlushFailureAsync(pipeline, TimeSpan.FromSeconds(10));
+        Exception? exception = await WaitForFlushFailureAsync(pipeline, TimeSpan.FromSeconds(10));
 
         // Assert
-        var failure = Assert.IsType<LogFlushException>(exception);
+        LogFlushException failure = Assert.IsType<LogFlushException>(exception);
         Assert.Equal("the logging pipeline shut down before the flush boundary was reached", failure.Message);
         Assert.IsType<IOException>(failure.InnerException);
     }
@@ -1815,8 +1826,8 @@ public sealed class LoggingPipelineTests
         // Arrange
         var queue = new StubLogQueue { NormalAdmitted = 1 };
         var sink = new TestLogSink();
-        var pipeline = CreatePipeline(sink, queue: queue);
-        var flush = pipeline.FlushAsync();
+        LogPipeline pipeline = CreatePipeline(sink, queue: queue);
+        Task flush = pipeline.FlushAsync();
 
         // Act
         await Task.WhenAll(pipeline.DisposeAsync().AsTask(), flush).WaitAsync(TimeSpan.FromSeconds(10));
@@ -1832,12 +1843,12 @@ public sealed class LoggingPipelineTests
         // Arrange
         var queue = new StubLogQueue { NormalAdmitted = 1 };
         var sink = new TestLogSink { FailFlushes = 1 };
-        var pipeline = CreatePipeline(sink, queue: queue);
-        var flush = pipeline.FlushAsync();
-        var disposing = pipeline.DisposeAsync().AsTask();
+        LogPipeline pipeline = CreatePipeline(sink, queue: queue);
+        Task flush = pipeline.FlushAsync();
+        Task disposing = pipeline.DisposeAsync().AsTask();
 
         // Act
-        var exception = await Assert.ThrowsAsync<LogFlushException>(
+        LogFlushException exception = await Assert.ThrowsAsync<LogFlushException>(
             () => Task.WhenAll(disposing, flush));
 
         // Assert
@@ -1849,7 +1860,7 @@ public sealed class LoggingPipelineTests
     public async Task LostSettlementDoesNotCountDropsForAnInFlightBatch()
     {
         // Arrange
-        var record = LoggingFixtures.Record();
+        LogRecord record = LoggingFixtures.Record();
         var queue = new StubLogQueue
         {
             Count = 1,
@@ -1858,7 +1869,7 @@ public sealed class LoggingPipelineTests
             Batch = new LogBatch(new[] { record }, 100, 1, 0),
         };
         var sink = new TestLogSink { FailAppends = 1 };
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(attempts: 1),
             queue: queue);
@@ -1877,7 +1888,7 @@ public sealed class LoggingPipelineTests
         // Arrange
         var time = new ManualLogTimeSource();
         var sink = new TestLogSink { FailAppends = 10 };
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(
                 attempts: 3,
@@ -1907,7 +1918,7 @@ public sealed class LoggingPipelineTests
         // Arrange
         var time = new ManualLogTimeSource();
         var sink = new TestLogSink { FailAppends = 10 };
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(
                 attempts: 2,
@@ -1918,7 +1929,7 @@ public sealed class LoggingPipelineTests
 
         // Act
         await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        var stats = pipeline.Stats();
+        LogPipelineStats stats = pipeline.Stats();
 
         // Assert
         Assert.Equal(2, sink.AppendCalls);
@@ -1932,7 +1943,7 @@ public sealed class LoggingPipelineTests
         // Arrange
         var time = new StalledLogTimeSource();
         var sink = new TestLogSink { FailAppends = 10 };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(
                 attempts: 10,
@@ -1958,7 +1969,7 @@ public sealed class LoggingPipelineTests
         // Arrange
         var time = new StalledLogTimeSource();
         var sink = new TestLogSink { FailAppends = 1 };
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(
                 attempts: 10,
@@ -1982,12 +1993,12 @@ public sealed class LoggingPipelineTests
         // Arrange
         var flushGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { FlushGate = flushGate };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
         await WaitUntilAsync(() => sink.Snapshot().Count == 1);
-        var flush = pipeline.FlushAsync();
+        Task flush = pipeline.FlushAsync();
         await sink.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await pipeline.DisposeAsync();
         flushGate.TrySetResult();
@@ -1995,11 +2006,11 @@ public sealed class LoggingPipelineTests
         await Task.Yield();
 
         // Act
-        var exception = await Record.ExceptionAsync(() => flush);
+        Exception exception = await Record.ExceptionAsync(() => flush);
         var flushCalls = sink.FlushCalls;
 
         // Assert
-        var failure = Assert.IsType<LogFlushException>(exception);
+        LogFlushException failure = Assert.IsType<LogFlushException>(exception);
         Assert.Contains("shut down", failure.Message, StringComparison.Ordinal);
         Assert.Equal(1, flushCalls);
     }
@@ -2009,18 +2020,18 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink { FailFlushes = 1 };
-        var pipeline = CreatePipeline(sink);
-        var admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
+        LogPipeline pipeline = CreatePipeline(sink);
+        LogAdmission admission = pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-        var stats = pipeline.Stats();
+        LogPipelineStats stats = pipeline.Stats();
 
         // Act
-        var flush = pipeline.FlushAsync();
+        Task flush = pipeline.FlushAsync();
 
-        var exception = await Record.ExceptionAsync(() => flush);
+        Exception exception = await Record.ExceptionAsync(() => flush);
 
         // Assert
-        var failure = Assert.IsType<LogFlushException>(exception);
+        LogFlushException failure = Assert.IsType<LogFlushException>(exception);
         Assert.IsType<IOException>(failure.InnerException);
         Assert.Equal(1, stats.SinkFailures);
         Assert.Equal(LogAdmission.Accepted, admission);
@@ -2032,7 +2043,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        var pipeline = CreatePipeline(sink);
+        LogPipeline pipeline = CreatePipeline(sink);
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
         await pipeline.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -2049,10 +2060,10 @@ public sealed class LoggingPipelineTests
         // Arrange
         var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { AppendGate = appendGate };
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromSeconds(2)));
-        var context = LoggingFixtures.Context();
+        OperationContext context = LoggingFixtures.Context();
         var flushes = new List<Task>();
         pipeline.TryEmit(FlushSpec(count: 1), context);
         await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -2066,9 +2077,9 @@ public sealed class LoggingPipelineTests
         pipeline.TryEmit(FlushSpec(count: 5), context);
 
         // Act
-        var fifth = pipeline.FlushAsync();
+        Task fifth = pipeline.FlushAsync();
 
-        var exception = await Record.ExceptionAsync(() => fifth);
+        Exception exception = await Record.ExceptionAsync(() => fifth);
         var pending = pipeline.PendingFlushWaiters;
         appendGate.TrySetResult();
         await Task.WhenAll(flushes).WaitAsync(TimeSpan.FromSeconds(10));
@@ -2076,7 +2087,7 @@ public sealed class LoggingPipelineTests
         var delivered = sink.Snapshot().Count;
 
         // Assert
-        var failure = Assert.IsType<LogFlushException>(exception);
+        LogFlushException failure = Assert.IsType<LogFlushException>(exception);
         Assert.Contains("too many pending flush requests", failure.Message, StringComparison.Ordinal);
         Assert.Equal(4, pending);
         Assert.Equal(5, delivered);
@@ -2089,7 +2100,7 @@ public sealed class LoggingPipelineTests
         var timeSource = new ManualLogTimeSource();
         var sink = new TestLogSink { FailAppends = 10 };
         sink.OnAppend = () => timeSource.Advance(TimeSpan.FromMilliseconds(90));
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(
                 attempts: 1_000,
@@ -2113,7 +2124,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new CancellationAwareAppendSink();
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(
                 attempts: 10,
@@ -2141,15 +2152,15 @@ public sealed class LoggingPipelineTests
         var queue = new BoundedLogQueue(
             new LogQueueLimits(32, 1_000_000, 16, 100_000),
             new SerializedLogQueueGate());
-        await using var pipeline = CreatePipeline(
+        await using LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromSeconds(2)) with { BatchMaxRecords = 2 },
             queue: queue);
-        var context = LoggingFixtures.Context();
+        OperationContext context = LoggingFixtures.Context();
         pipeline.TryEmit(FlushSpec(LogLevel.Warn, count: 1), context);
         await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         pipeline.TryEmit(FlushSpec(LogLevel.Info, count: 2), context);
-        var flush = pipeline.FlushAsync();
+        Task flush = pipeline.FlushAsync();
         for (var count = 3; count <= 10; count++)
         {
             pipeline.TryEmit(FlushSpec(LogLevel.Fatal, count: count), context);
@@ -2159,7 +2170,7 @@ public sealed class LoggingPipelineTests
         await sink.FlushEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         // Act
-        var duringFlush = sink.Snapshot();
+        IReadOnlyList<LogRecord> duringFlush = sink.Snapshot();
         var appendCallsDuringFlush = sink.AppendCalls;
 
         flushGate.TrySetResult();
@@ -2178,7 +2189,7 @@ public sealed class LoggingPipelineTests
         // Arrange
         var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { AppendGate = appendGate, IgnoreCancellation = true };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
@@ -2212,7 +2223,7 @@ public sealed class LoggingPipelineTests
             IgnoreCancellation = true,
             FailAppends = 1,
         };
-        var pipeline = CreatePipeline(
+        LogPipeline pipeline = CreatePipeline(
             sink,
             options: Options(drainTimeout: TimeSpan.FromMilliseconds(20)));
         pipeline.TryEmit(FlushSpec(), LoggingFixtures.Context());
@@ -2222,13 +2233,13 @@ public sealed class LoggingPipelineTests
         await Task.Yield();
 
         // Act
-        var flush = pipeline.FlushAsync();
+        Task flush = pipeline.FlushAsync();
 
-        var exception = await Record.ExceptionAsync(() => flush);
+        Exception exception = await Record.ExceptionAsync(() => flush);
         var sinkFailures = pipeline.Stats().SinkFailures;
 
         // Assert
-        var failure = Assert.IsType<LogFlushException>(exception);
+        LogFlushException failure = Assert.IsType<LogFlushException>(exception);
         Assert.Contains("shut down", failure.Message, StringComparison.Ordinal);
         Assert.Null(failure.InnerException);
         Assert.Equal(1, sinkFailures);
@@ -2242,6 +2253,7 @@ public sealed class LoggingPipelineTests
         }
         catch (LogFlushException)
         {
+            // The shutdown flush failure is expected and ignored.
         }
     }
 
@@ -2290,7 +2302,7 @@ public sealed class LoggingPipelineTests
 
     internal static async Task WaitUntilAsync(Func<bool> condition)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(10);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
         while (!condition() && DateTime.UtcNow < deadline)
         {
             await Task.Delay(5);
@@ -2301,7 +2313,7 @@ public sealed class LoggingPipelineTests
 
     private static async Task<Exception?> WaitForFlushFailureAsync(LogPipeline pipeline, TimeSpan timeout)
     {
-        var deadline = DateTime.UtcNow + timeout;
+        DateTime deadline = DateTime.UtcNow + timeout;
         Exception? latest = null;
         while (DateTime.UtcNow < deadline)
         {

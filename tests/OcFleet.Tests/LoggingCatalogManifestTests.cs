@@ -14,7 +14,7 @@ public sealed class LoggingCatalogManifestTests
         var compiled = LogCatalog.CreateCore();
 
         // Act
-        var manifest = LoadManifestFromStream(path);
+        LogCatalog manifest = LoadManifestFromStream(path);
 
         // Assert
         Assert.True(
@@ -31,7 +31,7 @@ public sealed class LoggingCatalogManifestTests
         var compiled = LogCatalog.CreateCore();
 
         // Act
-        var manifest = LogCatalogJson.Load(File.ReadAllText(path));
+        LogCatalog manifest = LogCatalogJson.Load(File.ReadAllText(path));
 
         // Assert
         Assert.True(
@@ -64,10 +64,10 @@ public sealed class LoggingCatalogManifestTests
             """;
 
         // Act
-        var catalog = LogCatalogJson.Load(json);
+        LogCatalog catalog = LogCatalogJson.Load(json);
 
         // Assert
-        Assert.True(catalog.TryGet("logging.test.defaults", out var definition));
+        Assert.True(catalog.TryGet("logging.test.defaults", out LogEventDefinition? definition));
         Assert.Equal(long.MinValue, definition.FieldRules["count"].Minimum);
         Assert.Equal(long.MaxValue, definition.FieldRules["count"].Maximum);
         Assert.Equal(LogValueKind.Boolean, definition.FieldRules["enabled"].Kind);
@@ -81,7 +81,7 @@ public sealed class LoggingCatalogManifestTests
     public void CatalogManifestLoadRejectsNullJson()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => LogCatalogJson.Load((string)null!));
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => LogCatalogJson.Load((string)null!));
 
         // Assert
         Assert.Equal("json", exception.ParamName);
@@ -91,7 +91,7 @@ public sealed class LoggingCatalogManifestTests
     public void CatalogManifestLoadRejectsNullStream()
     {
         // Act
-        var exception = Assert.Throws<ArgumentNullException>(() => LogCatalogJson.Load((Stream)null!));
+        ArgumentNullException exception = Assert.Throws<ArgumentNullException>(() => LogCatalogJson.Load((Stream)null!));
 
         // Assert
         Assert.Equal("stream", exception.ParamName);
@@ -112,7 +112,7 @@ public sealed class LoggingCatalogManifestTests
             """;
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(() => LogCatalogJson.Load(json));
+        ArgumentException exception = Assert.Throws<ArgumentException>(() => LogCatalogJson.Load(json));
 
         // Assert
         Assert.Equal("definitions", exception.ParamName);
@@ -137,7 +137,7 @@ public sealed class LoggingCatalogManifestTests
         var json = MalformedManifest(manifestCase);
 
         // Act
-        var exception = Assert.Throws<JsonException>(() => LogCatalogJson.Load(json));
+        JsonException exception = Assert.Throws<JsonException>(() => LogCatalogJson.Load(json));
 
         // Assert
         Assert.NotNull(exception);
@@ -164,7 +164,7 @@ public sealed class LoggingCatalogManifestTests
             """;
 
         // Act
-        var exception = Assert.Throws<ArgumentOutOfRangeException>(() => LogCatalogJson.Load(json));
+        ArgumentOutOfRangeException exception = Assert.Throws<ArgumentOutOfRangeException>(() => LogCatalogJson.Load(json));
 
         // Assert
         Assert.Equal("minimum", exception.ParamName);
@@ -181,8 +181,8 @@ public sealed class LoggingCatalogManifestTests
         var catalog = LogCatalog.CreateCore();
 
         // Act
-        var foundLegacy = catalog.TryGet(legacy, out var alias);
-        var foundCanonical = catalog.TryGet(canonical, out var target);
+        var foundLegacy = catalog.TryGet(legacy, out LogEventDefinition? alias);
+        var foundCanonical = catalog.TryGet(canonical, out LogEventDefinition? target);
 
         // Assert
         Assert.True(foundLegacy);
@@ -201,7 +201,7 @@ public sealed class LoggingCatalogManifestTests
         var fields = LogFields.From(("method", LogValue.FromText("submit")));
 
         // Act
-        var found = catalog.TryGet("engine.user.action", out var definition);
+        var found = catalog.TryGet("engine.user.action", out LogEventDefinition? definition);
 
         // Assert
         Assert.True(found);
@@ -219,7 +219,7 @@ public sealed class LoggingCatalogManifestTests
         var fields = LogFields.From(("process", LogValue.FromText("engine")));
 
         // Act
-        var found = catalog.TryGet("logging.probe", out var definition);
+        var found = catalog.TryGet("logging.probe", out LogEventDefinition? definition);
 
         // Assert
         Assert.True(found);
@@ -236,10 +236,10 @@ public sealed class LoggingCatalogManifestTests
     public void DefinitionRejectsBlankAliasTarget(string target)
     {
         // Arrange
-        var fields = new[] { LogFieldDefinition.Token("method") };
+        LogFieldDefinition[] fields = new[] { LogFieldDefinition.Token("method") };
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(() => new LogEventDefinition(
+        ArgumentException exception = Assert.Throws<ArgumentException>(() => new LogEventDefinition(
             "logging.test.alias",
             LogLevel.Info,
             LogSubsystem.Logging,
@@ -255,10 +255,10 @@ public sealed class LoggingCatalogManifestTests
     public void DefinitionRejectsSelfAlias()
     {
         // Arrange
-        var fields = new[] { LogFieldDefinition.Token("method") };
+        LogFieldDefinition[] fields = new[] { LogFieldDefinition.Token("method") };
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(() => new LogEventDefinition(
+        ArgumentException exception = Assert.Throws<ArgumentException>(() => new LogEventDefinition(
             "logging.test.alias",
             LogLevel.Info,
             LogSubsystem.Logging,
@@ -274,13 +274,13 @@ public sealed class LoggingCatalogManifestTests
     public void CatalogRejectsUnknownAliasTarget()
     {
         // Arrange
-        var definitions = new[]
+        LogEventDefinition[] definitions = new[]
         {
             new LogEventDefinition("logging.test.a", LogLevel.Info, LogSubsystem.Logging, [], aliasOf: "logging.test.missing"),
         };
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(() => new LogCatalog(definitions));
+        ArgumentException exception = Assert.Throws<ArgumentException>(() => new LogCatalog(definitions));
 
         // Assert
         Assert.Contains("unknown event", exception.Message, StringComparison.Ordinal);
@@ -291,7 +291,7 @@ public sealed class LoggingCatalogManifestTests
     public void CatalogRejectsChainedAliases()
     {
         // Arrange
-        var definitions = new[]
+        LogEventDefinition[] definitions = new[]
         {
             new LogEventDefinition("logging.test.a", LogLevel.Info, LogSubsystem.Logging, [], aliasOf: "logging.test.b"),
             new LogEventDefinition("logging.test.b", LogLevel.Info, LogSubsystem.Logging, [], aliasOf: "logging.test.c"),
@@ -299,7 +299,7 @@ public sealed class LoggingCatalogManifestTests
         };
 
         // Act
-        var exception = Assert.Throws<ArgumentException>(() => new LogCatalog(definitions));
+        ArgumentException exception = Assert.Throws<ArgumentException>(() => new LogCatalog(definitions));
 
         // Assert
         Assert.Contains("itself an alias", exception.Message, StringComparison.Ordinal);
@@ -323,7 +323,7 @@ public sealed class LoggingCatalogManifestTests
             """;
 
         // Act
-        var outcome = Record.Exception(() => LogCatalogJson.Load(json));
+        Exception outcome = Record.Exception(() => LogCatalogJson.Load(json));
 
         // Assert
         if (expectedParam is null)
@@ -384,11 +384,11 @@ public sealed class LoggingCatalogManifestTests
     {
         // Arrange
         var path = Path.Combine(RepositoryRoot(), "spec/logging/golden-record.v1.json");
-        var record = LogRecordJson.Deserialize(File.ReadAllText(path));
+        LogRecord record = LogRecordJson.Deserialize(File.ReadAllText(path));
         var catalog = LogCatalog.CreateCore();
 
         // Act
-        var admitted = catalog.TryGet(record.Event, out var definition)
+        var admitted = catalog.TryGet(record.Event, out LogEventDefinition? definition)
             && definition.AcceptsFields(record.Attributes)
             && (record.ErrorCode is null || definition.AllowedErrors.Contains(record.ErrorCode))
             && definition.AllowsOutcome(record.Outcome);
@@ -405,11 +405,11 @@ public sealed class LoggingCatalogManifestTests
     {
         // Arrange
         var catalog = LogCatalog.CreateCore();
-        var command = catalog.Definitions.Single(
+        LogEventDefinition command = catalog.Definitions.Single(
             definition => definition.Code == "engine.command.dispatch");
-        var query = catalog.Definitions.Single(
+        LogEventDefinition query = catalog.Definitions.Single(
             definition => definition.Code == "engine.query.dispatch");
-        var action = catalog.Definitions.Single(
+        LogEventDefinition action = catalog.Definitions.Single(
             definition => definition.Code == "engine.user.action");
 
         // Act
@@ -446,7 +446,7 @@ public sealed class LoggingCatalogManifestTests
         };
 
         // Act
-        var events = catalog.Definitions
+        LogEventDefinition[] events = catalog.Definitions
             .Where(definition => approved.Contains(definition.Code, StringComparer.Ordinal))
             .ToArray();
 
@@ -465,7 +465,7 @@ public sealed class LoggingCatalogManifestTests
         {
             Assert.Empty(definition.AllowedErrors);
             Assert.Empty(definition.AllowedOutcomes);
-            Assert.True(definition.FieldRules.TryGetValue("origin", out var origin));
+            Assert.True(definition.FieldRules.TryGetValue("origin", out LogFieldDefinition? origin));
             Assert.Equal(LogValueKind.Text, origin!.Kind);
             Assert.Equal(
                 ["gui", "plugin", "tui"],
@@ -480,7 +480,7 @@ public sealed class LoggingCatalogManifestTests
                     || rule.MaxLength <= 64,
                     $"{definition.Code}.{rule.Name} must be a closed or bounded token field"));
         });
-        var dropped = events.Single(def => def.Code == "logging.ingress.dropped");
+        LogEventDefinition dropped = events.Single(def => def.Code == "logging.ingress.dropped");
         Assert.Equal(0, dropped.FieldRules["count"].Minimum);
         Assert.Equal(
             [
@@ -505,7 +505,7 @@ public sealed class LoggingCatalogManifestTests
         var catalog = LogCatalog.CreateCore();
 
         // Act
-        var found = catalog.TryGet("engine.loop.stall", out var definition);
+        var found = catalog.TryGet("engine.loop.stall", out LogEventDefinition? definition);
 
         // Assert
         Assert.True(found);
@@ -576,7 +576,7 @@ public sealed class LoggingCatalogManifestTests
     {
         // Arrange
         var catalog = LogCatalog.CreateCore();
-        var record = LoggingFixtures.CatalogRecord() with
+        LogRecord record = LoggingFixtures.CatalogRecord() with
         {
             Attributes = LogFields.From(
                 ("count", LogValue.FromInteger(3)),
@@ -598,7 +598,7 @@ public sealed class LoggingCatalogManifestTests
     {
         // Arrange
         var catalog = LogCatalog.CreateCore();
-        var record = LoggingFixtures.CatalogRecord() with
+        LogRecord record = LoggingFixtures.CatalogRecord() with
         {
             Attributes = LogFields.From(
                 ("count", LogValue.FromInteger(3)),
@@ -732,7 +732,7 @@ public sealed class LoggingCatalogManifestTests
 
     private static LogCatalog LoadManifestFromStream(string path)
     {
-        using var stream = File.OpenRead(path);
+        using FileStream stream = File.OpenRead(path);
         return LogCatalogJson.Load(stream);
     }
 
@@ -743,35 +743,49 @@ public sealed class LoggingCatalogManifestTests
             return false;
         }
 
-        foreach (var expected in right.Definitions)
+        foreach (LogEventDefinition expected in right.Definitions)
         {
-            if (!left.TryGet(expected.Code, out var actual))
+            if (!left.TryGet(expected.Code, out LogEventDefinition? actual)
+                || !DefinitionsMatch(actual, expected))
             {
                 return false;
             }
+        }
 
-            if (actual.AliasOf != expected.AliasOf
-                || actual.DefaultLevel != expected.DefaultLevel
-                || actual.Subsystem != expected.Subsystem
-                || !actual.AllowedErrors.SetEquals(expected.AllowedErrors)
-                || !actual.AllowedOutcomes.SetEquals(expected.AllowedOutcomes)
-                || actual.FieldRules.Count != expected.FieldRules.Count)
+        return true;
+    }
+
+    private static bool DefinitionsMatch(LogEventDefinition actual, LogEventDefinition expected)
+    {
+        return DefinitionMetadataMatches(actual, expected)
+            && FieldRulesMatch(actual, expected);
+    }
+
+    private static bool DefinitionMetadataMatches(
+        LogEventDefinition actual,
+        LogEventDefinition expected)
+    {
+        return actual.AliasOf == expected.AliasOf
+            && actual.DefaultLevel == expected.DefaultLevel
+            && actual.Subsystem == expected.Subsystem
+            && actual.AllowedErrors.SetEquals(expected.AllowedErrors)
+            && actual.AllowedOutcomes.SetEquals(expected.AllowedOutcomes)
+            && actual.FieldRules.Count == expected.FieldRules.Count;
+    }
+
+    private static bool FieldRulesMatch(LogEventDefinition actual, LogEventDefinition expected)
+    {
+        foreach (KeyValuePair<string, LogFieldDefinition> pair in expected.FieldRules)
+        {
+            if (!actual.FieldRules.TryGetValue(pair.Key, out LogFieldDefinition? rule)
+                || rule.Name != pair.Value.Name
+                || rule.Kind != pair.Value.Kind
+                || rule.Minimum != pair.Value.Minimum
+                || rule.Maximum != pair.Value.Maximum
+                || rule.MaxLength != pair.Value.MaxLength
+                || !rule.AllowedValues.SetEquals(pair.Value.AllowedValues))
             {
                 return false;
-            }
-
-            foreach (var pair in expected.FieldRules)
-            {
-                if (!actual.FieldRules.TryGetValue(pair.Key, out var rule)
-                    || rule.Name != pair.Value.Name
-                    || rule.Kind != pair.Value.Kind
-                    || rule.Minimum != pair.Value.Minimum
-                    || rule.Maximum != pair.Value.Maximum
-                    || rule.MaxLength != pair.Value.MaxLength
-                    || !rule.AllowedValues.SetEquals(pair.Value.AllowedValues))
-                {
-                    return false;
-                }
             }
         }
 

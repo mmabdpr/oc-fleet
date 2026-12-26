@@ -1,4 +1,5 @@
 using OcFleet.Core.Logging;
+using OcFleet.Diagnostics;
 
 namespace OcFleet.Tests;
 
@@ -11,12 +12,12 @@ public sealed class LoggingStressTests
     {
         // Arrange
         var sink = new TestLogSink();
-        await using var pipeline = LoggingPipelineTests.CreatePipeline(sink);
-        var spec = LoggingPipelineTests.FlushSpec();
-        var context = LoggingFixtures.Context();
+        await using LogPipeline pipeline = LoggingPipelineTests.CreatePipeline(sink);
+        LogEventSpec spec = LoggingPipelineTests.FlushSpec();
+        OperationContext context = LoggingFixtures.Context();
 
         // Act
-        var admissions = await Task.WhenAll(
+        LogAdmission[][] admissions = await Task.WhenAll(
             Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
             {
                 var results = new LogAdmission[50];
@@ -34,7 +35,7 @@ public sealed class LoggingStressTests
         var accepted = admissions
             .SelectMany(result => result)
             .Count(result => result == LogAdmission.Accepted);
-        var records = sink.Snapshot();
+        IReadOnlyList<LogRecord> records = sink.Snapshot();
         Assert.True(accepted > 0);
         Assert.Equal(accepted, records.Count);
         Assert.Equal(accepted, records.Select(record => record.Sequence).Distinct().Count());
@@ -49,14 +50,14 @@ public sealed class LoggingStressTests
         {
             AppendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
         };
-        await using var pipeline = LoggingPipelineTests.CreatePipeline(
+        await using LogPipeline pipeline = LoggingPipelineTests.CreatePipeline(
             sink,
             LoggingPipelineTests.Options(drainTimeout: TimeSpan.FromSeconds(2)));
-        var spec = LoggingPipelineTests.FlushSpec();
-        var context = LoggingFixtures.Context();
+        LogEventSpec spec = LoggingPipelineTests.FlushSpec();
+        OperationContext context = LoggingFixtures.Context();
 
         // Act
-        var admissions = await Task.WhenAll(
+        LogAdmission[][] admissions = await Task.WhenAll(
             Enumerable.Range(0, 16).Select(_ => Task.Run(() =>
             {
                 var results = new LogAdmission[100];
@@ -72,7 +73,7 @@ public sealed class LoggingStressTests
         var dropped = admissions.SelectMany(result => result).Count(result => result == LogAdmission.Dropped);
         sink.AppendGate.TrySetResult();
         await pipeline.FlushAsync();
-        var stats = pipeline.Stats();
+        LogPipelineStats stats = pipeline.Stats();
 
         // Assert
         Assert.Equal(1_600, accepted + dropped);
@@ -96,14 +97,14 @@ public sealed class LoggingStressTests
         // Arrange
         var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { AppendGate = appendGate };
-        await using var pipeline = LoggingPipelineTests.CreatePipeline(
+        await using LogPipeline pipeline = LoggingPipelineTests.CreatePipeline(
             sink,
             LoggingPipelineTests.Options(drainTimeout: TimeSpan.FromSeconds(2)));
-        var spec = LoggingPipelineTests.FlushSpec();
-        var context = LoggingFixtures.Context();
+        LogEventSpec spec = LoggingPipelineTests.FlushSpec();
+        OperationContext context = LoggingFixtures.Context();
 
         // Act
-        var admissions = await Task.WhenAll(
+        LogAdmission[][] admissions = await Task.WhenAll(
             Enumerable.Range(0, 16).Select(_ => Task.Run(() =>
             {
                 var results = new LogAdmission[100];
@@ -135,17 +136,17 @@ public sealed class LoggingStressTests
     {
         // Arrange
         var sink = new TestLogSink();
-        await using var pipeline = LoggingPipelineTests.CreatePipeline(sink);
-        var context = LoggingFixtures.Context();
+        await using LogPipeline pipeline = LoggingPipelineTests.CreatePipeline(sink);
+        OperationContext context = LoggingFixtures.Context();
 
         // Act
-        var admissions = await Task.WhenAll(
+        LogAdmission[][] admissions = await Task.WhenAll(
             Enumerable.Range(0, 4).Select(worker => Task.Run(() =>
             {
                 var results = new LogAdmission[50];
                 for (var index = 0; index < results.Length; index++)
                 {
-                    var level = (index + worker) % 2 == 0 ? LogLevel.Info : LogLevel.Warn;
+                    LogLevel level = (index + worker) % 2 == 0 ? LogLevel.Info : LogLevel.Warn;
                     results[index] = pipeline.TryEmit(
                         LoggingPipelineTests.FlushSpec(level),
                         context);
@@ -177,10 +178,10 @@ public sealed class LoggingStressTests
         {
             AppendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
         };
-        await using var pipeline = LoggingPipelineTests.CreatePipeline(
+        await using LogPipeline pipeline = LoggingPipelineTests.CreatePipeline(
             sink,
             LoggingPipelineTests.Options(drainTimeout: TimeSpan.FromSeconds(2)));
-        var context = LoggingFixtures.Context();
+        OperationContext context = LoggingFixtures.Context();
         pipeline.TryEmit(LoggingPipelineTests.FlushSpec(LogLevel.Info), context);
         await sink.AppendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
@@ -193,14 +194,14 @@ public sealed class LoggingStressTests
                 context);
         }
 
-        var fatal = pipeline.TryEmit(LoggingPipelineTests.FlushSpec(LogLevel.Fatal), context);
+        LogAdmission fatal = pipeline.TryEmit(LoggingPipelineTests.FlushSpec(LogLevel.Fatal), context);
         sink.AppendGate.TrySetResult();
         await pipeline.FlushAsync();
 
         // Assert
         Assert.All(admissions, admission => Assert.Equal(LogAdmission.Accepted, admission));
         Assert.Equal(LogAdmission.Accepted, fatal);
-        var records = sink.Snapshot();
+        IReadOnlyList<LogRecord> records = sink.Snapshot();
         Assert.Equal(12, records.Count);
         Assert.Equal(LogLevel.Fatal, records[1].Level);
         Assert.Equal(LogLevel.Info, records[0].Level);

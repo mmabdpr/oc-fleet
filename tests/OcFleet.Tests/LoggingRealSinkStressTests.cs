@@ -22,34 +22,34 @@ public sealed class LoggingRealSinkStressTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
-        var catalog = SeverityCatalog();
-        var context = LoggingFixtures.Context();
-        using var components = LogStoreComposition.Create(
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        LogCatalog catalog = SeverityCatalog();
+        OperationContext context = LoggingFixtures.Context();
+        using LogStoreComponents components = LogStoreComposition.Create(
             root,
             clock,
             catalog,
             new FleetRedactor());
         try
         {
-            await using var pipeline = LoggingComposition.CreatePipeline(
+            await using LogPipeline pipeline = LoggingComposition.CreatePipeline(
                 PipelineOptions(minimumLevel: LogLevel.Trace),
                 components.Sink,
                 clock,
                 catalog,
                 new FleetRedactor());
-            var levels = Enum.GetValues<LogLevel>();
+            LogLevel[] levels = Enum.GetValues<LogLevel>();
             const int workers = 8;
             const int perWorker = 100;
 
             // Act
-            var admissions = await Task.WhenAll(
+            (LogLevel Level, LogAdmission Admission)[][] admissions = await Task.WhenAll(
                 Enumerable.Range(0, workers).Select(worker => Task.Run(() =>
                 {
                     var results = new (LogLevel Level, LogAdmission Admission)[perWorker];
                     for (var index = 0; index < perWorker; index++)
                     {
-                        var level = levels[(worker + index) % levels.Length];
+                        LogLevel level = levels[(worker + index) % levels.Length];
                         var spec = new LogEventSpec(
                             SeverityEvent(level),
                             level,
@@ -62,12 +62,12 @@ public sealed class LoggingRealSinkStressTests
 
             await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(30));
             var snapshotBeforeRead = SnapshotStore(root);
-            var (records, statuses) = ReadAll(components.Query, pageSize: 64);
+            (List<LogRecord>? records, List<LogPageStatus>? statuses) = ReadAll(components.Query, pageSize: 64);
             var snapshotAfterRead = SnapshotStore(root);
-            var stats = pipeline.Stats();
+            LogPipelineStats stats = pipeline.Stats();
 
             // Assert
-            var attempts = admissions.SelectMany(result => result).ToArray();
+            (LogLevel Level, LogAdmission Admission)[] attempts = admissions.SelectMany(result => result).ToArray();
             var accepted = attempts.Count(result => result.Admission == LogAdmission.Accepted);
             var dropped = attempts.Count(result => result.Admission == LogAdmission.Dropped);
             Assert.Equal(workers * perWorker, accepted + dropped);
@@ -112,7 +112,7 @@ public sealed class LoggingRealSinkStressTests
                 .GroupBy(record => record.Level)
                 .ToDictionary(group => group.Key, group => group.LongCount());
             Assert.Equal(expectedByLevel.Count, persistedByLevel.Count);
-            foreach (var pair in expectedByLevel)
+            foreach (KeyValuePair<LogLevel, long> pair in expectedByLevel)
             {
                 Assert.Equal(pair.Value, persistedByLevel[pair.Key]);
             }
@@ -133,8 +133,8 @@ public sealed class LoggingRealSinkStressTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
-        using var components = LogStoreComposition.Create(
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        using LogStoreComponents components = LogStoreComposition.Create(
             root,
             clock,
             LogStorageFixtures.Catalog(),
@@ -149,7 +149,7 @@ public sealed class LoggingRealSinkStressTests
             var before = SnapshotStore(root);
 
             // Act
-            var page = components.Query.ReadPage(new LogFilter(), null, 500);
+            LogPage page = components.Query.ReadPage(new LogFilter(), null, 500);
             var after = SnapshotStore(root);
 
             // Assert
@@ -181,10 +181,10 @@ public sealed class LoggingRealSinkStressTests
 
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var catalog = LogCatalog.CreateCore();
-        var context = LoggingFixtures.Context();
-        using var components = LogStoreComposition.Create(
+        OperationContext context = LoggingFixtures.Context();
+        using LogStoreComponents components = LogStoreComposition.Create(
             root,
             clock,
             catalog,
@@ -195,20 +195,20 @@ public sealed class LoggingRealSinkStressTests
             File.SetUnixFileMode(
                 layout.SegmentsDirectory,
                 UnixFileMode.UserRead | UnixFileMode.UserExecute);
-            await using var pipeline = LoggingComposition.CreatePipeline(
+            await using LogPipeline pipeline = LoggingComposition.CreatePipeline(
                 PipelineOptions(attempts: 2),
                 components.Sink,
                 clock,
                 catalog,
                 new FleetRedactor());
-            var spec = LoggingPipelineTests.FlushSpec();
+            LogEventSpec spec = LoggingPipelineTests.FlushSpec();
 
             // Act
             LogAdmission admission = default;
-            var producerFailure = Record.Exception(
+            Exception producerFailure = Record.Exception(
                 () => admission = pipeline.TryEmit(spec, context));
             await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(30));
-            var stats = pipeline.Stats();
+            LogPipelineStats stats = pipeline.Stats();
 
             // Assert
             Assert.Null(producerFailure);
@@ -252,10 +252,10 @@ public sealed class LoggingRealSinkStressTests
         var parent = LogStorageFixtures.NewRoot();
         var root = Path.Combine(parent, "store");
         var relocated = Path.Combine(parent, "relocated");
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var catalog = LogCatalog.CreateCore();
-        var context = LoggingFixtures.Context();
-        using var components = LogStoreComposition.Create(
+        OperationContext context = LoggingFixtures.Context();
+        using LogStoreComponents components = LogStoreComposition.Create(
             root,
             clock,
             catalog,
@@ -264,19 +264,19 @@ public sealed class LoggingRealSinkStressTests
         {
             Directory.Move(root, relocated);
             await File.WriteAllTextAsync(root, "occupied");
-            await using var pipeline = CreateDeterministicPipeline(
+            await using LogPipeline pipeline = CreateDeterministicPipeline(
                 PipelineOptions(attempts: 2),
                 components.Sink,
                 clock,
                 catalog);
-            var spec = LoggingPipelineTests.FlushSpec();
+            LogEventSpec spec = LoggingPipelineTests.FlushSpec();
 
             // Act
             LogAdmission admission = default;
-            var producerFailure = Record.Exception(
+            Exception producerFailure = Record.Exception(
                 () => admission = pipeline.TryEmit(spec, context));
             await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(30));
-            var stats = pipeline.Stats();
+            LogPipelineStats stats = pipeline.Stats();
 
             // Assert
             Assert.Null(producerFailure);
@@ -307,17 +307,17 @@ public sealed class LoggingRealSinkStressTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
-        var catalog = LogStorageFixtures.Catalog();
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        LogCatalog catalog = LogStorageFixtures.Catalog();
         var counters = new LogStorageCounters();
-        var policy = LogStorageFixtures.Policy(
-            maxSegmentBytes: 64,
+        LogRetentionPolicy policy = LogStorageFixtures.Policy(
             maxAccountedBytes: 32 * 1024,
             maxSealedSegments: 8,
-            maxSealedBytes: 256 * 1024);
+            maxSealedBytes: 256 * 1024,
+            maxSegmentBytes: 64);
         var layout = new LogStoreLayout(root);
-        var context = LoggingFixtures.Context();
-        using var components = LogStoreComposition.Create(
+        OperationContext context = LoggingFixtures.Context();
+        using LogStoreComponents components = LogStoreComposition.Create(
             root,
             clock,
             catalog,
@@ -335,7 +335,7 @@ public sealed class LoggingRealSinkStressTests
                     .Count(name => name.EndsWith(".ndjson", StringComparison.Ordinal)
                         || name.EndsWith(".ndjson.open", StringComparison.Ordinal)));
             Assert.True(Directory.GetFiles(layout.SegmentsDirectory, "*.ndjson").Length >= 1);
-            await using var pipeline = CreateDeterministicPipeline(
+            await using LogPipeline pipeline = CreateDeterministicPipeline(
                 PipelineOptions(attempts: 2),
                 components.Sink,
                 clock,
@@ -348,10 +348,10 @@ public sealed class LoggingRealSinkStressTests
 
             // Act
             LogAdmission admission = default;
-            var producerFailure = Record.Exception(
+            Exception producerFailure = Record.Exception(
                 () => admission = pipeline.TryEmit(spec, context));
             await pipeline.FlushAsync().WaitAsync(TimeSpan.FromSeconds(30));
-            var stats = pipeline.Stats();
+            LogPipelineStats stats = pipeline.Stats();
 
             // Assert
             Assert.Null(producerFailure);
@@ -432,7 +432,7 @@ public sealed class LoggingRealSinkStressTests
         LogCursor? cursor = null;
         do
         {
-            var page = query.ReadPage(new LogFilter(), cursor, pageSize);
+            LogPage page = query.ReadPage(new LogFilter(), cursor, pageSize);
             statuses.Add(page.Status);
             records.AddRange(page.Records);
             cursor = page.Next;
