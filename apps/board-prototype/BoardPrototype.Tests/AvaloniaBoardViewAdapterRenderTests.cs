@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Headless;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -833,6 +834,122 @@ public sealed class AvaloniaBoardViewAdapterRenderTests
             Assert.NotNull(ByTag<TextBox>(window, "filter"));
             window.Close();
         });
+    }
+
+    // Test kind: state-based unit/microtest (application composition).
+    [Fact]
+    public void BoardApplicationInitializeAddsFluentThemeAndSelectsDarkVariant()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            (BoardClient client, BoardView view, BoardHostOptions options) = HostApplicationInputs();
+            var application = new BoardApplication(client, view, options);
+
+            // Act
+            application.Initialize();
+
+            // Assert
+            Assert.Contains(application.Styles, style => style is FluentTheme);
+            Assert.Equal(ThemeVariant.Dark, application.RequestedThemeVariant);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (application composition).
+    [Fact]
+    public void BoardApplicationInitializationCompletedAssignsTheBoardWindowToTheDesktopLifetime()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            (BoardClient client, BoardView view, BoardHostOptions options) = HostApplicationInputs();
+            var application = new BoardApplication(client, view, options);
+            application.Initialize();
+            using var lifetime = new ClassicDesktopStyleApplicationLifetime();
+            application.ApplicationLifetime = lifetime;
+
+            // Act
+            application.OnFrameworkInitializationCompleted();
+
+            // Assert
+            Window window = Assert.IsType<Window>(lifetime.MainWindow);
+            Assert.Equal("Fleet board — demo", window.Title);
+            Assert.NotNull(ByTag<TextBox>(window, "filter"));
+        });
+    }
+
+    // Test kind: state-based unit/microtest (application composition).
+    [Fact]
+    public void BoardApplicationInitializationCompletedWithoutLifetimeCompletesWithNullLifetime()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            (BoardClient client, BoardView view, BoardHostOptions options) = HostApplicationInputs();
+            var application = new BoardApplication(client, view, options);
+            application.Initialize();
+
+            // Act
+            Exception? exception = Record.Exception(application.OnFrameworkInitializationCompleted);
+
+            // Assert
+            Assert.Null(exception);
+            Assert.Null(application.ApplicationLifetime);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (application factory).
+    [Fact]
+    public void ApplicationFactoryCreatesABoardApplication()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            (BoardClient client, BoardView view, BoardHostOptions options) = HostApplicationInputs();
+            var factory = new BoardApplicationFactory(client, view, options);
+
+            // Act
+            Application application = factory.Create();
+
+            // Assert
+            Assert.IsType<BoardApplication>(application);
+        });
+    }
+
+    // Test kind: state-based unit/microtest (application factory).
+    [Fact]
+    public void ApplicationFactoryBuildsTheSuppliedBoardWindowForAConfiguredLifetime()
+    {
+        RunUi(() =>
+        {
+            // Arrange
+            (BoardClient client, BoardView view, BoardHostOptions options) = HostApplicationInputs();
+            BoardView supplied = view with
+            {
+                Heading = "Factory board — demo",
+                FilterQuery = "alpha",
+                HasFilter = true,
+            };
+            var factory = new BoardApplicationFactory(client, supplied, options);
+            using var lifetime = new ClassicDesktopStyleApplicationLifetime();
+            BoardApplication application = factory.Create();
+            application.ApplicationLifetime = lifetime;
+
+            // Act
+            application.OnFrameworkInitializationCompleted();
+
+            // Assert
+            Window window = Assert.IsType<Window>(lifetime.MainWindow);
+            Assert.Equal("Factory board — demo", window.Title);
+            Assert.Equal("alpha", ByTag<TextBox>(window, "filter").Text);
+        });
+    }
+
+    private static (BoardClient Client, BoardView View, BoardHostOptions Options) HostApplicationInputs()
+    {
+        var client = new BoardClient(new HostSnapshotPort(HostSnapshot()), new HostDetailPort());
+        BoardView view = client.LoadInitial();
+        return (client, view, BoardHostOptions.Parse([]));
     }
 
     private static void RunUi(Action action) =>

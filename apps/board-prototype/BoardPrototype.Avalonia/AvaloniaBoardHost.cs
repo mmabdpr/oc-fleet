@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -12,23 +11,28 @@ namespace BoardPrototype.Desktop;
 /// <summary>
 /// Native desktop window entry adapter. It creates the Avalonia window and
 /// wires the measured host controller to the Avalonia surface and scheduler.
-/// The platform lifetime launch below is the only member excluded because it
-/// enters Avalonia's native message loop; the launch check exercises it at the
-/// real external boundary.
+/// The desktop lifetime starter is injected through an owned delegate so the
+/// launch composition is testable without entering the native message loop.
 /// </summary>
 internal static class AvaloniaBoardHost
 {
-    [ExcludeFromCodeCoverage]
+    internal delegate int DesktopStarter(
+        AppBuilder builder,
+        string[] args,
+        Action<IClassicDesktopStyleApplicationLifetime>? configure);
+
     public static int Run(
         string[] args,
         BoardClient client,
         BoardView initialView,
-        BoardHostOptions options)
+        BoardHostOptions options,
+        DesktopStarter start)
     {
-        var builder = AppBuilder.Configure(() => new BoardApplication(client, initialView, options));
+        var factory = new BoardApplicationFactory(client, initialView, options);
+        var builder = AppBuilder.Configure(factory.Create);
         builder.UsePlatformDetect();
         builder.WithInterFont();
-        return builder.StartWithClassicDesktopLifetime(args);
+        return start(builder, args, null);
     }
 
     public static Window CreateWindow(
@@ -61,10 +65,21 @@ internal static class AvaloniaBoardHost
 }
 
 /// <summary>
+/// Creates the Avalonia application for one board client and initial view.
+/// The factory method group is the application builder's configuration seam.
+/// </summary>
+internal sealed class BoardApplicationFactory(
+    BoardClient client,
+    BoardView initialView,
+    BoardHostOptions options)
+{
+    public BoardApplication Create() => new(client, initialView, options);
+}
+
+/// <summary>
 /// Avalonia application adapter. It adds the framework theme, then hands the
 /// initial view to the native window host.
 /// </summary>
-[ExcludeFromCodeCoverage]
 internal sealed class BoardApplication(
     BoardClient client,
     BoardView initialView,

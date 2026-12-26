@@ -91,16 +91,34 @@ The checker ignores exactly two documented generated-code families:
   output, including generated regex types.
 
 Ignored generated files are removed from the per-package and total
-denominators. The only coverage attributes in the repository are three narrow
-`[ExcludeFromCodeCoverage]` attributes on unavoidable native Avalonia entry
-points in `apps/board-prototype/BoardPrototype.Avalonia`: `AvaloniaBoardHost.Run`
-(the Avalonia `AppBuilder` configuration and desktop lifetime loop),
-`AvaloniaHostLauncher` (the native launch handoff), and `BoardApplication` (the
-Avalonia `Application` theme/lifetime entry). The board app's measured Core,
-fixture, view-adapter, controller, and host-adapter logic is included and must
-reach 100%. There are no ignore pragmas, per-file thresholds, or lower
-per-assembly thresholds. A threshold or exclusion cannot hide hand-written
-code: every remaining line and branch is measured and must reach 100%.
+denominators. There are no coverage attributes or other coverage exclusions on
+hand-written code anywhere in the repository: the Avalonia native host's launch
+composition is exercised through owned seams and headless state and
+collaboration tests, so `AvaloniaBoardHost.Run`, `AvaloniaHostLauncher`, and
+`BoardApplication` are counted in the measured coverage denominator like every
+other hand-written member. The board app's measured Core, fixture,
+view-adapter, controller, host-adapter, and native-host composition logic is
+included and must reach 100%. There are no ignore pragmas, per-file thresholds,
+or lower per-assembly thresholds. A threshold or exclusion cannot hide
+hand-written code: every remaining line and branch is measured and must reach
+100%.
+
+The Avalonia launch seams are covered without opening a native window on the
+host. `AvaloniaBoardHost.Run` takes an owned `DesktopStarter` delegate;
+`AvaloniaHostLauncher` injects that delegate through its `Start` property and
+its parameterless constructor passes the framework
+`StartWithClassicDesktopLifetime` method group, whose declaring type, name,
+parameters, and null target are checked by a contract test without invoking
+it. `BoardApplicationFactory.Create` is passed as a method group to
+`AppBuilder.Configure`. Headless state tests in the existing Avalonia headless
+session exercise theme initialization, desktop-lifetime window assignment, null
+lifetime completion, and the factory result; collaboration tests use a
+recording starter to observe the builder, arguments, null lifetime callback,
+and returned exit code. The real launch still runs only in the selected VM:
+run `bash scripts/oc-fleet-vm.sh check` and then
+`bash scripts/oc-fleet-vm.sh run --suite board` for the boundary launch check,
+measurement, and packaged smoke launch. Headless tests do not replace that VM
+launch check.
 
 ### Negative proof
 
