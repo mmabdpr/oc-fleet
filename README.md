@@ -48,7 +48,7 @@ the full conventions.
 
 ## Requirements
 
-- .NET SDK 11 (C# 15)
+- .NET SDK 11.0.101 (C# 15; pinned in `global.json`; verify with `dotnet --list-sdks`)
 - git
 - Node.js 25+ and npm 11+ (plugin typecheck, tests, and GUI checks)
 - OpenCode V2
