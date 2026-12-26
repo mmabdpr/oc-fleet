@@ -160,6 +160,7 @@
     "fleet-panel",
     "fleet-pause",
     "fleet-refresh",
+    "fleet-restart-loop",
     "fleet-run",
     "fleet-search",
     "fleet-sort-backlog",

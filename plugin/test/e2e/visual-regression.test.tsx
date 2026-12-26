@@ -7,11 +7,12 @@
 // drafts.sqlite. The seeded broken-frame assertions at the end are state-based
 // unit tests over the TUI frame analyzer.
 
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { createBoardDataPort } from "./harness/board-data.ts"
+import { createBoardDataPort, type WorkflowBoardSnapshot } from "./harness/board-data.ts"
 import { launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { diffDesignTokens, GUI_DESIGN_TOKEN_EXPRESSION, type DesignTokenBaseline } from "./harness/design-tokens.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
@@ -227,6 +228,24 @@ async function captureTui(
         return host.text()
     } finally {
         await host.dispose()
+    }
+}
+
+async function waitForTuiSnapshot(
+    statePath: string,
+    predicate: (snapshot: WorkflowBoardSnapshot) => boolean,
+    timeoutMs = 15000,
+): Promise<WorkflowBoardSnapshot> {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+        try {
+            const snapshot = JSON.parse(await readFile(statePath, "utf8")) as WorkflowBoardSnapshot
+            if (predicate(snapshot)) return snapshot
+        } catch {
+            // The fixture writes snapshots atomically; retry until the file is readable.
+        }
+        if (Date.now() >= deadline) throw new Error("timed out waiting for the TUI workflow snapshot")
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 30))
     }
 }
 
@@ -755,8 +774,10 @@ describe("Desktop Fleet GUI visual layout regression", () => {
                     expect.stringContaining("size-badge.borderTopWidth"),
                     expect.stringContaining("size-badge.borderTopStyle"),
                     expect.stringContaining("size-s.fontSize"),
+                    expect.stringContaining("risk-risky.color"),
                     expect.stringContaining("risk-standard.color"),
                     expect.stringContaining("risk-trivial.color"),
+                    expect.stringContaining("risk-unclassified.color"),
                 ]),
             )
         },
@@ -979,6 +1000,27 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
 
             // Assert
             await expectTuiBaseline("tui-popup", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the Inbox home-route popup with the restart action without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "popup",
+                action: "inbox",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["T-0102", "[ view: popup ]", "[ host route: home ]"])
+
+            // Assert
+            expect(frame).toContain("[ restart loop ]")
+            await expectTuiBaseline("tui-inbox", frame, options)
         },
         TEST_TIMEOUT_MS,
     )
@@ -1222,6 +1264,47 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
             expect(frame).toContain("workspace context")
             expect(frame).toContain("c orchestrator")
             expect(frame).not.toContain("c coordinator")
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "restarts the Fleet loop through the real terminal fixture",
+        async () => {
+            // Arrange
+            const dir = await mkdtemp(join(tmpdir(), "fleet-tui-restart-"))
+            const statePath = join(dir, "state.json")
+            const host = await launchTuiHost({ cols: 150, rows: 45, statePath, timeoutMs: 15000 })
+            try {
+                await host.waitForText("Fleet board")
+                await host.waitForText("[ restart loop ]")
+                await waitForTuiSnapshot(statePath, (snapshot) => snapshot.tasks.length === 6)
+                await host.sync()
+                const restart = host.findText("[ restart loop ]")
+                if (!restart) throw new Error(`missing restart control.\n${host.text()}`)
+
+                // Act
+                host.press(restart)
+                await host.sync()
+                host.release(restart)
+                await host.sync()
+
+                // Assert
+                const snapshot = await waitForTuiSnapshot(
+                    statePath,
+                    (state) => state.loop.session === "ses_loop_restart",
+                )
+                expect(snapshot.loop).toEqual({
+                    paused: false,
+                    ticks: 0,
+                    session: "ses_loop_restart",
+                    running: true,
+                })
+                await host.waitForText("Fleet loop (running)")
+            } finally {
+                await host.dispose()
+                await rm(dir, { recursive: true, force: true })
+            }
         },
         TEST_TIMEOUT_MS,
     )

@@ -1451,22 +1451,39 @@ describe("mutable workflow board fixture (state-based unit tests)", () => {
         expect(loop).toEqual({ paused: false, ticks: 0 })
     })
 
-    it("restarts the workflow loop session and exposes it through loop and snapshots", () => {
+    it("restarts the workflow loop session with an expected session", () => {
         // Arrange
         const port = createWorkflowBoardPort()
 
         // Act
-        const first = port.restartLoop({ expected_session: "ses_child" })
-        const second = port.restartLoop()
+        const reply = port.restartLoop({ expected_session: "ses_child" })
 
         // Assert
-        expect(first).toEqual({
+        expect(reply).toEqual({
             ok: true,
             action: "restarted",
             session: "ses_loop_restart",
             previous_session: "ses_child",
         })
-        expect(second).toEqual({ ok: true, action: "restarted", session: "ses_loop_restart" })
+        expect(port.loop()).toEqual({ paused: false, ticks: 0, session: "ses_loop_restart", running: true })
+        expect(port.snapshot().loop).toEqual({
+            paused: false,
+            ticks: 0,
+            session: "ses_loop_restart",
+            running: true,
+        })
+        expect(port.snapshot().loopState.paused).toBe(false)
+    })
+
+    it("restarts the workflow loop session without an expected session", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const reply = port.restartLoop()
+
+        // Assert
+        expect(reply).toEqual({ ok: true, action: "restarted", session: "ses_loop_restart" })
         expect(port.loop()).toEqual({ paused: false, ticks: 0, session: "ses_loop_restart", running: true })
         expect(port.snapshot().loop).toEqual({
             paused: false,

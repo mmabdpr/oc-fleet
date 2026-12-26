@@ -90,6 +90,7 @@ const HANDLER_NAMES: ReadonlyArray<keyof BoardViewHandlers> = [
     "tick",
     "pause",
     "resume",
+    "restartLoop",
     "add",
     "search",
     "clearFilter",

@@ -46,4 +46,4 @@
  r refresh/check again · / filter · v view · esc close
 
 
- /fleet maintenance · /fleet sync  g board tags · f lane tags
+ /fleet maintenance · /fleet sync  g/f tags · /fleet restart-loop

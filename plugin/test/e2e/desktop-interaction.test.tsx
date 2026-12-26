@@ -584,6 +584,7 @@ describe(
 
         it("sends the routed project directory to every board RPC", async () => {
             // Arrange
+            await host.navigate(`${server.url}/`)
             server.clearRpcCalls()
             const directory = "/workspace/other-project"
 

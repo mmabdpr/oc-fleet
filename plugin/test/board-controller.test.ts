@@ -1095,6 +1095,112 @@ test("restartLoop reports an RPC failure without refreshing the board", async ()
     assert.equal(state.restarting, false)
 })
 
+test("restartLoop rejects a stale reply after the workspace switches while the RPC is pending", async () => {
+    // Arrange
+    const gate = deferred<void>()
+    const harness = await readyHarness({ restartGate: gate.promise })
+    const originalCall = harness.bridge.query.call.bind(harness.bridge.query)
+    const originalLoop = harness.bridge.query.loop.bind(harness.bridge.query)
+    harness.bridge.query.call = (root, method, params) => {
+        if (root === "/other" && method === "board_tasks") {
+            return Promise.resolve({ result: [defaultTask({ id: "T-9999", title: "Other workspace" })] })
+        }
+        if (root === "/other" && method === "status") {
+            return Promise.resolve({ result: { paused: false, counts: { ready: 1 } } })
+        }
+        return originalCall(root, method, params)
+    }
+    harness.bridge.query.loop = (root) =>
+        root === "/other"
+            ? Promise.resolve({ paused: false, ticks: 0, session: "ses_other", running: true })
+            : originalLoop(root)
+    const pending = harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+    await flush()
+    await harness.controller.focus({ id: "ses_b", directory: "/other" })
+    harness.calls.notify.length = 0
+    const repoLoads = harness.calls.query.filter(
+        (call) => call.root === "/repo" && call.method === "board_tasks",
+    ).length
+
+    // Act
+    gate.resolve()
+    const state = await pending
+
+    // Assert
+    assert.equal(state.directory, "/other")
+    assert.equal(state.tasks[0]?.id, "T-9999")
+    assert.equal(state.loop?.session, "ses_other")
+    assert.equal(
+        harness.calls.query.filter((call) => call.root === "/repo" && call.method === "board_tasks").length,
+        repoLoads,
+    )
+    assert.deepEqual(harness.calls.notify, [])
+    assert.equal(state.restarting, false)
+})
+
+test("restartLoop ignores a stale RPC failure after the workspace switches", async () => {
+    // Arrange
+    const gate = deferred<void>()
+    const harness = await readyHarness({ restartGate: gate.promise, restartError: new Error("restart denied") })
+    const pending = harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+    await flush()
+    await harness.controller.focus({ id: "ses_b", directory: "/other" })
+    harness.calls.notify.length = 0
+
+    // Act
+    gate.resolve()
+    const state = await pending
+
+    // Assert
+    assert.equal(state.directory, "/other")
+    assert.deepEqual(harness.calls.notify, [])
+    assert.equal(state.restarting, false)
+})
+
+test("restartLoop reload ignores a stale board response after the workspace switches", async () => {
+    // Arrange
+    const harness = await readyHarness()
+    const reloadTasks = deferred<{ result: unknown }>()
+    const otherEnsure = deferred<{ initialized: boolean }>()
+    const originalCall = harness.bridge.query.call.bind(harness.bridge.query)
+    let repoTaskCalls = 0
+    harness.bridge.query.call = (root, method, params) => {
+        if (root === "/repo" && method === "board_tasks") {
+            repoTaskCalls += 1
+            if (repoTaskCalls > 1) return reloadTasks.promise
+        }
+        if (root === "/other" && method === "board_tasks") {
+            return Promise.resolve({ result: [defaultTask({ id: "T-9999", title: "Other workspace" })] })
+        }
+        return originalCall(root, method, params)
+    }
+    harness.bridge.command.ensure = (root) =>
+        root === "/other" ? otherEnsure.promise : Promise.resolve({ initialized: true })
+    const pending = harness.controller.restartLoop({ id: "ses_main", directory: "/repo" })
+    await flush()
+    const switched = harness.controller.focus({ id: "ses_b", directory: "/other" })
+    await flush()
+    const repoLoads = repoTaskCalls
+
+    try {
+        // Act
+        reloadTasks.resolve({ result: [defaultTask({ id: "T-0009", title: "Stale workspace" })] })
+        await pending
+
+        // Assert
+        assert.equal(harness.controller.state().directory, "/other")
+        assert.deepEqual(harness.controller.state().tasks, [])
+        assert.equal(repoTaskCalls, repoLoads)
+        assert.deepEqual(harness.calls.notify.at(-1), {
+            text: "Loop restarted. New session ses_restart.",
+            variant: "success",
+        })
+    } finally {
+        otherEnsure.resolve({ initialized: true })
+        await switched
+    }
+})
+
 test("restartLoop ignores a repeat press while a restart is in flight and clears loading afterward", async () => {
     // Arrange
     const gate = deferred<void>()

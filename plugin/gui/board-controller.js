@@ -175,7 +175,8 @@ function createBoardController(ports) {
 
     async function loadBoard(root, ticket) {
         const seq = ++loadSeq
-        const stale = () => seq !== loadSeq || (ticket !== undefined && ticket !== refreshSeq)
+        const stale = () =>
+            seq !== loadSeq || (ticket !== undefined && ticket !== refreshSeq) || shell.state().directory !== root
         try {
             const [tasksResponse, statusResponse, loop] = await Promise.all([
                 ports.bridge.query.call(root, "board_tasks", {}),
@@ -323,11 +324,13 @@ function createBoardController(ports) {
             if (expected) options.expectedSession = expected
             if (parent) options.parent = parent
             const reply = await ports.bridge.command.restartLoop(root, options)
-            const toast = loopRestartToast(reply)
-            ports.notify(toast.text, toast.variant)
-            await loadBoard(root)
+            if (shell.state().directory === root) {
+                const toast = loopRestartToast(reply)
+                ports.notify(toast.text, toast.variant)
+                await loadBoard(root)
+            }
         } catch (error) {
-            ports.notify(message(error), "error")
+            if (shell.state().directory === root) ports.notify(message(error), "error")
         } finally {
             restarting = false
             board = { ...board, restarting: false }

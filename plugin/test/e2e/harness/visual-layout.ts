@@ -502,7 +502,7 @@ function analyzePopupFrame(lines: readonly string[], violations: VisualViolation
     }
     for (let row = 0; row < lines.length; row += 1) {
         const line = lines[row]
-        const hostOverlay = row === 0 && /^\s*\[ host panel: [a-z]+ \]\s*$/.test(line)
+        const hostOverlay = row === 0 && /^\s*\[ host panel: [a-z]+ \](?: \[ host route: [a-z]+ \])?\s*$/.test(line)
         if (hostOverlay) continue
         if (row < box.top || row > box.bottom) {
             if (line.trim().length > 0) {

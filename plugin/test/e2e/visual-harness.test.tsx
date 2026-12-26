@@ -983,6 +983,24 @@ describe("TUI layout analyzer", () => {
         expect(violations.some((violation) => violation.key === "row-0")).toBe(false)
     })
 
+    it("accepts a host route marker beside the host panel overlay", () => {
+        // Arrange
+        const pad = "   "
+        const width = 50
+        const frame = [
+            `${" ".repeat(30)}[ host panel: fullscreen ] [ host route: home ]`,
+            `${pad}┌${"─".repeat(width - 2)}┐`,
+            `${pad}│${" ".repeat(width - 2)}│`,
+            `${pad}└${"─".repeat(width - 2)}┘`,
+        ].join("\n")
+
+        // Act
+        const violations = analyzeTuiLayout(frame, { cols: 80, rows: 10, viewMode: "popup" })
+
+        // Assert
+        expect(violations).toEqual([])
+    })
+
     it.each([
         {
             name: "no popup box",
