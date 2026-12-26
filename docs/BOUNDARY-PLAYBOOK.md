@@ -752,9 +752,11 @@ provider signature and writes a delivery row. Its change description carries:
 Boundary:
 Test kinds: state-based unit for signature validation (valid, invalid, stale);
   collaboration for the receiver-to-pipeline call; contract for
-  SignatureVerifier and DeliveryWritePort; one true external-boundary integration
-  against the provider's signing format and the real database driver, because the
-  signature format is the provider's and the SQL adaptation is the database's.
+  SignatureVerifier and DeliveryWritePort; two thin true external-boundary
+  integrations, one real boundary each: SignatureVerifier against the provider's
+  signing format, and DeliveryWritePort against the real database driver,
+  because the signature format is the provider's and the SQL adaptation is the
+  database's.
 Ports/adapters: provider signature -> SignatureVerifier -> ProviderSignatureAdapter;
   delivery row -> DeliveryWritePort -> SqliteDeliveryAdapter. The provider SDK is
   imported only by the adapter and is never mocked.
@@ -807,9 +809,10 @@ before calling the adapter, so the rule lives where only a full graph can test
 it. The reviewer asks for the decision to move into the receiver subject.
 
 Verification does not re-review the design. It runs the declared test kinds and
-the named guardrail command, confirms the contract suite and crash double are
-present and green, and reports the exact commands and exit codes. For a change
-that declares boundary tests, a missing, skipped, or excluded test is a blocking
+any named guardrail command, confirms the declared contract suite and any named
+crash double are present and green (or that the declaration records why none
+applies), and reports the exact commands and exit codes. For a change that
+declares boundary tests, a missing, skipped, or excluded test is a blocking
 failure, not a note.
 
 ## 13. Reference skeleton
