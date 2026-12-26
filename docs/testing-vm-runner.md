@@ -286,11 +286,11 @@ Verify afterwards with `exec -- node --version`, `exec -- git --version`, and
 ### The .NET SDK in the guest
 
 The isolation channel proof runs `dotnet run --project src/OcFleet.VmRunner ... guard`
-inside the guest, building the checkout under test, so the guest needs the SDK
-pinned by `global.json` (`11.0.100`, rolling forward to the latest feature band).
+inside the guest, building the checkout under test, so the guest needs the exact SDK
+pinned by `global.json` (`11.0.101`, with roll-forward disabled).
 The `dotnet` step probes for an absolute `dotnet` whose `--list-sdks` output
-contains a stable `11.0.1xx` or newer SDK (previews are rejected). When it is
-missing, the root action:
+contains exactly `11.0.101` (previews and other 11.0.x SDKs are rejected). When it
+is missing, the root action:
 
 1. maps `uname -m` to `x64` or `arm64` and fails clearly on any other architecture;
 2. installs `curl`, `ca-certificates`, `tar`, and the native dependencies
@@ -304,10 +304,12 @@ missing, the root action:
 
 The guest needs network access to `builds.dotnet.microsoft.com` during
 provisioning, and to the NuGet feed when the proof restores packages. There is
-no piped installer script. To bump the SDK, take the version and the two
+no piped installer script. Existing VMs that do not already have `11.0.101` fail
+the probe and must be reprovisioned with `provision --apply`; reverting the SDK
+pin rolls back that requirement. To bump the SDK, take the version and the two
 `linux-x64`/`linux-arm64` `tar.gz` SHA-512 values from the official release
-metadata (`releases.json` of the 11.0 channel), update them in the catalog,
-and raise the catalog version.
+metadata (`releases.json` of the 11.0 channel), update them in the catalog and
+`global.json`, and raise the catalog version.
 
 ### Transient guest exec failures
 

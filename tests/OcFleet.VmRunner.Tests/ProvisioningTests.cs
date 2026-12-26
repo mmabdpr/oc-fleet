@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace OcFleet.VmRunner.Tests;
 
@@ -615,16 +617,16 @@ public sealed class ProvisioningTests
     // (system boundary: POSIX sh and awk semantics; the runner targets macOS and Linux hosts only).
     [Theory]
     [InlineData("10.0.405 [/x]", 1)]
-    [InlineData("11.0.100-preview.1.1 [/x]", 1)]
-    [InlineData("11.0.099 [/x]", 1)]
-    [InlineData("11.0.100 [/x]", 0)]
+    [InlineData("11.0.100 [/x]", 1)]
+    [InlineData("11.0.200 [/x]", 1)]
+    [InlineData("12.0.100 [/x]", 1)]
+    [InlineData("11.0.101-preview.1.1 [/x]", 1)]
     [InlineData("11.0.101 [/x]", 0)]
-    [InlineData("10.0.405 [/x]\n11.0.200 [/x]", 0)]
-    [InlineData("11.1.001 [/x]", 0)]
-    [InlineData("12.0.100 [/x]", 0)]
+    [InlineData("11.0.1010 [/x]", 1)]
+    [InlineData("10.0.405 [/x]\n11.0.101 [/x]", 0)]
     [InlineData("", 1)]
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
-    public void DotnetProbeAcceptsOnlyAStableSdkAtOrAboveTheRequiredFeatureBand(string sdks, int expectedExit)
+    public void DotnetProbeAcceptsOnlyTheExactPinnedSdk(string sdks, int expectedExit)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -661,6 +663,26 @@ public sealed class ProvisioningTests
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    // Test kind: state-based unit test; global.json pins the exact SDK installed by provisioning with roll-forward disabled.
+    [Fact]
+    public void GlobalJsonPinsTheProvisionedSdkWithRollForwardDisabled()
+    {
+        // Arrange
+        var globalJson = Path.Combine(FindRepositoryRoot(), "global.json");
+        var action = ProvisionCatalog.Steps.Single(step => step.Id == "dotnet").Action("tester").Arguments[2];
+        var provisioned = Regex.Match(action, @"v=([0-9.]+);").Groups[1].Value;
+
+        // Act
+        using var document = JsonDocument.Parse(File.ReadAllText(globalJson));
+        var sdk = document.RootElement.GetProperty("sdk");
+
+        // Assert
+        Assert.Equal("11.0.101", provisioned);
+        Assert.Equal(provisioned, sdk.GetProperty("version").GetString());
+        Assert.Equal("disable", sdk.GetProperty("rollForward").GetString());
+        Assert.False(sdk.GetProperty("allowPrerelease").GetBoolean());
     }
 
     // Test kind: state-based unit test over the catalog version.
@@ -724,6 +746,19 @@ public sealed class ProvisioningTests
         // Assert
         Assert.Contains("not isolated", error.Message, StringComparison.Ordinal);
         Assert.Equal(["check", "verify-isolation"], driver.Operations);
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "OcFleet.slnx")))
+            {
+                return directory.FullName;
+            }
+        }
+
+        throw new InvalidOperationException("The repository root was not found above the test output directory.");
     }
 
     private static VmPolicy Policy() =>

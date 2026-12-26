@@ -11,13 +11,18 @@ request back into `dev`.
 
 ## Prerequisites
 
-- .NET SDK 11 (C# 15)
+- .NET SDK 11.0.101 (C# 15)
 - Node.js 25+ and npm 11+
 - git
 
-The repository pins the .NET SDK in `global.json` and NuGet dependencies in
-`packages.lock.json` files. Use the locked restore command below; do not commit
-`bin/`, `obj/`, `node_modules/`, `coverage/`, or `artifacts/` output.
+The repository pins the exact .NET SDK in `global.json` with roll-forward
+disabled, so hosts with a different 11.0.x SDK fail fast until 11.0.101 is
+installed. Install that SDK from the official .NET downloads, then verify it
+appears in `dotnet --list-sdks` before running restore or build. NuGet package
+versions are centralized in `Directory.Packages.props`, and resolved
+dependencies remain pinned in `packages.lock.json` files. Use the locked
+restore command below; do not commit `bin/`, `obj/`, `node_modules/`,
+`coverage/`, or `artifacts/` output.
 
 ## Local checks
 
