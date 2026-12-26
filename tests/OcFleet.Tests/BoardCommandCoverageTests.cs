@@ -1,3 +1,4 @@
+using System.Reflection;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -27,7 +28,7 @@ public sealed class BoardCommandCoverageTests
         var request = new AddTaskRequest { Title = "New task", Actor = "worker" };
 
         // Act
-        var task = handler.Add(request);
+        FleetTask task = handler.Add(request);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -43,7 +44,7 @@ public sealed class BoardCommandCoverageTests
         var request = new UpdateTaskRequest { Title = "Renamed", Actor = "worker" };
 
         // Act
-        var task = handler.Update("T-0001", request);
+        FleetTask task = handler.Update("T-0001", request);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -59,7 +60,7 @@ public sealed class BoardCommandCoverageTests
         var changes = new UpdateTaskRequest { Acceptance = "works", Actor = "worker" };
 
         // Act
-        var task = handler.Refine("T-0002", ready: true, changes, actor: "opencode");
+        FleetTask task = handler.Refine("T-0002", ready: true, changes, actor: "opencode");
 
         // Assert
         Assert.Same(port.Result, task);
@@ -89,7 +90,7 @@ public sealed class BoardCommandCoverageTests
         var handler = new BoardCommandHandler(port);
 
         // Act
-        var task = handler.ClaimNext();
+        FleetTask? task = handler.ClaimNext();
 
         // Assert
         Assert.Same(port.Result, task);
@@ -104,7 +105,7 @@ public sealed class BoardCommandCoverageTests
         var handler = new BoardCommandHandler(port);
 
         // Act
-        var task = handler.Claim("T-0004", owner: "worker", session: "s-1", leaseMinutes: 15);
+        FleetTask task = handler.Claim("T-0004", owner: "worker", session: "s-1", leaseMinutes: 15);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -119,7 +120,7 @@ public sealed class BoardCommandCoverageTests
         var handler = new BoardCommandHandler(port);
 
         // Act
-        var task = handler.Submit("T-0005", "summary", "abc123", "evidence", ["test => ok"]);
+        FleetTask task = handler.Submit("T-0005", "summary", "abc123", "evidence", ["test => ok"]);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -134,7 +135,7 @@ public sealed class BoardCommandCoverageTests
         var handler = new BoardCommandHandler(port);
 
         // Act
-        var task = handler.Finish("T-0006", "done", "degraded", force: true);
+        FleetTask task = handler.Finish("T-0006", "done", "degraded", force: true);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -149,7 +150,7 @@ public sealed class BoardCommandCoverageTests
         var handler = new BoardCommandHandler(port);
 
         // Act
-        var task = handler.Archive("T-0007", "superseded");
+        FleetTask task = handler.Archive("T-0007", "superseded");
 
         // Assert
         Assert.Same(port.Result, task);
@@ -164,7 +165,7 @@ public sealed class BoardCommandCoverageTests
         var handler = new BoardCommandHandler(port);
 
         // Act
-        var task = handler.Block("T-0008", "stuck");
+        FleetTask task = handler.Block("T-0008", "stuck");
 
         // Assert
         Assert.Same(port.Result, task);
@@ -175,10 +176,10 @@ public sealed class BoardCommandCoverageTests
     public void CommandHandlerConstructorDependsOnlyOnWritePort()
     {
         // Arrange
-        var constructor = typeof(BoardCommandHandler).GetConstructors().Single();
+        ConstructorInfo constructor = typeof(BoardCommandHandler).GetConstructors().Single();
 
         // Act
-        var parameterTypes = constructor.GetParameters()
+        Type[] parameterTypes = constructor.GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
@@ -190,10 +191,10 @@ public sealed class BoardCommandCoverageTests
     public void WritePortExposesOnlyWriteOperations()
     {
         // Arrange
-        var methods = typeof(IBoardWritePort).GetMethods();
+        MethodInfo[] methods = typeof(IBoardWritePort).GetMethods();
 
         // Act
-        var readMethods = methods
+        MethodInfo[] readMethods = methods
             .Where(method => method.Name.StartsWith("Read", StringComparison.Ordinal))
             .ToArray();
 
@@ -213,10 +214,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = CliAdapter(repo, port);
+        Cli.FleetBoardAdapter adapter = CliAdapter(repo, port);
 
         // Act
-        var task = adapter.AddTask(new AddTaskRequest { Title = "New task" });
+        FleetTask task = adapter.AddTask(new AddTaskRequest { Title = "New task" });
 
         // Assert
         Assert.Same(port.Result, task);
@@ -229,11 +230,11 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = CliAdapter(repo, port);
+        Cli.FleetBoardAdapter adapter = CliAdapter(repo, port);
         var changes = new UpdateTaskRequest { Acceptance = "works" };
 
         // Act
-        var task = adapter.Refine("T-0010", ready: true, changes);
+        FleetTask task = adapter.Refine("T-0010", ready: true, changes);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -246,10 +247,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = CliAdapter(repo, port);
+        Cli.FleetBoardAdapter adapter = CliAdapter(repo, port);
 
         // Act
-        var task = adapter.ClaimNext("worker", "s-2", 20);
+        FleetTask? task = adapter.ClaimNext("worker", "s-2", 20);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -262,10 +263,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = CliAdapter(repo, port);
+        Cli.FleetBoardAdapter adapter = CliAdapter(repo, port);
 
         // Act
-        var task = adapter.ClaimTask("T-0011", "worker", "s-3", 25);
+        FleetTask task = adapter.ClaimTask("T-0011", "worker", "s-3", 25);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -278,10 +279,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = CliAdapter(repo, port);
+        Cli.FleetBoardAdapter adapter = CliAdapter(repo, port);
 
         // Act
-        var task = adapter.Submit("T-0012", "summary", "abc123", "evidence", ["test => ok"]);
+        FleetTask task = adapter.Submit("T-0012", "summary", "abc123", "evidence", ["test => ok"]);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -294,10 +295,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = CliAdapter(repo, port);
+        Cli.FleetBoardAdapter adapter = CliAdapter(repo, port);
 
         // Act
-        var task = adapter.Finish("T-0013", "done", degradedReview: null, force: false);
+        FleetTask task = adapter.Finish("T-0013", "done", degradedReview: null, force: false);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -310,10 +311,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = CliAdapter(repo, port);
+        Cli.FleetBoardAdapter adapter = CliAdapter(repo, port);
 
         // Act
-        var task = adapter.BlockTask("T-0014", "stuck");
+        FleetTask task = adapter.BlockTask("T-0014", "stuck");
 
         // Assert
         Assert.Same(port.Result, task);
@@ -326,10 +327,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
-        var task = adapter.AddTask(new AddTaskRequest { Title = "New task" });
+        FleetTask task = adapter.AddTask(new AddTaskRequest { Title = "New task" });
 
         // Assert
         Assert.Same(port.Result, task);
@@ -342,11 +343,11 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
         var changes = new UpdateTaskRequest { Acceptance = "works" };
 
         // Act
-        var task = adapter.Refine("T-0015", ready: true, "opencode", changes);
+        FleetTask task = adapter.Refine("T-0015", ready: true, "opencode", changes);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -359,10 +360,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
-        var task = adapter.ClaimNext("worker", "s-4", 30);
+        FleetTask? task = adapter.ClaimNext("worker", "s-4", 30);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -375,10 +376,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
-        var task = adapter.ClaimTask("T-0016", "worker", "s-5", 35);
+        FleetTask task = adapter.ClaimTask("T-0016", "worker", "s-5", 35);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -391,10 +392,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
-        var task = adapter.Submit("T-0017", "summary", "abc123", "evidence", ["test => ok"]);
+        FleetTask task = adapter.Submit("T-0017", "summary", "abc123", "evidence", ["test => ok"]);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -406,8 +407,8 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var adapter = EngineAdapter(repo, new FakeWritePort());
-        var board = TestBoards.Open(repo.Root);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, new FakeWritePort());
+        FleetBoard board = TestBoards.Open(repo.Root);
 
         // Act
         var path = adapter.WorktreePath("T-0019");
@@ -422,10 +423,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
-        var task = adapter.Finish("T-0018", "done", degradedReview: null, force: false);
+        FleetTask task = adapter.Finish("T-0018", "done", degradedReview: null, force: false);
 
         // Assert
         Assert.Same(port.Result, task);
@@ -438,10 +439,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
-        var task = adapter.BlockTask("T-0019", "stuck", "opencode");
+        FleetTask task = adapter.BlockTask("T-0019", "stuck", "opencode");
 
         // Assert
         Assert.Same(port.Result, task);
@@ -454,10 +455,10 @@ public sealed class BoardCommandCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeWritePort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
-        var task = adapter.ArchiveTask("T-0020", "superseded", "opencode");
+        FleetTask task = adapter.ArchiveTask("T-0020", "superseded", "opencode");
 
         // Assert
         Assert.Same(port.Result, task);
@@ -474,11 +475,11 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
 
         // Act
-        var task = commands.Add(new AddTaskRequest { Title = "Contract task" });
+        FleetTask task = commands.Add(new AddTaskRequest { Title = "Contract task" });
 
         // Assert
         Assert.Equal("Contract task", task.Title);
@@ -490,12 +491,12 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var task = commands.Add(new AddTaskRequest { Title = "Before" });
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask task = commands.Add(new AddTaskRequest { Title = "Before" });
 
         // Act
-        var updated = commands.Update(task.Id, new UpdateTaskRequest { Title = "After" });
+        FleetTask updated = commands.Update(task.Id, new UpdateTaskRequest { Title = "After" });
 
         // Assert
         Assert.Equal("After", updated.Title);
@@ -507,12 +508,12 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var task = commands.Add(new AddTaskRequest { Title = "Needs acceptance" });
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask task = commands.Add(new AddTaskRequest { Title = "Needs acceptance" });
 
         // Act
-        var refined = commands.Refine(
+        FleetTask refined = commands.Refine(
             task.Id,
             ready: true,
             new UpdateTaskRequest { Acceptance = "It works" });
@@ -527,9 +528,9 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var task = commands.Add(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask task = commands.Add(new AddTaskRequest
         {
             Title = "Ready task",
             Acceptance = "It works",
@@ -537,7 +538,7 @@ public sealed class BoardCommandCoverageTests
         });
 
         // Act
-        var claimed = commands.ClaimNext("worker", "session-1", 10);
+        FleetTask? claimed = commands.ClaimNext("worker", "session-1", 10);
 
         // Assert
         Assert.NotNull(claimed);
@@ -550,9 +551,9 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var task = commands.Add(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask task = commands.Add(new AddTaskRequest
         {
             Title = "Ready task",
             Acceptance = "It works",
@@ -560,7 +561,7 @@ public sealed class BoardCommandCoverageTests
         });
 
         // Act
-        var claimed = commands.Claim(task.Id, "worker", "session-1", 10);
+        FleetTask claimed = commands.Claim(task.Id, "worker", "session-1", 10);
 
         // Assert
         Assert.Equal(task.Id, claimed.Id);
@@ -572,18 +573,18 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var task = commands.Add(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask task = commands.Add(new AddTaskRequest
         {
             Title = "Ready task",
             Acceptance = "It works",
             Ready = true,
         });
-        var claimed = commands.Claim(task.Id, "worker", "session-1", 10);
+        FleetTask claimed = commands.Claim(task.Id, "worker", "session-1", 10);
 
         // Act
-        var submitted = commands.Submit(
+        FleetTask submitted = commands.Submit(
             claimed.Id,
             "summary",
             head: null,
@@ -600,9 +601,9 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var task = commands.Add(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask task = commands.Add(new AddTaskRequest
         {
             Title = "Ready task",
             Acceptance = "It works",
@@ -614,7 +615,7 @@ public sealed class BoardCommandCoverageTests
         _ = commands.Submit(task.Id, "summary", head: null, "evidence", []);
 
         // Act
-        var finished = commands.Finish(task.Id, "done", degradedReview: null, force: false);
+        FleetTask finished = commands.Finish(task.Id, "done", degradedReview: null, force: false);
 
         // Assert
         Assert.Equal(TaskStatus.Done, finished.Status);
@@ -625,13 +626,13 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var task = commands.Add(new AddTaskRequest { Title = "Obsolete" });
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask task = commands.Add(new AddTaskRequest { Title = "Obsolete" });
         _ = board.CancelTask(task.Id, "superseded");
 
         // Act
-        var archived = commands.Archive(task.Id, "superseded", "fleet");
+        FleetTask archived = commands.Archive(task.Id, "superseded", "fleet");
 
         // Assert
         Assert.NotNull(archived.ArchivedAt);
@@ -643,9 +644,9 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var task = commands.Add(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask task = commands.Add(new AddTaskRequest
         {
             Title = "Ready task",
             Acceptance = "It works",
@@ -653,7 +654,7 @@ public sealed class BoardCommandCoverageTests
         });
 
         // Act
-        var blocked = commands.Block(task.Id, "stuck", "fleet");
+        FleetTask blocked = commands.Block(task.Id, "stuck", "fleet");
 
         // Assert
         Assert.Equal(TaskStatus.Blocked, blocked.Status);
@@ -701,9 +702,9 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var held = commands.Add(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask held = commands.Add(new AddTaskRequest
         {
             Title = "Held task",
             Acceptance = "It works",
@@ -712,7 +713,7 @@ public sealed class BoardCommandCoverageTests
             Ready = true,
         });
         commands.Block(held.Id, "which name?", "fleet");
-        var ready = commands.Add(new AddTaskRequest
+        FleetTask ready = commands.Add(new AddTaskRequest
         {
             Title = "Ready task",
             Acceptance = "It works",
@@ -720,7 +721,7 @@ public sealed class BoardCommandCoverageTests
         });
 
         // Act
-        var claimed = commands.ClaimNext("worker", "session-1", 10);
+        FleetTask? claimed = commands.ClaimNext("worker", "session-1", 10);
 
         // Assert
         Assert.Equal(ready.Id, claimed?.Id);
@@ -732,9 +733,9 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var held = commands.Add(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask held = commands.Add(new AddTaskRequest
         {
             Title = "Held task",
             Acceptance = "It works",
@@ -744,7 +745,7 @@ public sealed class BoardCommandCoverageTests
         commands.Block(held.Id, "which name?", "fleet");
 
         // Act
-        var claimed = commands.ClaimNext("worker", "session-1", 10);
+        FleetTask? claimed = commands.ClaimNext("worker", "session-1", 10);
 
         // Assert
         Assert.Null(claimed);
@@ -756,9 +757,9 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var held = commands.Add(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask held = commands.Add(new AddTaskRequest
         {
             Title = "Tagged ready task",
             Acceptance = "It works",
@@ -767,11 +768,11 @@ public sealed class BoardCommandCoverageTests
         });
 
         // Act
-        var claimed = commands.ClaimNext("worker", "session-1", 10);
+        FleetTask? claimed = commands.ClaimNext("worker", "session-1", 10);
 
         // Assert
         Assert.Null(claimed);
-        var after = board.GetTask(held.Id);
+        FleetTask after = board.GetTask(held.Id);
         Assert.Equal(TaskStatus.Ready, after.Status);
         Assert.Null(after.Owner);
         Assert.Null(after.Worktree);
@@ -782,9 +783,9 @@ public sealed class BoardCommandCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var commands = Commands(board);
-        var held = commands.Add(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        BoardCommandHandler commands = Commands(board);
+        FleetTask held = commands.Add(new AddTaskRequest
         {
             Title = "Tagged ready task",
             Acceptance = "It works",
@@ -793,12 +794,12 @@ public sealed class BoardCommandCoverageTests
         });
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => commands.Claim(held.Id, "worker", "session-1", 10));
 
         // Assert
         Assert.Equal("not_claimable", error.Code);
-        var after = board.GetTask(held.Id);
+        FleetTask after = board.GetTask(held.Id);
         Assert.Equal(TaskStatus.Ready, after.Status);
         Assert.Null(after.Owner);
         Assert.Null(after.Worktree);
@@ -820,7 +821,7 @@ public sealed class BoardCommandCoverageTests
 
     private static OcFleet.Cli.FleetBoardAdapter CliAdapter(TempRepo repo, IBoardWritePort port)
     {
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         return new(
             board,
             new BoardQueryHandler(new FleetBoardReadAdapter(board)),
@@ -831,7 +832,7 @@ public sealed class BoardCommandCoverageTests
 
     private static OcFleet.Engine.FleetBoardAdapter EngineAdapter(TempRepo repo, IBoardWritePort port)
     {
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         return new(
             board,
             new BoardQueryHandler(new FleetBoardReadAdapter(board)),

@@ -12,8 +12,8 @@ public sealed class BoardReviewAndArchiveTests
 
         Assert.False(reviews.Status().Due);
 
-        var board = TestBoards.Open(repo.Root);
-        var task = board.AddTask(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "work",
             Acceptance = "done",
@@ -21,7 +21,7 @@ public sealed class BoardReviewAndArchiveTests
             Ready = true,
         });
 
-        var initial = reviews.Status();
+        BoardReviewStatus initial = reviews.Status();
         Assert.True(initial.Due);
         Assert.Null(initial.LastReviewedAt);
         Assert.NotNull(initial.NextReviewAt);
@@ -29,7 +29,7 @@ public sealed class BoardReviewAndArchiveTests
         reviews.SetTask(task.Id);
         Assert.Equal(task.Id, reviews.Status().TaskId);
 
-        var reviewed = reviews.MarkReviewed();
+        BoardReviewStatus reviewed = reviews.MarkReviewed();
         Assert.False(reviewed.Due);
         Assert.NotNull(reviewed.LastReviewedAt);
         Assert.Null(reviewed.TaskId);
@@ -42,7 +42,7 @@ public sealed class BoardReviewAndArchiveTests
         var path = FleetRoot.BoardReviewsPath(repo.Root);
         File.WriteAllText(path, "{broken");
 
-        var error = Assert.Throws<FleetException>(() => new FleetBoardReviews(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).Status());
+        FleetException error = Assert.Throws<FleetException>(() => new FleetBoardReviews(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem).Status());
         Assert.Equal("invalid_board_reviews", error.Code);
         Assert.Equal("{broken", File.ReadAllText(path));
     }
@@ -51,8 +51,8 @@ public sealed class BoardReviewAndArchiveTests
     public void CancelledTaskCanBeArchivedAndRestored()
     {
         using var repo = new TestRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = board.AddTask(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "obsolete",
             Acceptance = "not needed",
@@ -61,7 +61,7 @@ public sealed class BoardReviewAndArchiveTests
         });
         _ = board.CancelTask(task.Id, "no longer needed");
 
-        var archived = board.ArchiveTask(task.Id, "board cleanup");
+        FleetTask archived = board.ArchiveTask(task.Id, "board cleanup");
 
         Assert.NotNull(archived.ArchivedAt);
         Assert.Empty(board.BoardTasks());
@@ -70,7 +70,7 @@ public sealed class BoardReviewAndArchiveTests
         Assert.NotNull(board.ListTasks(includeArchived: true)[0].ArchivedAt);
         Assert.Equal(0, board.StatusSummary().Counts.Cancelled);
 
-        var restored = board.RestoreTask(task.Id);
+        FleetTask restored = board.RestoreTask(task.Id);
         Assert.Null(restored.ArchivedAt);
         Assert.Single(board.ListTasks());
         Assert.Equal(1, board.StatusSummary().Counts.Cancelled);
@@ -80,8 +80,8 @@ public sealed class BoardReviewAndArchiveTests
     public void ActiveTasksCannotBeArchived()
     {
         using var repo = new TestRepo();
-        var board = TestBoards.Open(repo.Root);
-        var task = board.AddTask(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "active",
             Acceptance = "still active",
@@ -89,7 +89,7 @@ public sealed class BoardReviewAndArchiveTests
             Ready = true,
         });
 
-        var error = Assert.Throws<FleetException>(() => board.ArchiveTask(task.Id, "not terminal"));
+        FleetException error = Assert.Throws<FleetException>(() => board.ArchiveTask(task.Id, "not terminal"));
         Assert.Equal("invalid_archive", error.Code);
     }
 

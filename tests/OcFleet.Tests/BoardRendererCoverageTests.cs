@@ -19,7 +19,7 @@ public sealed class BoardRendererCoverageTests
     [Fact]
     public void TextBoardRendersEveryColumnFlagsDependenciesAndBlockedReasons()
     {
-        var status = Status(
+        BoardStatus status = Status(
             counts: new StatusCounts
             {
                 Doing = 2,
@@ -34,7 +34,7 @@ public sealed class BoardRendererCoverageTests
             capacity: Capacity("capacity ok"),
             reasons: ["tick needed", "two ready"],
             done: [new DoneTask { Id = "T-0007", Title = "Done one" }]);
-        var tasks = new[]
+        BoardTask[] tasks = new[]
         {
             Item(
                 "T-0001",
@@ -68,8 +68,8 @@ public sealed class BoardRendererCoverageTests
                 "Blocked one",
                 TaskStatus.Blocked,
                 priority: 50,
-                blockedReason: "waiting on CI",
-                deps: ["T-0003"]),
+                deps: ["T-0003"],
+                blockedReason: "waiting on CI"),
             Item(
                 "T-0006",
                 "Backlog one",
@@ -95,32 +95,30 @@ public sealed class BoardRendererCoverageTests
         Assert.Equal(
             string.Join(
                 '\n',
-                [
-                    "Fleet — /board",
-                    "Doing 2/4 · load 3/8 (auto) · Ready 1 · Review 1 · Blocked 1 · Done 1 (1 unmerged)",
-                    "Capacity: capacity ok",
-                    "Next: tick needed; two ready",
-                    string.Empty,
-                    "DOING (2)",
-                    TextRow("T-0001", "Doing one", "M", "standard", 0, 1, " [lease-expired; deps T-0000]"),
-                    TextRow("T-0002", "Doing two", "XS", "trivial", 1, 2),
-                    string.Empty,
-                    "READY (1)",
-                    TextRow("T-0003", "Ready one", "S", "standard", 0, 1),
-                    string.Empty,
-                    "REVIEW (1)",
-                    TextRow("T-0004", "Review one", "M", "risky", 1, 2),
-                    string.Empty,
-                    "BLOCKED (1)",
-                    TextRow("T-0005", "Blocked one", "S", "standard", 0, 1, " [deps T-0003]"),
-                    "        blocked: waiting on CI",
-                    string.Empty,
-                    "BACKLOG (1)",
-                    TextRow("T-0006", "Backlog one", "L", "trivial", 0, 0),
-                    string.Empty,
-                    "DONE (1)",
-                    TextRow("T-0007", "Done one", "XS", "standard", 2, 2),
-                ]),
+                "Fleet — /board",
+                "Doing 2/4 · load 3/8 (auto) · Ready 1 · Review 1 · Blocked 1 · Done 1 (1 unmerged)",
+                "Capacity: capacity ok",
+                "Next: tick needed; two ready",
+                string.Empty,
+                "DOING (2)",
+                TextRow("T-0001", "Doing one", "M", "standard", 0, 1, " [lease-expired; deps T-0000]"),
+                TextRow("T-0002", "Doing two", "XS", "trivial", 1, 2),
+                string.Empty,
+                "READY (1)",
+                TextRow("T-0003", "Ready one", "S", "standard", 0, 1),
+                string.Empty,
+                "REVIEW (1)",
+                TextRow("T-0004", "Review one", "M", "risky", 1, 2),
+                string.Empty,
+                "BLOCKED (1)",
+                TextRow("T-0005", "Blocked one", "S", "standard", 0, 1, " [deps T-0003]"),
+                "        blocked: waiting on CI",
+                string.Empty,
+                "BACKLOG (1)",
+                TextRow("T-0006", "Backlog one", "L", "trivial", 0, 0),
+                string.Empty,
+                "DONE (1)",
+                TextRow("T-0007", "Done one", "XS", "standard", 2, 2)),
             text);
         Assert.DoesNotContain("T-0008", text, StringComparison.Ordinal);
     }
@@ -128,7 +126,7 @@ public sealed class BoardRendererCoverageTests
     [Fact]
     public void TextBlockedTasksWithoutUsableReasonOmitTheBlockedLine()
     {
-        var tasks = new[]
+        BoardTask[] tasks = new[]
         {
             Item("T-0001", "No reason", TaskStatus.Blocked, blockedReason: null),
             Item("T-0002", "Blank reason", TaskStatus.Blocked, blockedReason: "   "),
@@ -157,7 +155,7 @@ public sealed class BoardRendererCoverageTests
     [Fact]
     public void MarkdownBoardRendersDetailsAndSkipsCancelledTasks()
     {
-        var status = Status(
+        BoardStatus status = Status(
             counts: new StatusCounts
             {
                 Doing = 1,
@@ -171,7 +169,7 @@ public sealed class BoardRendererCoverageTests
             wip: new WipStatus { Doing = 1, Max = 3, Load = 2, MaxLoad = 6, Mode = "auto" },
             capacity: Capacity("capacity ok"),
             done: [new DoneTask { Id = "T-0007", Title = "Done one" }]);
-        var tasks = new[]
+        BoardTask[] tasks = new[]
         {
             Item(
                 "T-0001",
@@ -196,8 +194,8 @@ public sealed class BoardRendererCoverageTests
                 "Blocked one",
                 TaskStatus.Blocked,
                 priority: 40,
-                blockedReason: "waiting on CI",
-                deps: ["T-0002"]),
+                deps: ["T-0002"],
+                blockedReason: "waiting on CI"),
             Item("T-0005", "Blocked silent", TaskStatus.Blocked, priority: 50, blockedReason: null),
             Item(
                 "T-0006",
@@ -224,40 +222,38 @@ public sealed class BoardRendererCoverageTests
         Assert.Equal(
             string.Join(
                 '\n',
-                [
-                    "# Fleet board — `repo`",
-                    string.Empty,
-                    "> Doing 1/3 · load 2/6 (auto) · Ready 1 · Review 1 · Blocked 2 · Done 1 (1 unmerged)",
-                    "> Capacity: capacity ok",
-                    string.Empty,
-                    "## DOING (1)",
-                    string.Empty,
-                    "- **T-0001** Doing one · `M` · standard · P10 · reviews 0/1 ⚠",
-                    "  - deps: T-0000",
-                    string.Empty,
-                    "## READY (1)",
-                    string.Empty,
-                    "- **T-0002** Ready one · `S` · standard · P20 · reviews 0/1",
-                    string.Empty,
-                    "## REVIEW (1)",
-                    string.Empty,
-                    "- **T-0003** Review one · `M` · risky · P30 · reviews 1/2",
-                    string.Empty,
-                    "## BLOCKED (2)",
-                    string.Empty,
-                    "- **T-0004** Blocked one · `S` · standard · P40 · reviews 0/1",
-                    "  - blocked: waiting on CI",
-                    "  - deps: T-0002",
-                    "- **T-0005** Blocked silent · `S` · standard · P50 · reviews 0/1",
-                    string.Empty,
-                    "## BACKLOG (1)",
-                    string.Empty,
-                    "- **T-0006** Backlog one · `L` · trivial · P60 · reviews 0/0",
-                    string.Empty,
-                    "## DONE (1)",
-                    string.Empty,
-                    "- **T-0007** Done one · `XS` · standard · P70 · reviews 2/2",
-                ]),
+                "# Fleet board — `repo`",
+                string.Empty,
+                "> Doing 1/3 · load 2/6 (auto) · Ready 1 · Review 1 · Blocked 2 · Done 1 (1 unmerged)",
+                "> Capacity: capacity ok",
+                string.Empty,
+                "## DOING (1)",
+                string.Empty,
+                "- **T-0001** Doing one · `M` · standard · P10 · reviews 0/1 ⚠",
+                "  - deps: T-0000",
+                string.Empty,
+                "## READY (1)",
+                string.Empty,
+                "- **T-0002** Ready one · `S` · standard · P20 · reviews 0/1",
+                string.Empty,
+                "## REVIEW (1)",
+                string.Empty,
+                "- **T-0003** Review one · `M` · risky · P30 · reviews 1/2",
+                string.Empty,
+                "## BLOCKED (2)",
+                string.Empty,
+                "- **T-0004** Blocked one · `S` · standard · P40 · reviews 0/1",
+                "  - blocked: waiting on CI",
+                "  - deps: T-0002",
+                "- **T-0005** Blocked silent · `S` · standard · P50 · reviews 0/1",
+                string.Empty,
+                "## BACKLOG (1)",
+                string.Empty,
+                "- **T-0006** Backlog one · `L` · trivial · P60 · reviews 0/0",
+                string.Empty,
+                "## DONE (1)",
+                string.Empty,
+                "- **T-0007** Done one · `XS` · standard · P70 · reviews 2/2"),
             markdown);
         Assert.DoesNotContain("T-0008", markdown, StringComparison.Ordinal);
         Assert.DoesNotContain("cancelled", markdown, StringComparison.Ordinal);
@@ -291,7 +287,7 @@ public sealed class BoardRendererCoverageTests
     [Fact]
     public void HtmlBoardRendersCardsBadgesDependenciesAndBlockedReasons()
     {
-        var status = Status(
+        BoardStatus status = Status(
             counts: new StatusCounts
             {
                 Doing = 1,
@@ -301,7 +297,7 @@ public sealed class BoardRendererCoverageTests
             },
             wip: new WipStatus { Doing = 1, Max = 4, Load = 3, MaxLoad = 8, Mode = "auto" },
             done: [new DoneTask { Id = "T-0002", Title = "Done unmerged" }]);
-        var tasks = new[]
+        BoardTask[] tasks = new[]
         {
             Item(
                 "T-0001",
@@ -386,7 +382,7 @@ public sealed class BoardRendererCoverageTests
     [Fact]
     public void HtmlEncodesSubjectTitleDependenciesAndBlockedReason()
     {
-        var tasks = new[]
+        BoardTask[] tasks = new[]
         {
             Item(
                 "T-<1>",
@@ -418,7 +414,7 @@ public sealed class BoardRendererCoverageTests
     public void PublicRenderDelegatesBoardStateAndOmitsArchivedTasks()
     {
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = board.AddTask(new AddTaskRequest
         {
             Title = "Render me",
@@ -426,7 +422,7 @@ public sealed class BoardRendererCoverageTests
             Touches = ["README.md"],
             Ready = true,
         });
-        var archived = board.AddTask(new AddTaskRequest
+        FleetTask archived = board.AddTask(new AddTaskRequest
         {
             Title = "Archived me",
             Acceptance = "archived",
