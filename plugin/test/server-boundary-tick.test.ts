@@ -820,31 +820,63 @@ test("tick refuses to replace an orphan without a parent", async () => {
     }
 })
 
-test("tick reports loop migration failures with agent guidance", async () => {
+async function staleLoopHarness() {
     const h = await harness()
+    h.storage.values.set(loopSessionKey(ROOT), "ses_stale")
+    h.behavior.get = async (sessionID) => loopInfo(sessionID, { agent: "fleet", title: "old" })
+    return h
+}
+
+test("tick reports a failed loop agent switch with agent guidance", async () => {
+    // Arrange
+    const h = await staleLoopHarness()
+    h.behavior.switchAgent = async () => {
+        throw new Error("agent not installed")
+    }
     try {
-        h.storage.values.set(loopSessionKey(ROOT), "ses_stale")
-        h.behavior.get = async (sessionID) => loopInfo(sessionID, { agent: "fleet", title: "old" })
-        h.behavior.switchAgent = async () => {
-            throw new Error("agent not installed")
-        }
+        // Act
         const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
         assert.equal(result.started, false)
-        assert.match(String(result.reason), /cannot use agent fleet-loop: agent not installed/)
+        assert.match(String(result.reason), /Loop session cannot use agent fleet-loop: agent not installed/)
         assert.match(String(result.reason), /Install agents\/fleet-loop\.md/)
         assert.doesNotMatch(String(result.reason), /ses_stale/)
+    } finally {
+        h.runCleanup()
+    }
+})
 
-        h.behavior.switchAgent = async () => undefined
-        h.behavior.update = async () => {
-            throw new Error("title denied")
-        }
-        const titleFailure = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
-        assert.equal(titleFailure.started, false)
-        assert.match(String(titleFailure.reason), /title denied/)
+test("tick reports a failed loop title update", async () => {
+    // Arrange
+    const h = await staleLoopHarness()
+    h.behavior.switchAgent = async () => undefined
+    h.behavior.update = async () => {
+        throw new Error("title denied")
+    }
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
 
-        h.behavior.update = async () => undefined
-        const migrated = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
-        assert.equal(migrated.started, true)
+        // Assert
+        assert.equal(result.started, false)
+        assert.match(String(result.reason), /title denied/)
+    } finally {
+        h.runCleanup()
+    }
+})
+
+test("tick starts after migrating a stale loop session", async () => {
+    // Arrange
+    const h = await staleLoopHarness()
+    h.behavior.switchAgent = async () => undefined
+    h.behavior.update = async () => undefined
+    try {
+        // Act
+        const result = (await h.handlers().tick({ root: ROOT })) as Record<string, unknown>
+
+        // Assert
+        assert.equal(result.started, true)
         assert.ok(h.sessionCalls.update.some((entry) => entry.title === LOOP_TITLE))
     } finally {
         h.runCleanup()
@@ -2441,7 +2473,7 @@ test("tick rotation logs a failed fence without the raw id nested in the engine 
 
         // Assert
         assert.equal(result.started, false)
-        assert.match(String(result.reason), /cannot be fenced/)
+        assert.match(String(result.reason), /Loop session \S+ cannot be fenced/)
         const expected = sessionRef("ses_created")
         const warning = h.logs.warn.find((line) => line.includes("loop rotation failed")) ?? ""
         assert.ok(warning.includes(expected))

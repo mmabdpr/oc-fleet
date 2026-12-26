@@ -75,7 +75,7 @@ function recorder() {
     }
 }
 
-test("migrates an existing fleet loop session to the dedicated loop agent", async () => {
+test("migrates an existing loop session to the dedicated loop agent", async () => {
     const { calls, ops } = recorder()
     const result = await migrateLoopSession({ id: "ses_loop", agent: "fleet", title: "Fleet loop" }, "ses_parent", ops)
 
@@ -260,16 +260,15 @@ test("rejects non-fleet and loop-agent sessions as loop parents", () => {
     assert.equal(isLoopParentEligible({ id: "ses_loop", agent: LOOP_AGENT, location: { directory: "/repo" } }), false)
 })
 
-test("rejects a legacy fleet loop session by its loop title", () => {
-    assert.equal(
-        isLoopParentEligible({
-            id: "ses_legacy_loop",
-            agent: "fleet",
-            title: LOOP_TITLE,
-            location: { directory: "/repo" },
-        }),
-        false,
-    )
+test("rejects a legacy loop session by its loop title", () => {
+    // Arrange
+    const candidate = { id: "ses_legacy_loop", agent: "fleet", title: LOOP_TITLE, location: { directory: "/repo" } }
+
+    // Act
+    const eligible = isLoopParentEligible(candidate)
+
+    // Assert
+    assert.equal(eligible, false)
 })
 
 test("rejects a known loop session id as a loop parent", () => {
@@ -310,7 +309,7 @@ test("archives a created loop session that comes back without a parent", async (
 
     assert.deepEqual(archived, ["ses_new"])
     assert.match(error.message, /ses_new/)
-    assert.match(error.message, /without a parent/)
+    assert.match(error.message, /OpenCode created the loop session ses_new without a parent/)
     assert.match(error.message, /refusing to run a top-level loop/)
     assert.equal(error.cause, undefined)
 })
@@ -331,8 +330,7 @@ test("keeps the parentless refusal and reports an archive failure with the sessi
 test("reports a failed orphan archive with the loop session id", () => {
     const error = loopSessionArchiveFailure("ses_loop", new Error("archive denied"))
 
-    assert.match(error.message, /ses_loop/)
-    assert.match(error.message, /cannot be archived/)
+    assert.match(error.message, /^Loop session ses_loop cannot be archived/)
     assert.match(error.message, /refusing to replace it/)
     assert.match(error.message, /archive denied/)
     assert.equal((error.cause as Error).message, "archive denied")
@@ -988,7 +986,7 @@ test("archives a created session that comes back without a parent before surfaci
     assert.ok(!fixture.calls.includes("retire:ses_new"))
     assert.ok(error instanceof Error)
     assert.match(error.message, /ses_new/)
-    assert.match(error.message, /without a parent/)
+    assert.match(error.message, /OpenCode created the loop session ses_new without a parent/)
     assert.match(error.message, /refusing to run a top-level loop/)
     assert.ok(!fixture.calls.includes("remember:ses_new"))
     assert.ok(!fixture.calls.includes("prepare:ses_new:ses_parent"))

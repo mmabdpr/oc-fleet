@@ -1789,7 +1789,7 @@ describe("TUI board interaction wiring", () => {
         }
     })
 
-    it("renders the Open orchestrator action outside the Fleet loop session", async () => {
+    it("renders the Open orchestrator action outside the loop session", async () => {
         // Arrange
         const harness = createHarness()
         wireFullBoard(harness)
@@ -1841,7 +1841,7 @@ describe("TUI board interaction wiring", () => {
         }
     })
 
-    it("labels the orchestrator action as Return to orchestrator inside the Fleet loop session", async () => {
+    it("labels the orchestrator action as Return to orchestrator inside the loop session", async () => {
         // Arrange
         const loopSession = createHarness({ route: { type: "session", sessionID: "s-loop" } })
         wireFullBoard(loopSession)

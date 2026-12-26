@@ -278,7 +278,7 @@ export function routingFingerprint(routing: AgentModelRouting): string {
  */
 export async function refuseParentlessLoopSession(sessionID: string, ops: LoopArchiveOps): Promise<Error> {
     const refusal =
-        `OpenCode created the Fleet loop session ${sessionID} without a parent; ` +
+        `OpenCode created the loop session ${sessionID} without a parent; ` +
         "refusing to run a top-level loop session."
     try {
         await ops.archive({ sessionID })
@@ -296,10 +296,9 @@ export async function refuseParentlessLoopSession(sessionID: string, ops: LoopAr
  * replacement and the still-running orphan stays identifiable.
  */
 export function loopSessionArchiveFailure(sessionID: string, error: unknown): Error {
-    return new Error(
-        `Fleet loop session ${sessionID} cannot be archived; refusing to replace it: ${describeError(error)}.`,
-        { cause: error },
-    )
+    return new Error(`Loop session ${sessionID} cannot be archived; refusing to replace it: ${describeError(error)}.`, {
+        cause: error,
+    })
 }
 
 export type LoopSessionInfo = {

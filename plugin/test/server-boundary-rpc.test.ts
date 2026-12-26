@@ -2833,7 +2833,7 @@ test("fleet_loop_restart admits no second host create while an earlier create is
 
         // Assert
         assert.equal(result.action, "failed")
-        assert.match(String(result.error), /still unresolved/)
+        assert.match(String(result.error), /A previous loop session create is still unresolved/)
         assert.deepEqual(h.sessionCalls.create, [])
         assert.equal(
             h.engineCalls.some(
@@ -4159,7 +4159,7 @@ test("restart refuses to replace a loop the engine could not fence", async () =>
         // Assert
         assert.equal(result.ok, false)
         assert.equal(result.retirement_failed, true)
-        assert.match(String(result.error), /cannot be fenced.*fence offline/)
+        assert.match(String(result.error), /Loop session \S+ cannot be fenced.*fence offline/)
         assert.deepEqual(h.sessionCalls.create, [])
         assert.deepEqual(h.sessionCalls.interrupt, [])
     } finally {

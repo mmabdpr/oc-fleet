@@ -1062,7 +1062,7 @@ test("Fleet actions appends Open glossary after the existing actions", async () 
     assert.deepEqual((select?.options as { options?: unknown } | undefined)?.options, [
         { value: "context", label: "Repository context" },
         { value: "loop", label: "Open loop" },
-        { value: "coordinator", label: "Coordinator" },
+        { value: "orchestrator", label: "Orchestrator" },
         { value: "task", label: "Task actions" },
         { value: "open_rules", label: "Open rules panel" },
         { value: "rules", label: "Project rules" },

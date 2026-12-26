@@ -3,7 +3,7 @@ namespace OcFleet.Core;
 /// <summary>
 /// Renders the <c>GLOSSARY:</c> block that task briefs carry, so every brief
 /// receives the applicable terms deterministically instead of relying on the
-/// coordinator to copy them. Pure: no I/O and no clock.
+/// orchestrator to copy them. Pure: no I/O and no clock.
 /// </summary>
 public static class GlossaryBrief
 {

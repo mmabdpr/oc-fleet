@@ -1647,7 +1647,7 @@ internal sealed class FleetEngine(
         if (FencedGuarded.Contains(method) && _lifecycle.IsFenced(Param(parameters, "session")))
         {
             throw new FleetException(
-                "this Fleet loop session was retired by a restart; it may not claim tasks or report ticks",
+                "this loop session was retired by a restart; it may not claim tasks or report ticks",
                 "loop_fenced");
         }
     }
