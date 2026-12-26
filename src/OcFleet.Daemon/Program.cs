@@ -33,22 +33,16 @@ internal sealed class DaemonHost(
     private const int SigTerm = 15;
     private const int SigKill = 9;
 
-    private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
-    {
-        "root", "interval", "max-ticks", "agent", "opencode", "prompt", "timeout-minutes",
-    };
+    private static readonly HashSet<string> ValueOptions = [with(StringComparer.Ordinal), "root", "interval", "max-ticks", "agent", "opencode", "prompt", "timeout-minutes"];
 
-    private static readonly HashSet<string> FlagOptions = new(StringComparer.Ordinal)
-    {
-        "json", "force", "dry-run", "help",
-    };
+    private static readonly HashSet<string> FlagOptions = [with(StringComparer.Ordinal), "json", "force", "dry-run", "help"];
 
     internal int Run(string[] args)
     {
-        using var registration = signals.Register(stop.Request);
+        using IDisposable registration = signals.Register(stop.Request);
         try
         {
-            var parsed = Parse(args);
+            Parsed parsed = Parse(args);
             if (parsed.GetFlag("help"))
             {
                 PrintHelp();
@@ -94,37 +88,20 @@ internal sealed class DaemonHost(
                 return 1;
             }
 
-            var state = store.ReadState(root);
+            DaemonState state = store.ReadState(root);
             store.WriteState(root, state);
             fileSystem.WriteAllText(
                 DaemonPaths.PidPath(root),
                 environment.ProcessId.ToString(CultureInfo.InvariantCulture) + "\n");
             store.Log(root, $"fleetd started pid={environment.ProcessId} root={root}");
-            var config = configs.Load(root);
+            FleetConfig config = configs.Load(root);
             var interval = Math.Max(5, parsed.GetInt("interval") ?? config.PollSeconds);
             var maxTicks = parsed.GetInt("max-ticks");
             var completed = 0;
             try
             {
-                while (!stop.Requested)
+                while (!stop.Requested && !RunTickAttempt(root, parsed, ref completed, maxTicks))
                 {
-                    try
-                    {
-                        var result = ticks.Run(root, TickOptions.From(parsed));
-                        if (result.Ran)
-                        {
-                            completed++;
-                            if (maxTicks is > 0 && completed >= maxTicks)
-                            {
-                                break;
-                            }
-                        }
-                    }
-                    catch (Exception exception)
-                    {
-                        store.Log(root, $"tick crashed: {exception.GetType().Name}: {exception.Message}");
-                    }
-
                     SleepInterruptible(interval);
                 }
             }
@@ -142,10 +119,33 @@ internal sealed class DaemonHost(
         }
     }
 
+    private bool RunTickAttempt(string root, Parsed parsed, ref int completed, int? maxTicks)
+    {
+        try
+        {
+            TickResult result = ticks.Run(root, TickOptions.From(parsed));
+            if (result.Ran)
+            {
+                completed++;
+                if (maxTicks is > 0 && completed >= maxTicks)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (Exception exception)
+        {
+            store.Log(root, $"tick crashed: {exception.GetType().Name}: {exception.Message}");
+            return false;
+        }
+    }
+
     private int Start(Parsed parsed)
     {
         var root = roots.Find(parsed.Get("root"));
-        var status = DaemonStatusFor(root);
+        DaemonStatus status = DaemonStatusFor(root);
         if (status.Running)
         {
             console.WriteLine($"fleetd already running (pid {status.Pid})");
@@ -173,7 +173,7 @@ internal sealed class DaemonHost(
             new Dictionary<string, string>(StringComparer.Ordinal) { ["FLEET_ROOT"] = root },
             RedirectOutput: false,
             "cannot start fleetd");
-        using var child = processes.Start(request);
+        using IProcessHandle child = processes.Start(request);
         fileSystem.WriteAllText(
             DaemonPaths.PidPath(root),
             child.Id.ToString(CultureInfo.InvariantCulture) + "\n");
@@ -184,7 +184,7 @@ internal sealed class DaemonHost(
     private int Stop(Parsed parsed)
     {
         var root = roots.Find(parsed.Get("root"));
-        var status = DaemonStatusFor(root);
+        DaemonStatus status = DaemonStatusFor(root);
         if (status.Pid is not { } pid || !status.Running)
         {
             console.WriteLine("fleetd is not running");
@@ -211,7 +211,7 @@ internal sealed class DaemonHost(
     private int StatusCommand(Parsed parsed)
     {
         var root = roots.Find(parsed.Get("root"));
-        var data = Status(root);
+        DaemonBoardStatus data = Status(root);
         if (parsed.GetFlag("json"))
         {
             console.WriteLine(JsonSerializer.Serialize(data, FleetJson.Options));
@@ -234,14 +234,14 @@ internal sealed class DaemonHost(
     private int Once(Parsed parsed)
     {
         var root = roots.Find(parsed.Get("root"));
-        var result = ticks.Run(root, TickOptions.From(parsed));
+        TickResult result = ticks.Run(root, TickOptions.From(parsed));
         console.WriteLine(JsonSerializer.Serialize(result, FleetJson.Options));
         return 0;
     }
 
     private DaemonBoardStatus Status(string root)
     {
-        var board = boards.Status(root);
+        BoardStatus board = boards.Status(root);
         return new DaemonBoardStatus
         {
             Root = board.Root,
@@ -277,7 +277,7 @@ internal sealed class DaemonHost(
         }
 
         var ticksDirectory = Path.Combine(DaemonPaths.LoopDirectory(root), "ticks");
-        var lastLogs = fileSystem.DirectoryExists(ticksDirectory)
+        List<string> lastLogs = fileSystem.DirectoryExists(ticksDirectory)
             ? fileSystem.GetFiles(ticksDirectory, "*.log").Order(StringComparer.Ordinal).TakeLast(3).ToList()
             : [];
         return new DaemonStatus
@@ -293,7 +293,7 @@ internal sealed class DaemonHost(
 
     private void SleepInterruptible(int seconds)
     {
-        var deadline = clock.UtcNow.AddSeconds(seconds);
+        DateTimeOffset deadline = clock.UtcNow.AddSeconds(seconds);
         while (!stop.Requested && clock.UtcNow < deadline)
         {
             clock.Sleep(TimeSpan.FromMilliseconds(250));
@@ -325,57 +325,78 @@ internal sealed class DaemonHost(
         var options = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
         var positionals = new List<string>();
         string? command = null;
-        for (var index = 0; index < args.Length; index++)
+        var index = 0;
+        while (index < args.Length)
         {
             var arg = args[index];
-            if (!arg.StartsWith("--", StringComparison.Ordinal))
+            if (arg.StartsWith("--", StringComparison.Ordinal))
             {
-                if (command is null)
-                {
-                    command = arg;
-                }
-                else
-                {
-                    positionals.Add(arg);
-                }
-
+                index = ParseOption(args, index, options);
                 continue;
             }
 
-            var equal = arg.IndexOf('=', StringComparison.Ordinal);
-            var name = equal >= 0 ? arg[2..equal] : arg[2..];
-            string? value = null;
-            if (equal >= 0)
+            if (command is null)
             {
-                value = arg[(equal + 1)..];
+                command = arg;
             }
-            else if (ValueOptions.Contains(name)
-                     && index + 1 < args.Length
-                     && !args[index + 1].StartsWith("--", StringComparison.Ordinal))
+            else
             {
-                value = args[++index];
+                positionals.Add(arg);
             }
 
-            if (!ValueOptions.Contains(name) && !FlagOptions.Contains(name))
-            {
-                throw new FleetException($"unknown option --{name}", "usage");
-            }
-
-            if (!options.TryGetValue(name, out var values))
-            {
-                values = [];
-                options[name] = values;
-            }
-
-            values.Add(value ?? "true");
+            index++;
         }
 
         return new Parsed(command, options);
     }
+
+    private static int ParseOption(
+        string[] args,
+        int index,
+        Dictionary<string, List<string?>> options)
+    {
+        var arg = args[index];
+        var equal = arg.IndexOf('=', StringComparison.Ordinal);
+        var name = equal >= 0 ? arg[2..equal] : arg[2..];
+        string? value = null;
+        if (equal >= 0)
+        {
+            value = arg[(equal + 1)..];
+        }
+        else if (ValueOptions.Contains(name)
+                 && index + 1 < args.Length
+                 && !args[index + 1].StartsWith("--", StringComparison.Ordinal))
+        {
+            index++;
+            value = args[index];
+        }
+
+        if (!ValueOptions.Contains(name) && !FlagOptions.Contains(name))
+        {
+            throw new FleetException($"unknown option --{name}", "usage");
+        }
+
+        AddOptionValue(options, name, value ?? "true");
+        return index + 1;
+    }
+
+    private static void AddOptionValue(
+        Dictionary<string, List<string?>> options,
+        string name,
+        string value)
+    {
+        if (!options.TryGetValue(name, out List<string?>? values))
+        {
+            values = [];
+            options[name] = values;
+        }
+
+        values.Add(value);
+    }
 }
 
 /// <summary>One heartbeat iteration against the opencode process boundary.</summary>
-internal sealed class DaemonTickRunner(
+internal sealed partial class DaemonTickRunner(
     IDaemonFileSystem fileSystem,
     IProcessPort processes,
     IClock clock,
@@ -388,34 +409,19 @@ internal sealed class DaemonTickRunner(
     private const string AutomaticTickPrompt = "fleet tick";
     private const string ForcedTickPrompt = "fleet tick (forced)";
 
-    private static readonly Regex SessionPatternValue = new(
-        @"\bses_[A-Za-z0-9]+\b",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\bses_[A-Za-z0-9]+\b", RegexOptions.CultureInvariant)]
+    private static partial Regex SessionPatternValue();
 
     public TickResult Run(string root, TickOptions options)
     {
-        var status = boards.Status(root);
-        if (status.Paused && !options.Force)
+        BoardStatus status = boards.Status(root);
+        TickResult? skipped = SkipResult(status, options);
+        if (skipped is not null)
         {
-            return new TickResult
-            {
-                Ran = false,
-                Reason = PausedReason(status.PausedReason),
-                Status = status,
-            };
+            return skipped;
         }
 
-        if (!status.NeedsTick && !options.Force)
-        {
-            return new TickResult
-            {
-                Ran = false,
-                Reason = "board does not need a tick",
-                Status = status,
-            };
-        }
-
-        var command = OpencodeCommand(root, options);
+        List<string> command = OpencodeCommand(root, options);
         if (options.DryRun)
         {
             return new TickResult
@@ -438,119 +444,187 @@ internal sealed class DaemonTickRunner(
                 return new TickResult { Ran = false, Reason = "another tick is already running" };
             }
 
-            var config = configs.Load(root);
-            var timeout = TimeSpan.FromMinutes(options.ResolveTimeoutMinutes() ?? config.MaxTickMinutes);
-            var started = timers.Start();
-            var stdoutPath = Path.Combine(loopDirectory, "last_tick.stdout");
-            var stderrPath = Path.Combine(loopDirectory, "last_tick.stderr");
-            store.Log(root, "tick start: " + string.Join(' ', command.Take(7)) + " …");
-            var exitCode = -1;
-            var timedOut = false;
-            try
-            {
-                var running = StartTickProcess(root, command);
-                using var process = running;
-                while (true)
-                {
-                    if (stop.Requested)
-                    {
-                        Terminate(process);
-                        exitCode = 130;
-                        break;
-                    }
-
-                    if (process.WaitForExit(250))
-                    {
-                        exitCode = process.ExitCode;
-                        break;
-                    }
-
-                    if (started.Elapsed > timeout)
-                    {
-                        timedOut = true;
-                        Terminate(process);
-                        exitCode = 124;
-                        break;
-                    }
-                }
-
-                process.WaitForExit(10_000);
-                var tickStdout = process.Output.GetAwaiter().GetResult();
-                var tickStderr = process.Error.GetAwaiter().GetResult();
-                fileSystem.WriteAllText(stdoutPath, tickStdout);
-                fileSystem.WriteAllText(stderrPath, tickStderr);
-            }
-            catch (Exception exception) when (exception is not FleetException)
-            {
-                fileSystem.WriteAllText(stderrPath, exception.Message);
-                exitCode = 127;
-            }
-
-            started.Stop();
-            var stdout = fileSystem.FileExists(stdoutPath) ? fileSystem.ReadAllText(stdoutPath) : string.Empty;
-            var stderr = fileSystem.FileExists(stderrPath) ? fileSystem.ReadAllText(stderrPath) : string.Empty;
-            var output = stdout + (string.IsNullOrWhiteSpace(stderr) ? string.Empty : "\n" + stderr);
-            var logPath = store.WriteTickLog(root, output, exitCode, started.Elapsed.TotalSeconds);
-            var sessionMatch = SessionPatternValue.Match(output);
-            if (sessionMatch.Success)
-            {
-                store.SaveSession(root, sessionMatch.Value);
-            }
-
-            var state = store.ReadState(root);
-            if (exitCode == 0)
-            {
-                state = state with { Failures = 0, Ticks = state.Ticks + 1 };
-            }
-            else
-            {
-                state = state with { Failures = state.Failures + 1 };
-            }
-
-            state = state with
-            {
-                LastTickAt = FleetTime.Format(clock.UtcNow),
-                LastExitCode = exitCode,
-                LastDurationSeconds = Math.Round(started.Elapsed.TotalSeconds, 1),
-                LastLog = logPath,
-                TimedOut = timedOut,
-            };
-            store.WriteState(root, state);
-            store.Log(root, $"tick end: exit={exitCode} duration={started.Elapsed.TotalSeconds:F1}s log={logPath}");
-
-            var lowered = output.ToLowerInvariant();
-            var contextMarkers = new[] { "context", "too long", "token limit", "compaction", "overflow" };
-            var contextRelated = contextMarkers.Any(marker => lowered.Contains(marker, StringComparison.Ordinal));
-            if (exitCode != 0 && (state.Failures >= 2 || contextRelated))
-            {
-                store.RetireSession(
-                    root,
-                    $"exit {exitCode}" + (contextRelated ? " (context-related)" : string.Empty));
-                state = state with { Ticks = 0 };
-                store.WriteState(root, state);
-            }
-
-            if (state.Ticks >= config.MaxSessionTicks)
-            {
-                store.RetireSession(root, $"session age {config.MaxSessionTicks} ticks");
-                state = state with { Ticks = 0 };
-                store.WriteState(root, state);
-            }
-
-            var currentSession = store.ReadSession(root);
-            return new TickResult
-            {
-                Ran = true,
-                ExitCode = exitCode,
-                DurationSeconds = Math.Round(started.Elapsed.TotalSeconds, 1),
-                Session = currentSession,
-                Log = logPath,
-                TimedOut = timedOut,
-            };
+            return RunLocked(root, loopDirectory, options, command);
         }
         finally
         {
             tickLock?.Dispose();
+        }
+    }
+
+    private static TickResult? SkipResult(BoardStatus status, TickOptions options)
+    {
+        if (status.Paused && !options.Force)
+        {
+            return new TickResult
+            {
+                Ran = false,
+                Reason = PausedReason(status.PausedReason),
+                Status = status,
+            };
+        }
+
+        if (!status.NeedsTick && !options.Force)
+        {
+            return new TickResult
+            {
+                Ran = false,
+                Reason = "board does not need a tick",
+                Status = status,
+            };
+        }
+
+        return null;
+    }
+
+    private TickResult RunLocked(
+        string root,
+        string loopDirectory,
+        TickOptions options,
+        List<string> command)
+    {
+        FleetConfig config = configs.Load(root);
+        var timeout = TimeSpan.FromMinutes(options.ResolveTimeoutMinutes() ?? config.MaxTickMinutes);
+        IElapsedTimer started = timers.Start();
+        var stdoutPath = Path.Combine(loopDirectory, "last_tick.stdout");
+        var stderrPath = Path.Combine(loopDirectory, "last_tick.stderr");
+        store.Log(root, "tick start: " + string.Join(' ', command.Take(7)) + " …");
+        (int ExitCode, bool TimedOut) execution =
+            ExecuteTick(root, command, timeout, started, stdoutPath, stderrPath);
+        started.Stop();
+        (string Output, string LogPath, DaemonState State) outcome =
+            RecordOutcome(root, execution.ExitCode, execution.TimedOut, started, stdoutPath, stderrPath);
+        RetireSessions(root, config, outcome.State, execution.ExitCode, outcome.Output);
+        var currentSession = store.ReadSession(root);
+        return new TickResult
+        {
+            Ran = true,
+            ExitCode = execution.ExitCode,
+            DurationSeconds = Math.Round(started.Elapsed.TotalSeconds, 1),
+            Session = currentSession,
+            Log = outcome.LogPath,
+            TimedOut = execution.TimedOut,
+        };
+    }
+
+    private (int ExitCode, bool TimedOut) ExecuteTick(
+        string root,
+        List<string> command,
+        TimeSpan timeout,
+        IElapsedTimer started,
+        string stdoutPath,
+        string stderrPath)
+    {
+        var exitCode = -1;
+        var timedOut = false;
+        try
+        {
+            IProcessHandle running = StartTickProcess(root, command);
+            using IProcessHandle process = running;
+            while (true)
+            {
+                if (stop.Requested)
+                {
+                    Terminate(process);
+                    exitCode = 130;
+                    break;
+                }
+
+                if (process.WaitForExit(250))
+                {
+                    exitCode = process.ExitCode;
+                    break;
+                }
+
+                if (started.Elapsed > timeout)
+                {
+                    timedOut = true;
+                    Terminate(process);
+                    exitCode = 124;
+                    break;
+                }
+            }
+
+            process.WaitForExit(10_000);
+            var tickStdout = process.Output.GetAwaiter().GetResult();
+            var tickStderr = process.Error.GetAwaiter().GetResult();
+            fileSystem.WriteAllText(stdoutPath, tickStdout);
+            fileSystem.WriteAllText(stderrPath, tickStderr);
+        }
+        catch (Exception exception) when (exception is not FleetException)
+        {
+            fileSystem.WriteAllText(stderrPath, exception.Message);
+            exitCode = 127;
+        }
+
+        return (exitCode, timedOut);
+    }
+
+    private (string Output, string LogPath, DaemonState State) RecordOutcome(
+        string root,
+        int exitCode,
+        bool timedOut,
+        IElapsedTimer started,
+        string stdoutPath,
+        string stderrPath)
+    {
+        var stdout = fileSystem.FileExists(stdoutPath) ? fileSystem.ReadAllText(stdoutPath) : string.Empty;
+        var stderr = fileSystem.FileExists(stderrPath) ? fileSystem.ReadAllText(stderrPath) : string.Empty;
+        var output = stdout + (string.IsNullOrWhiteSpace(stderr) ? string.Empty : "\n" + stderr);
+        var logPath = store.WriteTickLog(root, output, exitCode, started.Elapsed.TotalSeconds);
+        Match sessionMatch = SessionPatternValue().Match(output);
+        if (sessionMatch.Success)
+        {
+            store.SaveSession(root, sessionMatch.Value);
+        }
+
+        DaemonState state = store.ReadState(root);
+        if (exitCode == 0)
+        {
+            state = state with { Failures = 0, Ticks = state.Ticks + 1 };
+        }
+        else
+        {
+            state = state with { Failures = state.Failures + 1 };
+        }
+
+        state = state with
+        {
+            LastTickAt = FleetTime.Format(clock.UtcNow),
+            LastExitCode = exitCode,
+            LastDurationSeconds = Math.Round(started.Elapsed.TotalSeconds, 1),
+            LastLog = logPath,
+            TimedOut = timedOut,
+        };
+        store.WriteState(root, state);
+        store.Log(root, $"tick end: exit={exitCode} duration={started.Elapsed.TotalSeconds:F1}s log={logPath}");
+        return (output, logPath, state);
+    }
+
+    private void RetireSessions(
+        string root,
+        FleetConfig config,
+        DaemonState state,
+        int exitCode,
+        string output)
+    {
+        var lowered = output.ToLowerInvariant();
+        var contextMarkers = new[] { "context", "too long", "token limit", "compaction", "overflow" };
+        var contextRelated = Array.Exists(contextMarkers, marker => lowered.Contains(marker, StringComparison.Ordinal));
+        if (exitCode != 0 && (state.Failures >= 2 || contextRelated))
+        {
+            store.RetireSession(
+                root,
+                $"exit {exitCode}" + (contextRelated ? " (context-related)" : string.Empty));
+            state = state with { Ticks = 0 };
+            store.WriteState(root, state);
+        }
+
+        if (state.Ticks >= config.MaxSessionTicks)
+        {
+            store.RetireSession(root, $"session age {config.MaxSessionTicks} ticks");
+            state = state with { Ticks = 0 };
+            store.WriteState(root, state);
         }
     }
 
@@ -598,7 +672,7 @@ internal sealed class DaemonTickRunner(
 
     private List<string> OpencodeCommand(string root, TickOptions options)
     {
-        var config = configs.Load(root);
+        FleetConfig config = configs.Load(root);
         var binary = options.Opencode ?? config.OpencodeBin;
         var command = new List<string>
         {
@@ -799,7 +873,7 @@ internal sealed class Parsed(string? command, Dictionary<string, List<string?>> 
     public string? Command { get; } = command;
 
     public string? Get(string name) =>
-        options.TryGetValue(name, out var values) ? values[^1] : null;
+        options.TryGetValue(name, out List<string?>? values) ? values[^1] : null;
 
     public int? GetInt(string name) => ParseInt(name, Get(name));
 
@@ -964,8 +1038,8 @@ internal sealed class FleetBoardStatusSource(
 {
     public BoardStatus Status(string root)
     {
-        var status = statusRead.ReadStatus(root).Status;
-        var pause = new FleetLoop(root, clock, boards, new SqliteBoardProbe(files), files).PauseState();
+        BoardStatus status = statusRead.ReadStatus(root).Status;
+        LoopPauseState pause = new FleetLoop(root, clock, boards, new SqliteBoardProbe(files), files).PauseState();
         if (!pause.Paused)
         {
             // A bad peak-hour setting fails open (ticks keep running) but is
@@ -1076,7 +1150,7 @@ internal interface IProcessPort
     int Kill(int pid, int signal);
 }
 
-internal sealed class SystemProcessPort : IProcessPort
+internal sealed partial class SystemProcessPort : IProcessPort
 {
     public IProcessHandle Start(ProcessRequest request)
     {
@@ -1094,7 +1168,7 @@ internal sealed class SystemProcessPort : IProcessPort
             info.ArgumentList.Add(argument);
         }
 
-        foreach (var pair in request.Environment)
+        foreach (KeyValuePair<string, string> pair in request.Environment)
         {
             info.Environment[pair.Key] = pair.Value;
         }
@@ -1134,8 +1208,8 @@ internal sealed class SystemProcessPort : IProcessPort
         }
     }
 
-    [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
-    private static extern int NativeKill(int pid, int signal);
+    [LibraryImport("libc", EntryPoint = "kill", SetLastError = true)]
+    private static partial int NativeKill(int pid, int signal);
 }
 
 internal sealed class SystemProcessHandle : IProcessHandle

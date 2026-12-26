@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>fleetd</AssemblyName>
     <RootNamespace>OcFleet.Daemon</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
