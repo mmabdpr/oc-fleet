@@ -2910,6 +2910,14 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
         await expect(navigation).resolves.toBeUndefined()
     })
 
+    it("does not override the CSS viewport by default", async () => {
+        // Act
+        const log = await host.evaluate<Array<Record<string, unknown>>>("__fakeEmulationLog")
+
+        // Assert
+        expect(log).toEqual([])
+    })
+
     it("reports a fixture host error after navigation", async () => {
         // Arrange
         const url = "http://127.0.0.1/?mode=error"
@@ -3196,6 +3204,32 @@ describe("Desktop GUI browser screenshot failure contract", () => {
         // Assert
         await expect(screenshot).rejects.toThrow("browser screenshot failed")
     })
+})
+
+describe("Desktop GUI browser adapter CSS viewport contract", () => {
+    it(
+        "applies an opt-in CSS-pixel viewport through CDP",
+        async () => {
+            // Arrange
+            const launch = launchWithMode("cdp-host", {
+                executable: fakeBrowser,
+                timeoutMs: launchTestTimeout,
+                viewport: { width: 1280, height: 330 },
+            })
+
+            // Act
+            const host = await launch
+
+            // Assert
+            try {
+                const log = await host.evaluate<Array<Record<string, unknown>>>("__fakeEmulationLog")
+                expect(log).toEqual([{ width: 1280, height: 330, deviceScaleFactor: 1, mobile: false }])
+            } finally {
+                await host.close()
+            }
+        },
+        launchTestTimeout,
+    )
 })
 
 describe("Desktop GUI browser adapter failure classes", () => {

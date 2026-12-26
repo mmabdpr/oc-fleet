@@ -83,6 +83,8 @@ export type ChromeHostOptions = {
     commandTimeoutMs?: number
     width?: number
     height?: number
+    /** Opt-in CSS-pixel viewport applied through CDP; the window-size flag alone does not guarantee CSS pixels. */
+    viewport?: { width: number; height: number }
     env?: Record<string, string | undefined>
     platform?: NodeJS.Platform
     exists?: (path: string) => boolean
@@ -465,6 +467,14 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
             send("Input.dispatchMouseEvent", { type, x: point.x, y: point.y, ...extra })
         await send("Runtime.enable")
         await send("Page.enable")
+        if (options.viewport) {
+            await send("Emulation.setDeviceMetricsOverride", {
+                width: options.viewport.width,
+                height: options.viewport.height,
+                deviceScaleFactor: 1,
+                mobile: false,
+            })
+        }
 
         return {
             async navigate(url) {

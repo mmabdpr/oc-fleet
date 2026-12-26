@@ -57,8 +57,11 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   properties including `textAlign`, button variant/pressed/loading) to CSS and
   supports deterministic states through query parameters:
   `mode=side|popup|inbox|no-session|error`, `width=<px>` (default 623),
-  `placement=mobile`, `state=loading|error`, and the seeded regressions
-  `layout=broken|stacked`, `detail=inline`, `design=legacy`. It emulates CSS box
+  `placement=mobile`, `state=loading|error`, `shortWindow=1`, and the seeded
+  regressions `layout=broken|stacked`, `detail=inline`, `design=legacy`.
+  `shortWindow=1` opts a fixture into a definite viewport-bounded shell so the
+  sidebar and board dialog flex into the space below the command bar; default
+  fixtures keep their existing sizing. It emulates CSS box
   layout but does not measure host fonts, so font metrics and text height are
   excluded from baseline geometry. It exposes `dismissDialog()` for host
   dismissal tests and never calls the task dialog callback from `Dialog.Close()`.
@@ -116,10 +119,14 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   column has a fixed header (`fleet-column-header-<id>`) and a card list
   (`fleet-column-cards-<id>`) that owns the vertical scroll. The analyzer rejects
   a vertically scrolling row and a card list that is missing or not an
-  `auto`/`scroll` vertical scroller (`column-layout`). The presentation suite uses
-  a short viewport in side, popup, and Inbox layouts, scrolls Done into view, sends
-  a real CDP `mouseWheel` over its card list, and asserts only that list's
-  `scrollTop` changes, the row stays at `scrollTop` 0, and headers keep position.
+  `auto`/`scroll` vertical scroller (`column-layout`). The presentation suite
+  launches a short host with an opt-in CDP CSS viewport of 1280x330 and opens the
+  `shortWindow=1` fixture in side, popup, and Inbox layouts. It asserts the 330px
+  viewport, a positive-height row that contains its content at zero vertical
+  offset, all seven columns on one horizontal line, and a positive-height,
+  overflowing Done list. It then scrolls Done into view, sends a real CDP
+  `mouseWheel` over its card list, and asserts only that list's `scrollTop`
+  changes, the row stays at `scrollTop` 0, and headers keep position.
 - **Task detail is a host-owned modal overlay,** never inline at the page bottom:
   `host-dialog-task` and `host-dialog-task-frame` exist (board mounted in the side
   layout; board dialog and columns absent in the Inbox scenario). Host dismissal
@@ -141,7 +148,17 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
 The earlier gates missed wrapped columns, inline detail, and restyled badges
 because baselines recorded no row positions, no overlay ancestry, and no computed
 styles, and `--update` accepted any change silently; the analyzers, token probes,
-and review manifest above close each gap. The remaining coverage gap: the plugin
+and review manifest above close each gap. The 330px short-window regression was
+also missed because Chromium's `--window-size` flag did not guarantee a 330px CSS
+viewport, and the fixture shell only set a `max-height` while the panel and board
+dialog stayed auto-height; the shipped board, row, and columns therefore had no
+definite containing height and collapsed. The opt-in CDP viewport and
+`shortWindow=1` bounded shell close that test-fixture gap without changing shipped
+layout props, default visual fixtures, or wheel dispatch. The fixture shell
+sizing and fake CDP browser are test-only adapters outside the metric coverage
+boundary; the opt-in CDP viewport branch in `harness/chrome-host.ts` has 100%
+harness coverage, and the six real-browser regressions cover the short-window
+row and wheel behavior in all three layouts. The remaining coverage gap: the plugin
 suite cannot launch the real OpenCode Desktop host. It loads the actual packaged
 GUI modules in real Chromium through the isolated fixture host, and screenshots
 are browser-fixture renders, not Desktop application captures; direct Desktop
