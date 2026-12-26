@@ -4,10 +4,6 @@ using System.Text.Json;
 using OcFleet.Core;
 using OcFleet.Daemon;
 
-#pragma warning disable CA1307 // Assert string overloads: ordinal comparison is the intent
-#pragma warning disable CA1707 // Test names use underscores as readable separators
-#pragma warning disable CA1861 // Inline fixture arrays are clearer than shared fields here
-
 namespace OcFleet.Tests;
 
 /// <summary>
@@ -23,21 +19,46 @@ public sealed class DaemonTests
 {
     private static readonly object ConsoleGate = new();
 
+    private static readonly string[] LoopStartAllOptionsArguments =
+        ["loop", "--root", "/root", "--interval", "10", "--agent", "helper", "--opencode", "/bin/oc", "--prompt", "go"];
+
+    private static readonly string[] LoopStartRootOnlyArguments = ["loop", "--root", "/root"];
+
+    private static readonly string[] SessionDryRunCommand =
+        ["bin", "run", "--agent", "helper", "--auto", "--format", "json", "--session", "ses_x", "go"];
+
+    private static readonly string[] ConfiguredDryRunCommand =
+        ["oc", "run", "--agent", "fleet", "--auto", "--format", "json", "--title", "Fleet loop", "fleet tick"];
+
+    private static readonly string[] ForcedDryRunCommand =
+        ["oc", "run", "--agent", "fleet", "--auto", "--format", "json", "--title", "Fleet loop", "fleet tick (forced)"];
+
+    private static readonly string[] TickRunArguments =
+        ["run", "--agent", "fleet", "--auto", "--format", "json", "--title", "Fleet loop", "fleet tick"];
+
+    private static readonly bool[] SingleTreeKill = [true];
+
+    private static readonly int[] SingleTerminationWait = [10_000];
+
+    private static readonly int[] TwoTerminationWaits = [10_000, 10_000];
+
+    private static readonly int[] PolledThenDrainedWaits = [250, 250, 10_000];
+
     // ------------------------------------------------------------------
     // Composition root and command dispatch
     // ------------------------------------------------------------------
 
     [Fact]
-    public void ProgramMain_Help_WritesUsage()
+    public void ProgramMainHelpWritesUsage()
     {
         (var code, var output, var _) = RunMain("--help");
 
         Assert.Equal(0, code);
-        Assert.Contains("usage: fleetd", output);
+        Assert.Contains("usage: fleetd", output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void ProgramMain_UnknownCommand_WritesStandardError()
+    public void ProgramMainUnknownCommandWritesStandardError()
     {
         (var code, var _, var error) = RunMain("nope");
 
@@ -46,30 +67,30 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_NoCommand_PrintsHelpAndReturnsTwo()
+    public void RunNoCommandPrintsHelpAndReturnsTwo()
     {
         var harness = new Harness();
 
         Assert.Equal(2, harness.Run());
 
-        Assert.Contains("usage: fleetd", harness.Console.Output);
+        Assert.Contains("usage: fleetd", harness.Console.Output, StringComparison.Ordinal);
         Assert.True(harness.Signals.Registration.Disposed);
     }
 
     [Fact]
-    public void Run_HelpFlag_PrintsHelpWithoutTouchingTheBoard()
+    public void RunHelpFlagPrintsHelpWithoutTouchingTheBoard()
     {
         var harness = new Harness();
 
         Assert.Equal(0, harness.Run("status", "--help"));
 
-        Assert.Contains("usage: fleetd", harness.Console.Output);
+        Assert.Contains("usage: fleetd", harness.Console.Output, StringComparison.Ordinal);
         Assert.Empty(harness.Boards.Calls);
         Assert.Empty(harness.Processes.Requests);
     }
 
     [Fact]
-    public void Run_UnknownCommand_ReportsUsageError()
+    public void RunUnknownCommandReportsUsageError()
     {
         var harness = new Harness();
 
@@ -79,7 +100,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_UnknownOption_ReportsUsageError()
+    public void RunUnknownOptionReportsUsageError()
     {
         var harness = new Harness();
 
@@ -89,7 +110,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_SignalCallback_RequestsStopAndRegistrationIsDisposed()
+    public void RunSignalCallbackRequestsStopAndRegistrationIsDisposed()
     {
         var harness = new Harness();
 
@@ -105,7 +126,7 @@ public sealed class DaemonTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public void Parse_PositionalsAfterTheCommandAreCollected()
+    public void ParsePositionalsAfterTheCommandAreCollected()
     {
         Parsed parsed = DaemonHost.Parse(["status", "extra", "more"]);
 
@@ -114,7 +135,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Parse_SeparateValueOption()
+    public void ParseSeparateValueOption()
     {
         Parsed parsed = DaemonHost.Parse(["once", "--root", "/repo"]);
 
@@ -122,7 +143,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Parse_EqualsValueOption()
+    public void ParseEqualsValueOption()
     {
         Parsed parsed = DaemonHost.Parse(["once", "--root=/repo"]);
 
@@ -130,7 +151,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Parse_EmptyEqualsValue()
+    public void ParseEmptyEqualsValue()
     {
         Parsed parsed = DaemonHost.Parse(["once", "--root="]);
 
@@ -138,7 +159,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Parse_FlagOptionStoresTrue()
+    public void ParseFlagOptionStoresTrue()
     {
         Parsed parsed = DaemonHost.Parse(["once", "--force"]);
 
@@ -147,7 +168,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Parse_ValueOptionWithoutValueStoresTrue()
+    public void ParseValueOptionWithoutValueStoresTrue()
     {
         Parsed parsed = DaemonHost.Parse(["once", "--root"]);
 
@@ -155,7 +176,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Parse_ValueOptionFollowedByAnotherOptionStoresTrue()
+    public void ParseValueOptionFollowedByAnotherOptionStoresTrue()
     {
         Parsed parsed = DaemonHost.Parse(["once", "--root", "--force"]);
 
@@ -164,7 +185,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Parse_RepeatedOptionKeepsTheLastValue()
+    public void ParseRepeatedOptionKeepsTheLastValue()
     {
         Parsed parsed = DaemonHost.Parse(["once", "--root", "/a", "--root", "/b"]);
 
@@ -172,7 +193,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Parse_UnknownOptionThrows()
+    public void ParseUnknownOptionThrows()
     {
         FleetException exception = Assert.Throws<FleetException>(() => DaemonHost.Parse(["once", "--bogus"]));
 
@@ -181,7 +202,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Parsed_GetIntHandlesMissingBlankValidAndInvalidValues()
+    public void ParsedGetIntHandlesMissingBlankValidAndInvalidValues()
     {
         int? missing = DaemonHost.Parse(["once"]).GetInt("interval");
         int? blank = DaemonHost.Parse(["once", "--interval="]).GetInt("interval");
@@ -197,7 +218,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Parsed_GetMissingNameReturnsNullAndFlagIsFalse()
+    public void ParsedGetMissingNameReturnsNullAndFlagIsFalse()
     {
         Parsed parsed = DaemonHost.Parse(["once"]);
 
@@ -210,7 +231,7 @@ public sealed class DaemonTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public void Run_Status_TextFormatReportsDaemonAndBoardSummary()
+    public void RunStatusTextFormatReportsDaemonAndBoardSummary()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(
@@ -233,11 +254,11 @@ public sealed class DaemonTests
 
         Assert.Equal(0, harness.Run("status"));
 
-        Assert.Contains("\"running\": true", harness.Console.Lines[0]);
-        Assert.Contains("\"ticks\": 2", harness.Console.Lines[0]);
-        Assert.Contains("\"session\": \"ses_live\"", harness.Console.Lines[0]);
-        Assert.Contains("d.log", harness.Console.Lines[0]);
-        Assert.DoesNotContain("a.log", harness.Console.Lines[0]);
+        Assert.Contains("\"running\": true", harness.Console.Lines[0], StringComparison.Ordinal);
+        Assert.Contains("\"ticks\": 2", harness.Console.Lines[0], StringComparison.Ordinal);
+        Assert.Contains("\"session\": \"ses_live\"", harness.Console.Lines[0], StringComparison.Ordinal);
+        Assert.Contains("d.log", harness.Console.Lines[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("a.log", harness.Console.Lines[0], StringComparison.Ordinal);
         Assert.Equal(
             "needs_tick=True doing=1/3 load=4/8 (auto) ready=2 review=1 blocked=1",
             harness.Console.Lines[1]);
@@ -245,7 +266,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Status_TextFormatWithoutReasonsOmitsTheReasonsLine()
+    public void RunStatusTextFormatWithoutReasonsOmitsTheReasonsLine()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: false);
@@ -253,11 +274,11 @@ public sealed class DaemonTests
         Assert.Equal(0, harness.Run("status"));
 
         Assert.Equal(2, harness.Console.Lines.Count);
-        Assert.Contains("needs_tick=False", harness.Console.Lines[1]);
+        Assert.Contains("needs_tick=False", harness.Console.Lines[1], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Run_Status_JsonFormatSerializesTheWholeDocument()
+    public void RunStatusJsonFormatSerializesTheWholeDocument()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -265,13 +286,13 @@ public sealed class DaemonTests
         Assert.Equal(0, harness.Run("status", "--json"));
 
         var line = harness.Console.Lines.Single();
-        Assert.Contains("\"root\": \"/root\"", line);
-        Assert.Contains("\"daemon\":", line);
-        Assert.Contains("\"needs_tick\": true", line);
+        Assert.Contains("\"root\": \"/root\"", line, StringComparison.Ordinal);
+        Assert.Contains("\"daemon\":", line, StringComparison.Ordinal);
+        Assert.Contains("\"needs_tick\": true", line, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Run_Once_RunsTheTickAndSerializesTheResult()
+    public void RunOnceRunsTheTickAndSerializesTheResult()
     {
         var harness = new Harness();
         harness.Ticks.Handler = (_, _) => new TickResult
@@ -299,8 +320,8 @@ public sealed class DaemonTests
 
         Assert.Equal(0, exitCode);
         var line = harness.Console.Lines.Single();
-        Assert.Contains("\"ran\": true", line);
-        Assert.Contains("\"session\": \"ses_done\"", line);
+        Assert.Contains("\"ran\": true", line, StringComparison.Ordinal);
+        Assert.Contains("\"session\": \"ses_done\"", line, StringComparison.Ordinal);
         (string Root, TickOptions Options) call = Assert.Single(harness.Ticks.Calls);
         Assert.Equal("/root", call.Root);
         Assert.True(call.Options.Force);
@@ -313,7 +334,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Once_InvalidTimeoutOnIdleBoardStillExitsZero()
+    public void RunOnceInvalidTimeoutOnIdleBoardStillExitsZero()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: false);
@@ -322,13 +343,13 @@ public sealed class DaemonTests
             0,
             harness.HostWithRealRunner.Run(["once", "--timeout-minutes", "nope"]));
 
-        Assert.Contains("\"ran\": false", harness.Console.Lines.Single());
+        Assert.Contains("\"ran\": false", harness.Console.Lines.Single(), StringComparison.Ordinal);
         Assert.Empty(harness.Console.Errors);
         Assert.Empty(harness.Processes.Requests);
     }
 
     [Fact]
-    public void Run_Once_InvalidTimeoutOnDryRunStillExitsZero()
+    public void RunOnceInvalidTimeoutOnDryRunStillExitsZero()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -338,13 +359,13 @@ public sealed class DaemonTests
             harness.HostWithRealRunner.Run(
                 ["once", "--timeout-minutes", "nope", "--dry-run"]));
 
-        Assert.Contains("\"dry_run\": true", harness.Console.Lines.Single());
+        Assert.Contains("\"dry_run\": true", harness.Console.Lines.Single(), StringComparison.Ordinal);
         Assert.Empty(harness.Console.Errors);
         Assert.Empty(harness.Processes.Requests);
     }
 
     [Fact]
-    public void Run_Once_InvalidTimeoutWhenTheTickUsesItReportsUsageError()
+    public void RunOnceInvalidTimeoutWhenTheTickUsesItReportsUsageError()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -362,7 +383,7 @@ public sealed class DaemonTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public void Run_Start_AlreadyRunningReportsThePid()
+    public void RunStartAlreadyRunningReportsThePid()
     {
         var harness = new Harness();
         harness.Environment.ProcessPath = "/usr/bin/fleetd";
@@ -376,7 +397,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Start_StartsChildWithForwardedOptions()
+    public void RunStartStartsChildWithForwardedOptions()
     {
         var harness = new Harness();
         harness.Environment.ProcessPath = "/usr/bin/fleetd";
@@ -399,7 +420,7 @@ public sealed class DaemonTests
         Assert.Equal("/usr/bin/fleetd", request.FileName);
         Assert.Equal("/root", request.WorkingDirectory);
         Assert.Equal(
-            new[] { "loop", "--root", "/root", "--interval", "10", "--agent", "helper", "--opencode", "/bin/oc", "--prompt", "go" },
+            LoopStartAllOptionsArguments,
             request.Arguments);
         Assert.Equal("/root", request.Environment["FLEET_ROOT"]);
         Assert.False(request.RedirectOutput);
@@ -412,7 +433,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Start_WithoutOptionalArgumentsPassesOnlyRoot()
+    public void RunStartWithoutOptionalArgumentsPassesOnlyRoot()
     {
         var harness = new Harness();
         harness.Environment.ProcessPath = "/usr/bin/fleetd";
@@ -422,11 +443,11 @@ public sealed class DaemonTests
 
         Assert.Equal(0, exitCode);
         ProcessRequest request = Assert.Single(harness.Processes.Requests);
-        Assert.Equal(new[] { "loop", "--root", "/root" }, request.Arguments);
+        Assert.Equal(LoopStartRootOnlyArguments, request.Arguments);
     }
 
     [Fact]
-    public void Run_Start_MissingExecutableReportsProcessFailure()
+    public void RunStartMissingExecutableReportsProcessFailure()
     {
         var harness = new Harness();
         harness.Environment.ProcessPath = null;
@@ -437,7 +458,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Start_InvalidPidFileIsTreatedAsNotRunning()
+    public void RunStartInvalidPidFileIsTreatedAsNotRunning()
     {
         var harness = new Harness();
         harness.Environment.ProcessPath = "/usr/bin/fleetd";
@@ -451,7 +472,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Start_ChildStartFailureReportsError()
+    public void RunStartChildStartFailureReportsError()
     {
         var harness = new Harness();
         harness.Environment.ProcessPath = "/usr/bin/fleetd";
@@ -468,7 +489,7 @@ public sealed class DaemonTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public void Run_Stop_WithoutPidFileReportsNotRunningAndDeletesStalePid()
+    public void RunStopWithoutPidFileReportsNotRunningAndDeletesStalePid()
     {
         var harness = new Harness();
 
@@ -480,7 +501,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Stop_DeadPidReportsNotRunning()
+    public void RunStopDeadPidReportsNotRunning()
     {
         var harness = new Harness();
         harness.FileSystem.Files[DaemonPaths.PidPath("/root")] = "4242\n";
@@ -493,7 +514,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Stop_RunningProcessSendsSigTermAndWaits()
+    public void RunStopRunningProcessSendsSigTermAndWaits()
     {
         var harness = new Harness();
         harness.FileSystem.Files[DaemonPaths.PidPath("/root")] = "4242\n";
@@ -510,7 +531,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Stop_StubbornProcessIsKilledAfterTheWaitLoop()
+    public void RunStopStubbornProcessIsKilledAfterTheWaitLoop()
     {
         var harness = new Harness();
         harness.FileSystem.Files[DaemonPaths.PidPath("/root")] = "4242\n";
@@ -524,7 +545,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Stop_ExhaustedWaitLoopStillSendsSigKill()
+    public void RunStopExhaustedWaitLoopStillSendsSigKill()
     {
         var harness = new Harness();
         harness.FileSystem.Files[DaemonPaths.PidPath("/root")] = "4242\n";
@@ -543,7 +564,7 @@ public sealed class DaemonTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public void Run_Loop_LockConflictReportsAlreadyRunning()
+    public void RunLoopLockConflictReportsAlreadyRunning()
     {
         var harness = new Harness();
         harness.FileSystem.LockBusy = true;
@@ -555,7 +576,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Loop_StopsAfterMaxTicks()
+    public void RunLoopStopsAfterMaxTicks()
     {
         var harness = new Harness();
         harness.Configs.Config = new FleetConfig { PollSeconds = 30 };
@@ -568,12 +589,12 @@ public sealed class DaemonTests
         Assert.Contains(DaemonPaths.PidPath("/root"), harness.FileSystem.DeletedPaths);
         Assert.True(harness.FileSystem.LastLock!.Disposed);
         var log = harness.FileSystem.Files[DaemonPaths.LogPath("/root")];
-        Assert.Contains("fleetd started pid=4321 root=/root", log);
-        Assert.Contains("fleetd stopped", log);
+        Assert.Contains("fleetd started pid=4321 root=/root", log, StringComparison.Ordinal);
+        Assert.Contains("fleetd stopped", log, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Run_Loop_IntervalOptionOverridesConfig()
+    public void RunLoopIntervalOptionOverridesConfig()
     {
         var harness = new Harness();
         harness.Configs.Config = new FleetConfig { PollSeconds = 30 };
@@ -595,7 +616,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Loop_IntervalIsAtLeastFiveAndDefaultsToConfig()
+    public void RunLoopIntervalIsAtLeastFiveAndDefaultsToConfig()
     {
         var harness = new Harness();
         harness.Configs.Config = new FleetConfig { PollSeconds = 2 };
@@ -616,7 +637,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Loop_TickCrashIsLoggedAndTheLoopContinuesUntilStopped()
+    public void RunLoopTickCrashIsLoggedAndTheLoopContinuesUntilStopped()
     {
         var harness = new Harness();
         harness.Ticks.Handler = (_, _) =>
@@ -628,12 +649,12 @@ public sealed class DaemonTests
         Assert.Equal(0, harness.Run("loop"));
 
         var log = harness.FileSystem.Files[DaemonPaths.LogPath("/root")];
-        Assert.Contains("tick crashed: InvalidOperationException: boom", log);
+        Assert.Contains("tick crashed: InvalidOperationException: boom", log, StringComparison.Ordinal);
         Assert.Empty(harness.Clock.Sleeps);
     }
 
     [Fact]
-    public void Run_Loop_InvalidTimeoutOnIdleBoardDoesNotReportATickCrash()
+    public void RunLoopInvalidTimeoutOnIdleBoardDoesNotReportATickCrash()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: false);
@@ -653,12 +674,12 @@ public sealed class DaemonTests
         Assert.Single(harness.Boards.Calls);
         Assert.DoesNotContain(
             "tick crashed",
-            harness.FileSystem.Files[DaemonPaths.LogPath("/root")]);
+            harness.FileSystem.Files[DaemonPaths.LogPath("/root")], StringComparison.Ordinal);
         Assert.Empty(harness.Console.Errors);
     }
 
     [Fact]
-    public void Run_Loop_StopRequestedBeforeTheFirstTickSkipsTheLoop()
+    public void RunLoopStopRequestedBeforeTheFirstTickSkipsTheLoop()
     {
         var harness = new Harness();
         harness.Stop.Request();
@@ -671,7 +692,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Loop_SleepInterruptibleExitsWhenTheDeadlineHasPassed()
+    public void RunLoopSleepInterruptibleExitsWhenTheDeadlineHasPassed()
     {
         var harness = new Harness();
         harness.Clock.AdvanceOnRead = true;
@@ -693,7 +714,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Run_Loop_SleepInterruptibleStopsDuringSleep()
+    public void RunLoopSleepInterruptibleStopsDuringSleep()
     {
         var harness = new Harness();
         var sleeps = 0;
@@ -717,7 +738,7 @@ public sealed class DaemonTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public void Tick_NoTickNeededReturnsTheBoardStatus()
+    public void TickNoTickNeededReturnsTheBoardStatus()
     {
         var harness = new Harness();
         BoardStatus status = MakeBoardStatus(needsTick: false);
@@ -733,7 +754,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_ForceAndDryRunReturnsTheCommandWithSession()
+    public void TickForceAndDryRunReturnsTheCommandWithSession()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: false);
@@ -751,13 +772,13 @@ public sealed class DaemonTests
         Assert.False(result.Ran);
         Assert.True(result.DryRun);
         Assert.Equal(
-            new[] { "bin", "run", "--agent", "helper", "--auto", "--format", "json", "--session", "ses_x", "go" },
+            SessionDryRunCommand,
             result.Command);
         Assert.Empty(harness.Processes.Requests);
     }
 
     [Fact]
-    public void Tick_DryRunUsesConfigDefaultsAndTitle()
+    public void TickDryRunUsesConfigDefaultsAndTitle()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -766,12 +787,12 @@ public sealed class DaemonTests
         TickResult result = harness.Runner.Run("/root", new TickOptions { DryRun = true });
 
         Assert.Equal(
-            new[] { "oc", "run", "--agent", "fleet", "--auto", "--format", "json", "--title", "Fleet loop", "fleet tick" },
+            ConfiguredDryRunCommand,
             result.Command);
     }
 
     [Fact]
-    public void Tick_ForcedDryRunUsesTheForcedPrompt()
+    public void TickForcedDryRunUsesTheForcedPrompt()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: false, paused: true);
@@ -780,13 +801,13 @@ public sealed class DaemonTests
         TickResult result = harness.Runner.Run("/root", new TickOptions { Force = true, DryRun = true });
 
         Assert.Equal(
-            new[] { "oc", "run", "--agent", "fleet", "--auto", "--format", "json", "--title", "Fleet loop", "fleet tick (forced)" },
+            ForcedDryRunCommand,
             result.Command);
         Assert.Empty(harness.Processes.Requests);
     }
 
     [Fact]
-    public void Tick_ExplicitPromptOverridesTheForcedPrompt()
+    public void TickExplicitPromptOverridesTheForcedPrompt()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: false, paused: true);
@@ -799,7 +820,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_PausedNonForcedReturnsThePauseReason()
+    public void TickPausedNonForcedReturnsThePauseReason()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(
@@ -815,7 +836,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_PausedWithoutReasonReportsTheGenericPause()
+    public void TickPausedWithoutReasonReportsTheGenericPause()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: false, paused: true);
@@ -828,7 +849,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_PausedForcedTickSpawnsTheForcedPromptAndRuns()
+    public void TickPausedForcedTickSpawnsTheForcedPromptAndRuns()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(
@@ -846,7 +867,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_InvalidTimeoutIsIgnoredWhenNoTickIsNeeded()
+    public void TickInvalidTimeoutIsIgnoredWhenNoTickIsNeeded()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: false);
@@ -860,7 +881,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_InvalidTimeoutIsIgnoredOnDryRun()
+    public void TickInvalidTimeoutIsIgnoredOnDryRun()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -874,7 +895,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_InvalidTimeoutWhenUsedThrowsUsageError()
+    public void TickInvalidTimeoutWhenUsedThrowsUsageError()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -891,7 +912,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_ExplicitTimeoutTakesPrecedenceOverTheRawOption()
+    public void TickExplicitTimeoutTakesPrecedenceOverTheRawOption()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -906,7 +927,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_TickLockConflictReturnsWithoutStarting()
+    public void TickTickLockConflictReturnsWithoutStarting()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -920,7 +941,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_ExitedZeroUpdatesStateSavesSessionAndDisposesTheHandle()
+    public void TickExitedZeroUpdatesStateSavesSessionAndDisposesTheHandle()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -954,13 +975,13 @@ public sealed class DaemonTests
         Assert.Equal(logPath, result.Log);
         Assert.True(harness.FileSystem.Files.ContainsKey(logPath));
         var daemonLog = harness.FileSystem.Files[DaemonPaths.LogPath("/root")];
-        Assert.Contains("tick start: opencode run --agent fleet --auto --format json", daemonLog);
-        Assert.Contains("tick end: exit=0", daemonLog);
+        Assert.Contains("tick start: opencode run --agent fleet --auto --format json", daemonLog, StringComparison.Ordinal);
+        Assert.Contains("tick end: exit=0", daemonLog, StringComparison.Ordinal);
 
         ProcessRequest request = Assert.Single(harness.Processes.Requests);
         Assert.Equal("opencode", request.FileName);
         Assert.Equal(
-            new[] { "run", "--agent", "fleet", "--auto", "--format", "json", "--title", "Fleet loop", "fleet tick" },
+            TickRunArguments,
             request.Arguments);
         Assert.Equal("/root", request.WorkingDirectory);
         Assert.Equal("/root", request.Environment["FLEET_ROOT"]);
@@ -970,7 +991,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_RepeatedFailureRetiresTheSession()
+    public void TickRepeatedFailureRetiresTheSession()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -990,15 +1011,15 @@ public sealed class DaemonTests
         Assert.Equal(0, state.Ticks);
         var sessionsLog = harness.FileSystem.Files[
             Path.Combine(DaemonPaths.LoopDirectory("/root"), "sessions.log")];
-        Assert.Contains("\"session\": \"ses_old\"", sessionsLog);
-        Assert.Contains("\"reason\": \"exit 2\"", sessionsLog);
+        Assert.Contains("\"session\": \"ses_old\"", sessionsLog, StringComparison.Ordinal);
+        Assert.Contains("\"reason\": \"exit 2\"", sessionsLog, StringComparison.Ordinal);
         Assert.Contains(
             "retired session ses_old: exit 2",
-            harness.FileSystem.Files[DaemonPaths.LogPath("/root")]);
+            harness.FileSystem.Files[DaemonPaths.LogPath("/root")], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Tick_ContextOutputRetiresTheSession()
+    public void TickContextOutputRetiresTheSession()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1011,12 +1032,12 @@ public sealed class DaemonTests
         Assert.Equal(1, result.ExitCode);
         var sessionsLog = harness.FileSystem.Files[
             Path.Combine(DaemonPaths.LoopDirectory("/root"), "sessions.log")];
-        Assert.Contains("\"reason\": \"exit 1 (context-related)\"", sessionsLog);
+        Assert.Contains("\"reason\": \"exit 1 (context-related)\"", sessionsLog, StringComparison.Ordinal);
         Assert.Equal(1, harness.ReadState().Failures);
     }
 
     [Fact]
-    public void Tick_SessionAgeRetiresTheSession()
+    public void TickSessionAgeRetiresTheSession()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1032,14 +1053,14 @@ public sealed class DaemonTests
         Assert.Null(result.Session);
         var sessionsLog = harness.FileSystem.Files[
             Path.Combine(DaemonPaths.LoopDirectory("/root"), "sessions.log")];
-        Assert.Contains("\"reason\": \"session age 50 ticks\"", sessionsLog);
+        Assert.Contains("\"reason\": \"session age 50 ticks\"", sessionsLog, StringComparison.Ordinal);
         DaemonState state = harness.ReadState();
         Assert.Equal(0, state.Ticks);
         Assert.Equal(0, state.Failures);
     }
 
     [Fact]
-    public void Tick_RetireWithoutSessionOnlyDeletesTheSessionFile()
+    public void TickRetireWithoutSessionOnlyDeletesTheSessionFile()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1057,7 +1078,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_StopRequestedTerminatesTheChildWithExit130()
+    public void TickStopRequestedTerminatesTheChildWithExit130()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1069,13 +1090,13 @@ public sealed class DaemonTests
 
         Assert.Equal(130, result.ExitCode);
         Assert.False(result.TimedOut);
-        Assert.Equal(new[] { true }, handle.KillCalls);
-        Assert.Equal(new[] { 10_000, 10_000 }, handle.WaitCalls);
+        Assert.Equal(SingleTreeKill, handle.KillCalls);
+        Assert.Equal(TwoTerminationWaits, handle.WaitCalls);
         Assert.Equal(1, harness.ReadState().Failures);
     }
 
     [Fact]
-    public void Tick_TerminateSwallowsAKillFailure()
+    public void TickTerminateSwallowsAKillFailure()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1086,11 +1107,11 @@ public sealed class DaemonTests
         TickResult result = harness.Runner.Run("/root", new TickOptions());
 
         Assert.Equal(130, result.ExitCode);
-        Assert.Equal(new[] { 10_000 }, handle.WaitCalls);
+        Assert.Equal(SingleTerminationWait, handle.WaitCalls);
     }
 
     [Fact]
-    public void Tick_TerminateWaitFailureFallsBackToTheErrorPath()
+    public void TickTerminateWaitFailureFallsBackToTheErrorPath()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1108,7 +1129,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_TimeoutTerminatesTheChildWithExit124()
+    public void TickTimeoutTerminatesTheChildWithExit124()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1121,12 +1142,12 @@ public sealed class DaemonTests
 
         Assert.Equal(124, result.ExitCode);
         Assert.True(result.TimedOut);
-        Assert.Equal(new[] { true }, handle.KillCalls);
+        Assert.Equal(SingleTreeKill, handle.KillCalls);
         Assert.True(harness.ReadState().TimedOut);
     }
 
     [Fact]
-    public void Tick_TimeoutFallsBackToTheConfiguredMaximum()
+    public void TickTimeoutFallsBackToTheConfiguredMaximum()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1143,7 +1164,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_WaitLoopChecksTheTimeoutBeforeTheNextPoll()
+    public void TickWaitLoopChecksTheTimeoutBeforeTheNextPoll()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1158,11 +1179,11 @@ public sealed class DaemonTests
         TickResult result = harness.Runner.Run("/root", new TickOptions());
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Equal(new[] { 250, 250, 10_000 }, handle.WaitCalls);
+        Assert.Equal(PolledThenDrainedWaits, handle.WaitCalls);
     }
 
     [Fact]
-    public void Tick_StartFailureWritesStderrAndExit127()
+    public void TickStartFailureWritesStderrAndExit127()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1181,11 +1202,11 @@ public sealed class DaemonTests
         Assert.Equal(127, state.LastExitCode);
         Assert.Contains(
             "\"output\": \"\\nboom\"",
-            harness.FileSystem.Files[result.Log!]);
+            harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Tick_StartFleetExceptionPropagatesAndDisposesTheLock()
+    public void TickStartFleetExceptionPropagatesAndDisposesTheLock()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1200,7 +1221,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Tick_TruncatesLargeOutputAndPrunesOldLogs()
+    public void TickTruncatesLargeOutputAndPrunesOldLogs()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1215,13 +1236,13 @@ public sealed class DaemonTests
         TickResult result = harness.Runner.Run("/root", new TickOptions());
 
         var content = harness.FileSystem.Files[result.Log!];
-        Assert.Contains("TAIL", content);
-        Assert.DoesNotContain(new string('a', 20_001), content);
+        Assert.Contains("TAIL", content, StringComparison.Ordinal);
+        Assert.DoesNotContain(new string('a', 20_001), content, StringComparison.Ordinal);
         Assert.Equal(Path.Combine(ticks, "00.log"), harness.FileSystem.DeletedPaths.Single());
     }
 
     [Fact]
-    public void Tick_AppendsStderrToTheCapturedOutput()
+    public void TickAppendsStderrToTheCapturedOutput()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1229,11 +1250,11 @@ public sealed class DaemonTests
 
         TickResult result = harness.Runner.Run("/root", new TickOptions());
 
-        Assert.Contains("out\\nerr", harness.FileSystem.Files[result.Log!]);
+        Assert.Contains("out\\nerr", harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Tick_MissingStderrFileFallsBackToEmpty()
+    public void TickMissingStderrFileFallsBackToEmpty()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1244,11 +1265,11 @@ public sealed class DaemonTests
         TickResult result = harness.Runner.Run("/root", new TickOptions());
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("\"output\": \"out\"", harness.FileSystem.Files[result.Log!]);
+        Assert.Contains("\"output\": \"out\"", harness.FileSystem.Files[result.Log!], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Tick_CorruptStateFallsBackToDefaults()
+    public void TickCorruptStateFallsBackToDefaults()
     {
         var harness = new Harness();
         harness.Boards.StatusValue = MakeBoardStatus(needsTick: true);
@@ -1268,7 +1289,7 @@ public sealed class DaemonTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public void Store_ReadState_MissingFileReturnsDefaults()
+    public void StoreReadStateMissingFileReturnsDefaults()
     {
         var harness = new Harness();
 
@@ -1280,7 +1301,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Store_ReadState_ReadsPersistedState()
+    public void StoreReadStateReadsPersistedState()
     {
         var harness = new Harness();
         harness.FileSystem.Files[DaemonPaths.StatePath("/root")] =
@@ -1296,7 +1317,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Store_ReadState_NullJsonReturnsDefaults()
+    public void StoreReadStateNullJsonReturnsDefaults()
     {
         var harness = new Harness();
         harness.FileSystem.Files[DaemonPaths.StatePath("/root")] = "null";
@@ -1305,7 +1326,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Store_ReadState_InvalidJsonReturnsDefaults()
+    public void StoreReadStateInvalidJsonReturnsDefaults()
     {
         var harness = new Harness();
         harness.FileSystem.Files[DaemonPaths.StatePath("/root")] = "{not-json";
@@ -1314,7 +1335,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Store_ReadState_IoFailureReturnsDefaults()
+    public void StoreReadStateIoFailureReturnsDefaults()
     {
         var harness = new Harness();
         harness.FileSystem.Files[DaemonPaths.StatePath("/root")] = "{}";
@@ -1324,7 +1345,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Store_ReadState_UnexpectedFailurePropagates()
+    public void StoreReadStateUnexpectedFailurePropagates()
     {
         var harness = new Harness();
         harness.FileSystem.Files[DaemonPaths.StatePath("/root")] = "{}";
@@ -1334,21 +1355,21 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Store_WriteState_WritesJsonWithTrailingNewline()
+    public void StoreWriteStateWritesJsonWithTrailingNewline()
     {
         var harness = new Harness();
 
         harness.Store.WriteState("/root", new DaemonState { Ticks = 4, Failures = 2 });
 
         var content = harness.FileSystem.Files[DaemonPaths.StatePath("/root")];
-        Assert.EndsWith("\n", content);
+        Assert.EndsWith("\n", content, StringComparison.Ordinal);
         DaemonState? state = JsonSerializer.Deserialize<DaemonState>(content, FleetJson.Options);
         Assert.Equal(4, state!.Ticks);
         Assert.Equal(2, state.Failures);
     }
 
     [Fact]
-    public void Store_ReadSession_ReturnsNullWhenMissing()
+    public void StoreReadSessionReturnsNullWhenMissing()
     {
         var harness = new Harness();
 
@@ -1356,7 +1377,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Store_ReadSession_TrimsTheStoredValue()
+    public void StoreReadSessionTrimsTheStoredValue()
     {
         var harness = new Harness();
         harness.FileSystem.Files[DaemonPaths.SessionPath("/root")] = " ses_x \n";
@@ -1365,7 +1386,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Store_SaveSession_TrimsAndWritesNewline()
+    public void StoreSaveSessionTrimsAndWritesNewline()
     {
         var harness = new Harness();
 
@@ -1375,7 +1396,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Store_RetireSession_WithoutSessionDeletesOnly()
+    public void StoreRetireSessionWithoutSessionDeletesOnly()
     {
         var harness = new Harness();
 
@@ -1387,7 +1408,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Store_RetireSession_WithSessionAppendsHistoryAndLogs()
+    public void StoreRetireSessionWithSessionAppendsHistoryAndLogs()
     {
         var harness = new Harness();
         harness.FileSystem.Files[DaemonPaths.SessionPath("/root")] = " ses_x \n";
@@ -1396,17 +1417,17 @@ public sealed class DaemonTests
 
         var sessionsLog = harness.FileSystem.Files[
             Path.Combine(DaemonPaths.LoopDirectory("/root"), "sessions.log")];
-        Assert.Contains("\"session\": \"ses_x\"", sessionsLog);
-        Assert.Contains("\"retired_at\": \"2026-01-01T00:00:00Z\"", sessionsLog);
-        Assert.Contains("\"reason\": \"why\"", sessionsLog);
+        Assert.Contains("\"session\": \"ses_x\"", sessionsLog, StringComparison.Ordinal);
+        Assert.Contains("\"retired_at\": \"2026-01-01T00:00:00Z\"", sessionsLog, StringComparison.Ordinal);
+        Assert.Contains("\"reason\": \"why\"", sessionsLog, StringComparison.Ordinal);
         Assert.Contains(
             "retired session ses_x: why",
-            harness.FileSystem.Files[DaemonPaths.LogPath("/root")]);
+            harness.FileSystem.Files[DaemonPaths.LogPath("/root")], StringComparison.Ordinal);
         Assert.False(harness.FileSystem.Files.ContainsKey(DaemonPaths.SessionPath("/root")));
     }
 
     [Fact]
-    public void Store_WriteTickLog_TruncatesOutputAndKeepsFiftyLogs()
+    public void StoreWriteTickLogTruncatesOutputAndKeepsFiftyLogs()
     {
         var harness = new Harness();
         var ticks = Path.Combine(DaemonPaths.LoopDirectory("/root"), "ticks");
@@ -1419,25 +1440,25 @@ public sealed class DaemonTests
 
         Assert.Equal(Path.Combine(ticks, "20260101T000000Z.log"), path);
         var content = harness.FileSystem.Files[path];
-        Assert.Contains("\"exit_code\": 3", content);
-        Assert.Contains("\"duration_seconds\": 1.3", content);
-        Assert.DoesNotContain(new string('b', 20_001), content);
+        Assert.Contains("\"exit_code\": 3", content, StringComparison.Ordinal);
+        Assert.Contains("\"duration_seconds\": 1.3", content, StringComparison.Ordinal);
+        Assert.DoesNotContain(new string('b', 20_001), content, StringComparison.Ordinal);
         Assert.Equal(Path.Combine(ticks, "00.log"), harness.FileSystem.DeletedPaths.Single());
     }
 
     [Fact]
-    public void Store_WriteTickLog_KeepsShortOutputWithoutPruning()
+    public void StoreWriteTickLogKeepsShortOutputWithoutPruning()
     {
         var harness = new Harness();
 
         var path = harness.Store.WriteTickLog("/root", "short", 0, 0.04);
 
-        Assert.Contains("\"output\": \"short\"", harness.FileSystem.Files[path]);
+        Assert.Contains("\"output\": \"short\"", harness.FileSystem.Files[path], StringComparison.Ordinal);
         Assert.Empty(harness.FileSystem.DeletedPaths);
     }
 
     [Fact]
-    public void Store_Log_AppendsAndRotatesLargeFiles()
+    public void StoreLogAppendsAndRotatesLargeFiles()
     {
         var harness = new Harness();
         var path = DaemonPaths.LogPath("/root");
@@ -1450,11 +1471,11 @@ public sealed class DaemonTests
         harness.Store.Log("/root", "three");
 
         Assert.Equal((path, path + ".1", true), harness.FileSystem.Moves.Single());
-        Assert.Contains("three", harness.FileSystem.Files[path]);
+        Assert.Contains("three", harness.FileSystem.Files[path], StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Store_Log_SwallowsIoFailures()
+    public void StoreLogSwallowsIoFailures()
     {
         var harness = new Harness();
         harness.FileSystem.AppendException = new IOException("boom");
@@ -1465,7 +1486,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void Store_TryDelete_DeletesAndSwallowsIoFailures()
+    public void StoreTryDeleteDeletesAndSwallowsIoFailures()
     {
         var harness = new Harness();
         harness.FileSystem.Files["/root/file"] = "x";
@@ -1482,7 +1503,7 @@ public sealed class DaemonTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public void SystemEnvironment_ReportsProcessValues()
+    public void SystemEnvironmentReportsProcessValues()
     {
         var environment = new SystemEnvironment();
 
@@ -1491,7 +1512,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemClock_ReportsUtcNowInRange()
+    public void SystemClockReportsUtcNowInRange()
     {
         var clock = new OcFleet.Core.SystemClock();
         DateTimeOffset before = DateTimeOffset.UtcNow.AddMinutes(-1);
@@ -1503,7 +1524,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemClock_SleepZeroCompletes()
+    public void SystemClockSleepZeroCompletes()
     {
         var clock = new OcFleet.Core.SystemClock();
 
@@ -1513,7 +1534,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemElapsedTimer_ReportsNonNegativeElapsed()
+    public void SystemElapsedTimerReportsNonNegativeElapsed()
     {
         IElapsedTimer timer = new SystemElapsedTimerFactory().Start();
         try
@@ -1529,7 +1550,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemFileSystem_ForwardsEveryOperation()
+    public void SystemFileSystemForwardsEveryOperation()
     {
         var fileSystem = new SystemFileSystem();
         var directory = NewTempDirectory();
@@ -1574,7 +1595,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemFileSystem_CreatesDirectoryAndFiltersFilesByGlob()
+    public void SystemFileSystemCreatesDirectoryAndFiltersFilesByGlob()
     {
         var fileSystem = new SystemFileSystem();
         var directory = NewTempDirectory();
@@ -1601,7 +1622,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemFileSystem_RejectsExclusiveLockWhileHeldAndReopensAfterRelease()
+    public void SystemFileSystemRejectsExclusiveLockWhileHeldAndReopensAfterRelease()
     {
         var fileSystem = new SystemFileSystem();
         var directory = NewTempDirectory();
@@ -1625,7 +1646,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemSignalSource_HandlesSignalContexts()
+    public void SystemSignalSourceHandlesSignalContexts()
     {
         var context = new PosixSignalContext(PosixSignal.SIGTERM);
         var called = false;
@@ -1637,7 +1658,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemSignalSource_RegistersAndDisposesHandlers()
+    public void SystemSignalSourceRegistersAndDisposesHandlers()
     {
         using IDisposable registration = new SystemSignalSource().Register(() => { });
 
@@ -1645,7 +1666,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void FleetRootLocator_FindsAnInitializedRoot()
+    public void FleetRootLocatorFindsAnInitializedRoot()
     {
         using var repo = new TempRepo();
         _ = FleetInitializer.Initialize(repo.Root, new SystemClock(), new SystemGitProbe(), TestFiles.FileSystem, "main", null, false);
@@ -1654,7 +1675,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void FleetConfigLoader_LoadsDefaultConfig()
+    public void FleetConfigLoaderLoadsDefaultConfig()
     {
         var directory = NewTempDirectory();
         try
@@ -1668,7 +1689,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void FleetBoardStatusSource_ReadsAnInitializedBoard()
+    public void FleetBoardStatusSourceReadsAnInitializedBoard()
     {
         using var repo = new TempRepo();
         _ = FleetInitializer.Initialize(
@@ -1692,7 +1713,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemProcessPort_ReportsLivenessAndSignals()
+    public void SystemProcessPortReportsLivenessAndSignals()
     {
         var port = new SystemProcessPort();
 
@@ -1706,7 +1727,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public async Task SystemProcessPort_RunsRedirectedProcesses()
+    public async Task SystemProcessPortRunsRedirectedProcesses()
     {
         var port = new SystemProcessPort();
         var request = new ProcessRequest(
@@ -1727,7 +1748,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public async Task SystemProcessPort_StartsUnredirectedProcesses()
+    public async Task SystemProcessPortStartsUnredirectedProcesses()
     {
         var port = new SystemProcessPort();
         var request = new ProcessRequest(
@@ -1747,7 +1768,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public async Task SystemProcessPort_PassesEnvironmentToTheChild()
+    public async Task SystemProcessPortPassesEnvironmentToTheChild()
     {
         var port = new SystemProcessPort();
         var request = new ProcessRequest(
@@ -1765,7 +1786,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemProcessPort_StartFailureThrows()
+    public void SystemProcessPortStartFailureThrows()
     {
         var port = new SystemProcessPort();
         var request = new ProcessRequest(
@@ -1780,7 +1801,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemProcessPort_NullProcessThrowsFleetException()
+    public void SystemProcessPortNullProcessThrowsFleetException()
     {
         FleetException exception = Assert.Throws<FleetException>(
             () => SystemProcessPort.Create(null, "cannot start fleetd", redirectOutput: false));
@@ -1790,7 +1811,7 @@ public sealed class DaemonTests
     }
 
     [Fact]
-    public void SystemProcessHandle_KillsARunningProcess()
+    public void SystemProcessHandleKillsARunningProcess()
     {
         var port = new SystemProcessPort();
         var request = new ProcessRequest(
