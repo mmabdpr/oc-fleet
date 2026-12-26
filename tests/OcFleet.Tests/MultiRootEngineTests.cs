@@ -99,7 +99,7 @@ public sealed class MultiRootEngineTests
         if (!process.WaitForExit(10_000))
         {
             process.Kill(entireProcessTree: true);
-            process.WaitForExit();
+            await process.WaitForExitAsync();
         }
 
         var error = await stderr;
