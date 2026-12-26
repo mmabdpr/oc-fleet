@@ -26,7 +26,7 @@ public enum MemoryBoardState
 /// </summary>
 public sealed class MemoryBoardProbe : IBoardProbe
 {
-    private readonly Dictionary<string, MemoryBoardState> _states = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MemoryBoardState> _states = [with(StringComparer.Ordinal)];
 
     public List<string> Roots { get; } = [];
 
@@ -45,12 +45,12 @@ public sealed class MemoryBoardProbe : IBoardProbe
     /// is explicit rather than a no-op.
     /// </summary>
     public MemoryBoardState? State(string root) =>
-        _states.TryGetValue(root, out var state) ? state : null;
+        _states.TryGetValue(root, out MemoryBoardState state) ? state : null;
 
     public bool HasBoard(string root)
     {
         Roots.Add(root);
-        return _states.TryGetValue(root, out var state) && state == MemoryBoardState.Initialized;
+        return _states.TryGetValue(root, out MemoryBoardState state) && state == MemoryBoardState.Initialized;
     }
 }
 

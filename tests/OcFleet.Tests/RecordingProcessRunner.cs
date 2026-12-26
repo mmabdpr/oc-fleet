@@ -9,7 +9,7 @@ namespace OcFleet.Tests;
 /// </summary>
 internal sealed class RecordingProcessRunner : IProcessRunner
 {
-    private readonly Dictionary<string, string?> _commands = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> _commands = [with(StringComparer.Ordinal)];
     private readonly Queue<ProcessResult> _responses = new();
 
     public RecordingProcessRunner()

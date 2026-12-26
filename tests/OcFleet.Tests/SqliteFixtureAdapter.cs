@@ -44,10 +44,10 @@ internal sealed class BoardSnapshotFixture : IDisposable
 
     public SnapshotTask ReadTask(string id)
     {
-        using var command = _connection.CreateCommand();
+        using SqliteCommand command = _connection.CreateCommand();
         command.CommandText = "SELECT id, title FROM tasks WHERE id = $id";
         command.Parameters.AddWithValue("$id", id);
-        using var reader = command.ExecuteReader();
+        using SqliteDataReader reader = command.ExecuteReader();
         if (!reader.Read())
         {
             throw new InvalidOperationException($"task {id} missing from snapshot");
@@ -58,7 +58,7 @@ internal sealed class BoardSnapshotFixture : IDisposable
 
     public string ReadMetaValue(string key)
     {
-        using var command = _connection.CreateCommand();
+        using SqliteCommand command = _connection.CreateCommand();
         command.CommandText = "SELECT value FROM meta WHERE key = $key";
         command.Parameters.AddWithValue("$key", key);
         var value = command.ExecuteScalar();
@@ -86,7 +86,7 @@ internal sealed class BoardSnapshotFixture : IDisposable
 
     private object? Scalar(string sql)
     {
-        using var command = _connection.CreateCommand();
+        using SqliteCommand command = _connection.CreateCommand();
         command.CommandText = sql;
         return command.ExecuteScalar();
     }
@@ -107,7 +107,7 @@ internal sealed class BoardWalFixture : IDisposable
         try
         {
             _connection.Open();
-            using var command = _connection.CreateCommand();
+            using SqliteCommand command = _connection.CreateCommand();
             command.CommandText =
                 """
                 PRAGMA journal_mode=WAL;
@@ -150,7 +150,7 @@ internal sealed class BoardPoolFixture
     {
         var factory = new FleetDbContextFactory(_root, create: true);
         factory.EnsureCreated();
-        using (var database = factory.Create())
+        using (FleetDbContext database = factory.Create())
         {
             database.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL");
             database.SetMeta("once", "old");
@@ -185,7 +185,7 @@ internal sealed class BoardLockFixture
         }.ToString();
         using var journal = new SqliteConnection(_connectionString);
         journal.Open();
-        using var journalCommand = journal.CreateCommand();
+        using SqliteCommand journalCommand = journal.CreateCommand();
         journalCommand.CommandText = "PRAGMA journal_mode=DELETE";
         _ = journalCommand.ExecuteScalar();
     }
@@ -196,7 +196,7 @@ internal sealed class BoardLockFixture
         try
         {
             connection.Open();
-            using var command = connection.CreateCommand();
+            using SqliteCommand command = connection.CreateCommand();
             command.CommandText = "BEGIN EXCLUSIVE";
             _ = command.ExecuteNonQuery();
             return new BoardLockLease(connection);
@@ -222,7 +222,7 @@ internal sealed class BoardLockLease : IBoardLockLease
 
     public void Release()
     {
-        var connection = Interlocked.Exchange(ref _connection, null);
+        SqliteConnection? connection = Interlocked.Exchange(ref _connection, null);
         connection?.Dispose();
     }
 

@@ -19,7 +19,7 @@ public abstract class BoardStoreContract : IDisposable
     public void ReportsTheBoardPath()
     {
         // Arrange
-        var store = CreateStore();
+        IBoardStore store = CreateStore();
 
         // Act
         var path = store.DatabasePath;
@@ -32,7 +32,7 @@ public abstract class BoardStoreContract : IDisposable
     public void EnsureCreatedInitializesTheBoard()
     {
         // Arrange
-        var store = CreateStore();
+        IBoardStore store = CreateStore();
 
         // Act
         store.EnsureCreated();
@@ -45,18 +45,18 @@ public abstract class BoardStoreContract : IDisposable
     public void CreateReturnsAContextThatPersistsMeta()
     {
         // Arrange
-        var store = CreateStore();
+        IBoardStore store = CreateStore();
         store.EnsureCreated();
 
         // Act
-        using (var database = store.Create())
+        using (FleetDbContext database = store.Create())
         {
             database.SetMeta("contract", "value");
             database.SaveChanges();
         }
 
         // Assert
-        using var reopened = store.Create();
+        using FleetDbContext reopened = store.Create();
         Assert.Equal("value", reopened.GetMeta("contract"));
     }
 
@@ -64,17 +64,17 @@ public abstract class BoardStoreContract : IDisposable
     public void CreateReadsTheBoardAnotherStoreOpened()
     {
         // Arrange
-        var store = CreateStore();
+        IBoardStore store = CreateStore();
         store.EnsureCreated();
-        using (var database = store.Create())
+        using (FleetDbContext database = store.Create())
         {
             database.SetMeta("contract", "shared");
             database.SaveChanges();
         }
-        var reopened = CreateStore();
+        IBoardStore reopened = CreateStore();
 
         // Act
-        using var context = reopened.Create();
+        using FleetDbContext context = reopened.Create();
 
         // Assert
         Assert.Equal("shared", context.GetMeta("contract"));
@@ -82,8 +82,16 @@ public abstract class BoardStoreContract : IDisposable
 
     public void Dispose()
     {
-        _fixture.Dispose();
+        Dispose(disposing: true);
         GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _fixture.Dispose();
+        }
     }
 }
 
@@ -100,10 +108,10 @@ public sealed class SqliteBoardStoreContract : BoardStoreContract
         // Arrange - the fixture root has no board database.
 
         // Act
-        var attempt = () => new SqliteBoardStore(Root);
+        Func<SqliteBoardStore> attempt = () => new SqliteBoardStore(Root);
 
         // Assert
-        var error = Assert.Throws<FleetException>(attempt);
+        FleetException error = Assert.Throws<FleetException>(attempt);
         Assert.Equal("not_initialized", error.Code);
     }
 }

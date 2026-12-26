@@ -25,10 +25,10 @@ public abstract class BoardSourceContract : IDisposable
     {
         // Arrange
         ArrangeInitializedBoard(Root);
-        var source = CreateSource();
+        IBoardSource source = CreateSource();
 
         // Act
-        var board = source.Open(Root);
+        FleetBoard board = source.Open(Root);
 
         // Assert
         Assert.Equal(Root, board.Root);
@@ -40,10 +40,10 @@ public abstract class BoardSourceContract : IDisposable
     {
         // Arrange
         ArrangeInitializedBoard(Root);
-        var source = CreateSource();
+        IBoardSource source = CreateSource();
 
         // Act
-        var status = source.Open(Root).StatusSummary();
+        BoardStatus status = source.Open(Root).StatusSummary();
 
         // Assert
         Assert.Equal(Root, status.Root);
@@ -55,20 +55,28 @@ public abstract class BoardSourceContract : IDisposable
     {
         // Arrange
         ArrangeMissingBoard(Root);
-        var source = CreateSource();
+        IBoardSource source = CreateSource();
 
         // Act
-        var attempt = () => source.Open(Root);
+        Func<FleetBoard> attempt = () => source.Open(Root);
 
         // Assert
-        var error = Assert.Throws<FleetException>(attempt);
+        FleetException error = Assert.Throws<FleetException>(attempt);
         Assert.Equal("not_initialized", error.Code);
     }
 
     public void Dispose()
     {
-        _fixture.Dispose();
+        Dispose(disposing: true);
         GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _fixture.Dispose();
+        }
     }
 }
 
@@ -118,13 +126,13 @@ public sealed class CrashBoardSourceContract
     public void RaisesTheNotInitializedFailure()
     {
         // Arrange
-        var source = new CrashBoardSource();
+        CrashBoardSource source = new();
 
         // Act
-        var attempt = () => source.Open("/repo");
+        Func<FleetBoard> attempt = () => source.Open("/repo");
 
         // Assert
-        var error = Assert.Throws<FleetException>(attempt);
+        FleetException error = Assert.Throws<FleetException>(attempt);
         Assert.Equal("not_initialized", error.Code);
     }
 }
