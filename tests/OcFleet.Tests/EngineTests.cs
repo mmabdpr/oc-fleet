@@ -8816,7 +8816,8 @@ public sealed partial class EngineTests
         public ProjectRule Archive(string id)
         {
             LastId = id;
-            return Rule;
+            ProjectRule archived = Rule;
+            return archived;
         }
     }
 
@@ -8927,7 +8928,8 @@ public sealed partial class EngineTests
         public GlossaryTerm Archive(string term)
         {
             LastTerm = term;
-            return Term;
+            GlossaryTerm archived = Term;
+            return archived;
         }
     }
 
