@@ -44,15 +44,17 @@ public sealed class FleetLoopTests
         using var repo = new TestRepo();
         var loop = new FleetLoop(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        LoopDecision compact = loop.Decide(new LoopObservation { ContextTokens = FleetLoop.ContextLimit });
-        Assert.Equal("compact", compact.Action);
-        Assert.Equal(FleetLoop.ContextLimit, compact.ContextLimit);
-
-        LoopDecision rotate = loop.Decide(new LoopObservation
+        LoopObservation compactObservation = new LoopObservation { ContextTokens = FleetLoop.ContextLimit };
+        LoopObservation rotateObservation = new LoopObservation
         {
             ContextTokens = FleetLoop.ContextLimit,
             CompactionFailed = true,
-        });
+        };
+        LoopDecision compact = loop.Decide(compactObservation);
+        LoopDecision rotate = loop.Decide(rotateObservation);
+
+        Assert.Equal("compact", compact.Action);
+        Assert.Equal(FleetLoop.ContextLimit, compact.ContextLimit);
         Assert.Equal("rotate", rotate.Action);
     }
 
@@ -123,14 +125,9 @@ public sealed class FleetLoopTests
         using var repo = new TestRepo();
         var loop = new FleetLoop(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
+        LoopDecision initial = loop.Decide(new LoopObservation());
         LoopStatusInfo finished = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null);
-        Assert.NotNull(finished.NextTickAt);
-
         LoopDecision backedOff = loop.Decide(new LoopObservation());
-        Assert.Equal("wait", backedOff.Action);
-        Assert.Contains("progress", backedOff.Reason, StringComparison.OrdinalIgnoreCase);
-
         FleetBoard board = TestBoards.Open(repo.Root);
         _ = board.AddTask(new AddTaskRequest
         {
@@ -138,8 +135,12 @@ public sealed class FleetLoopTests
             Acceptance = "done",
             Ready = true,
         });
-
         LoopDecision changed = loop.Decide(new LoopObservation());
+
+        Assert.Equal("tick", initial.Action);
+        Assert.NotNull(finished.NextTickAt);
+        Assert.Equal("wait", backedOff.Action);
+        Assert.Contains("progress", backedOff.Reason, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("tick", changed.Action);
     }
 
@@ -149,13 +150,16 @@ public sealed class FleetLoopTests
         using var repo = new TestRepo();
         var loop = new FleetLoop(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
+        LoopDecision initial = loop.Decide(new LoopObservation());
         _ = loop.RecordTick(success: true, waitingForUser: false, contextError: false, error: null);
-        Assert.Equal("wait", loop.Decide(new LoopObservation()).Action);
-
+        LoopDecision backedOff = loop.Decide(new LoopObservation());
         LoopStatusInfo finished = loop.RecordTick(success: true, waitingForUser: true, contextError: false, error: null);
+        LoopDecision resumed = loop.Decide(new LoopObservation());
+
+        Assert.Equal("tick", initial.Action);
+        Assert.Equal("wait", backedOff.Action);
         Assert.Null(finished.NextTickAt);
-        Assert.Equal("tick", loop.Decide(new LoopObservation()).Action);
+        Assert.Equal("tick", resumed.Action);
     }
 
     [Fact]
@@ -179,18 +183,21 @@ public sealed class FleetLoopTests
         using var repo = new TestRepo();
         var loop = new FleetLoop(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
 
-        Assert.False(loop.Paused());
+        bool initiallyPaused = loop.Paused();
         loop.Pause();
-        Assert.True(loop.Paused());
-
-        BoardStatus paused = loop.Status();
-        Assert.True(paused.Paused);
-        Assert.False(paused.NeedsTick);
-        Assert.Contains("paused", paused.Reasons);
-
+        bool paused = loop.Paused();
+        BoardStatus pausedStatus = loop.Status();
         loop.Resume();
-        Assert.False(loop.Paused());
-        Assert.False(loop.Status().Paused);
+        bool resumed = loop.Paused();
+        bool resumedStatus = loop.Status().Paused;
+
+        Assert.False(initiallyPaused);
+        Assert.True(paused);
+        Assert.True(pausedStatus.Paused);
+        Assert.False(pausedStatus.NeedsTick);
+        Assert.Contains("paused", pausedStatus.Reasons);
+        Assert.False(resumed);
+        Assert.False(resumedStatus);
     }
 
     private sealed class TestRepo : IDisposable

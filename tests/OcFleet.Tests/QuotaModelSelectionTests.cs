@@ -267,6 +267,7 @@ public sealed class QuotaModelSelectionTests
 
         // Act
         QuotaPlan plan = query.Execute(Root);
+        string selectedModel = ModelSelector.SelectAll(plan, Config(), At("2026-12-08T01:00:00Z"))[0].Model;
 
         // Assert
         Assert.Equal(
@@ -275,7 +276,7 @@ public sealed class QuotaModelSelectionTests
         Assert.Empty(plan.Smart);
         Assert.Empty(plan.Healthy);
         Assert.True(plan.Degraded);
-        Assert.Equal("primary-model", ModelSelector.SelectAll(plan, Config(), At("2026-12-08T01:00:00Z"))[0].Model);
+        Assert.Equal("primary-model", selectedModel);
     }
 
     // Test kind: state-based unit test of the query with a fake clock and cache reader.

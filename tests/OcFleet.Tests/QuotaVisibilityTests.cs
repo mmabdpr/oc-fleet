@@ -9,10 +9,9 @@ public sealed class QuotaVisibilityTests
     public void BoardStatusOmitsQuotaWhenNotProbed()
     {
         BoardStatus status = Status();
+        var json = JsonSerializer.Serialize(status, FleetJson.Options);
 
         Assert.Null(status.Quota);
-
-        var json = JsonSerializer.Serialize(status, FleetJson.Options);
         Assert.DoesNotContain("\"quota\"", json, StringComparison.Ordinal);
     }
 

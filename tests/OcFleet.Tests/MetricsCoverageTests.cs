@@ -159,16 +159,16 @@ public sealed class MetricsCoverageTests : IDisposable
         AssumptionRecord linked = board.AddAssumption("  prefer sqlite  ", rationale: "  local first  ", taskId: "T-0001");
         _ = board.AddAssumption("no task link");
         FleetException missingText = Assert.Throws<FleetException>(() => board.AddAssumption("   "));
-        Assert.Equal("invalid_assumption", missingText.Code);
         FleetException missingTask = Assert.Throws<FleetException>(() => board.AddAssumption("orphan", taskId: "T-9999"));
-        Assert.Equal("unknown_task", missingTask.Code);
+        IReadOnlyList<AssumptionRecord> assumptions = board.ListAssumptions();
 
+        Assert.Equal("invalid_assumption", missingText.Code);
+        Assert.Equal("unknown_task", missingTask.Code);
         Assert.Equal("prefer sqlite", linked.Text);
         Assert.Equal("local first", linked.Rationale);
         Assert.Equal("T-0001", linked.TaskId);
         Assert.True(linked.Reversible);
         Assert.Equal("active", linked.Status);
-        IReadOnlyList<AssumptionRecord> assumptions = board.ListAssumptions();
         Assert.Equal(2, assumptions.Count);
         Assert.Equal("prefer sqlite", assumptions[0].Text);
         Assert.Equal("no task link", assumptions[1].Text);

@@ -183,12 +183,15 @@ public sealed class DaemonTests
     [Fact]
     public void Parsed_GetIntHandlesMissingBlankValidAndInvalidValues()
     {
-        Assert.Null(DaemonHost.Parse(["once"]).GetInt("interval"));
-        Assert.Null(DaemonHost.Parse(["once", "--interval="]).GetInt("interval"));
-        Assert.Equal(7, DaemonHost.Parse(["once", "--interval=7"]).GetInt("interval"));
-
+        int? missing = DaemonHost.Parse(["once"]).GetInt("interval");
+        int? blank = DaemonHost.Parse(["once", "--interval="]).GetInt("interval");
+        int? valid = DaemonHost.Parse(["once", "--interval=7"]).GetInt("interval");
         FleetException exception = Assert.Throws<FleetException>(
             () => DaemonHost.Parse(["once", "--interval=x"]).GetInt("interval"));
+
+        Assert.Null(missing);
+        Assert.Null(blank);
+        Assert.Equal(7, valid);
         Assert.Equal("--interval must be an integer", exception.Message);
         Assert.Equal("usage", exception.Code);
     }
@@ -281,7 +284,7 @@ public sealed class DaemonTests
             TimedOut = false,
         };
 
-        Assert.Equal(0, harness.Run(
+        int exitCode = harness.Run(
             "once",
             "--force",
             "--dry-run",
@@ -292,8 +295,9 @@ public sealed class DaemonTests
             "--agent",
             "helper",
             "--prompt",
-            "go"));
+            "go");
 
+        Assert.Equal(0, exitCode);
         var line = harness.Console.Lines.Single();
         Assert.Contains("\"ran\": true", line);
         Assert.Contains("\"session\": \"ses_done\"", line);
@@ -379,7 +383,7 @@ public sealed class DaemonTests
         using var child = new FakeProcessHandle { Id = 777 };
         harness.Processes.StartHandler = _ => child;
 
-        Assert.Equal(0, harness.Run(
+        int exitCode = harness.Run(
             "start",
             "--interval",
             "10",
@@ -388,8 +392,9 @@ public sealed class DaemonTests
             "--opencode",
             "/bin/oc",
             "--prompt",
-            "go"));
+            "go");
 
+        Assert.Equal(0, exitCode);
         ProcessRequest request = Assert.Single(harness.Processes.Requests);
         Assert.Equal("/usr/bin/fleetd", request.FileName);
         Assert.Equal("/root", request.WorkingDirectory);
@@ -413,8 +418,9 @@ public sealed class DaemonTests
         harness.Environment.ProcessPath = "/usr/bin/fleetd";
         harness.Processes.StartHandler = _ => new FakeProcessHandle { Id = 9 };
 
-        Assert.Equal(0, harness.Run("start"));
+        int exitCode = harness.Run("start");
 
+        Assert.Equal(0, exitCode);
         ProcessRequest request = Assert.Single(harness.Processes.Requests);
         Assert.Equal(new[] { "loop", "--root", "/root" }, request.Arguments);
     }
@@ -1491,14 +1497,13 @@ public sealed class DaemonTests
         DateTimeOffset before = DateTimeOffset.UtcNow.AddMinutes(-1);
         DateTimeOffset now = clock.UtcNow;
         DateTimeOffset after = DateTimeOffset.UtcNow.AddMinutes(1);
+        clock.Sleep(TimeSpan.Zero);
+        IElapsedTimer timer = new SystemElapsedTimerFactory().Start();
+        TimeSpan elapsed = timer.Elapsed;
+        timer.Stop();
 
         Assert.InRange(now, before, after);
-
-        clock.Sleep(TimeSpan.Zero);
-
-        IElapsedTimer timer = new SystemElapsedTimerFactory().Start();
-        Assert.True(timer.Elapsed >= TimeSpan.Zero);
-        timer.Stop();
+        Assert.True(elapsed >= TimeSpan.Zero);
     }
 
     [Fact]
@@ -1512,39 +1517,53 @@ public sealed class DaemonTests
             var moved = Path.Combine(directory, "moved.txt");
             var overwritten = Path.Combine(directory, "overwritten.txt");
             var subdirectory = Path.Combine(directory, "sub");
+            var lockPath = Path.Combine(directory, "daemon.lock");
 
-            Assert.False(fileSystem.FileExists(file));
+            bool existsBeforeWrite = fileSystem.FileExists(file);
             fileSystem.WriteAllText(file, "one");
-            Assert.True(fileSystem.FileExists(file));
-            Assert.Equal("one", fileSystem.ReadAllText(file));
+            bool existsAfterWrite = fileSystem.FileExists(file);
+            string written = fileSystem.ReadAllText(file);
             fileSystem.AppendAllText(file, "two");
-            Assert.Equal("onetwo", fileSystem.ReadAllText(file));
-            Assert.Equal(6, fileSystem.FileLength(file));
+            string appended = fileSystem.ReadAllText(file);
+            long length = fileSystem.FileLength(file);
 
             fileSystem.Move(file, moved, overwrite: false);
-            Assert.False(fileSystem.FileExists(file));
-            Assert.True(fileSystem.FileExists(moved));
+            bool sourceGone = fileSystem.FileExists(file);
+            bool movedExists = fileSystem.FileExists(moved);
 
             fileSystem.WriteAllText(overwritten, "new");
             fileSystem.Move(overwritten, moved, overwrite: true);
-            Assert.Equal("new", fileSystem.ReadAllText(moved));
+            string overwrittenContent = fileSystem.ReadAllText(moved);
             fileSystem.Delete(moved);
-            Assert.False(fileSystem.FileExists(moved));
+            bool deletedGone = fileSystem.FileExists(moved);
 
             fileSystem.CreateDirectory(subdirectory);
-            Assert.True(fileSystem.DirectoryExists(subdirectory));
-            Assert.False(fileSystem.DirectoryExists(Path.Combine(directory, "missing")));
+            bool subdirectoryExists = fileSystem.DirectoryExists(subdirectory);
+            bool missingExists = fileSystem.DirectoryExists(Path.Combine(directory, "missing"));
 
             fileSystem.WriteAllText(Path.Combine(subdirectory, "a.log"), string.Empty);
             fileSystem.WriteAllText(Path.Combine(subdirectory, "b.txt"), string.Empty);
-            Assert.Single(fileSystem.GetFiles(subdirectory, "*.log"));
+            IReadOnlyList<string> logs = fileSystem.GetFiles(subdirectory, "*.log");
 
-            var lockPath = Path.Combine(directory, "daemon.lock");
             Stream? first = fileSystem.TryOpenExclusiveLock(lockPath);
-            Assert.NotNull(first);
-            Assert.Null(fileSystem.TryOpenExclusiveLock(lockPath));
-            first.Dispose();
+            Stream? blockedWhileLocked = fileSystem.TryOpenExclusiveLock(lockPath);
+            first?.Dispose();
             using Stream? second = fileSystem.TryOpenExclusiveLock(lockPath);
+
+            Assert.False(existsBeforeWrite);
+            Assert.True(existsAfterWrite);
+            Assert.Equal("one", written);
+            Assert.Equal("onetwo", appended);
+            Assert.Equal(6, length);
+            Assert.False(sourceGone);
+            Assert.True(movedExists);
+            Assert.Equal("new", overwrittenContent);
+            Assert.False(deletedGone);
+            Assert.True(subdirectoryExists);
+            Assert.False(missingExists);
+            Assert.Single(logs);
+            Assert.NotNull(first);
+            Assert.Null(blockedWhileLocked);
             Assert.NotNull(second);
         }
         finally
@@ -1731,10 +1750,10 @@ public sealed class DaemonTests
             "cannot start");
 
         using IProcessHandle handle = port.Start(request);
-
         handle.Kill(entireProcessTree: true);
+        bool exited = handle.WaitForExit(5_000);
 
-        Assert.True(handle.WaitForExit(5_000));
+        Assert.True(exited);
     }
 
     // ------------------------------------------------------------------

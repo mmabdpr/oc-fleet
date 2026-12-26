@@ -592,12 +592,14 @@ public sealed class LoopLifecycleClearCandidateTests
         // Arrange
         var store = new RecordingLifecycleStore(new LoopLifecycleCheckpoint("ses_a", "ses_b", 1));
         _ = store.Open().ClearCandidate(1);
-        LoopLifecycleCheckpoint saved = Assert.Single(store.Saves);
+        List<LoopLifecycleCheckpoint> saves = store.Saves;
+        LoopLifecycleCheckpoint saved = saves.Count == 1 ? saves[0] : new LoopLifecycleCheckpoint();
 
         // Act
         LoopLifecycle restored = new RecordingLifecycleStore(saved).Open();
 
         // Assert
+        Assert.Single(saves);
         Assert.Equal((null, 2L), (restored.Candidate, restored.Generation));
     }
 }

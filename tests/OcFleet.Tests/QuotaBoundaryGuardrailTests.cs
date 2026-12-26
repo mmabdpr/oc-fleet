@@ -22,12 +22,15 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     public void QueryHandlerDependsOnlyOnReadPortsAndTheClock()
     {
         // Arrange
-        ConstructorInfo constructor = Assert.Single(typeof(FleetQuotaQuery).GetConstructors());
+        ConstructorInfo[] constructors = typeof(FleetQuotaQuery).GetConstructors();
 
         // Act
-        Type[] dependencies = constructor.GetParameters().Select(item => item.ParameterType).ToArray();
+        Type[] dependencies = constructors.Length == 1
+            ? constructors[0].GetParameters().Select(item => item.ParameterType).ToArray()
+            : [];
 
         // Assert
+        Assert.Single(constructors);
         Assert.Equal(
             [typeof(IClock), typeof(IQuotaConfigReader), typeof(IQuotaPlanCacheReader)],
             dependencies);
@@ -42,12 +45,15 @@ public sealed partial class QuotaBoundaryGuardrailTests : IDisposable
     public void ProbeCommandDeclaresTheProbeReadAndOwnedWritePorts()
     {
         // Arrange
-        ConstructorInfo constructor = Assert.Single(typeof(FleetQuotaProbeCommand).GetConstructors());
+        ConstructorInfo[] constructors = typeof(FleetQuotaProbeCommand).GetConstructors();
 
         // Act
-        Type[] dependencies = constructor.GetParameters().Select(item => item.ParameterType).ToArray();
+        Type[] dependencies = constructors.Length == 1
+            ? constructors[0].GetParameters().Select(item => item.ParameterType).ToArray()
+            : [];
 
         // Assert
+        Assert.Single(constructors);
         Assert.Equal(
             [
                 typeof(IClock),

@@ -97,13 +97,15 @@ public sealed class FleetCapacityTests : IDisposable
     [Fact]
     public void HardBlockOnlyHappensWhenDiskCapacityIsZero()
     {
-        CapacityPlan blocked = PlanFor(Snapshot(16, 64, 0, 1_000));
+        CapacitySnapshot blockedSnapshot = Snapshot(16, 64, 0, 1_000);
+        CapacitySnapshot autoSnapshot = Snapshot(16, 64, 200, 1_000);
+        CapacityPlan blocked = PlanFor(blockedSnapshot);
+        CapacityPlan auto = PlanFor(autoSnapshot);
+
         Assert.True(blocked.HardBlock);
         Assert.Equal(0, blocked.MaxLoad);
         Assert.Contains("capacity paused", blocked.Reason, StringComparison.Ordinal);
         Assert.Contains("0.00 GB free disk", blocked.Reason, StringComparison.Ordinal);
-
-        CapacityPlan auto = PlanFor(Snapshot(16, 64, 200, 1_000));
         Assert.False(auto.HardBlock);
         Assert.Equal("auto", auto.Mode);
         Assert.Equal(8, auto.MaxLoad);
@@ -136,9 +138,9 @@ public sealed class FleetCapacityTests : IDisposable
     {
         CapacitySnapshot snapshot = Snapshot(16, 64, 200, 1_000);
         CapacityPlan plan = FleetCapacity.Plan(new FleetConfig(), snapshot, [TaskSize.L, TaskSize.M, TaskSize.Xs]);
-        Assert.Equal(7, plan.Load);
-
         CapacityStatus status = plan.ToStatus();
+
+        Assert.Equal(7, plan.Load);
         Assert.Equal(plan.Mode, status.Mode);
         Assert.Equal(plan.MaxTasks, status.MaxTasks);
         Assert.Equal(plan.MaxLoad, status.MaxLoad);
