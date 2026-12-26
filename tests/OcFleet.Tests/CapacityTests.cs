@@ -42,22 +42,19 @@ public sealed class CapacityTests
     [Fact]
     public void SmallMachinesAndLargeRepositoriesReduceTheBudget()
     {
-        CapacityPlan lowMemory = FleetCapacity.Plan(
-            new FleetConfig(),
-            Snapshot(cpu: 8, memoryGb: 2, diskGb: 100, files: 1_000),
-            []);
+        FleetConfig lowMemoryConfig = new FleetConfig();
+        CapacitySnapshot lowMemorySnapshot = Snapshot(cpu: 8, memoryGb: 2, diskGb: 100, files: 1_000);
+        FleetConfig largeRepoConfig = new FleetConfig();
+        CapacitySnapshot largeRepoSnapshot = Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 10_000);
+        FleetConfig hugeRepoConfig = new FleetConfig();
+        CapacitySnapshot hugeRepoSnapshot = Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 200_000);
+
+        CapacityPlan lowMemory = FleetCapacity.Plan(lowMemoryConfig, lowMemorySnapshot, []);
+        CapacityPlan largeRepo = FleetCapacity.Plan(largeRepoConfig, largeRepoSnapshot, []);
+        CapacityPlan hugeRepo = FleetCapacity.Plan(hugeRepoConfig, hugeRepoSnapshot, []);
+
         Assert.Equal(1, lowMemory.MaxLoad);
-
-        CapacityPlan largeRepo = FleetCapacity.Plan(
-            new FleetConfig(),
-            Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 10_000),
-            []);
         Assert.Equal(2, largeRepo.MaxLoad);
-
-        CapacityPlan hugeRepo = FleetCapacity.Plan(
-            new FleetConfig(),
-            Snapshot(cpu: 16, memoryGb: 64, diskGb: 200, files: 200_000),
-            []);
         Assert.Equal(1, hugeRepo.MaxLoad);
     }
 

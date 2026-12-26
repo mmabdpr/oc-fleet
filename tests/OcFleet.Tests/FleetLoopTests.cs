@@ -9,27 +9,31 @@ public sealed class FleetLoopTests
     {
         using var repo = new TestRepo();
         var loop = new FleetLoop(repo.Root, TestClocks.Real(), TestBoards.Source(new SystemGitProbe()), TestFiles.FileSystem);
-        LoopDecision busy = loop.Decide(new LoopObservation
+
+        LoopObservation busyObservation = new LoopObservation
         {
             SessionBusyAt = 200,
             SessionIdleAt = 100,
-        });
-        Assert.Equal("wait", busy.Action);
-        Assert.Equal("working", busy.Phase);
-
-        LoopDecision waiting = loop.Decide(new LoopObservation { PendingForms = 1, FormTitle = "Choose" });
-        Assert.Equal("wait", waiting.Action);
-        Assert.Equal("waiting_for_user", waiting.Phase);
-
-        LoopDecision queued = loop.Decide(new LoopObservation
+        };
+        LoopObservation waitingObservation = new LoopObservation { PendingForms = 1, FormTitle = "Choose" };
+        LoopObservation queuedObservation = new LoopObservation
         {
             LastMessageType = "user",
             LastMessageText = "fleet tick",
-        });
+        };
+        LoopObservation idleObservation = new LoopObservation();
+
+        LoopDecision busy = loop.Decide(busyObservation);
+        LoopDecision waiting = loop.Decide(waitingObservation);
+        LoopDecision queued = loop.Decide(queuedObservation);
+        LoopDecision idle = loop.Decide(idleObservation);
+
+        Assert.Equal("wait", busy.Action);
+        Assert.Equal("working", busy.Phase);
+        Assert.Equal("wait", waiting.Action);
+        Assert.Equal("waiting_for_user", waiting.Phase);
         Assert.Equal("wait", queued.Action);
         Assert.Equal("queued_tick", queued.Phase);
-
-        LoopDecision idle = loop.Decide(new LoopObservation());
         Assert.Equal("tick", idle.Action);
         Assert.Equal("idle", idle.Phase);
     }
