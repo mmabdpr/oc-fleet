@@ -690,7 +690,7 @@ public sealed class ProvisioningTests
     public void CatalogVersionReflectsTheRevisedPrerequisites()
     {
         // Arrange
-        var expected = 5;
+        var expected = 6;
 
         // Act
         var version = ProvisionCatalog.Version;

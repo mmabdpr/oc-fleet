@@ -20,7 +20,7 @@ internal sealed record ProvisionStep(
 /// </summary>
 internal static class ProvisionCatalog
 {
-    public const int Version = 5;
+    public const int Version = 6;
 
     // The single Node.js requirement (the engines range of the TUI toolkit): the provisioning probe, the
     // install pin, and the pre-launch preflight all derive from these constants.
