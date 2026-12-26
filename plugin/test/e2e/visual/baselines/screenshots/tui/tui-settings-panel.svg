@@ -22,7 +22,7 @@
 <text x="12" y="350" xml:space="preserve"> │ Backlog  Desc ↓ Last changed 3 │ │ Ready                                                               │ Review   Desc ↓ Last changed 0 │ │ Blocke</text>
 <text x="12" y="368" xml:space="preserve"> │┌──────────────────────────────┐│ │┌───────┃   fleet: p/a-model                                         │ —                              │ │ —</text>
 <text x="12" y="386" xml:space="preserve"> ││ T-0102  Backlog beta         ││ ││ T-0202    fleet-loop: p/a-model                                    │                                │ │</text>
-<text x="12" y="404" xml:space="preserve"> ││ P30 · S · standard           ││ ││ P30 ·     architect: p/b-model · effort high · overridden glob     │                                │ │</text>
+<text x="12" y="404" xml:space="preserve"> ││ P30 · S · standard           ││ ││ P30 ·     architect: p/b-model · effort high · override            │                                │ │</text>
 <text x="12" y="422" xml:space="preserve"> ││ backlog                      ││ ││ ready     worker: p/a-model                                        │                                │ │</text>
 <text x="12" y="440" xml:space="preserve"> │└──────────────────────────────┘│ │└───────    reviewer: p/b-model                                      │                                │ │</text>
 <text x="12" y="458" xml:space="preserve"> │┌──────────────────────────────┐│ │┌───────    verifier: p/c-model                                      │                                │ │</text>
@@ -30,7 +30,7 @@
 <text x="12" y="494" xml:space="preserve"> ││ P20 · S · standard · @coord… ││ ││ P20 ·     primary: p/b-model · effort medium                       │                                │ │</text>
 <text x="12" y="512" xml:space="preserve"> ││ #42-with-a-very-long-sync-r… ││ ││ ready     secondary: p/b-model · effort low                        │                                │ │</text>
 <text x="12" y="530" xml:space="preserve"> ││ owner coordinator-with-a-lo… ││ │└───────    fallback: p/c-model · effort low                         │                                │ │</text>
-<text x="12" y="548" xml:space="preserve"> │└──────────────────────────────┘│ │┌───────    Recover loop the live Fleet loop uses p/old-model bu     │                                │ │</text>
+<text x="12" y="548" xml:space="preserve"> │└──────────────────────────────┘│ │┌───────    Model differs                                            │                                │ │</text>
 <text x="12" y="566" xml:space="preserve"> │┌──────────────────────────────┐│ ││ T-0201    Restart Fleet loop                                       │                                │ │</text>
 <text x="12" y="584" xml:space="preserve"> ││ T-0101  Backlog alpha        ││ ││ P10 ·                                                              │                                │ │</text>
 <text x="12" y="602" xml:space="preserve"> ││ P10 · S · standard           ││ ││ ready                        ││ │                                │ │                                │ │</text>

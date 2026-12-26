@@ -40,6 +40,18 @@
       "sha256": "77a658d5db04166a9e55f0eaa1e631e74a4c61ef0439a3ba6150db45cc4235e1"
     },
     {
+      "path": "gui/gui-settings-inbox.json",
+      "sha256": "ec6862353e04587a6b0e39f7ce1ef18d1de2c8fba083e432f1f084a278fd4a63"
+    },
+    {
+      "path": "gui/gui-settings-popup.json",
+      "sha256": "313102b691d2e21d5c7c5ecf39a296b214eeeaec6e4d65f7b862d1c0069c1a96"
+    },
+    {
+      "path": "gui/gui-settings-side.json",
+      "sha256": "24319e7276bfa586cde2f7f631a9ce8d27b6815096733aa7ae3f5b09154af846"
+    },
+    {
       "path": "gui/gui-side-blocked.json",
       "sha256": "f2a2b0680e06241d55eeb19ebb7321de0a9423f8cc389e2a7cf16888ab5c912c"
     },
@@ -106,6 +118,18 @@
     {
       "path": "screenshots/gui/gui-popup.png",
       "sha256": "360c733d950dd3f0ea335d2bc63686b6eead077c62ff8219df9fb0d424eb9eef"
+    },
+    {
+      "path": "screenshots/gui/gui-settings-inbox.png",
+      "sha256": "90520d7b2c085143a18d1c3f035b127b6f69451ffb359d472ab5fa5a0d68fc8c"
+    },
+    {
+      "path": "screenshots/gui/gui-settings-popup.png",
+      "sha256": "953d3d155c4fc06c5f986ba5e56f4f28c9342935935c945e4a159b732c1b1d8a"
+    },
+    {
+      "path": "screenshots/gui/gui-settings-side.png",
+      "sha256": "33f03d15a6ebd597321dd0678b6ddcb0f0ee9546b700dc3cc635a73abeef7f18"
     },
     {
       "path": "screenshots/gui/gui-side-blocked.png",
@@ -192,6 +216,14 @@
       "sha256": "9213c1254e871924da1db41cff4e04a979dd6bf1a1730dd66288a84e5d1fb3e5"
     },
     {
+      "path": "screenshots/tui/tui-settings-panel.svg",
+      "sha256": "abf7a2f5455870c5d96b50c55bc431added096cb7bda19f98938f85939c6f774"
+    },
+    {
+      "path": "screenshots/tui/tui-settings-popup.svg",
+      "sha256": "c6b480e52abec5d92e6e7c25f54468438722229d8f1c57bf27c1faeb863787af"
+    },
+    {
       "path": "screenshots/tui/tui-sort-dialog.svg",
       "sha256": "f72ad262d5ee28d48644bb6410f6d6c94021b556f5a3ee7c7602f0c2ed96af03"
     },
@@ -254,6 +286,14 @@
     {
       "path": "tui/tui-popup.txt",
       "sha256": "cef9e5ce312cbfba283bf2e3244e4b6e03d5fa65e940dfb2fb39bdb22fc1d1b8"
+    },
+    {
+      "path": "tui/tui-settings-panel.txt",
+      "sha256": "e4f461052c008dfc0b3b798272cfce54423b0eb3c63dec2bc755b7ab5a36bf3d"
+    },
+    {
+      "path": "tui/tui-settings-popup.txt",
+      "sha256": "1622c1e91d04882a879f0235599e0905dd871cf8f61f2acb7627b64ce0a5e737"
     },
     {
       "path": "tui/tui-sort-dialog.txt",
