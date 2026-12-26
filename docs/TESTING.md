@@ -227,14 +227,17 @@ Two independent checks relate to these tests, and neither proves the other:
   (the criterion in the reason, the proving tests in the test list), and the
   revert-fails check with `fleet_tdd_revert` (the mapped tests that fail with
   the production change reverted, recorded at a commit that precedes or equals
-  the submitted head). A task with no testable behavior records
-  `fleet_tdd_skip` with a reason instead. The engine enforces the mapping and
-  revert evidence only when the task parses at least one acceptance criterion
-  (one criterion per non-blank line of the acceptance text): a non-exempt task
-  with no acceptance criteria still must record its red and green evidence, or
-  a skip with a reason, but the engine does not require `fleet_tdd_map` or
-  `fleet_tdd_revert` evidence for it. Reviewers still check the recorded claims
-  and the diff. The gate validates the recorded claims and their Git ancestry:
+  the submitted head). An exempt task (documentation-only, mechanical, or no
+  testable behavior) records `fleet_tdd_skip` with a reason instead; skips are
+  not an option for a non-exempt task. The engine honors a reasoned skip only
+  when that skip is the latest test-first record, so later evidence makes an
+  earlier skip insufficient. The engine enforces the mapping and revert
+  evidence only when the task parses at least one acceptance criterion (one
+  criterion per non-blank line of the acceptance text): a non-exempt task with
+  no acceptance criteria still must record its red and green evidence, but the
+  engine does not require `fleet_tdd_map` or `fleet_tdd_revert` evidence for
+  it. Reviewers still check the recorded claims and the diff. The gate
+  validates the recorded claims and their Git ancestry:
   `fleet_tdd_map` and `fleet_tdd_revert` record claims and do not execute the
   test command, so they are not proof that a test actually failed. Setting
   `tdd_enabled` to `false` relaxes this gate for a workspace.
@@ -294,8 +297,11 @@ Consequences when the phase is skipped:
 
 - The engine rejects `fleet_submit` with a stable error code when the required
   red or green evidence, or the mapping and revert evidence for a task with
-  acceptance criteria, is missing or unprovable, unless a task recorded a skip
-  with a reason or `tdd_enabled` is false.
+  acceptance criteria, is missing or unprovable. Non-exempt tasks still need
+  red and green evidence; an exempt task records `fleet_tdd_skip` with a
+  reason, and the engine accepts that skip only while it is the latest
+  test-first record. Setting `tdd_enabled` to false relaxes the gate for a
+  workspace.
 - The orchestrator rejects a worker handoff that has no red evidence unless the
   task is exempt, and sends the task back to in progress.
 - A reviewer blocks the change request as S1 when red evidence is missing or the
