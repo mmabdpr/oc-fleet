@@ -1,4 +1,5 @@
 using OcFleet.Core;
+using OcFleet.Engine;
 
 namespace OcFleet.Tests;
 
@@ -46,7 +47,7 @@ public sealed class BoardStoreTests : IDisposable
         var connectionString = SqliteBoardSnapshotPort.ReadOnlyConnectionString(path);
 
         // Assert
-        var settings = ParseConnectionString(connectionString);
+        Dictionary<string, string> settings = ParseConnectionString(connectionString);
         Assert.Equal(path, settings["Data Source"]);
         Assert.Equal("ReadOnly", settings["Mode"]);
         Assert.Equal("5", settings["Default Timeout"]);
@@ -79,20 +80,20 @@ public sealed class BoardStoreTests : IDisposable
         Assert.True(FleetRoot.HasBoard(root, TestFiles.FileSystem));
         Assert.Equal(FleetRoot.BoardPath(root), store.DatabasePath);
 
-        using (var database = store.Create())
+        using (FleetDbContext database = store.Create())
         {
             database.SetMeta("schema", "1");
             database.SaveChanges();
         }
 
-        using var reopened = new SqliteBoardStore(root).Create();
+        using FleetDbContext reopened = new SqliteBoardStore(root).Create();
         Assert.Equal("1", reopened.GetMeta("schema"));
     }
 
     [Fact]
     public void StoreRejectsAMissingBoard()
     {
-        var error = Assert.Throws<FleetException>(() => new SqliteBoardStore(NewRoot()));
+        FleetException error = Assert.Throws<FleetException>(() => new SqliteBoardStore(NewRoot()));
 
         Assert.Equal("not_initialized", error.Code);
     }
@@ -124,7 +125,7 @@ public sealed class BoardStoreTests : IDisposable
         var root = NewRoot();
         CreateBoard(root);
 
-        var board = TestBoards.Source(new SystemGitProbe()).Open(root);
+        FleetBoard board = TestBoards.Source(new SystemGitProbe()).Open(root);
 
         Assert.Equal(root, board.Root);
         Assert.Equal(FleetRoot.BoardPath(root), board.DatabasePath);
@@ -145,7 +146,7 @@ public sealed class BoardStoreTests : IDisposable
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var reviews = new FleetBoardReviews(_root, TestClocks.Real(), source, new RecordingProbe { Result = false }, TestFiles.FileSystem);
 
-        var status = reviews.Status();
+        BoardReviewStatus status = reviews.Status();
 
         Assert.False(status.Due);
         Assert.Equal(0, source.Opened);
@@ -158,7 +159,7 @@ public sealed class BoardStoreTests : IDisposable
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var reviews = new FleetBoardReviews(_root, TestClocks.Real(), source, new RecordingProbe { Result = true }, TestFiles.FileSystem);
 
-        var status = reviews.Status();
+        BoardReviewStatus status = reviews.Status();
 
         Assert.False(status.Due);
         Assert.Equal(1, source.Opened);
@@ -196,7 +197,7 @@ public sealed class BoardStoreTests : IDisposable
         var source = new CountingSource(TestBoards.Source(new SystemGitProbe()));
         var cli = new OcFleet.Cli.FleetBoardSource(new FixedRootLocator(_root), source);
 
-        var board = cli.Open("ignored");
+        Cli.IBoard board = cli.Open("ignored");
 
         Assert.Equal(_root, board.Root);
         Assert.Equal(1, source.Opened);
@@ -230,7 +231,7 @@ public sealed class BoardStoreTests : IDisposable
             TestFiles.FileSystem,
             new SystemGitProbe());
 
-        var board = engine.Open(_root);
+        IEngineBoard? board = engine.Open(_root);
 
         Assert.NotNull(board);
         Assert.Equal(1, source.Opened);
@@ -241,8 +242,8 @@ public sealed class BoardStoreTests : IDisposable
     {
         // Arrange
         CreateBoard(_root);
-        var core = TestBoards.Source(new SystemGitProbe()).Open(_root);
-        var engine = new OcFleet.Engine.FleetBoardSource(
+        FleetBoard core = TestBoards.Source(new SystemGitProbe()).Open(_root);
+        IEngineBoard engine = new OcFleet.Engine.FleetBoardSource(
             new OcFleet.Engine.FleetRootPaths(TestFiles.FileSystem),
             new FixedSource(core),
             TestClocks.Real(),

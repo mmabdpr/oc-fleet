@@ -3,7 +3,7 @@ using OcFleet.Core;
 namespace OcFleet.Tests;
 
 [CollectionDefinition(Name, DisableParallelization = true)]
-public sealed class BoardConnectionPoolSuite
+public static class BoardConnectionPoolSuite
 {
     public const string Name = "BoardConnectionPool";
 }

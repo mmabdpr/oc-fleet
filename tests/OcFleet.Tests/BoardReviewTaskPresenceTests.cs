@@ -52,7 +52,7 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
     public void ProbeReportsNoTasksWhenTheBoardFileIsMissing()
     {
         // Arrange
-        var probe = Probe();
+        SqliteBoardTaskProbe probe = Probe();
 
         // Act
         var has = probe.HasTasks(_root);
@@ -96,7 +96,7 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
         var probe = new SqliteBoardTaskProbe(new LengthFailingFileSystem(), TestClocks.Real());
 
         // Act
-        var error = Record.Exception(() => probe.HasTasks(_root));
+        Exception error = Record.Exception(() => probe.HasTasks(_root));
 
         // Assert
         Assert.IsType<IOException>(error);
@@ -110,7 +110,7 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
         File.WriteAllText(FleetRoot.ArchivesPath(_root), "{ not json");
 
         // Act
-        var error = Record.Exception(() => Probe().HasTasks(_root));
+        Exception error = Record.Exception(() => Probe().HasTasks(_root));
 
         // Assert
         Assert.Equal("invalid_archives", Assert.IsType<FleetException>(error).Code);
@@ -122,7 +122,7 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
     public void ProbeReflectsAReplacedBoardInsteadOfACachedHandle(bool replacementHasTasks)
     {
         // Arrange
-        var probe = Probe();
+        SqliteBoardTaskProbe probe = Probe();
         var otherRoot = Path.Combine(Path.GetTempPath(), "oc-fleet-presence-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(otherRoot);
         try
@@ -132,8 +132,8 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
             _ = FleetInitializer.Initialize(_root, TestClocks.Real(), new SystemGitProbe(), TestFiles.FileSystem);
             _ = TestBoards.Open(replacementHasTasks ? otherRoot : _root)
                 .AddTask(new AddTaskRequest { Title = "other", Acceptance = "done", Size = TaskSize.Xs, Ready = true });
-            // Release the writers' pooled handles so the copied file is complete;
-            // only the probe may hold a handle across the replacement.
+            // Release the writers' pooled handles so the copied file is complete.
+            // Only the probe may hold a handle across the replacement.
             SqliteConnection.ClearAllPools();
             var before = probe.HasTasks(_root);
             var replacement = FleetRoot.BoardPath(otherRoot);
@@ -184,7 +184,7 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
     public void ProbeIgnoresArchivedTasks()
     {
         // Arrange
-        var task = AddTask();
+        FleetTask task = AddTask();
         _ = new FleetArchives(_root, TestClocks.Real(), TestFiles.FileSystem)
             .Archive(task.Id, OcFleet.Core.TaskStatus.Ready, "done with it", "test");
 
@@ -199,10 +199,10 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
     public void UnboundReviewsRefuseToOpenTheBoardForAStatusQuery()
     {
         // Arrange
-        var reviews = Unbound();
+        FleetBoardReviews reviews = Unbound();
 
         // Act
-        var error = Record.Exception(() => reviews.Status());
+        Exception error = Record.Exception(() => reviews.Status());
 
         // Assert
         Assert.Equal("board_not_bound", Assert.IsType<FleetException>(error).Code);
@@ -212,10 +212,10 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
     public void SetTaskWithKnownPresenceLinksTheTaskAndReportsDue()
     {
         // Arrange
-        var reviews = Unbound();
+        FleetBoardReviews reviews = Unbound();
 
         // Act
-        var status = reviews.SetTask("T-0001", hasTasks: true);
+        BoardReviewStatus status = reviews.SetTask("T-0001", hasTasks: true);
 
         // Assert
         Assert.Equal("T-0001", status.TaskId);
@@ -228,10 +228,10 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
     public void MarkReviewedWithKnownPresenceReportsTheReviewTimestampOnlyWhenTasksExist(bool hasTasks, bool reported)
     {
         // Arrange
-        var reviews = Unbound();
+        FleetBoardReviews reviews = Unbound();
 
         // Act
-        var status = reviews.MarkReviewed(3, hasTasks);
+        BoardReviewStatus status = reviews.MarkReviewed(3, hasTasks);
 
         // Assert
         Assert.Equal(reported, status.LastReviewedAt is not null);
@@ -247,7 +247,7 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
         var port = new FleetBoardReviewsPort(_root, TestClocks.Real(), TestFiles.FileSystem, new FixedTaskProbe(hasTasks));
 
         // Act
-        var status = port.MarkReviewed(null);
+        BoardReviewStatus status = port.MarkReviewed(null);
 
         // Assert
         Assert.Equal(hasTasks, status.LastReviewedAt is not null);
@@ -260,7 +260,7 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
         var port = new FleetBoardReviewsPort(_root, TestClocks.Real(), TestFiles.FileSystem, new FixedTaskProbe(false));
 
         // Act
-        var status = port.SetTask("T-0009", hasTasks: true);
+        BoardReviewStatus status = port.SetTask("T-0009", hasTasks: true);
 
         // Assert
         Assert.True(status.Due);
@@ -275,7 +275,7 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
     public void EngineRoutePortsHoldNoRawBoardSourceOrProbe(Type port)
     {
         // Arrange / Act
-        var held = HeldBoardAccess(port);
+        List<Type> held = HeldBoardAccess(port);
 
         // Assert
         Assert.Empty(held);
@@ -285,10 +285,11 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
     public void GuardFlagsAPlainBoardSourceField()
     {
         // Arrange
-        var port = typeof(HoldsPlainSource);
+        HoldsPlainSource plain = new() { Source = null };
+        Type port = plain.GetType();
 
         // Act
-        var held = HeldBoardAccess(port);
+        List<Type> held = HeldBoardAccess(port);
 
         // Assert
         Assert.Equal([typeof(IBoardSource)], held);
@@ -304,8 +305,8 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
             | System.Reflection.BindingFlags.NonPublic;
         return port.GetFields(all)
             .Select(field => field.FieldType)
-            .Where(type => typeof(IBoardSource).IsAssignableFrom(type) || typeof(IBoardProbe).IsAssignableFrom(type))
-            .Where(type => type != typeof(UnboundBoardSource))
+            .Where(type => (typeof(IBoardSource).IsAssignableFrom(type) || typeof(IBoardProbe).IsAssignableFrom(type))
+                && type != typeof(UnboundBoardSource))
             .ToList();
     }
 
@@ -321,7 +322,7 @@ public sealed class BoardReviewTaskPresenceTests : IDisposable
         var source = new UnboundBoardSource();
 
         // Act
-        var error = Record.Exception(() => source.Open(_root));
+        Exception error = Record.Exception(() => source.Open(_root));
 
         // Assert
         Assert.Equal("board_not_bound", Assert.IsType<FleetException>(error).Code);

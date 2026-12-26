@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.Data.Sqlite;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
@@ -17,11 +18,11 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var first = Add(board, "first max", priority: 100);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask first = Add(board, "first max", priority: 100);
 
         // Act
-        var second = Add(board, "second max", priority: 100);
+        FleetTask second = Add(board, "second max", priority: 100);
 
         // Assert
         Assert.Equal(100, second.Priority);
@@ -33,13 +34,13 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var low = Add(board, "low", priority: 40);
-        var high = Add(board, "high", priority: 60);
-        var middle = Add(board, "middle", priority: 50);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask low = Add(board, "low", priority: 40);
+        FleetTask high = Add(board, "high", priority: 60);
+        FleetTask middle = Add(board, "middle", priority: 50);
 
         // Act
-        var urgent = Add(board, "urgent", priority: 90);
+        FleetTask urgent = Add(board, "urgent", priority: 90);
 
         // Assert
         Assert.Equal(90, urgent.Priority);
@@ -56,15 +57,15 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var atTarget = Add(board, "at target", priority: 90);
-        var downOne = Add(board, "down one", priority: 89);
-        var downTwo = Add(board, "down two", priority: 88);
-        var belowGap = Add(board, "below gap", priority: 85);
-        var farBelow = Add(board, "far below", priority: 60);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask atTarget = Add(board, "at target", priority: 90);
+        FleetTask downOne = Add(board, "down one", priority: 89);
+        FleetTask downTwo = Add(board, "down two", priority: 88);
+        FleetTask belowGap = Add(board, "below gap", priority: 85);
+        FleetTask farBelow = Add(board, "far below", priority: 60);
 
         // Act
-        var urgent = Add(board, "urgent", priority: 90);
+        FleetTask urgent = Add(board, "urgent", priority: 90);
 
         // Assert
         Assert.Equal(90, urgent.Priority);
@@ -83,12 +84,12 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var olderZero = Add(board, "older zero", priority: 0);
-        var newerOne = Add(board, "newer one", priority: 1);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask olderZero = Add(board, "older zero", priority: 0);
+        FleetTask newerOne = Add(board, "newer one", priority: 1);
 
         // Act
-        var urgent = Add(board, "urgent", priority: 80);
+        FleetTask urgent = Add(board, "urgent", priority: 80);
 
         // Assert
         Assert.Equal(80, urgent.Priority);
@@ -104,22 +105,22 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var clock = TestClocks.Fixed("2026-01-01T00:00:00Z");
-        var board = Open(repo.Root, clock);
-        var y1 = Add(board, "y1", priority: 50);
+        TestClock clock = TestClocks.Fixed("2026-01-01T00:00:00Z");
+        FleetBoard board = Open(repo.Root, clock);
+        FleetTask y1 = Add(board, "y1", priority: 50);
         clock.UtcNow = clock.UtcNow.AddMinutes(1);
-        var y2 = Add(board, "y2", priority: 50);
+        FleetTask y2 = Add(board, "y2", priority: 50);
         clock.UtcNow = clock.UtcNow.AddMinutes(1);
-        var y3 = Add(board, "y3", priority: 50);
+        FleetTask y3 = Add(board, "y3", priority: 50);
         clock.UtcNow = clock.UtcNow.AddMinutes(1);
-        var x = Add(board, "x", priority: 50);
+        FleetTask x = Add(board, "x", priority: 50);
         SetStoredPriority(repo.Root, y1.Id, 99);
         SetStoredPriority(repo.Root, y2.Id, 99);
         SetStoredPriority(repo.Root, y3.Id, 99);
         SetStoredPriority(repo.Root, x.Id, 100);
 
         // Act
-        var urgent = Add(board, "urgent", priority: 80);
+        FleetTask urgent = Add(board, "urgent", priority: 80);
 
         // Assert
         Assert.Equal(80, urgent.Priority);
@@ -137,11 +138,11 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var top = Add(board, "top", priority: 100);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask top = Add(board, "top", priority: 100);
 
         // Act
-        var urgent = Add(board, "urgent", priority: 95);
+        FleetTask urgent = Add(board, "urgent", priority: 95);
 
         // Assert
         Assert.Equal(100, board.GetTask(top.Id).Priority);
@@ -154,13 +155,13 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var clock = TestClocks.Fixed("2026-01-01T00:00:00Z");
-        var board = Open(repo.Root, clock);
-        var earlier = Add(board, "earlier", priority: 60);
-        var later = Add(board, "later", priority: 60);
+        TestClock clock = TestClocks.Fixed("2026-01-01T00:00:00Z");
+        FleetBoard board = Open(repo.Root, clock);
+        FleetTask earlier = Add(board, "earlier", priority: 60);
+        FleetTask later = Add(board, "later", priority: 60);
 
         // Act
-        var urgent = Add(board, "urgent", priority: 100);
+        FleetTask urgent = Add(board, "urgent", priority: 100);
 
         // Assert
         Assert.Equal(100, urgent.Priority);
@@ -173,13 +174,13 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var other = Add(board, "other", priority: 90);
-        var raised = Add(board, "raised", priority: 50);
-        var last = Add(board, "last", priority: 40);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask other = Add(board, "other", priority: 90);
+        FleetTask raised = Add(board, "raised", priority: 50);
+        FleetTask last = Add(board, "last", priority: 40);
 
         // Act
-        var updated = board.UpdateTask(
+        FleetTask updated = board.UpdateTask(
             raised.Id,
             new UpdateTaskRequest { Priority = 90, Actor = "test" });
 
@@ -195,13 +196,13 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var first = Add(board, "first", priority: 60);
-        var raised = Add(board, "raised", priority: 50);
-        var last = Add(board, "last", priority: 40);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask first = Add(board, "first", priority: 60);
+        FleetTask raised = Add(board, "raised", priority: 50);
+        FleetTask last = Add(board, "last", priority: 40);
 
         // Act
-        var updated = board.UpdateTask(
+        FleetTask updated = board.UpdateTask(
             raised.Id,
             new UpdateTaskRequest { Priority = 90, Actor = "test" });
 
@@ -217,9 +218,9 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var first = Add(board, "first", priority: 95);
-        var backlog = board.AddTask(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask first = Add(board, "first", priority: 95);
+        FleetTask backlog = board.AddTask(new AddTaskRequest
         {
             Title = "backlog",
             Acceptance = "done",
@@ -228,7 +229,7 @@ public sealed class PriorityRescaleBoardTests
         });
 
         // Act
-        var refined = board.Refine(
+        FleetTask refined = board.Refine(
             backlog.Id,
             changes: new UpdateTaskRequest { Priority = 95, Actor = "test" });
 
@@ -243,9 +244,9 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var blocked = Add(board, "blocked", priority: 90);
-        var other = Add(board, "other", priority: 50);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask blocked = Add(board, "blocked", priority: 90);
+        FleetTask other = Add(board, "other", priority: 50);
         _ = board.BlockTask(blocked.Id, "waiting", "test");
         SetStoredPriority(repo.Root, other.Id, 90);
 
@@ -263,9 +264,9 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var ready = Add(board, "ready", priority: 90);
-        var other = Add(board, "other", priority: 50);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask ready = Add(board, "ready", priority: 90);
+        FleetTask other = Add(board, "other", priority: 50);
         SetStoredPriority(repo.Root, other.Id, 90);
 
         // Act
@@ -281,15 +282,15 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var promoted = board.AddTask(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask promoted = board.AddTask(new AddTaskRequest
         {
             Title = "promoted",
             Acceptance = "done",
             Priority = 90,
             Ready = false,
         });
-        var other = board.AddTask(new AddTaskRequest
+        FleetTask other = board.AddTask(new AddTaskRequest
         {
             Title = "other",
             Priority = 50,
@@ -298,7 +299,7 @@ public sealed class PriorityRescaleBoardTests
         SetStoredPriority(repo.Root, other.Id, 90);
 
         // Act
-        var claimed = board.ClaimNext(owner: "worker");
+        FleetTask? claimed = board.ClaimNext(owner: "worker");
 
         // Assert
         Assert.NotNull(claimed);
@@ -312,12 +313,12 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var other = Add(board, "other", priority: 90);
-        var high = Add(board, "high", priority: 60);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask other = Add(board, "other", priority: 90);
+        FleetTask high = Add(board, "high", priority: 60);
 
         // Act
-        var updated = board.UpdateTask(
+        FleetTask updated = board.UpdateTask(
             high.Id,
             new UpdateTaskRequest { Priority = 90, Actor = "test" });
 
@@ -331,14 +332,14 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var other = Add(board, "other", priority: 50);
-        var high = Add(board, "high", priority: 50);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask other = Add(board, "other", priority: 50);
+        FleetTask high = Add(board, "high", priority: 50);
         SetStoredPriority(repo.Root, other.Id, 90);
         SetStoredPriority(repo.Root, high.Id, 90);
 
         // Act
-        var updated = board.UpdateTask(
+        FleetTask updated = board.UpdateTask(
             high.Id,
             new UpdateTaskRequest { Priority = 90, Actor = "test" });
 
@@ -352,12 +353,12 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var other = Add(board, "other", priority: 85);
-        var high = Add(board, "high", priority: 90);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask other = Add(board, "other", priority: 85);
+        FleetTask high = Add(board, "high", priority: 90);
 
         // Act
-        var updated = board.UpdateTask(
+        FleetTask updated = board.UpdateTask(
             high.Id,
             new UpdateTaskRequest { Priority = 85, Actor = "test" });
 
@@ -371,12 +372,12 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var high = Add(board, "high", priority: 90);
-        var other = Add(board, "other", priority: 60);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask high = Add(board, "high", priority: 90);
+        FleetTask other = Add(board, "other", priority: 60);
 
         // Act
-        var low = Add(board, "low", priority: 20);
+        FleetTask low = Add(board, "low", priority: 20);
 
         // Assert
         Assert.Equal(90, board.GetTask(high.Id).Priority);
@@ -389,13 +390,13 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var low = Add(board, "low", priority: 10, touches: ["src/low.cs"]);
-        var high = Add(board, "high", priority: 70, touches: ["src/high.cs"]);
-        var middle = Add(board, "middle", priority: 50, touches: ["src/middle.cs"]);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask low = Add(board, "low", priority: 10, touches: ["src/low.cs"]);
+        FleetTask high = Add(board, "high", priority: 70, touches: ["src/high.cs"]);
+        FleetTask middle = Add(board, "middle", priority: 50, touches: ["src/middle.cs"]);
 
         // Act
-        var claimed = board.ClaimNext(owner: "worker");
+        FleetTask? claimed = board.ClaimNext(owner: "worker");
 
         // Assert
         Assert.NotNull(claimed);
@@ -409,15 +410,15 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var clock = TestClocks.Fixed("2026-01-01T00:00:00Z");
-        var board = Open(repo.Root, clock);
-        var earlier = Add(board, "earlier", priority: 70);
+        TestClock clock = TestClocks.Fixed("2026-01-01T00:00:00Z");
+        FleetBoard board = Open(repo.Root, clock);
+        FleetTask earlier = Add(board, "earlier", priority: 70);
         clock.UtcNow = clock.UtcNow.AddMinutes(1);
-        var later = Add(board, "later", priority: 70);
-        var lower = Add(board, "lower", priority: 30);
+        FleetTask later = Add(board, "later", priority: 70);
+        FleetTask lower = Add(board, "lower", priority: 30);
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.Equal([earlier.Id, later.Id, lower.Id], status.Ready.Select(row => row.Id));
@@ -428,16 +429,16 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var clock = TestClocks.Fixed("2026-01-01T00:00:00Z");
-        var board = Open(repo.Root, clock);
-        var first = Add(board, "first", priority: 50);
-        var tied = Add(board, "tied", priority: 70);
-        var lower = Add(board, "lower", priority: 30);
+        TestClock clock = TestClocks.Fixed("2026-01-01T00:00:00Z");
+        FleetBoard board = Open(repo.Root, clock);
+        FleetTask first = Add(board, "first", priority: 50);
+        FleetTask tied = Add(board, "tied", priority: 70);
+        FleetTask lower = Add(board, "lower", priority: 30);
         clock.UtcNow = clock.UtcNow.AddMinutes(1);
-        var secondTied = Add(board, "second tied", priority: 70);
+        FleetTask secondTied = Add(board, "second tied", priority: 70);
 
         // Act
-        var cards = board.BoardTasks();
+        IReadOnlyList<BoardTask> cards = board.BoardTasks();
 
         // Assert
         Assert.Equal([tied.Id, secondTied.Id, first.Id, lower.Id], cards.Select(task => task.Id));
@@ -448,13 +449,13 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var low = Add(board, "low", priority: 10, touches: ["src/low.cs"]);
-        var high = Add(board, "high", priority: 70, touches: ["src/high.cs"]);
-        var middle = Add(board, "middle", priority: 50, touches: ["src/middle.cs"]);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask low = Add(board, "low", priority: 10, touches: ["src/low.cs"]);
+        FleetTask high = Add(board, "high", priority: 70, touches: ["src/high.cs"]);
+        FleetTask middle = Add(board, "middle", priority: 50, touches: ["src/middle.cs"]);
 
         // Act
-        var listed = board.ListTasks();
+        IReadOnlyList<FleetTask> listed = board.ListTasks();
 
         // Assert
         Assert.Equal([high.Id, middle.Id, low.Id], listed.Select(task => task.Id));
@@ -465,11 +466,11 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         const int count = 6;
 
         // Act
-        var added = await Task.WhenAll(Enumerable.Range(0, count).Select(index =>
+        FleetTask[] added = await Task.WhenAll(Enumerable.Range(0, count).Select(index =>
             Task.Run(() => board.AddTask(new AddTaskRequest
             {
                 Title = $"concurrent {index}",
@@ -494,20 +495,20 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var writer = TestBoards.Open(repo.Root);
-        var first = Add(writer, "first", priority: 90, touches: ["src/first.cs"]);
-        var second = Add(writer, "second", priority: 70, touches: ["src/second.cs"]);
+        FleetBoard writer = TestBoards.Open(repo.Root);
+        FleetTask first = Add(writer, "first", priority: 90, touches: ["src/first.cs"]);
+        FleetTask second = Add(writer, "second", priority: 70, touches: ["src/second.cs"]);
         var databasePath = FleetRoot.BoardPath(repo.Root);
         new SqliteBoardConnectionPool().Clear(repo.Root);
         var before = File.ReadAllBytes(databasePath);
-        var readOnly = TestBoards.Source(new SystemGitProbe()).WithoutSchemaUpgrade().Open(repo.Root);
+        FleetBoard readOnly = TestBoards.Source(new SystemGitProbe()).WithoutSchemaUpgrade().Open(repo.Root);
         var query = new BoardQueryHandler(new FleetBoardReadAdapter(readOnly));
 
         // Act
-        var status = query.Status();
-        var listed = query.List();
-        var cards = query.BoardCards();
-        var detail = query.Show(first.Id, includeReviews: true, includeAttachments: true);
+        BoardStatusReadModel status = query.Status();
+        TaskListReadModel listed = query.List();
+        BoardTasksReadModel cards = query.BoardCards();
+        TaskDetailReadModel detail = query.Show(first.Id, includeReviews: true, includeAttachments: true);
         new SqliteBoardConnectionPool().Clear(repo.Root);
 
         // Assert
@@ -529,8 +530,8 @@ public sealed class PriorityRescaleBoardTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var existing = Add(board, "existing", priority: 70);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask existing = Add(board, "existing", priority: 70);
         SetStoredPriority(repo.Root, existing.Id, 150);
 
         var provider = new SingleIssueProvider();
@@ -543,7 +544,7 @@ public sealed class PriorityRescaleBoardTests
             Status = "Todo",
             Url = "https://github.com/acme/repo/issues/77",
         });
-        var service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
+        FleetSyncService service = TestBoards.SyncService(repo.Root, new SystemGitProbe(), provider);
         _ = service.Enable(new FleetSyncConfig
         {
             Enabled = false,
@@ -560,12 +561,12 @@ public sealed class PriorityRescaleBoardTests
         }, confirmed: true);
 
         // Act
-        var result = service.Now();
+        SyncRunResult result = service.Now();
 
         // Assert
         Assert.Equal(1, result.Imported);
         Assert.Equal(100, board.GetTask(existing.Id).Priority);
-        var imported = board.ListTasks().Single(task => task.Title == "imported");
+        FleetTask imported = board.ListTasks().Single(task => task.Title == "imported");
         Assert.Equal(PriorityScale.Default, imported.Priority);
         Assert.Equal(TaskStatus.Backlog, imported.Status);
     }
@@ -590,7 +591,7 @@ public sealed class PriorityRescaleBoardTests
         using var connection = new Microsoft.Data.Sqlite.SqliteConnection(
             $"Data Source={FleetRoot.BoardPath(root)}");
         connection.Open();
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "UPDATE tasks SET priority = $priority WHERE id = $id";
         command.Parameters.AddWithValue("$priority", priority);
         command.Parameters.AddWithValue("$id", taskId);

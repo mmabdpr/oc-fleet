@@ -30,7 +30,7 @@ public sealed class BoardSmokeTests : IDisposable
             TestClocks.Real(),
             new SystemGitProbe(),
             TestFiles.FileSystem);
-        var board = TestBoards.Open(_root);
+        FleetBoard board = TestBoards.Open(_root);
         _ = board.AddTask(new AddTaskRequest
         {
             Title = "Make a small change",
@@ -40,7 +40,7 @@ public sealed class BoardSmokeTests : IDisposable
         });
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.Equal(1, status.Counts.Ready);
@@ -64,14 +64,14 @@ public sealed class BoardSmokeTests : IDisposable
         var git = new SmokeGit();
         var files = new RecordingFileSystem();
         var processes = new SystemProcessRunner();
-        var board = TestBoards.Open(
+        FleetBoard board = TestBoards.Open(
             _root,
             new FileSystemAttachmentStore(_root),
             git,
             new SystemDeliveryProcess(processes, git),
             processes,
             files);
-        var task = board.AddTask(new AddTaskRequest
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "Claim through injected ports",
             Acceptance = "A worktree is provisioned",
@@ -80,7 +80,7 @@ public sealed class BoardSmokeTests : IDisposable
         });
 
         // Act
-        var claimed = board.ClaimNext("worker", "session-smoke");
+        FleetTask? claimed = board.ClaimNext("worker", "session-smoke");
 
         // Assert
         Assert.NotNull(claimed);
@@ -91,7 +91,7 @@ public sealed class BoardSmokeTests : IDisposable
         var worktree = board.WorktreePath(task.Id);
         Assert.Equal(worktree, claimed.Worktree);
         Assert.Equal(FleetBoard.BranchName(task.Id), claimed.Branch);
-        var call = Assert.Single(git.RunCalls);
+        (string Root, string[] Arguments) call = Assert.Single(git.RunCalls);
         Assert.Equal(
             ["worktree", "add", "-b", FleetBoard.BranchName(task.Id), worktree, "HEAD"],
             call.Arguments);

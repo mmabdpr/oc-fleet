@@ -29,7 +29,7 @@ public sealed class BoardQueryCoverageTests
         var handler = new BoardQueryHandler(port);
 
         // Act
-        var model = handler.Status();
+        BoardStatusReadModel model = handler.Status();
 
         // Assert
         Assert.Same(expected, model.Status);
@@ -39,12 +39,12 @@ public sealed class BoardQueryCoverageTests
     public void ListForwardsFiltersAndReturnsTasks()
     {
         // Arrange
-        var expected = new[] { FleetTaskFor("T-0001"), FleetTaskFor("T-0002") };
+        FleetTask[] expected = new[] { FleetTaskFor("T-0001"), FleetTaskFor("T-0002") };
         var port = new FakeReadPort { Tasks = expected };
         var handler = new BoardQueryHandler(port);
 
         // Act
-        var model = handler.List(
+        TaskListReadModel model = handler.List(
             TaskStatus.Ready,
             readyOnly: true,
             limit: 2,
@@ -64,12 +64,12 @@ public sealed class BoardQueryCoverageTests
     public void ShowForwardsOptionsAndReturnsTask()
     {
         // Arrange
-        var expected = FleetTaskFor("T-0003");
+        FleetTask expected = FleetTaskFor("T-0003");
         var port = new FakeReadPort { Task = expected };
         var handler = new BoardQueryHandler(port);
 
         // Act
-        var model = handler.Show("T-0003", includeReviews: true, includeAttachments: true);
+        TaskDetailReadModel model = handler.Show("T-0003", includeReviews: true, includeAttachments: true);
 
         // Assert
         Assert.Same(expected, model.Task);
@@ -82,7 +82,7 @@ public sealed class BoardQueryCoverageTests
     public void BoardCardsReturnCardReadModel()
     {
         // Arrange
-        var expected = new[]
+        BoardTask[] expected = new[]
         {
             new BoardTask(
                 "T-0001",
@@ -104,7 +104,7 @@ public sealed class BoardQueryCoverageTests
         var handler = new BoardQueryHandler(port);
 
         // Act
-        var model = handler.BoardCards();
+        BoardTasksReadModel model = handler.BoardCards();
 
         // Assert
         Assert.Same(expected, model.Tasks);
@@ -114,10 +114,10 @@ public sealed class BoardQueryCoverageTests
     public void ReadPortExposesOnlyReadOperations()
     {
         // Arrange
-        var methods = typeof(IBoardReadPort).GetMethods();
+        MethodInfo[] methods = typeof(IBoardReadPort).GetMethods();
 
         // Act
-        var nonReadMethods = methods
+        MethodInfo[] nonReadMethods = methods
             .Where(method => !method.Name.StartsWith("Read", StringComparison.Ordinal))
             .ToArray();
 
@@ -130,10 +130,10 @@ public sealed class BoardQueryCoverageTests
     public void QueryHandlerConstructorDependsOnlyOnReadPort()
     {
         // Arrange
-        var constructor = typeof(BoardQueryHandler).GetConstructors().Single();
+        ConstructorInfo constructor = typeof(BoardQueryHandler).GetConstructors().Single();
 
         // Act
-        var parameterTypes = constructor.GetParameters()
+        Type[] parameterTypes = constructor.GetParameters()
             .Select(parameter => parameter.ParameterType)
             .ToArray();
 
@@ -146,7 +146,7 @@ public sealed class BoardQueryCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = board.AddTask(new AddTaskRequest
         {
             Title = "Ready task",
@@ -156,7 +156,7 @@ public sealed class BoardQueryCoverageTests
         var adapter = new FleetBoardReadAdapter(board);
 
         // Act
-        var status = adapter.ReadStatus();
+        BoardStatus status = adapter.ReadStatus();
 
         // Assert
         Assert.Equal(repo.Root, status.Root);
@@ -168,7 +168,7 @@ public sealed class BoardQueryCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = board.AddTask(new AddTaskRequest
         {
             Title = "First ready",
@@ -184,7 +184,7 @@ public sealed class BoardQueryCoverageTests
         var adapter = new FleetBoardReadAdapter(board);
 
         // Act
-        var tasks = adapter.ReadTasks(
+        IReadOnlyList<FleetTask> tasks = adapter.ReadTasks(
             TaskStatus.Ready,
             readyOnly: true,
             limit: 1,
@@ -201,12 +201,12 @@ public sealed class BoardQueryCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
         var adapter = new FleetBoardReadAdapter(board);
 
         // Act
-        var task = adapter.ReadTask("T-0001", includeReviews: true, includeAttachments: true);
+        FleetTask task = adapter.ReadTask("T-0001", includeReviews: true, includeAttachments: true);
 
         // Assert
         Assert.Equal("T-0001", task.Id);
@@ -219,19 +219,19 @@ public sealed class BoardQueryCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
-        var parent = board.AddTask(new AddTaskRequest { Title = "Parent" });
-        var first = board.AddTask(new AddTaskRequest { Title = "First child", ParentId = parent.Id });
-        var second = board.AddTask(new AddTaskRequest { Title = "Second child", ParentId = parent.Id });
-        var grandchild = board.AddTask(new AddTaskRequest { Title = "Grandchild", ParentId = first.Id });
-        var unrelated = board.AddTask(new AddTaskRequest { Title = "Unrelated" });
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask parent = board.AddTask(new AddTaskRequest { Title = "Parent" });
+        FleetTask first = board.AddTask(new AddTaskRequest { Title = "First child", ParentId = parent.Id });
+        FleetTask second = board.AddTask(new AddTaskRequest { Title = "Second child", ParentId = parent.Id });
+        FleetTask grandchild = board.AddTask(new AddTaskRequest { Title = "Grandchild", ParentId = first.Id });
+        FleetTask unrelated = board.AddTask(new AddTaskRequest { Title = "Unrelated" });
         var handler = new BoardQueryHandler(new FleetBoardReadAdapter(board));
 
         // Act
-        var detail = handler.Show(parent.Id);
+        TaskDetailReadModel detail = handler.Show(parent.Id);
 
         // Assert
-        var children = Assert.IsAssignableFrom<IReadOnlyList<FleetTaskLink>>(detail.Task.Children);
+        IReadOnlyList<FleetTaskLink> children = Assert.IsType<IReadOnlyList<FleetTaskLink>>(detail.Task.Children, exactMatch: false);
         Assert.Equal(
             [first.Id, second.Id],
             children.Select(child => child.Id).Order(StringComparer.Ordinal));
@@ -250,11 +250,11 @@ public sealed class BoardQueryCoverageTests
         var adapter = new FleetBoardReadAdapter(TestBoards.Open(repo.Root));
 
         // Act
-        var exception = Record.Exception(
+        Exception exception = Record.Exception(
             () => adapter.ReadTask("T-9999", includeReviews: false, includeAttachments: false));
 
         // Assert
-        var fleetException = Assert.IsType<FleetException>(exception);
+        FleetException fleetException = Assert.IsType<FleetException>(exception);
         Assert.Equal("unknown_task", fleetException.Code);
     }
 
@@ -263,12 +263,12 @@ public sealed class BoardQueryCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = board.AddTask(new AddTaskRequest { Title = "First" });
         var adapter = new FleetBoardReadAdapter(board);
 
         // Act
-        var cards = adapter.ReadBoardCards();
+        IReadOnlyList<BoardTask> cards = adapter.ReadBoardCards();
 
         // Assert
         Assert.Single(cards);
@@ -286,10 +286,10 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = CliAdapter(repo, port);
+        Cli.FleetBoardAdapter adapter = CliAdapter(repo, port);
 
         // Act
-        var status = adapter.StatusSummary();
+        BoardStatus status = adapter.StatusSummary();
 
         // Assert
         Assert.Same(port.Status, status);
@@ -302,10 +302,10 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort { Tasks = [FleetTaskFor("T-0007")] };
-        var adapter = CliAdapter(repo, port);
+        Cli.FleetBoardAdapter adapter = CliAdapter(repo, port);
 
         // Act
-        var tasks = adapter.ListTasks(TaskStatus.Ready, ready: true, limit: 1);
+        IReadOnlyList<FleetTask> tasks = adapter.ListTasks(TaskStatus.Ready, ready: true, limit: 1);
 
         // Assert
         Assert.Same(port.Tasks, tasks);
@@ -321,10 +321,10 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = CliAdapter(repo, port);
+        Cli.FleetBoardAdapter adapter = CliAdapter(repo, port);
 
         // Act
-        var task = adapter.GetTask("T-0009", includeReviews: true);
+        FleetTask task = adapter.GetTask("T-0009", includeReviews: true);
 
         // Assert
         Assert.Same(port.Task, task);
@@ -339,7 +339,7 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = CliAdapter(repo, port);
+        Cli.FleetBoardAdapter adapter = CliAdapter(repo, port);
 
         // Act
         var output = adapter.Render("text");
@@ -355,10 +355,10 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
-        var status = adapter.StatusSummary();
+        BoardStatus status = adapter.StatusSummary();
 
         // Assert
         Assert.Same(port.Status, status);
@@ -371,10 +371,10 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort { Tasks = [FleetTaskFor("T-0007")] };
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
-        var tasks = adapter.ListTasks(
+        IReadOnlyList<FleetTask> tasks = adapter.ListTasks(
             TaskStatus.Ready,
             ready: true,
             limit: 1,
@@ -397,10 +397,10 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
-        var task = adapter.GetTask("T-0009", includeReviews: true, includeAttachments: true);
+        FleetTask task = adapter.GetTask("T-0009", includeReviews: true, includeAttachments: true);
 
         // Assert
         Assert.Same(port.Task, task);
@@ -416,10 +416,10 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
-        var cards = adapter.BoardTasks();
+        IReadOnlyList<BoardTask> cards = adapter.BoardTasks();
 
         // Assert
         Assert.Same(port.Cards, cards);
@@ -432,7 +432,7 @@ public sealed class BoardQueryCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var port = new FakeReadPort();
-        var adapter = EngineAdapter(repo, port);
+        Engine.FleetBoardAdapter adapter = EngineAdapter(repo, port);
 
         // Act
         var output = adapter.Render("text");
@@ -444,7 +444,7 @@ public sealed class BoardQueryCoverageTests
 
     private static OcFleet.Cli.FleetBoardAdapter CliAdapter(TempRepo repo, IBoardReadPort port)
     {
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         return new(
             board,
             new BoardQueryHandler(port),
@@ -455,7 +455,7 @@ public sealed class BoardQueryCoverageTests
 
     private static OcFleet.Engine.FleetBoardAdapter EngineAdapter(TempRepo repo, IBoardReadPort port)
     {
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         return new(
             board,
             new BoardQueryHandler(port),
