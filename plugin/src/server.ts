@@ -14,13 +14,14 @@ import {
     requestTickDecision,
     requestsLoopCompaction,
 } from "./loop-policy.ts"
-import type { LoopDecision } from "./loop-policy.ts"
+import type { LoopDecision, TickDecisionState } from "./loop-policy.ts"
 import { readLoopActivity, watchLoopStall, type LoopStallDeps, type LoopStallVerdict } from "./loop-stall.ts"
 import { createSessionAttachmentSource, createSessionClient, nodeClock, nodeEnginePorts, nodeIds } from "./ports.ts"
 import type {
     EngineClock,
     PluginFilesystem,
     PluginIds,
+    SessionClient,
     SessionForm,
     SessionHost,
     SessionModel,
@@ -95,7 +96,7 @@ import type {
 import { loadPluginVersion, withPluginVersion } from "./version.ts"
 
 type JsonObject = Record<string, unknown>
-type LoopStatus = {
+interface LoopStatus {
     ticks?: number
     phase?: string
     paused?: boolean
@@ -108,14 +109,34 @@ type LoopStatus = {
     context_limit?: number
     no_progress_backoff_seconds?: number
 }
-type ToolSchema = {
+interface TickPreflight {
+    initialized?: boolean
+    paused?: boolean
+    paused_reason?: string | null
+}
+
+interface TickFailure {
+    started: false
+    reason: string
+}
+
+/** The session adapter always supplies model retargeting; the port keeps it optional for hosts without it. */
+interface RetargetingSession extends SessionClient {
+    retargetModel(sessionID: string, model: SessionModel): Promise<boolean>
+}
+
+function retargetingSession(session: SessionClient): RetargetingSession {
+    return session as RetargetingSession
+}
+
+interface ToolSchema {
     type: "object"
     properties: Record<string, unknown>
     required?: string[]
     additionalProperties: false
 }
 
-type ToolEditor = {
+interface ToolEditor {
     namespace(input: { name: string; description: string }): void
     add(input: {
         name: string
@@ -123,6 +144,13 @@ type ToolEditor = {
         input: ToolSchema
         execute(input: unknown, context: { sessionID?: string }): Promise<{ content: string }>
     }): void
+}
+
+type ToolHandler = (input: unknown, context: { sessionID?: string }) => Promise<{ content: string }>
+
+interface FleetToolHandlers {
+    readonly runTool: (name: string) => ToolHandler
+    readonly runSyncTool: (name: string) => ToolHandler
 }
 
 /**
@@ -201,7 +229,7 @@ export function normalizeRemoteBoard(input: JsonObject): JsonObject {
 }
 
 /** Narrow session/storage/RPC/tool ports the server depends on at the OpenCode boundary. */
-export type FleetServerHost = {
+export interface FleetServerHost {
     location: {
         project?: { canonical?: string | null } | null
         directory: string
@@ -228,7 +256,7 @@ export type FleetServerHost = {
 }
 
 export type FleetServerRpcHandler = (input: unknown) => Promise<unknown>
-export type FleetServerRpcHandlers = {
+export interface FleetServerRpcHandlers {
     ping: FleetServerRpcHandler
     ensure: FleetServerRpcHandler
     call: FleetServerRpcHandler
@@ -241,7 +269,7 @@ export type FleetServerRpcHandlers = {
     restart_loop: FleetServerRpcHandler
 }
 
-export type FleetEnginePing = {
+export interface FleetEnginePing {
     ok: boolean
     root: string
     initialized: boolean
@@ -255,7 +283,7 @@ export type FleetEngineEnsure = FleetEnginePing & {
 }
 
 /** Narrow engine port used at the process boundary. */
-export type FleetEnginePort = {
+export interface FleetEnginePort {
     ensureCompatible(root?: string): Promise<void>
     call<T = unknown>(method: string, params?: Record<string, unknown>, root?: string): Promise<T>
     ping(root?: string): Promise<FleetEnginePing>
@@ -267,7 +295,7 @@ export type FleetEnginePort = {
     ): PluginLogTransportResult | Promise<PluginLogTransportResult>
 }
 
-export type FleetPluginLog = {
+export interface FleetPluginLog {
     enqueue(origin: PluginLogOrigin, record: unknown, root: string): boolean
 }
 
@@ -277,7 +305,7 @@ const LOOP_LEASE_RENEW_MS = 30_000
 type FleetInterval = ReturnType<typeof setInterval>
 
 /** Narrow cross-instance lease that serializes loop compaction per root. */
-export type MaintenanceLease = {
+export interface MaintenanceLease {
     /** Take the lease for `owner`; false when another owner holds a live lease. */
     tryAcquire(projectRoot: string, owner: string): boolean
     /** Remove the lease only when it still belongs to `owner`. */
@@ -285,7 +313,7 @@ export type MaintenanceLease = {
 }
 
 /** Injected collaborators and process ports for the plugin server. */
-export type FleetServerDeps = {
+export interface FleetServerDeps {
     engine(projectRoot: string): FleetEnginePort
     /** Raw `.fleet/config.json` text, or undefined when the file does not exist. */
     config(projectRoot: string): string | undefined
@@ -349,13 +377,74 @@ function methodNotCallable(method: string): Error & { code: string } {
     return error
 }
 
-export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDeps): Promise<() => void> {
-    const consoleOutput: FleetServerDeps["console"] = {
-        info: (line) => deps.console.info(scrubSessionIds(line)),
-        warn: (line) => deps.console.warn(scrubSessionIds(line)),
-        error: (line) => deps.console.error(scrubSessionIds(line)),
+function createConsoleOutput(target: FleetServerDeps["console"]): FleetServerDeps["console"] {
+    return {
+        info: (line: string) => {
+            target.info(scrubSessionIds(line))
+        },
+        warn: (line: string) => {
+            target.warn(scrubSessionIds(line))
+        },
+        error: (line: string) => {
+            target.error(scrubSessionIds(line))
+        },
     }
-    const root = ctx.location.project?.canonical || ctx.location.directory
+}
+
+function queryRpcHandlers(
+    handlers: Pick<FleetServerRpcHandlers, "ping" | "loop">,
+): Pick<FleetServerRpcHandlers, "ping" | "loop"> {
+    return {
+        ping: handlers.ping,
+        loop: handlers.loop,
+    }
+}
+
+function commandRpcHandlers(
+    handlers: Pick<
+        FleetServerRpcHandlers,
+        "ensure" | "call" | "gui_log" | "tui_log" | "tick" | "pause" | "resume" | "restart_loop"
+    >,
+): Pick<
+    FleetServerRpcHandlers,
+    "ensure" | "call" | "gui_log" | "tui_log" | "tick" | "pause" | "resume" | "restart_loop"
+> {
+    return {
+        ensure: handlers.ensure,
+        call: handlers.call,
+        gui_log: handlers.gui_log,
+        tui_log: handlers.tui_log,
+        tick: handlers.tick,
+        pause: handlers.pause,
+        resume: handlers.resume,
+        restart_loop: handlers.restart_loop,
+    }
+}
+
+function rpcHandlers(handlers: FleetServerRpcHandlers): FleetServerRpcHandlers {
+    const queries = queryRpcHandlers(handlers)
+    const commands = commandRpcHandlers(handlers)
+    return {
+        ping: queries.ping,
+        ensure: commands.ensure,
+        call: commands.call,
+        gui_log: commands.gui_log,
+        tui_log: commands.tui_log,
+        tick: commands.tick,
+        pause: commands.pause,
+        resume: commands.resume,
+        loop: queries.loop,
+        restart_loop: commands.restart_loop,
+    }
+}
+
+export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDeps): Promise<() => void> {
+    const consoleOutput: FleetServerDeps["console"] = createConsoleOutput(deps.console)
+    const canonicalRoot = ctx.location.project?.canonical
+    let root = ctx.location.directory
+    if (canonicalRoot) {
+        root = canonicalRoot
+    }
     const session = createSessionClient(ctx.session)
     const pluginLog: FleetPluginLog =
         deps.pluginLog ??
@@ -391,7 +480,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             },
             {
                 port: "engine",
-                trace: (record) => emit(projectRoot, record.event, record.attrs, { level: "trace" }),
+                trace: (record) => {
+                    emit(projectRoot, record.event, record.attrs, { level: "trace" })
+                },
             },
         )
         return {
@@ -399,8 +490,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 await traced.ensureCompatible(callRoot)
                 emit(projectRoot, "plugin.engine.lifecycle", { action: "ready" })
             },
-            call: traced.call,
-            ping: traced.ping,
+            call: <T = unknown>(method: string, params?: Record<string, unknown>, callRoot?: string) =>
+                traced.call<T>(method, params, callRoot),
+            ping: (callRoot?: string) => traced.ping(callRoot),
             ensure: async (callRoot) => {
                 const result = await traced.ensure(callRoot)
                 emit(projectRoot, "plugin.engine.lifecycle", { action: result.restarted ? "restart" : "ready" })
@@ -475,9 +567,12 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         } catch (error) {
             return keepLastGood("unreadable", "unreadable", error as Error)
         }
-        const decision = text === undefined ? undefined : evaluateConfig(text)
-        if (decision !== undefined && !decision.accepted) {
-            return keepLastGood("invalid_config", text as string, rejectedConfigError())
+        let decision: ReturnType<typeof evaluateConfig> | undefined = undefined
+        if (text !== undefined) {
+            decision = evaluateConfig(text)
+            if (!decision.accepted) {
+                return keepLastGood("invalid_config", text, rejectedConfigError())
+            }
         }
         try {
             const routing =
@@ -495,42 +590,45 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     // Model routing comes from the project's local configuration, never from
     // public agent frontmatter. A missing or invalid section is reported here
     // and fails each loop session creation with the same clear config error.
-    try {
-        const routing = resolveRouting(root)
-        await ctx.agent.transform((editor) => {
-            applyAgentModels(editor, routing)
-        })
-        for (const conflict of detectOverrides(routing, deps.overrides(root)).conflicts) {
-            consoleOutput.warn(
-                `[oc-fleet] ${conflict.source_path} conflicts with ${FLEET_CONFIG_PATH} agent_models` +
-                    `${conflict.role ? ` for ${conflict.role}` : ""}: ` +
-                    `${conflict.error ?? conflict.model}; the fleet configuration wins, remove the override.`,
-            )
-        }
-        const fingerprint = routingFingerprint(routing)
-        appliedRoutingByRoot.set(routingRootKey(root), fingerprint)
-        // Loop creation looks the applied routing up by the root it creates
-        // the loop for, and tool sessions report `location.directory`. Seed
-        // that spelling too so a canonical/session-root mismatch still finds
-        // the fingerprint this instance applied. A genuinely different root
-        // that this instance did not apply routing for stays unseeded.
-        const directoryRoot = ctx.location.directory.trim()
-        if (directoryRoot.length > 0) {
-            appliedRoutingByRoot.set(routingRootKey(directoryRoot), fingerprint)
-        }
-        // Seed the status fingerprint only when this root already has a tracked
-        // loop; a fresh root records it when the tick creates the loop.
-        const tracked = await ctx.storage.get(sessionKeyFor(root)).catch(() => undefined)
-        if (typeof tracked === "string" && tracked.length > 0) {
-            try {
-                await ctx.storage.set(loopRoutingMarkerKey(root), fingerprint)
-            } catch (error) {
-                consoleOutput.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
+    const seedStartupRouting = async (): Promise<void> => {
+        try {
+            const routing = resolveRouting(root)
+            await ctx.agent.transform((editor) => {
+                applyAgentModels(editor, routing)
+            })
+            for (const conflict of detectOverrides(routing, deps.overrides(root)).conflicts) {
+                consoleOutput.warn(
+                    `[oc-fleet] ${conflict.source_path} conflicts with ${FLEET_CONFIG_PATH} agent_models` +
+                        `${conflict.role ? ` for ${conflict.role}` : ""}: ` +
+                        `${String(conflict.error ?? conflict.model)}; the fleet configuration wins, remove the override.`,
+                )
             }
+            const fingerprint = routingFingerprint(routing)
+            appliedRoutingByRoot.set(routingRootKey(root), fingerprint)
+            // Loop creation looks the applied routing up by the root it creates
+            // the loop for, and tool sessions report `location.directory`. Seed
+            // that spelling too so a canonical/session-root mismatch still finds
+            // the fingerprint this instance applied. A genuinely different root
+            // that this instance did not apply routing for stays unseeded.
+            const directoryRoot = ctx.location.directory.trim()
+            if (directoryRoot.length > 0) {
+                appliedRoutingByRoot.set(routingRootKey(directoryRoot), fingerprint)
+            }
+            // Seed the status fingerprint only when this root already has a tracked
+            // loop; a fresh root records it when the tick creates the loop.
+            const tracked = await ctx.storage.get(sessionKeyFor(root)).catch(() => undefined)
+            if (typeof tracked === "string" && tracked.length > 0) {
+                try {
+                    await ctx.storage.set(loopRoutingMarkerKey(root), fingerprint)
+                } catch (error) {
+                    consoleOutput.warn(`[oc-fleet] could not record the agent routing fingerprint: ${message(error)}`)
+                }
+            }
+        } catch (error) {
+            consoleOutput.warn(`[oc-fleet] agent models are not configured: ${message(error)}`)
         }
-    } catch (error) {
-        consoleOutput.warn(`[oc-fleet] agent models are not configured: ${message(error)}`)
     }
+    await seedStartupRouting()
 
     // The engine child is shared by every project root in this server. Each
     // request carries its own root so one process can serve all workspaces.
@@ -632,7 +730,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const validParent = async (
         projectRoot: string,
         parentSessionID: string | undefined,
-        loopIDs: ReadonlyArray<string>,
+        loopIDs: readonly string[],
     ): Promise<string | undefined> => {
         if (!parentSessionID) {
             return undefined
@@ -646,7 +744,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
 
     const orchestratorSession = async (
         projectRoot: string,
-        loopIDs: ReadonlyArray<string>,
+        loopIDs: readonly string[],
     ): Promise<string | undefined> => {
         try {
             let response = await session.list({
@@ -803,12 +901,29 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             const last = [...messages]
                 .reverse()
                 .find((entry) => entry.type === "assistant" && entry.tokens !== undefined)
-            if (!last || last.type !== "assistant" || !last.tokens) return 0
+            if (last?.type !== "assistant" || !last.tokens) return 0
             const tokens = last.tokens
             return (tokens.input ?? 0) + (tokens.cache?.read ?? 0) + (tokens.output ?? 0) + (tokens.reasoning ?? 0)
         } catch (error) {
             consoleOutput.warn(`[oc-fleet] could not read loop context usage: ${logMessage(error, sessionID)}`)
             return null
+        }
+    }
+
+    const observeLastMessage = async (sessionID: string): Promise<{ type: string | null; text: string | null }> => {
+        try {
+            const messages = await session.context(sessionID)
+            const last = messages.at(-1)
+            if (last === undefined) {
+                return { type: null, text: null }
+            }
+            return {
+                type: last.type,
+                text: last.type === "user" ? last.text.slice(0, 200) : null,
+            }
+        } catch (error) {
+            consoleOutput.warn(`[oc-fleet] could not read loop messages: ${logMessage(error, sessionID)}`)
+            return { type: null, text: null }
         }
     }
 
@@ -821,30 +936,17 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             } catch (error) {
                 consoleOutput.warn(`[oc-fleet] could not read loop forms: ${logMessage(error, sessionID)}`)
             }
-            let lastType: string | null = null
-            let lastText: string | null = null
-            if (includeMessages) {
-                try {
-                    const messages = await session.context(sessionID)
-                    const last = messages[messages.length - 1]
-                    if (last) {
-                        lastType = last.type
-                        if (last.type === "user") {
-                            lastText = last.text.slice(0, 200)
-                        }
-                    }
-                } catch (error) {
-                    consoleOutput.warn(`[oc-fleet] could not read loop messages: ${logMessage(error, sessionID)}`)
-                }
-            }
+            const last: { type: string | null; text: string | null } = includeMessages
+                ? await observeLastMessage(sessionID)
+                : { type: null, text: null }
             return {
                 exists: true,
                 busy: info.time.busy ?? null,
                 idle: info.time.idle ?? null,
                 pending_forms: forms.length,
                 form_title: forms[0]?.title ?? null,
-                last_message_type: lastType,
-                last_message_text: lastText,
+                last_message_type: last.type,
+                last_message_text: last.text,
             }
         } catch (error) {
             consoleOutput.warn(`[oc-fleet] could not inspect loop session: ${logMessage(error, sessionID)}`)
@@ -876,14 +978,14 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
      */
     const reportReleased = (projectRoot: string, recovered: readonly RecoveredOwner[]): string[] => {
         const released = recovered.filter((task) => task.cause === "dead_owner_requeued")
-        released.forEach((task) =>
+        released.forEach((task) => {
             emit(
                 projectRoot,
                 "plugin.tick",
                 { action: task.status === "blocked" ? "dead_owner_blocked" : "dead_owner_requeued" },
                 { task: task.id },
-            ),
-        )
+            )
+        })
         return released.filter((task) => task.status !== "blocked").map((task) => task.id)
     }
 
@@ -982,7 +1084,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     ): Promise<boolean> => {
         try {
             consoleOutput.info(
-                `[oc-fleet] full-compacting loop session at ${usage} context tokens; keeping the same session`,
+                `[oc-fleet] full-compacting loop session at ${String(usage)} context tokens; keeping the same session`,
             )
             await session.compact(sessionID)
             await session.wait(sessionID)
@@ -1035,6 +1137,50 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
+    const pausedCompactionPlan = async (
+        projectRoot: string,
+    ): Promise<{ sessionID: string; usage: number } | undefined> => {
+        let status: LoopStatus | undefined
+        try {
+            status = await enginePort(projectRoot).call<LoopStatus | undefined>("loop_status", {}, projectRoot)
+        } catch (error) {
+            consoleOutput.warn(`[oc-fleet] could not read loop status for context maintenance: ${message(error)}`)
+            return undefined
+        }
+        if (status?.paused !== true || typeof status.context_limit !== "number" || status.context_limit <= 0) {
+            return undefined
+        }
+        const sessionID = await existingLoopSession(projectRoot)
+        if (!sessionID) {
+            return undefined
+        }
+        const usage = await contextTokens(sessionID)
+        if (usage === null || usage < status.context_limit) {
+            return undefined
+        }
+        const observation = await observeSession(sessionID)
+        let decision: LoopDecision | undefined
+        try {
+            decision = await enginePort(projectRoot).call<LoopDecision>(
+                "loop_decision",
+                {
+                    force: false,
+                    context_tokens: usage,
+                    session: observation,
+                    compaction_failed: false,
+                },
+                projectRoot,
+            )
+        } catch (error) {
+            consoleOutput.warn(`[oc-fleet] could not evaluate paused loop context: ${logMessage(error, sessionID)}`)
+            return undefined
+        }
+        if (!requestsLoopCompaction(decision)) {
+            return undefined
+        }
+        return { sessionID, usage }
+    }
+
     // Context maintenance is not tick admission. While paused the engine denies
     // the ticker claim, so every poll still bounds an existing loop session
     // without creating one, prompting the loop, or touching board work.
@@ -1051,42 +1197,8 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
         maintainingByRoot.add(projectRoot)
         try {
-            let status: LoopStatus | undefined
-            try {
-                status = await enginePort(projectRoot).call<LoopStatus>("loop_status", {}, projectRoot)
-            } catch (error) {
-                consoleOutput.warn(`[oc-fleet] could not read loop status for context maintenance: ${message(error)}`)
-                return
-            }
-            if (status?.paused !== true || typeof status.context_limit !== "number" || status.context_limit <= 0) {
-                return
-            }
-            const sessionID = await existingLoopSession(projectRoot)
-            if (!sessionID) {
-                return
-            }
-            const usage = await contextTokens(sessionID)
-            if (usage === null || usage < status.context_limit) {
-                return
-            }
-            const session = await observeSession(sessionID)
-            let decision: LoopDecision | undefined
-            try {
-                decision = await enginePort(projectRoot).call<LoopDecision>(
-                    "loop_decision",
-                    {
-                        force: false,
-                        context_tokens: usage,
-                        session,
-                        compaction_failed: false,
-                    },
-                    projectRoot,
-                )
-            } catch (error) {
-                consoleOutput.warn(`[oc-fleet] could not evaluate paused loop context: ${logMessage(error, sessionID)}`)
-                return
-            }
-            if (!requestsLoopCompaction(decision)) {
+            const plan = await pausedCompactionPlan(projectRoot)
+            if (!plan) {
                 return
             }
             // Take the lease only when there is a compaction to run, so polls
@@ -1098,7 +1210,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             let compactionError: unknown
             let compacted: boolean
             try {
-                compacted = await compactLoopSession(sessionID, usage, (error) => {
+                compacted = await compactLoopSession(plan.sessionID, plan.usage, (error) => {
                     compactionError = error
                 })
             } finally {
@@ -1108,7 +1220,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                 maintenanceFailures.delete(projectRoot)
                 return
             }
-            const text = logMessage(compactionError, sessionID)
+            const text = logMessage(compactionError, plan.sessionID)
             const failures = (previousFailure?.failures ?? 0) + 1
             maintenanceFailures.set(projectRoot, {
                 failures,
@@ -1270,7 +1382,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     const loopModelRecoveryDeps: LoopModelRecoveryDeps = {
         ...loopModelStatusDeps,
         lease: loopLease,
-        retargetModel: (sessionID, model) => session.retargetModel!(sessionID, model),
+        retargetModel: (sessionID, model) => retargetingSession(session).retargetModel(sessionID, model),
         applyAgentModels: applyRouting,
         resolveParent: resolveLoopParent,
         rememberSession: rememberSession,
@@ -1392,7 +1504,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         recordOutcome: async (projectRoot, sessionID, outcome) => {
             await enginePort(projectRoot).call("loop_stall_outcome", { session: sessionID, outcome }, projectRoot)
         },
-        warn: (line) => consoleOutput.warn(line),
+        warn: (line) => {
+            consoleOutput.warn(line)
+        },
     }
 
     const loopModelStatusFor = (projectRoot: string) => describeLoopModel(projectRoot, loopModelStatusDeps)
@@ -1457,31 +1571,29 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return ensureLoopSession(projectRoot, parentSessionID, loopSessionDeps)
     }
 
-    const runTick = async (projectRoot: string, force = false, parentSessionID?: string) => {
-        if (disposed) {
-            emit(projectRoot, "plugin.tick", { action: "skip" })
-            return { started: false, reason: "plugin is unloading" }
+    const admitOwners = async (projectRoot: string): Promise<void> => {
+        // Reconcile owners before admission so a dead owner is released even
+        // when it is the only task in flight and nothing else is actionable.
+        // A result is kept until a tick report consumes it, even when this tick
+        // never starts the loop, so a release is never lost between polls.
+        const admissionOwners = await reconcileOwnersSafely(projectRoot)
+        const released = ((admissionOwners.owners as OwnerReport[] | undefined) ?? []).some(
+            (owner) => owner.disposition === "requeued" || owner.disposition === "blocked",
+        )
+        if (released) {
+            admissionOwnersByRoot.set(projectRoot, mergeAdmissionOwners(projectRoot, admissionOwners))
         }
-        if (tickRunningByRoot.get(projectRoot)) {
-            emit(projectRoot, "plugin.tick", { action: "skip" })
-            return { started: false, reason: "a fleet tick is already running" }
-        }
+    }
 
-        tickRunningByRoot.set(projectRoot, true)
-        emit(projectRoot, "plugin.tick", { action: "tick" })
-        const tickEngine = enginePort(projectRoot)
-        const fail = (reason: string) => {
-            tickRunningByRoot.set(projectRoot, false)
-            return { started: false, reason }
-        }
-
-        let preflight: { initialized?: boolean; paused?: boolean; paused_reason?: string | null } | undefined
+    const admitTickPreflight = async (
+        projectRoot: string,
+        tickEngine: FleetEnginePort,
+        force: boolean,
+        fail: (reason: string) => TickFailure,
+    ): Promise<TickFailure | undefined> => {
+        let preflight: TickPreflight | undefined
         try {
-            preflight = await tickEngine.call<{
-                initialized?: boolean
-                paused?: boolean
-                paused_reason?: string | null
-            }>("loop_preflight", {}, projectRoot)
+            preflight = await tickEngine.call<TickPreflight | undefined>("loop_preflight", {}, projectRoot)
         } catch (error) {
             return fail(message(error))
         }
@@ -1498,106 +1610,136 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             }
             return fail(pausedMessage(preflight.paused_reason))
         }
+        return undefined
+    }
 
-        // Reconcile owners before admission so a dead owner is released even
-        // when it is the only task in flight and nothing else is actionable.
-        // A result is kept until a tick report consumes it, even when this tick
-        // never starts the loop, so a release is never lost between polls.
-        const admissionOwners = await reconcileOwnersSafely(projectRoot)
-        const released = ((admissionOwners.owners as OwnerReport[] | undefined) ?? []).some(
-            (owner) => owner.disposition === "requeued" || owner.disposition === "blocked",
-        )
-        if (released) {
-            admissionOwnersByRoot.set(projectRoot, mergeAdmissionOwners(projectRoot, admissionOwners))
-        }
-
-        let sessionID: string
+    const requestLoopDecision = async (
+        projectRoot: string,
+        tickEngine: FleetEnginePort,
+        force: boolean,
+        sessionID: string,
+        request: { readonly compactionFailed: boolean },
+        fail: (reason: string) => TickFailure,
+    ): Promise<{ ok: true; decision: LoopDecision; usage: number | null } | { ok: false; failure: TickFailure }> => {
+        const usage = await contextTokens(sessionID)
+        const session = await observeSession(sessionID)
         try {
-            sessionID = await ensureLoopSessionFor(projectRoot, parentSessionID)
+            const decision = await tickEngine.call<LoopDecision>(
+                "loop_decision",
+                {
+                    force,
+                    context_tokens: usage,
+                    session,
+                    compaction_failed: request.compactionFailed,
+                },
+                projectRoot,
+            )
+            return { ok: true, decision, usage }
         } catch (error) {
-            return fail(message(error))
+            return { ok: false, failure: fail(message(error)) }
         }
+    }
 
-        let state = initialTickDecisionState
+    const compactTickSession = async (
+        projectRoot: string,
+        sessionID: string,
+        usage: number | null,
+        fail: (reason: string) => TickFailure,
+    ): Promise<{ ok: true; compacted: boolean } | { ok: false; failure: TickFailure }> => {
+        // The same lease serializes this admission compaction against
+        // paused maintenance and other plugin instances.
+        const releaseLease = acquireMaintenanceLease(projectRoot)
+        if (!releaseLease) {
+            return { ok: false, failure: fail("the loop context is being compacted by another plugin instance") }
+        }
+        let compacted: boolean
+        try {
+            compacted = await compactLoopSession(sessionID, usage ?? 0)
+        } finally {
+            try {
+                releaseLease()
+            } catch (error) {
+                consoleOutput.warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
+            }
+        }
+        return { ok: true, compacted }
+    }
+
+    const rotateTickSession = async (
+        projectRoot: string,
+        parentSessionID: string | undefined,
+        exhaustedSessionID: string,
+        reason: string,
+        fail: (reason: string) => TickFailure,
+    ): Promise<{ ok: true; sessionID: string } | { ok: false; failure: TickFailure }> => {
+        consoleOutput.info(`[oc-fleet] engine requested loop rotation: ${reason}`)
+        try {
+            // Retire and recreate under one lease hold so no other caller
+            // can create a loop between the two steps.
+            resolveRouting(projectRoot)
+            const sessionID = await rotateLoopSession(
+                projectRoot,
+                parentSessionID,
+                () => retireSession(projectRoot, exhaustedSessionID),
+                loopSessionDeps,
+            )
+            return { ok: true, sessionID }
+        } catch (error) {
+            consoleOutput.warn(`[oc-fleet] loop rotation failed: ${message(error)}`)
+            return { ok: false, failure: fail(message(error)) }
+        }
+    }
+
+    const admitLoopSession = async (
+        projectRoot: string,
+        tickEngine: FleetEnginePort,
+        force: boolean,
+        parentSessionID: string | undefined,
+        initialSessionID: string,
+        fail: (reason: string) => TickFailure,
+    ): Promise<{ ok: true; sessionID: string } | { ok: false; failure: TickFailure }> => {
+        let sessionID = initialSessionID
+        let state: TickDecisionState = initialTickDecisionState
         let lastReason: string | undefined
         for (;;) {
             const request = requestTickDecision(state, lastReason)
             if (request.kind === "fail") {
-                return fail(request.reason)
+                return { ok: false, failure: fail(request.reason) }
             }
-            const usage = await contextTokens(sessionID)
-            const session = await observeSession(sessionID)
-            let decision: LoopDecision
-            try {
-                decision = await tickEngine.call<LoopDecision>(
-                    "loop_decision",
-                    {
-                        force,
-                        context_tokens: usage,
-                        session,
-                        compaction_failed: request.compactionFailed,
-                    },
-                    projectRoot,
-                )
-            } catch (error) {
-                return fail(message(error))
-            }
-
-            const step = classifyTickDecision(state, decision)
-            lastReason = decision.reason
-
+            const evaluated = await requestLoopDecision(projectRoot, tickEngine, force, sessionID, request, fail)
+            if (!evaluated.ok) return evaluated
+            const step = classifyTickDecision(state, evaluated.decision)
+            lastReason = evaluated.decision.reason
             if (step.kind === "compact") {
-                // The same lease serializes this admission compaction against
-                // paused maintenance and other plugin instances.
-                const releaseLease = acquireMaintenanceLease(projectRoot)
-                if (!releaseLease) {
-                    return fail("the loop context is being compacted by another plugin instance")
-                }
-                let compacted: boolean
-                try {
-                    compacted = await compactLoopSession(sessionID, usage ?? 0)
-                } finally {
-                    try {
-                        releaseLease()
-                    } catch (error) {
-                        consoleOutput.warn(`[oc-fleet] cannot release the loop maintenance lease: ${message(error)}`)
-                    }
-                }
-                state = recordCompactionResult(step.state, compacted)
+                const compacted = await compactTickSession(projectRoot, sessionID, evaluated.usage, fail)
+                if (!compacted.ok) return compacted
+                state = recordCompactionResult(step.state, compacted.compacted)
                 continue
             }
-
             if (step.kind === "rotate") {
-                consoleOutput.info(`[oc-fleet] engine requested loop rotation: ${step.reason}`)
-                const exhausted = sessionID
-                try {
-                    // Retire and recreate under one lease hold so no other caller
-                    // can create a loop between the two steps.
-                    resolveRouting(projectRoot)
-                    sessionID = await rotateLoopSession(
-                        projectRoot,
-                        parentSessionID,
-                        () => retireSession(projectRoot, exhausted),
-                        loopSessionDeps,
-                    )
-                } catch (error) {
-                    consoleOutput.warn(`[oc-fleet] loop rotation failed: ${message(error)}`)
-                    return fail(message(error))
-                }
+                const rotated = await rotateTickSession(projectRoot, parentSessionID, sessionID, step.reason, fail)
+                if (!rotated.ok) return rotated
+                sessionID = rotated.sessionID
                 state = step.state
                 continue
             }
-
             if (step.kind === "fail") {
-                return fail(step.reason)
+                return { ok: false, failure: fail(step.reason) }
             }
-
             break
         }
+        return { ok: true, sessionID }
+    }
 
-        let latest: { initialized?: boolean; paused?: boolean; paused_reason?: string | null } | undefined
+    const verifyTickAdmission = async (
+        projectRoot: string,
+        tickEngine: FleetEnginePort,
+        force: boolean,
+        fail: (reason: string) => TickFailure,
+    ): Promise<TickFailure | undefined> => {
+        let latest: TickPreflight | undefined
         try {
-            latest = await tickEngine.call("loop_preflight", {}, projectRoot)
+            latest = await tickEngine.call<TickPreflight | undefined>("loop_preflight", {}, projectRoot)
         } catch (error) {
             return fail(message(error))
         }
@@ -1606,6 +1748,50 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
         if (latest?.paused && !force) {
             return fail(pausedMessage(latest.paused_reason))
+        }
+        return undefined
+    }
+
+    const runTick = async (projectRoot: string, force = false, parentSessionID?: string) => {
+        if (disposed) {
+            emit(projectRoot, "plugin.tick", { action: "skip" })
+            return { started: false, reason: "plugin is unloading" }
+        }
+        if (tickRunningByRoot.get(projectRoot)) {
+            emit(projectRoot, "plugin.tick", { action: "skip" })
+            return { started: false, reason: "a fleet tick is already running" }
+        }
+
+        tickRunningByRoot.set(projectRoot, true)
+        emit(projectRoot, "plugin.tick", { action: "tick" })
+        const tickEngine = enginePort(projectRoot)
+        const fail = (reason: string): TickFailure => {
+            tickRunningByRoot.set(projectRoot, false)
+            return { started: false, reason }
+        }
+
+        const preflightFailure = await admitTickPreflight(projectRoot, tickEngine, force, fail)
+        if (preflightFailure) {
+            return preflightFailure
+        }
+        await admitOwners(projectRoot)
+
+        let sessionID: string
+        try {
+            sessionID = await ensureLoopSessionFor(projectRoot, parentSessionID)
+        } catch (error) {
+            return fail(message(error))
+        }
+
+        const admitted = await admitLoopSession(projectRoot, tickEngine, force, parentSessionID, sessionID, fail)
+        if (!admitted.ok) {
+            return admitted.failure
+        }
+        sessionID = admitted.sessionID
+
+        const latestFailure = await verifyTickAdmission(projectRoot, tickEngine, force, fail)
+        if (latestFailure) {
+            return latestFailure
         }
 
         if (retiredSessions.has(sessionID)) {
@@ -1761,6 +1947,23 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
+    const loopStatusFields = (status: LoopStatus | undefined): Record<string, unknown> => {
+        const fields: Record<string, unknown> = {}
+        if (status?.waiting_for) {
+            fields.waiting_for = status.waiting_for
+        }
+        if (typeof status?.paused_reason === "string") {
+            fields.paused_reason = status.paused_reason
+        }
+        if (status?.next_tick_at) {
+            fields.next_tick_at = status.next_tick_at
+        }
+        if (status?.last_tick_at) {
+            fields.last_tick_at = status.last_tick_at
+        }
+        return fields
+    }
+
     const loopInfo = async (projectRoot: string) => {
         const sessionID = await existingLoopSession(projectRoot)
         if (!sessionID) {
@@ -1783,18 +1986,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
             running: tickRunningByRoot.get(projectRoot) === true || phase === "working",
             phase,
             ticks: status?.ticks ?? 0,
-        }
-        if (status?.waiting_for) {
-            result.waiting_for = status.waiting_for
-        }
-        if (typeof status?.paused_reason === "string") {
-            result.paused_reason = status.paused_reason
-        }
-        if (status?.next_tick_at) {
-            result.next_tick_at = status.next_tick_at
-        }
-        if (status?.last_tick_at) {
-            result.last_tick_at = status.last_tick_at
+            ...loopStatusFields(status),
         }
         const parent = await loopParentFor(projectRoot, info)
         if (parent) {
@@ -1817,7 +2009,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     ) => {
         const paused = await deps
             .engine(projectRoot)
-            .call<{ paused_reason?: string | null }>("loop_pause", reason ? { reason } : {}, projectRoot)
+            .call<{ paused_reason?: string | null } | undefined>("loop_pause", reason ? { reason } : {}, projectRoot)
         const pausedReason = typeof paused?.paused_reason === "string" ? paused.paused_reason : undefined
         // The pause is already recorded. A failed loop inspection must not turn
         // a successful pause into an error response, or the user may retry a
@@ -1851,11 +2043,9 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }
 
     const resumeFleet = async (projectRoot: string) => {
-        const resumed = await enginePort(projectRoot).call<{ paused?: boolean; paused_reason?: string | null }>(
-            "loop_resume",
-            {},
-            projectRoot,
-        )
+        const resumed = await enginePort(projectRoot).call<
+            { paused?: boolean; paused_reason?: string | null } | undefined
+        >("loop_resume", {}, projectRoot)
         // Resume only clears the manual marker; report the effective state so a
         // scheduled peak-hour pause is not announced as resumed.
         const reason = typeof resumed?.paused_reason === "string" ? resumed.paused_reason : undefined
@@ -1882,7 +2072,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
-    const traceRpc = <T>(method: string, handler: (input: unknown) => Promise<T>) => {
+    const traceRpc = <T>(method: string, handler: (input: unknown) => T | Promise<T>) => {
         return async (input: unknown): Promise<T> => {
             // The legacy log tombstone is side-effect free: it emits no RPC
             // record and does not read or mutate the project root.
@@ -1923,7 +2113,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
     }
 
-    const acceptLogBatch = async (origin: "gui" | "tui", input: unknown): Promise<{ accepted: number }> => {
+    const acceptLogBatch = (origin: "gui" | "tui", input: unknown): { accepted: number } => {
         const projectRoot = rpcRoot(input)
         const records = (input as { records?: unknown }).records
         if (!Array.isArray(records) || records.length > 64) {
@@ -1936,92 +2126,95 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         return { accepted }
     }
 
-    const registration = await ctx.rpc.register(FleetRpc, {
-        ping: traceRpc("ping", async (input) => {
-            const projectRoot = rpcRoot(input)
-            try {
-                const ping = await enginePort(projectRoot).ping(projectRoot)
-                return {
-                    ok: ping.ok,
-                    root: ping.root || projectRoot,
-                    initialized: ping.initialized,
-                    version: ping.version,
-                    protocol: ping.protocol,
-                    engine: "running",
-                    plugin_version: pluginVersion,
+    const registration = await ctx.rpc.register(
+        FleetRpc,
+        rpcHandlers({
+            ping: traceRpc("ping", async (input) => {
+                const projectRoot = rpcRoot(input)
+                try {
+                    const ping = await enginePort(projectRoot).ping(projectRoot)
+                    return {
+                        ok: ping.ok,
+                        root: ping.root || projectRoot,
+                        initialized: ping.initialized,
+                        version: ping.version,
+                        protocol: ping.protocol,
+                        engine: "running",
+                        plugin_version: pluginVersion,
+                    }
+                } catch (error) {
+                    return {
+                        ok: false,
+                        root: projectRoot,
+                        initialized: false,
+                        engine: message(error),
+                        plugin_version: pluginVersion,
+                    }
                 }
-            } catch (error) {
-                return {
-                    ok: false,
-                    root: projectRoot,
-                    initialized: false,
-                    engine: message(error),
-                    plugin_version: pluginVersion,
-                }
-            }
-        }),
-        ensure: traceRpc("ensure", async (input) => {
-            const projectRoot = rpcRoot(input)
-            return withPluginVersion(
-                stripCapabilities(await enginePort(projectRoot).ensure(projectRoot)),
-                pluginVersion,
-            )
-        }),
-        call: traceRpc("call", async (input) => {
-            const { method, params } = input as { method: string; params?: JsonObject }
-            if (method === "log_ingest" || method === "gui_log" || method === "tui_log") {
-                throw methodNotCallable(method)
-            }
-            if (method === "log") {
-                return { result: { ok: true } }
-            }
-            const projectRoot = rpcRoot(input)
-            let result: unknown
-            if (method === "ensure") {
-                result = withPluginVersion(
+            }),
+            ensure: traceRpc("ensure", async (input) => {
+                const projectRoot = rpcRoot(input)
+                return withPluginVersion(
                     stripCapabilities(await enginePort(projectRoot).ensure(projectRoot)),
                     pluginVersion,
                 )
-            } else {
-                const called = await enginePort(projectRoot).call(method, params ?? {}, projectRoot)
-                result =
-                    method === "ping" && typeof called === "object" && called !== null
-                        ? stripCapabilities(called)
-                        : called
-            }
-            if (method === "status" && typeof result === "object" && result !== null) {
-                return {
-                    result: withPluginVersion(result as Record<string, unknown>, pluginVersion),
+            }),
+            call: traceRpc("call", async (input) => {
+                const { method, params } = input as { method: string; params?: JsonObject }
+                if (method === "log_ingest" || method === "gui_log" || method === "tui_log") {
+                    throw methodNotCallable(method)
                 }
-            }
-            return { result }
+                if (method === "log") {
+                    return { result: { ok: true } }
+                }
+                const projectRoot = rpcRoot(input)
+                let result: unknown
+                if (method === "ensure") {
+                    result = withPluginVersion(
+                        stripCapabilities(await enginePort(projectRoot).ensure(projectRoot)),
+                        pluginVersion,
+                    )
+                } else {
+                    const called = await enginePort(projectRoot).call(method, params ?? {}, projectRoot)
+                    result =
+                        method === "ping" && typeof called === "object" && called !== null
+                            ? stripCapabilities(called)
+                            : called
+                }
+                if (method === "status" && typeof result === "object" && result !== null) {
+                    return {
+                        result: withPluginVersion(result as Record<string, unknown>, pluginVersion),
+                    }
+                }
+                return { result }
+            }),
+            gui_log: traceRpc("gui_log", (input) => acceptLogBatch("gui", input)),
+            tui_log: traceRpc("tui_log", (input) => acceptLogBatch("tui", input)),
+            tick: traceRpc("tick", async (input) => {
+                const { force, parent } = input as { force?: boolean; parent?: string }
+                const projectRoot = rpcRoot(input)
+                return await runTick(projectRoot, force ?? false, parent)
+            }),
+            pause: traceRpc("pause", async (input) => {
+                return await pauseFleet(rpcRoot(input))
+            }),
+            resume: traceRpc("resume", async (input) => {
+                return await resumeFleet(rpcRoot(input))
+            }),
+            loop: traceRpc("loop", async (input) => {
+                const projectRoot = rpcRoot(input)
+                return await loopInfo(projectRoot)
+            }),
+            restart_loop: traceRpc("restart_loop", async (input) => {
+                const { expected_session: expected, parent } = input as { expected_session?: string; parent?: string }
+                const projectRoot = rpcRoot(input)
+                const result = await restartLoopFor(projectRoot, parent, expected)
+                // A replaced loop may have orphaned workers; reconcile them now.
+                const owners = result.action === "restarted" ? await reconcileOwnersSafely(projectRoot) : {}
+                return { ...result, ...owners }
+            }),
         }),
-        gui_log: traceRpc("gui_log", async (input) => await acceptLogBatch("gui", input)),
-        tui_log: traceRpc("tui_log", async (input) => await acceptLogBatch("tui", input)),
-        tick: traceRpc("tick", async (input) => {
-            const { force, parent } = input as { force?: boolean; parent?: string }
-            const projectRoot = rpcRoot(input)
-            return await runTick(projectRoot, force ?? false, parent)
-        }),
-        pause: traceRpc("pause", async (input) => {
-            return await pauseFleet(rpcRoot(input))
-        }),
-        resume: traceRpc("resume", async (input) => {
-            return await resumeFleet(rpcRoot(input))
-        }),
-        loop: traceRpc("loop", async (input) => {
-            const projectRoot = rpcRoot(input)
-            return await loopInfo(projectRoot)
-        }),
-        restart_loop: traceRpc("restart_loop", async (input) => {
-            const { expected_session: expected, parent } = input as { expected_session?: string; parent?: string }
-            const projectRoot = rpcRoot(input)
-            const result = await restartLoopFor(projectRoot, parent, expected)
-            // A replaced loop may have orphaned workers; reconcile them now.
-            const owners = result.action === "restarted" ? await reconcileOwnersSafely(projectRoot) : {}
-            return { ...result, ...owners }
-        }),
-    })
+    )
 
     const guardRegistration =
         typeof ctx.tool.hook === "function"
@@ -2039,10 +2232,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
                   })
             : undefined
 
-    const sessionRoot = async (requestSession?: string): Promise<string> => {
-        if (!requestSession) {
-            throw new Error("fleet tool request is missing its session")
-        }
+    const sessionRoot = async (requestSession: string): Promise<string> => {
         try {
             const info = await session.get(requestSession)
             const directory = info.location?.directory
@@ -2055,153 +2245,201 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         throw new Error(`fleet tool session ${requestSession} has no project root`)
     }
 
+    const pauseOrResumeTool = async (
+        name: string,
+        projectRoot: string,
+        params: JsonObject,
+        requestSession: string,
+    ): Promise<{ content: string }> => {
+        const result =
+            name === "fleet_pause"
+                ? await pauseFleet(
+                      projectRoot,
+                      typeof params.reason === "string" ? params.reason : undefined,
+                      requestSession,
+                      true,
+                  )
+                : await resumeFleet(projectRoot)
+        const content = JSON.stringify(result)
+        return { content }
+    }
+
+    const tickToolResult = async (projectRoot: string, params: JsonObject): Promise<{ content: string }> => {
+        const forced = params.force === true
+        let preflight: TickPreflight | undefined
+        try {
+            preflight = await enginePort(projectRoot).call<TickPreflight | undefined>("loop_preflight", {}, projectRoot)
+        } catch (error) {
+            const content = JSON.stringify({ action: "error", reason: message(error) })
+            return { content }
+        }
+        const paused = preflight?.paused === true
+        const proceed = forced || !paused
+        const owners = proceed ? mergeAdmissionOwners(projectRoot, await reconcileOwnersSafely(projectRoot)) : {}
+        const content = JSON.stringify({
+            action: proceed ? "proceed" : "paused",
+            paused,
+            ...owners,
+            ...(forced ? { forced: true } : {}),
+            ...(paused && typeof preflight?.paused_reason === "string" ? { reason: preflight.paused_reason } : {}),
+        })
+        return { content }
+    }
+
+    const modelsToolResult = async (projectRoot: string): Promise<{ content: string }> => {
+        const status = await loopModelStatusFor(projectRoot)
+        const content = JSON.stringify(withOverrideReport(projectRoot, status))
+        return { content }
+    }
+
+    const modelRecoverToolResult = async (
+        projectRoot: string,
+        requestSession: string,
+    ): Promise<{ content: string }> => {
+        const result = await recoverModelsFor(projectRoot, requestSession)
+        // A replaced loop may have orphaned workers; reconcile them now.
+        const owners = await reconcileOwnersSafely(projectRoot)
+        const content = JSON.stringify({ ...result, ...owners })
+        return { content }
+    }
+
+    const loopRestartToolResult = async (
+        projectRoot: string,
+        requestSession: string,
+        params: JsonObject,
+    ): Promise<{ content: string }> => {
+        const expected = typeof params.expected_session === "string" ? params.expected_session : undefined
+        const result = await restartLoopFor(projectRoot, requestSession, expected)
+        // A replaced loop may have orphaned workers; reconcile them now.
+        const owners = result.action === "restarted" ? await reconcileOwnersSafely(projectRoot) : {}
+        const content = JSON.stringify({ ...result, ...owners })
+        return { content }
+    }
+
+    const captureAttachmentToolResult = async (
+        projectRoot: string,
+        params: JsonObject,
+        requestSession: string,
+    ): Promise<{ content: string }> => {
+        const taskId = typeof params.id === "string" ? params.id : ""
+        const reference = typeof params.reference === "string" ? params.reference : undefined
+        const command: BoardAttachmentCommand = {
+            async attachFile(input) {
+                const result = await enginePort(projectRoot).call<{ content?: string }>(
+                    "tool",
+                    {
+                        name: "fleet_attach_file",
+                        input: {
+                            id: input.task_id,
+                            file_name: input.file_name,
+                            media_type: input.media_type,
+                            content: input.content_base64,
+                        },
+                        session: requestSession,
+                    },
+                    projectRoot,
+                )
+                return { content: result.content }
+            },
+        }
+        const result = await captureAttachment(createSessionAttachmentSource(session, requestSession), command, {
+            task_id: taskId,
+            reference,
+        })
+        return {
+            content: result.ok ? result.content : JSON.stringify({ ok: false, error: result.error }),
+        }
+    }
+
+    const specialToolResult = async (
+        name: string,
+        projectRoot: string,
+        params: JsonObject,
+        requestSession: string,
+    ): Promise<{ content: string } | undefined> => {
+        if (name === "fleet_pause" || name === "fleet_resume") {
+            return await pauseOrResumeTool(name, projectRoot, params, requestSession)
+        }
+        if (name === "fleet_tick") {
+            return await tickToolResult(projectRoot, params)
+        }
+        if (name === "fleet_models") {
+            return await modelsToolResult(projectRoot)
+        }
+        if (name === "fleet_model_recover") {
+            return await modelRecoverToolResult(projectRoot, requestSession)
+        }
+        if (name === "fleet_loop_restart") {
+            return await loopRestartToolResult(projectRoot, requestSession, params)
+        }
+        if (name === "fleet_capture_attachment") {
+            return await captureAttachmentToolResult(projectRoot, params, requestSession)
+        }
+        return undefined
+    }
+
+    const genericToolResult = async (
+        name: string,
+        projectRoot: string,
+        params: JsonObject,
+        requestSession: string,
+    ): Promise<{ content: string }> => {
+        // An older engine would silently ignore tag inputs, so require the
+        // advertised capability on the serving engine before forwarding them.
+        if (usesTaskTags(name, params)) {
+            const info = await enginePort(projectRoot).ping(projectRoot)
+            if (!info.capabilities?.includes(TASK_TAGS_CAPABILITY)) {
+                return { content: `fleet error: ${TASK_TAGS_UPGRADE_MESSAGE}` }
+            }
+        }
+        // Recover and status carry owner liveness so dead workers are
+        // released and reported without the loop agent inferring anything.
+        const observed =
+            name === "fleet_recover" || name === "fleet_status" ? await ownerLivenessFor(projectRoot) : undefined
+        // Idle owners are confirmed and released one at a time after the
+        // call; status only displays them, so it keeps every reading.
+        const owner_liveness =
+            observed && name === "fleet_recover"
+                ? Object.fromEntries(Object.entries(observed).filter(([, reading]) => !needsConfirmation(reading)))
+                : observed
+        const result = await enginePort(projectRoot).call<{ content?: string }>(
+            "tool",
+            {
+                name,
+                input: owner_liveness ? { ...params, owner_liveness } : params,
+                session: requestSession,
+            },
+            projectRoot,
+        )
+        if (name === "fleet_recover" && observed) {
+            const idle = await releaseConfirmableOwners(projectRoot, observed)
+            const all = [...parseRecovered(result.content), ...idle.recovered]
+            reportReleased(projectRoot, all)
+            // Idle releases happen after the engine call, so the reply must include them.
+            if (idle.recovered.length > 0) {
+                return { content: JSON.stringify(all) }
+            }
+        }
+        const reply = result.content ?? ""
+        return { content: name === "fleet_status" ? await withLoopModelNotice(projectRoot, reply) : reply }
+    }
+
     const toolResult = async (
         method: string,
         params: JsonObject,
         requestSession?: string,
     ): Promise<{ content: string }> => {
-        let projectRoot: string = root
         const name = method
         try {
-            projectRoot = await sessionRoot(requestSession)
-            if (name === "fleet_pause" || name === "fleet_resume") {
-                const result =
-                    name === "fleet_pause"
-                        ? await pauseFleet(
-                              projectRoot,
-                              typeof params.reason === "string" ? params.reason : undefined,
-                              requestSession,
-                              true,
-                          )
-                        : await resumeFleet(projectRoot)
-                const content = JSON.stringify(result)
-                return { content }
+            if (!requestSession) {
+                throw new Error("fleet tool request is missing its session")
             }
-            if (name === "fleet_tick") {
-                const forced = params.force === true
-                let preflight:
-                    | {
-                          initialized?: boolean
-                          paused?: boolean
-                          paused_reason?: string | null
-                      }
-                    | undefined
-                try {
-                    preflight = await enginePort(projectRoot).call<{
-                        initialized?: boolean
-                        paused?: boolean
-                        paused_reason?: string | null
-                    }>("loop_preflight", {}, projectRoot)
-                } catch (error) {
-                    const content = JSON.stringify({ action: "error", reason: message(error) })
-                    return { content }
-                }
-                const paused = preflight?.paused === true
-                const proceed = forced || !paused
-                const owners = proceed
-                    ? mergeAdmissionOwners(projectRoot, await reconcileOwnersSafely(projectRoot))
-                    : {}
-                const content = JSON.stringify({
-                    action: proceed ? "proceed" : "paused",
-                    paused,
-                    ...owners,
-                    ...(forced ? { forced: true } : {}),
-                    ...(paused && typeof preflight?.paused_reason === "string"
-                        ? { reason: preflight.paused_reason }
-                        : {}),
-                })
-                return { content }
+            const projectRoot = await sessionRoot(requestSession)
+            const special = await specialToolResult(name, projectRoot, params, requestSession)
+            if (special) {
+                return special
             }
-            if (name === "fleet_models") {
-                const status = await loopModelStatusFor(projectRoot)
-                const content = JSON.stringify(withOverrideReport(projectRoot, status))
-                return { content }
-            }
-            if (name === "fleet_model_recover") {
-                const result = await recoverModelsFor(projectRoot, requestSession)
-                // A replaced loop may have orphaned workers; reconcile them now.
-                const owners = await reconcileOwnersSafely(projectRoot)
-                const content = JSON.stringify({ ...result, ...owners })
-                return { content }
-            }
-            if (name === "fleet_loop_restart") {
-                const expected = typeof params.expected_session === "string" ? params.expected_session : undefined
-                const result = await restartLoopFor(projectRoot, requestSession, expected)
-                // A replaced loop may have orphaned workers; reconcile them now.
-                const owners = result.action === "restarted" ? await reconcileOwnersSafely(projectRoot) : {}
-                const content = JSON.stringify({ ...result, ...owners })
-                return { content }
-            }
-            if (name === "fleet_capture_attachment") {
-                const taskId = typeof params.id === "string" ? params.id : ""
-                const reference = typeof params.reference === "string" ? params.reference : undefined
-                const command: BoardAttachmentCommand = {
-                    async attachFile(input) {
-                        const result = await enginePort(projectRoot).call<{ content?: string }>(
-                            "tool",
-                            {
-                                name: "fleet_attach_file",
-                                input: {
-                                    id: input.task_id,
-                                    file_name: input.file_name,
-                                    media_type: input.media_type,
-                                    content: input.content_base64,
-                                },
-                                session: requestSession,
-                            },
-                            projectRoot,
-                        )
-                        return { content: result.content }
-                    },
-                }
-                const result = await captureAttachment(
-                    // sessionRoot has already rejected requests without a session.
-                    createSessionAttachmentSource(session, requestSession!),
-                    command,
-                    { task_id: taskId, reference },
-                )
-                return {
-                    content: result.ok ? result.content : JSON.stringify({ ok: false, error: result.error }),
-                }
-            }
-            // An older engine would silently ignore tag inputs, so require the
-            // advertised capability on the serving engine before forwarding them.
-            if (usesTaskTags(name, params)) {
-                const info = await enginePort(projectRoot).ping(projectRoot)
-                if (!info.capabilities?.includes(TASK_TAGS_CAPABILITY)) {
-                    return { content: `fleet error: ${TASK_TAGS_UPGRADE_MESSAGE}` }
-                }
-            }
-            // Recover and status carry owner liveness so dead workers are
-            // released and reported without the loop agent inferring anything.
-            const observed =
-                name === "fleet_recover" || name === "fleet_status" ? await ownerLivenessFor(projectRoot) : undefined
-            // Idle owners are confirmed and released one at a time after the
-            // call; status only displays them, so it keeps every reading.
-            const owner_liveness =
-                observed && name === "fleet_recover"
-                    ? Object.fromEntries(Object.entries(observed).filter(([, reading]) => !needsConfirmation(reading)))
-                    : observed
-            const result = await enginePort(projectRoot).call<{ content?: string }>(
-                "tool",
-                {
-                    name,
-                    input: owner_liveness ? { ...params, owner_liveness } : params,
-                    session: requestSession,
-                },
-                projectRoot,
-            )
-            if (name === "fleet_recover" && observed) {
-                const idle = await releaseConfirmableOwners(projectRoot, observed)
-                const all = [...parseRecovered(result.content), ...idle.recovered]
-                reportReleased(projectRoot, all)
-                // Idle releases happen after the engine call, so the reply must include them.
-                if (idle.recovered.length > 0) {
-                    return { content: JSON.stringify(all) }
-                }
-            }
-            const reply = result.content ?? ""
-            return { content: name === "fleet_status" ? await withLoopModelNotice(projectRoot, reply) : reply }
+            return await genericToolResult(name, projectRoot, params, requestSession)
         } catch (error) {
             return { content: `fleet error: ${message(error)}` }
         }
@@ -2223,925 +2461,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
         }
 
     await ctx.tool.transform((editor) => {
-        editor.namespace({
-            name: "fleet",
-            description: "Durable kanban board for the OpenCode fleet",
-        })
-
-        editor.add({
-            name: "fleet_init",
-            description: "Initialize the fleet board in the current git repository.",
-            input: schema({
-                base_branch: { type: "string" },
-                wip: { type: "integer" },
-                force: { type: "boolean" },
-            }),
-            execute: runTool("fleet_init"),
-        })
-
-        editor.add({
-            name: "fleet_board",
-            description: "Render the fleet board as text, Markdown, or HTML.",
-            input: schema({
-                format: { type: "string", enum: ["text", "markdown", "html"] },
-            }),
-            execute: runTool("fleet_board"),
-        })
-
-        editor.add({
-            name: "fleet_status",
-            description: "Read fleet counts, capacity, in-flight work, reviews, and whether a tick is needed.",
-            input: schema({}),
-            execute: runTool("fleet_status"),
-        })
-
-        editor.add({
-            name: "fleet_models",
-            description:
-                "Report the live loop session model, whether it matches the configured agent models, and the exact recovery step.",
-            input: schema({}),
-            execute: runTool("fleet_models"),
-        })
-
-        editor.add({
-            name: "fleet_model_recover",
-            description:
-                "Apply the configured agent models and retarget or safely replace the live loop session without restarting the host.",
-            input: schema({}),
-            execute: runTool("fleet_model_recover"),
-        })
-
-        editor.add({
-            name: "fleet_loop_restart",
-            description:
-                "Stop the Fleet loop and start a fresh one with empty context, even when its model already matches. Board state, checkpoints, leases, workers, and the pause marker are untouched; pass expected_session to replace only that session.",
-            input: schema({ expected_session: { type: "string" } }),
-            execute: runTool("fleet_loop_restart"),
-        })
-
-        editor.add({
-            name: "fleet_tick",
-            description:
-                "Resolve the current fleet tick before any board work. Without force, returns action paused with the reason while the marker exists; with force true, an operator-forced tick proceeds even while paused. On engine failure returns action error with the reason.",
-            input: schema({ force: { type: "boolean" } }),
-            execute: runTool("fleet_tick"),
-        })
-
-        editor.add({
-            name: "fleet_pause",
-            description:
-                "Pause automatic fleet ticks for this project. The pause marker is the only stop source; record why.",
-            input: schema({ reason: { type: "string" } }),
-            execute: runTool("fleet_pause"),
-        })
-
-        editor.add({
-            name: "fleet_resume",
-            description: "Resume automatic fleet ticks by clearing the engine pause marker.",
-            input: schema({}),
-            execute: runTool("fleet_resume"),
-        })
-
-        editor.add({
-            name: "fleet_context",
-            description:
-                "Read-only situational snapshot: board, branch/HEAD, git status, last commit author, diff stat, recent commits, and tracked files. Use this for status questions, foreign WIP, and empty boards.",
-            input: schema({}),
-            execute: runTool("fleet_context"),
-        })
-
-        editor.add({
-            name: "fleet_add",
-            description:
-                "Add a task. Use a thin vertical slice, acceptance criteria, a size, and conservative touches.",
-            input: schema(
-                {
-                    title: { type: "string" },
-                    acceptance: { type: "string" },
-                    body: { type: "string" },
-                    touches: { type: "array", items: { type: "string" } },
-                    size: { type: "string", enum: ["XS", "S", "M", "L"] },
-                    risk: { type: "string", enum: ["trivial", "standard", "risky"] },
-                    priority: { type: "integer" },
-                    parent_id: { type: "string" },
-                    depends_on: { type: "array", items: { type: "string" } },
-                    tags: { type: "array", items: { type: "string" } },
-                    ready: { type: "boolean" },
-                },
-                ["title"],
-            ),
-            execute: runTool("fleet_add"),
-        })
-
-        editor.add({
-            name: "fleet_list",
-            description: "List tasks, optionally filtered by status, readiness, or one tag.",
-            input: schema({
-                status: { type: "string" },
-                tag: { type: "string" },
-                ready: { type: "boolean" },
-                limit: { type: "integer" },
-                offset: { type: "integer" },
-                include_archived: { type: "boolean" },
-            }),
-            execute: runTool("fleet_list"),
-        })
-
-        editor.add({
-            name: "fleet_show",
-            description: "Show a task, including dependencies, reviews, attachments, and checkpoint when available.",
-            input: schema({ id: { type: "string" }, reviews: { type: "boolean" } }, ["id"]),
-            execute: runTool("fleet_show"),
-        })
-
-        editor.add({
-            name: "fleet_claim_next",
-            description: "Claim the highest-priority eligible ready task and create its worktree.",
-            input: schema({ owner: { type: "string" } }),
-            execute: runTool("fleet_claim_next"),
-        })
-
-        editor.add({
-            name: "fleet_claim",
-            description: "Claim a specific ready task and create its worktree.",
-            input: schema({ id: { type: "string" }, owner: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_claim"),
-        })
-
-        editor.add({
-            name: "fleet_checkpoint",
-            description: "Save progress and the next step for a task, extending its lease.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    note: { type: "string" },
-                    next: { type: "string" },
-                    extend_lease: { type: "boolean" },
-                },
-                ["id", "note"],
-            ),
-            execute: runTool("fleet_checkpoint"),
-        })
-
-        editor.add({
-            name: "fleet_handoff",
-            description: "Return a task to ready with a checkpoint so another worker can continue it.",
-            input: schema({ id: { type: "string" }, note: { type: "string" }, next: { type: "string" } }, [
-                "id",
-                "note",
-                "next",
-            ]),
-            execute: runTool("fleet_handoff"),
-        })
-
-        editor.add({
-            name: "fleet_submit",
-            description: "Submit a committed task for review. The worktree must be clean and HEAD must be committed.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    summary: { type: "string" },
-                    evidence: { type: "string" },
-                    tests: { type: "array", items: { type: "string" } },
-                    head: { type: "string" },
-                },
-                ["id"],
-            ),
-            execute: runTool("fleet_submit"),
-        })
-
-        editor.add({
-            name: "fleet_review",
-            description: "Record an independent review. APPROVE_WITH_NOTES counts as approval; BLOCK reopens the task.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    family: { type: "string", enum: ["primary", "secondary", "fallback"] },
-                    verdict: {
-                        type: "string",
-                        enum: ["APPROVE", "APPROVE_WITH_NOTES", "BLOCK"],
-                    },
-                    model: { type: "string" },
-                    summary: { type: "string" },
-                    findings: { type: "string" },
-                },
-                ["id", "family", "verdict"],
-            ),
-            execute: runTool("fleet_review"),
-        })
-
-        editor.add({
-            name: "fleet_verify",
-            description: "Record an independent verification result for a task at its submitted HEAD.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    status: { type: "string", enum: ["PASS", "FAIL"] },
-                    evidence: { type: "string" },
-                },
-                ["id", "status"],
-            ),
-            execute: runTool("fleet_verify"),
-        })
-
-        editor.add({
-            name: "fleet_finish",
-            description: "Finish a reviewed task. Use degraded_review only when reviewers are genuinely unavailable.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    summary: { type: "string" },
-                    degraded_review: { type: "string" },
-                    force: { type: "boolean" },
-                },
-                ["id"],
-            ),
-            execute: runTool("fleet_finish"),
-        })
-
-        editor.add({
-            name: "fleet_deliver",
-            description:
-                "Push a reviewed task branch and open or reuse its GitHub/GitLab pull request. delivery_body is the public explanation (why, what in behavior terms, limits/trade-offs); a file list, placeholder, or empty body is rejected. base_branch optionally targets the request at that branch instead of the stacked parent or configured base (for example the configured base after the parent was cancelled); it is stored and reused on reruns, and a blank value keeps the stored one.",
-            input: schema(
-                { id: { type: "string" }, delivery_body: { type: "string" }, base_branch: { type: "string" } },
-                ["id"],
-            ),
-            execute: runTool("fleet_deliver"),
-        })
-
-        registerRenamedTool(
-            editor,
-            "fleet_delivery_refresh",
-            {
-                description:
-                    "Refresh the task's PR/MR CI, review, and mergeability state. For a stacked child whose parent merged, also rebase the child's own commits onto the configured base, force-push its branch with a lease, and edit the request base; a merged or closed request or an unreviewed worktree head is refused without a push.",
-                input: schema({ id: { type: "string" } }, ["id"]),
-            },
-            runTool("fleet_delivery"),
-        )
-
-        editor.add({
-            name: "fleet_delivery_review",
-            description: "Record an independent reviewer model's verdict after reviewing the pushed PR/MR diff.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    verdict: {
-                        type: "string",
-                        enum: ["APPROVE", "APPROVE_WITH_NOTES", "BLOCK", "INSUFFICIENT"],
-                    },
-                    reviewer: { type: "string" },
-                    summary: { type: "string" },
-                },
-                ["id", "verdict", "reviewer"],
-            ),
-            execute: runTool("fleet_delivery_review"),
-        })
-
-        registerPermanentTool(
-            editor,
-            "fleet_merge_change_request",
-            {
-                description: "Merge a green, fleet-reviewed, mergeable change request, then mark the task done.",
-                input: schema({ id: { type: "string" } }, ["id"]),
-            },
-            runTool("fleet_merge_pr"),
-        )
-
-        editor.add({
-            name: "fleet_integrate",
-            description:
-                "Merge done task branches into the local integration branch for repositories without a remote.",
-            input: schema({
-                tasks: { type: "array", items: { type: "string" } },
-                auto: { type: "boolean" },
-                test: { type: "string" },
-                promote: { type: "boolean" },
-                create_conflict_tasks: { type: "boolean" },
-            }),
-            execute: runTool("fleet_integrate"),
-        })
-
-        editor.add({
-            name: "fleet_block",
-            description: "Block a task with a concrete reason.",
-            input: schema({ id: { type: "string" }, reason: { type: "string" } }, ["id", "reason"]),
-            execute: runTool("fleet_block"),
-        })
-
-        editor.add({
-            name: "fleet_cancel",
-            description:
-                "Cancel an obsolete or superseded task with a reason. Cancelled tasks are terminal and do not need attention.",
-            input: schema({ id: { type: "string" }, reason: { type: "string" } }, ["id", "reason"]),
-            execute: runTool("fleet_cancel"),
-        })
-
-        editor.add({
-            name: "fleet_archive",
-            description:
-                "Hide an integrated done or cancelled task from the active board. Reversible with fleet_restore.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    reason: { type: "string" },
-                    actor: { type: "string" },
-                },
-                ["id", "reason"],
-            ),
-            execute: runTool("fleet_archive"),
-        })
-
-        editor.add({
-            name: "fleet_restore",
-            description: "Restore an archived task to the active board.",
-            input: schema({ id: { type: "string" }, actor: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_restore"),
-        })
-
-        editor.add({
-            name: "fleet_export",
-            description:
-                "Export a portable archive of durable fleet state from any project layout. Set include_config to include .fleet/config.json with a warning that it may contain local model identifiers and machine paths.",
-            input: schema({ archive: { type: "string" }, include_config: { type: "boolean" } }, ["archive"]),
-            execute: runTool("fleet_export"),
-        })
-
-        editor.add({
-            name: "fleet_import",
-            description:
-                "Import a portable fleet archive into an empty fleet root, or replace a non-empty fleet only when replace is true. Set verify_only to report manifest, checksum, and attachment status without modifying the target. Validation must pass before any durable state is written; unrelated local config, sync, and loop state are preserved unless the archive includes it.",
-            input: schema(
-                {
-                    archive: { type: "string" },
-                    replace: { type: "boolean" },
-                    verify_only: { type: "boolean" },
-                },
-                ["archive"],
-            ),
-            execute: runTool("fleet_import"),
-        })
-
-        editor.add({
-            name: "fleet_assume",
-            description:
-                "Record a reversible assumption instead of asking the user. Set list=true to read assumptions.",
-            input: schema({
-                text: { type: "string" },
-                why: { type: "string" },
-                task_id: { type: "string" },
-                reversible: { type: "boolean" },
-                list: { type: "boolean" },
-            }),
-            execute: runTool("fleet_assume"),
-        })
-
-        editor.add({
-            name: "fleet_rules",
-            description:
-                "List durable project rules and constraints for this repository. Use this before planning or reviewing work; empty scope means repo-wide.",
-            input: schema({
-                include_inactive: { type: "boolean" },
-                touches: { type: "array", items: { type: "string" } },
-            }),
-            execute: runTool("fleet_rules"),
-        })
-
-        editor.add({
-            name: "fleet_rule_show",
-            description: "Read one durable project rule by ID.",
-            input: schema({ id: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_rule_show"),
-        })
-
-        editor.add({
-            name: "fleet_rule_add",
-            description:
-                "Persist a durable project rule or constraint. Use this when the user says remember/never/always, or when a bug fix needs lasting prevention. A rule applies to future work, unlike a one-off task.",
-            input: schema(
-                {
-                    title: { type: "string" },
-                    text: { type: "string" },
-                    kind: {
-                        type: "string",
-                        enum: ["policy", "requirement", "convention", "prevention"],
-                    },
-                    severity: { type: "string", enum: ["must", "should"] },
-                    enforcement: { type: "string", enum: ["review", "command", "manual"] },
-                    check: { type: "string" },
-                    scope: { type: "array", items: { type: "string" } },
-                    source: { type: "string", enum: ["user", "agent", "bug"] },
-                    source_task: { type: "string" },
-                    prevention_task: { type: "string" },
-                },
-                ["title", "text"],
-            ),
-            execute: runTool("fleet_rule_add"),
-        })
-
-        editor.add({
-            name: "fleet_rule_update",
-            description:
-                "Update a durable project rule. Use prevention_task to link the task that will automate enforcement.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    title: { type: "string" },
-                    text: { type: "string" },
-                    kind: {
-                        type: "string",
-                        enum: ["policy", "requirement", "convention", "prevention"],
-                    },
-                    severity: { type: "string", enum: ["must", "should"] },
-                    enforcement: { type: "string", enum: ["review", "command", "manual"] },
-                    check: { type: "string" },
-                    scope: { type: "array", items: { type: "string" } },
-                    prevention_task: { type: "string" },
-                    active: { type: "boolean" },
-                },
-                ["id"],
-            ),
-            execute: runTool("fleet_rule_update"),
-        })
-
-        editor.add({
-            name: "fleet_rule_archive",
-            description: "Archive a project rule that no longer applies. Prefer this over deleting history.",
-            input: schema({ id: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_rule_archive"),
-        })
-
-        editor.add({
-            name: "fleet_postmortems",
-            description:
-                "List bug post-mortems for this repository. Post-mortems turn major bugs into lasting rules, gates, or linked prevention tasks.",
-            input: schema({ include_closed: { type: "boolean" } }),
-            execute: runTool("fleet_postmortems"),
-        })
-
-        editor.add({
-            name: "fleet_postmortem_show",
-            description: "Read one bug post-mortem by ID.",
-            input: schema({ id: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_postmortem_show"),
-        })
-
-        editor.add({
-            name: "fleet_postmortem_add",
-            description:
-                "Record a post-mortem for a major bug. Capture root cause, detection, resolution, and prevention. Link the rules and gate/checker tasks that prevent recurrence.",
-            input: schema(
-                {
-                    title: { type: "string" },
-                    root_cause: { type: "string" },
-                    resolution: { type: "string" },
-                    summary: { type: "string" },
-                    impact: { type: "string" },
-                    detection: { type: "string" },
-                    prevention: { type: "string" },
-                    severity: { type: "string", enum: ["major", "critical"] },
-                    status: { type: "string", enum: ["open", "closed"] },
-                    source_task: { type: "string" },
-                    rule_ids: { type: "array", items: { type: "string" } },
-                    gate_task_ids: { type: "array", items: { type: "string" } },
-                },
-                ["title", "root_cause", "resolution"],
-            ),
-            execute: runTool("fleet_postmortem_add"),
-        })
-
-        editor.add({
-            name: "fleet_postmortem_update",
-            description: "Update a bug post-mortem, including its prevention, linked rules, gate tasks, and status.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    title: { type: "string" },
-                    summary: { type: "string" },
-                    impact: { type: "string" },
-                    root_cause: { type: "string" },
-                    detection: { type: "string" },
-                    resolution: { type: "string" },
-                    prevention: { type: "string" },
-                    severity: { type: "string", enum: ["major", "critical"] },
-                    status: { type: "string", enum: ["open", "closed"] },
-                    source_task: { type: "string" },
-                    rule_ids: { type: "array", items: { type: "string" } },
-                    gate_task_ids: { type: "array", items: { type: "string" } },
-                },
-                ["id"],
-            ),
-            execute: runTool("fleet_postmortem_update"),
-        })
-
-        editor.add({
-            name: "fleet_postmortem_close",
-            description: "Close a bug post-mortem after its rules and prevention tasks are recorded.",
-            input: schema({ id: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_postmortem_close"),
-        })
-
-        editor.add({
-            name: "fleet_glossary",
-            description:
-                "List the project's ubiquitous-language glossary: canonical terms, definitions, and aliases to avoid. Pass touches to get only global terms and terms scoped to those paths. Read-only.",
-            input: schema({
-                touches: { type: "array", items: { type: "string" } },
-                include_archived: { type: "boolean" },
-            }),
-            execute: runTool("fleet_glossary"),
-        })
-
-        editor.add({
-            name: "fleet_glossary_show",
-            description: "Read one glossary term by its canonical name. Read-only.",
-            input: schema({ term: { type: "string" } }, ["term"]),
-            execute: runTool("fleet_glossary_show"),
-        })
-
-        editor.add({
-            name: "fleet_term_add",
-            description:
-                "Add a canonical term to the project glossary. Aliases are the words the project avoids in favor of the term; a term or alias may not collide with another active term.",
-            input: schema(
-                {
-                    term: { type: "string" },
-                    definition: { type: "string" },
-                    aliases: { type: "array", items: { type: "string" } },
-                    scope: { type: "array", items: { type: "string" } },
-                },
-                ["term", "definition"],
-            ),
-            execute: runTool("fleet_term_add"),
-        })
-
-        editor.add({
-            name: "fleet_term_update",
-            description:
-                "Update a glossary term's definition, aliases to avoid, or scope paths. Set active to true to restore an archived term.",
-            input: schema(
-                {
-                    term: { type: "string" },
-                    definition: { type: "string" },
-                    aliases: { type: "array", items: { type: "string" } },
-                    scope: { type: "array", items: { type: "string" } },
-                    active: { type: "boolean" },
-                },
-                ["term"],
-            ),
-            execute: runTool("fleet_term_update"),
-        })
-
-        editor.add({
-            name: "fleet_term_archive",
-            description: "Archive a glossary term that no longer applies. The term is kept for history, never deleted.",
-            input: schema({ term: { type: "string" } }, ["term"]),
-            execute: runTool("fleet_term_archive"),
-        })
-
-        editor.add({
-            name: "fleet_rules_review",
-            description:
-                "Create or reuse the periodic project-rules review task. Use when rules are due for cleanup and contradiction checks.",
-            input: schema({
-                interval_days: { type: "integer" },
-            }),
-            execute: runTool("fleet_rules_review"),
-        })
-
-        editor.add({
-            name: "fleet_rules_review_status",
-            description:
-                "Read whether the project rule book is due for periodic review and which board task owns the review.",
-            input: schema({}),
-            execute: runTool("fleet_rules_review_status"),
-        })
-
-        editor.add({
-            name: "fleet_rules_review_complete",
-            description:
-                "Mark the periodic rules review complete and schedule the next one. Call only after duplicates, stale rules, and contradictions are resolved.",
-            input: schema({
-                interval_days: { type: "integer" },
-            }),
-            execute: runTool("fleet_rules_review_complete"),
-        })
-
-        registerRenamedTool(
-            editor,
-            "fleet_hygiene_pass",
-            {
-                description: "Create or reuse the periodic hygiene pass task. Use when a hygiene pass is due.",
-                input: schema({ interval_days: { type: "integer" } }),
-            },
-            runTool("fleet_board_review"),
-        )
-
-        registerRenamedTool(
-            editor,
-            "fleet_hygiene_pass_status",
-            {
-                description:
-                    "Read whether the fleet board is due for its periodic hygiene pass and which task owns it.",
-                input: schema({}),
-            },
-            runTool("fleet_board_review_status"),
-        )
-
-        registerRenamedTool(
-            editor,
-            "fleet_hygiene_pass_complete",
-            {
-                description:
-                    "Mark the periodic hygiene pass complete and schedule the next one. Call only after task columns and metadata are clean.",
-                input: schema({ interval_days: { type: "integer" } }),
-            },
-            runTool("fleet_board_review_complete"),
-        )
-
-        editor.add({
-            name: "fleet_sync_plan",
-            description:
-                "Dry-run GitHub/GitLab board sync. Discovers the board, snapshots it, and reports import/export/conflict actions without writing anything.",
-            input: syncSchema(),
-            execute: runSyncTool("fleet_sync_plan"),
-        })
-
-        editor.add({
-            name: "fleet_sync_enable",
-            description:
-                "Enable opt-in board sync after the user explicitly confirms the dry-run plan. Never call without user confirmation.",
-            input: syncSchema(["confirmed"]),
-            execute: runSyncTool("fleet_sync_enable"),
-        })
-
-        editor.add({
-            name: "fleet_sync_status",
-            description: "Read opt-in board sync configuration, links, last run, and conflict count.",
-            input: schema({}),
-            execute: runTool("fleet_sync_status"),
-        })
-
-        editor.add({
-            name: "fleet_sync_now",
-            description: "Run one safe board sync reconciliation using the saved opt-in configuration.",
-            input: schema({ dry_run: { type: "boolean" } }),
-            execute: runTool("fleet_sync_now"),
-        })
-
-        editor.add({
-            name: "fleet_sync_disable",
-            description: "Disable board sync without deleting links or remote data.",
-            input: schema({}),
-            execute: runTool("fleet_sync_disable"),
-        })
-
-        editor.add({
-            name: "fleet_refine",
-            description:
-                "Refine a task's title, acceptance, touches, size, risk, priority, or body, and optionally promote it to ready.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    title: { type: "string" },
-                    acceptance: { type: "string" },
-                    touches: { type: "array", items: { type: "string" } },
-                    size: { type: "string", enum: ["XS", "S", "M", "L"] },
-                    risk: { type: "string", enum: ["trivial", "standard", "risky"] },
-                    priority: { type: "integer" },
-                    body: { type: "string" },
-                    tags: { type: "array", items: { type: "string" } },
-                    ready: { type: "boolean" },
-                },
-                ["id"],
-            ),
-            execute: runTool("fleet_refine"),
-        })
-
-        editor.add({
-            name: "fleet_dep",
-            description: "Add a dependency edge between two tasks.",
-            input: schema({ id: { type: "string" }, depends_on: { type: "string" } }, ["id", "depends_on"]),
-            execute: runTool("fleet_dep"),
-        })
-
-        registerRenamedTool(
-            editor,
-            "fleet_bind_session",
-            {
-                description: "Attach the OpenCode session ID that is executing a claimed task.",
-                input: schema({ id: { type: "string" }, session: { type: "string" } }, ["id", "session"]),
-            },
-            runTool("fleet_attach"),
-        )
-
-        editor.add({
-            name: "fleet_attach_file",
-            description:
-                "Attach a file to a task. Provide exactly one of path (a file inside the task worktree, absolute or worktree-relative; preferred for screenshots) or content (base64). file_name or label names the attachment; with path it defaults to the file name. Bytes are size-capped, hashed, stored locally in the board and never uploaded to a remote.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    file_name: { type: "string" },
-                    label: { type: "string" },
-                    media_type: { type: "string" },
-                    content: { type: "string" },
-                    path: { type: "string" },
-                },
-                ["id", "media_type"],
-            ),
-            execute: runTool("fleet_attach_file"),
-        })
-
-        editor.add({
-            name: "fleet_capture_attachment",
-            description:
-                "Capture a pasted or attached file from the current OpenCode session's user messages and attach it to a task through the board attachment command. Matches an optional filename or mention (for example @pasted-image-1.png or [Image 1]); omits the reference to use the most recent file. Only embedded bytes from approved session attachments are read, never arbitrary filesystem paths. Missing, expired, or path-only attachments return a clear error without blocking other work.",
-            input: schema({ id: { type: "string" }, reference: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_capture_attachment"),
-        })
-
-        editor.add({
-            name: "fleet_attachments",
-            description: "List a task's attachment metadata and count.",
-            input: schema({ id: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_attachments"),
-        })
-
-        editor.add({
-            name: "fleet_open_attachment",
-            description: "Open one task attachment and return its metadata with base64-encoded bytes.",
-            input: schema({ id: { type: "string" }, attachment_id: { type: "string" } }, ["id", "attachment_id"]),
-            execute: runTool("fleet_open_attachment"),
-        })
-
-        editor.add({
-            name: "fleet_remove_attachment",
-            description: "Remove one task attachment and its stored bytes.",
-            input: schema({ id: { type: "string" }, attachment_id: { type: "string" } }, ["id", "attachment_id"]),
-            execute: runTool("fleet_remove_attachment"),
-        })
-
-        editor.add({
-            name: "fleet_red",
-            description:
-                "Record the RED result of test-first work: the test command you ran, the failing test names, and why they fail. The engine stores the claim and records the worktree head; it does not run the command.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    command: { type: "string" },
-                    tests: { type: "array", items: { type: "string" } },
-                    reason: { type: "string" },
-                },
-                ["id", "command", "tests"],
-            ),
-            execute: runTool("fleet_red"),
-        })
-
-        editor.add({
-            name: "fleet_green",
-            description:
-                "Record the GREEN result of test-first work: the same test command now passing. The engine stores the claim and records the worktree head; it does not run the command.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    command: { type: "string" },
-                    tests: { type: "array", items: { type: "string" } },
-                    reason: { type: "string" },
-                },
-                ["id", "command"],
-            ),
-            execute: runTool("fleet_green"),
-        })
-
-        editor.add({
-            name: "fleet_tdd_skip",
-            description:
-                "Record that a task has no testable behavior, with the reason, instead of a red and green result.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    reason: { type: "string" },
-                },
-                ["id", "reason"],
-            ),
-            execute: runTool("fleet_tdd_skip"),
-        })
-
-        editor.add({
-            name: "fleet_tdd_map",
-            description:
-                "Record the acceptance-to-test mapping for one acceptance criterion: put the criterion text (or its 1-based number) in reason and the proving test names in tests. Record one per criterion; the engine stores the claim and does not run the tests.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    tests: { type: "array", items: { type: "string" } },
-                    reason: { type: "string" },
-                },
-                ["id", "tests", "reason"],
-            ),
-            execute: runTool("fleet_tdd_map"),
-        })
-
-        editor.add({
-            name: "fleet_tdd_revert",
-            description:
-                "Record the revert-fails check: the test command you ran with the production change reverted, and the mapped tests that failed. The engine stores the claim and the worktree head of the reverted state; it does not run the command. Never commit the revert.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    command: { type: "string" },
-                    tests: { type: "array", items: { type: "string" } },
-                    reason: { type: "string" },
-                },
-                ["id", "command", "tests"],
-            ),
-            execute: runTool("fleet_tdd_revert"),
-        })
-
-        editor.add({
-            name: "fleet_heartbeat",
-            description: "Extend a task lease while a worker is still active.",
-            input: schema({ id: { type: "string" }, minutes: { type: "integer" } }, ["id"]),
-            execute: runTool("fleet_heartbeat"),
-        })
-
-        editor.add({
-            name: "fleet_quota_wait",
-            description:
-                "Mark a ready or review task as waiting for quota after every configured fallback is exhausted. The task keeps its lane; a later fleet_recover resumes it when a model is available. Never use fleet_block for quota.",
-            input: schema(
-                {
-                    id: { type: "string" },
-                    role: { type: "string" },
-                    stage: { type: "string", enum: ["ready", "review"] },
-                    reason: { type: "string" },
-                },
-                ["id", "role", "stage"],
-            ),
-            execute: runTool("fleet_quota_wait"),
-        })
-
-        editor.add({
-            name: "fleet_unblock",
-            description: "Return a blocked task to ready.",
-            input: schema({ id: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_unblock"),
-        })
-
-        editor.add({
-            name: "fleet_retry",
-            description: "Schedule another attempt for a blocked or failed task.",
-            input: schema({ id: { type: "string" } }, ["id"]),
-            execute: runTool("fleet_retry"),
-        })
-
-        editor.add({
-            name: "fleet_gc",
-            description: "Remove integrated task worktrees and branches.",
-            input: schema({ force: { type: "boolean" }, dry_run: { type: "boolean" } }),
-            execute: runTool("fleet_gc"),
-        })
-
-        editor.add({
-            name: "fleet_doctor",
-            description: "Check git, board, engine, and capacity health.",
-            input: schema({}),
-            execute: runTool("fleet_doctor"),
-        })
-
-        editor.add({
-            name: "fleet_quota",
-            description:
-                "Probe reviewer quota and select fallback reviewers. Never blocks when smart models are exhausted.",
-            input: schema({
-                for_review: { type: "integer" },
-                refresh: { type: "boolean" },
-                max_age: { type: "integer" },
-                task: { type: "string" },
-                role: { type: "string" },
-                diff_lines: { type: "integer" },
-            }),
-            execute: runTool("fleet_quota"),
-        })
-
-        editor.add({
-            name: "fleet_stats",
-            description: "Read throughput, cycle time, review block rate, blocked reasons, and assumptions.",
-            input: schema({}),
-            execute: runTool("fleet_stats"),
-        })
-
-        registerRenamedTool(
-            editor,
-            "fleet_recover_leases",
-            {
-                description: "Recover expired leases and return them to ready or block after the retry limit.",
-                input: schema({}),
-            },
-            runTool("fleet_recover"),
-        )
+        registerFleetTools(editor, { runTool, runSyncTool })
     })
 
     // After a reload, the first poll that owns the ticker retries cleanup of a
@@ -3189,7 +2509,7 @@ export async function setupFleetServer(ctx: FleetServerHost, deps: FleetServerDe
     }, POLL_MS)
 
     consoleOutput.info(
-        `[oc-fleet] ready for ${root}; board loop every ${POLL_MS / 1000}s; ` +
+        `[oc-fleet] ready for ${root}; board loop every ${String(POLL_MS / 1000)}s; ` +
             `rpc=${registration ? "ok" : "missing"}`,
     )
 
@@ -3222,7 +2542,7 @@ export const serverDeps: FleetServerDeps = {
     config: (projectRoot) => readProjectConfig(nodeEnginePorts.filesystem, projectRoot),
     overrides: (projectRoot) =>
         readOpenCodeOverrides(nodeEnginePorts.filesystem, projectRoot, { env: process.env, home: homedir() }),
-    maintenanceLease: createFileMaintenanceLease(nodeEnginePorts.filesystem, nodeClock, (line) => console.warn(line)),
+    maintenanceLease: createFileMaintenanceLease(nodeEnginePorts.filesystem, nodeClock, console.warn.bind(console)),
     ids: nodeIds,
     clock: nodeClock,
     pid: process.pid,
@@ -3295,6 +2615,1109 @@ function syncSchema(required?: string[]): ToolSchema {
     )
 }
 
+interface FleetToolCommandHandlers {
+    readonly fleet_init: ToolHandler
+    readonly fleet_model_recover: ToolHandler
+    readonly fleet_loop_restart: ToolHandler
+    readonly fleet_tick: ToolHandler
+    readonly fleet_pause: ToolHandler
+    readonly fleet_resume: ToolHandler
+    readonly fleet_add: ToolHandler
+    readonly fleet_claim_next: ToolHandler
+    readonly fleet_claim: ToolHandler
+    readonly fleet_checkpoint: ToolHandler
+    readonly fleet_handoff: ToolHandler
+    readonly fleet_submit: ToolHandler
+    readonly fleet_review: ToolHandler
+    readonly fleet_verify: ToolHandler
+    readonly fleet_finish: ToolHandler
+    readonly fleet_deliver: ToolHandler
+    readonly fleet_delivery: ToolHandler
+    readonly fleet_delivery_review: ToolHandler
+    readonly fleet_merge_pr: ToolHandler
+    readonly fleet_integrate: ToolHandler
+    readonly fleet_block: ToolHandler
+    readonly fleet_cancel: ToolHandler
+    readonly fleet_archive: ToolHandler
+    readonly fleet_restore: ToolHandler
+    readonly fleet_export: ToolHandler
+    readonly fleet_import: ToolHandler
+    readonly fleet_assume: ToolHandler
+    readonly fleet_rule_add: ToolHandler
+    readonly fleet_rule_update: ToolHandler
+    readonly fleet_rule_archive: ToolHandler
+    readonly fleet_postmortem_add: ToolHandler
+    readonly fleet_postmortem_update: ToolHandler
+    readonly fleet_postmortem_close: ToolHandler
+    readonly fleet_term_add: ToolHandler
+    readonly fleet_term_update: ToolHandler
+    readonly fleet_term_archive: ToolHandler
+    readonly fleet_rules_review: ToolHandler
+    readonly fleet_rules_review_complete: ToolHandler
+    readonly fleet_board_review: ToolHandler
+    readonly fleet_board_review_complete: ToolHandler
+    readonly fleet_sync_enable: ToolHandler
+    readonly fleet_sync_now: ToolHandler
+    readonly fleet_sync_disable: ToolHandler
+    readonly fleet_refine: ToolHandler
+    readonly fleet_dep: ToolHandler
+    readonly fleet_attach: ToolHandler
+    readonly fleet_attach_file: ToolHandler
+    readonly fleet_capture_attachment: ToolHandler
+    readonly fleet_remove_attachment: ToolHandler
+    readonly fleet_red: ToolHandler
+    readonly fleet_green: ToolHandler
+    readonly fleet_tdd_skip: ToolHandler
+    readonly fleet_tdd_map: ToolHandler
+    readonly fleet_tdd_revert: ToolHandler
+    readonly fleet_heartbeat: ToolHandler
+    readonly fleet_quota_wait: ToolHandler
+    readonly fleet_unblock: ToolHandler
+    readonly fleet_retry: ToolHandler
+    readonly fleet_gc: ToolHandler
+    readonly fleet_recover: ToolHandler
+}
+
+interface FleetToolQueryHandlers {
+    readonly fleet_board: ToolHandler
+    readonly fleet_status: ToolHandler
+    readonly fleet_models: ToolHandler
+    readonly fleet_context: ToolHandler
+    readonly fleet_list: ToolHandler
+    readonly fleet_show: ToolHandler
+    readonly fleet_rules: ToolHandler
+    readonly fleet_rule_show: ToolHandler
+    readonly fleet_postmortems: ToolHandler
+    readonly fleet_postmortem_show: ToolHandler
+    readonly fleet_glossary: ToolHandler
+    readonly fleet_glossary_show: ToolHandler
+    readonly fleet_rules_review_status: ToolHandler
+    readonly fleet_board_review_status: ToolHandler
+    readonly fleet_sync_plan: ToolHandler
+    readonly fleet_sync_status: ToolHandler
+    readonly fleet_attachments: ToolHandler
+    readonly fleet_open_attachment: ToolHandler
+    readonly fleet_doctor: ToolHandler
+    readonly fleet_quota: ToolHandler
+    readonly fleet_stats: ToolHandler
+}
+
+/** Bind the command tool executors from the host handler factories. */
+function fleetCommandHandlers(handlers: FleetToolHandlers): FleetToolCommandHandlers {
+    const { runTool, runSyncTool } = handlers
+    return {
+        fleet_init: runTool("fleet_init"),
+        fleet_model_recover: runTool("fleet_model_recover"),
+        fleet_loop_restart: runTool("fleet_loop_restart"),
+        fleet_tick: runTool("fleet_tick"),
+        fleet_pause: runTool("fleet_pause"),
+        fleet_resume: runTool("fleet_resume"),
+        fleet_add: runTool("fleet_add"),
+        fleet_claim_next: runTool("fleet_claim_next"),
+        fleet_claim: runTool("fleet_claim"),
+        fleet_checkpoint: runTool("fleet_checkpoint"),
+        fleet_handoff: runTool("fleet_handoff"),
+        fleet_submit: runTool("fleet_submit"),
+        fleet_review: runTool("fleet_review"),
+        fleet_verify: runTool("fleet_verify"),
+        fleet_finish: runTool("fleet_finish"),
+        fleet_deliver: runTool("fleet_deliver"),
+        fleet_delivery: runTool("fleet_delivery"),
+        fleet_delivery_review: runTool("fleet_delivery_review"),
+        fleet_merge_pr: runTool("fleet_merge_pr"),
+        fleet_integrate: runTool("fleet_integrate"),
+        fleet_block: runTool("fleet_block"),
+        fleet_cancel: runTool("fleet_cancel"),
+        fleet_archive: runTool("fleet_archive"),
+        fleet_restore: runTool("fleet_restore"),
+        fleet_export: runTool("fleet_export"),
+        fleet_import: runTool("fleet_import"),
+        fleet_assume: runTool("fleet_assume"),
+        fleet_rule_add: runTool("fleet_rule_add"),
+        fleet_rule_update: runTool("fleet_rule_update"),
+        fleet_rule_archive: runTool("fleet_rule_archive"),
+        fleet_postmortem_add: runTool("fleet_postmortem_add"),
+        fleet_postmortem_update: runTool("fleet_postmortem_update"),
+        fleet_postmortem_close: runTool("fleet_postmortem_close"),
+        fleet_term_add: runTool("fleet_term_add"),
+        fleet_term_update: runTool("fleet_term_update"),
+        fleet_term_archive: runTool("fleet_term_archive"),
+        fleet_rules_review: runTool("fleet_rules_review"),
+        fleet_rules_review_complete: runTool("fleet_rules_review_complete"),
+        fleet_board_review: runTool("fleet_board_review"),
+        fleet_board_review_complete: runTool("fleet_board_review_complete"),
+        fleet_sync_enable: runSyncTool("fleet_sync_enable"),
+        fleet_sync_now: runTool("fleet_sync_now"),
+        fleet_sync_disable: runTool("fleet_sync_disable"),
+        fleet_refine: runTool("fleet_refine"),
+        fleet_dep: runTool("fleet_dep"),
+        fleet_attach: runTool("fleet_attach"),
+        fleet_attach_file: runTool("fleet_attach_file"),
+        fleet_capture_attachment: runTool("fleet_capture_attachment"),
+        fleet_remove_attachment: runTool("fleet_remove_attachment"),
+        fleet_red: runTool("fleet_red"),
+        fleet_green: runTool("fleet_green"),
+        fleet_tdd_skip: runTool("fleet_tdd_skip"),
+        fleet_tdd_map: runTool("fleet_tdd_map"),
+        fleet_tdd_revert: runTool("fleet_tdd_revert"),
+        fleet_heartbeat: runTool("fleet_heartbeat"),
+        fleet_quota_wait: runTool("fleet_quota_wait"),
+        fleet_unblock: runTool("fleet_unblock"),
+        fleet_retry: runTool("fleet_retry"),
+        fleet_gc: runTool("fleet_gc"),
+        fleet_recover: runTool("fleet_recover"),
+    }
+}
+
+/** Bind the query tool executors from the host handler factories. */
+function fleetQueryHandlers(handlers: FleetToolHandlers): FleetToolQueryHandlers {
+    const { runTool, runSyncTool } = handlers
+    return {
+        fleet_board: runTool("fleet_board"),
+        fleet_status: runTool("fleet_status"),
+        fleet_models: runTool("fleet_models"),
+        fleet_context: runTool("fleet_context"),
+        fleet_list: runTool("fleet_list"),
+        fleet_show: runTool("fleet_show"),
+        fleet_rules: runTool("fleet_rules"),
+        fleet_rule_show: runTool("fleet_rule_show"),
+        fleet_postmortems: runTool("fleet_postmortems"),
+        fleet_postmortem_show: runTool("fleet_postmortem_show"),
+        fleet_glossary: runTool("fleet_glossary"),
+        fleet_glossary_show: runTool("fleet_glossary_show"),
+        fleet_rules_review_status: runTool("fleet_rules_review_status"),
+        fleet_board_review_status: runTool("fleet_board_review_status"),
+        fleet_sync_plan: runSyncTool("fleet_sync_plan"),
+        fleet_sync_status: runTool("fleet_sync_status"),
+        fleet_attachments: runTool("fleet_attachments"),
+        fleet_open_attachment: runTool("fleet_open_attachment"),
+        fleet_doctor: runTool("fleet_doctor"),
+        fleet_quota: runTool("fleet_quota"),
+        fleet_stats: runTool("fleet_stats"),
+    }
+}
+
+interface FleetToolDefinition {
+    readonly name: string
+    readonly description: string
+    readonly input: ToolSchema
+}
+
+interface FleetAliasedToolDefinition {
+    readonly description: string
+    readonly input: ToolSchema
+}
+
+interface FleetToolRegistration {
+    register(editor: ToolEditor): void
+}
+
+function commandTool(execute: ToolHandler, definition: FleetToolDefinition): FleetToolRegistration {
+    return {
+        register(editor) {
+            editor.add({ ...definition, execute })
+        },
+    }
+}
+
+function queryTool(execute: ToolHandler, definition: FleetToolDefinition): FleetToolRegistration {
+    return {
+        register(editor) {
+            editor.add({ ...definition, execute })
+        },
+    }
+}
+
+function commandRenamedTool(
+    renamed: keyof typeof DEPRECATED_TOOL_ALIASES,
+    definition: FleetAliasedToolDefinition,
+    execute: ToolHandler,
+): FleetToolRegistration {
+    return {
+        register(editor) {
+            registerRenamedTool(editor, renamed, definition, execute)
+        },
+    }
+}
+
+function queryRenamedTool(
+    renamed: keyof typeof DEPRECATED_TOOL_ALIASES,
+    definition: FleetAliasedToolDefinition,
+    execute: ToolHandler,
+): FleetToolRegistration {
+    return {
+        register(editor) {
+            registerRenamedTool(editor, renamed, definition, execute)
+        },
+    }
+}
+
+function commandPermanentTool(
+    neutral: keyof typeof PERMANENT_TOOL_ALIASES,
+    definition: FleetAliasedToolDefinition,
+    execute: ToolHandler,
+): FleetToolRegistration {
+    return {
+        register(editor) {
+            registerPermanentTool(editor, neutral, definition, execute)
+        },
+    }
+}
+
+/** Ordered tool registration entries, each classified by command or query responsibility. */
+function fleetToolEntries(
+    commands: FleetToolCommandHandlers,
+    queries: FleetToolQueryHandlers,
+): readonly FleetToolRegistration[] {
+    return [
+        commandTool(commands.fleet_init, {
+            name: "fleet_init",
+            description: "Initialize the fleet board in the current git repository.",
+            input: schema({
+                base_branch: { type: "string" },
+                wip: { type: "integer" },
+                force: { type: "boolean" },
+            }),
+        }),
+
+        queryTool(queries.fleet_board, {
+            name: "fleet_board",
+            description: "Render the fleet board as text, Markdown, or HTML.",
+            input: schema({
+                format: { type: "string", enum: ["text", "markdown", "html"] },
+            }),
+        }),
+
+        queryTool(queries.fleet_status, {
+            name: "fleet_status",
+            description: "Read fleet counts, capacity, in-flight work, reviews, and whether a tick is needed.",
+            input: schema({}),
+        }),
+
+        queryTool(queries.fleet_models, {
+            name: "fleet_models",
+            description:
+                "Report the live loop session model, whether it matches the configured agent models, and the exact recovery step.",
+            input: schema({}),
+        }),
+
+        commandTool(commands.fleet_model_recover, {
+            name: "fleet_model_recover",
+            description:
+                "Apply the configured agent models and retarget or safely replace the live loop session without restarting the host.",
+            input: schema({}),
+        }),
+
+        commandTool(commands.fleet_loop_restart, {
+            name: "fleet_loop_restart",
+            description:
+                "Stop the Fleet loop and start a fresh one with empty context, even when its model already matches. Board state, checkpoints, leases, workers, and the pause marker are untouched; pass expected_session to replace only that session.",
+            input: schema({ expected_session: { type: "string" } }),
+        }),
+
+        commandTool(commands.fleet_tick, {
+            name: "fleet_tick",
+            description:
+                "Resolve the current fleet tick before any board work. Without force, returns action paused with the reason while the marker exists; with force true, an operator-forced tick proceeds even while paused. On engine failure returns action error with the reason.",
+            input: schema({ force: { type: "boolean" } }),
+        }),
+
+        commandTool(commands.fleet_pause, {
+            name: "fleet_pause",
+            description:
+                "Pause automatic fleet ticks for this project. The pause marker is the only stop source; record why.",
+            input: schema({ reason: { type: "string" } }),
+        }),
+
+        commandTool(commands.fleet_resume, {
+            name: "fleet_resume",
+            description: "Resume automatic fleet ticks by clearing the engine pause marker.",
+            input: schema({}),
+        }),
+
+        queryTool(queries.fleet_context, {
+            name: "fleet_context",
+            description:
+                "Read-only situational snapshot: board, branch/HEAD, git status, last commit author, diff stat, recent commits, and tracked files. Use this for status questions, foreign WIP, and empty boards.",
+            input: schema({}),
+        }),
+
+        commandTool(commands.fleet_add, {
+            name: "fleet_add",
+            description:
+                "Add a task. Use a thin vertical slice, acceptance criteria, a size, and conservative touches.",
+            input: schema(
+                {
+                    title: { type: "string" },
+                    acceptance: { type: "string" },
+                    body: { type: "string" },
+                    touches: { type: "array", items: { type: "string" } },
+                    size: { type: "string", enum: ["XS", "S", "M", "L"] },
+                    risk: { type: "string", enum: ["trivial", "standard", "risky"] },
+                    priority: { type: "integer" },
+                    parent_id: { type: "string" },
+                    depends_on: { type: "array", items: { type: "string" } },
+                    tags: { type: "array", items: { type: "string" } },
+                    ready: { type: "boolean" },
+                },
+                ["title"],
+            ),
+        }),
+
+        queryTool(queries.fleet_list, {
+            name: "fleet_list",
+            description: "List tasks, optionally filtered by status, readiness, or one tag.",
+            input: schema({
+                status: { type: "string" },
+                tag: { type: "string" },
+                ready: { type: "boolean" },
+                limit: { type: "integer" },
+                offset: { type: "integer" },
+                include_archived: { type: "boolean" },
+            }),
+        }),
+
+        queryTool(queries.fleet_show, {
+            name: "fleet_show",
+            description: "Show a task, including dependencies, reviews, attachments, and checkpoint when available.",
+            input: schema({ id: { type: "string" }, reviews: { type: "boolean" } }, ["id"]),
+        }),
+
+        commandTool(commands.fleet_claim_next, {
+            name: "fleet_claim_next",
+            description: "Claim the highest-priority eligible ready task and create its worktree.",
+            input: schema({ owner: { type: "string" } }),
+        }),
+
+        commandTool(commands.fleet_claim, {
+            name: "fleet_claim",
+            description: "Claim a specific ready task and create its worktree.",
+            input: schema({ id: { type: "string" }, owner: { type: "string" } }, ["id"]),
+        }),
+
+        commandTool(commands.fleet_checkpoint, {
+            name: "fleet_checkpoint",
+            description: "Save progress and the next step for a task, extending its lease.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    note: { type: "string" },
+                    next: { type: "string" },
+                    extend_lease: { type: "boolean" },
+                },
+                ["id", "note"],
+            ),
+        }),
+
+        commandTool(commands.fleet_handoff, {
+            name: "fleet_handoff",
+            description: "Return a task to ready with a checkpoint so another worker can continue it.",
+            input: schema({ id: { type: "string" }, note: { type: "string" }, next: { type: "string" } }, [
+                "id",
+                "note",
+                "next",
+            ]),
+        }),
+
+        commandTool(commands.fleet_submit, {
+            name: "fleet_submit",
+            description: "Submit a committed task for review. The worktree must be clean and HEAD must be committed.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    summary: { type: "string" },
+                    evidence: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    head: { type: "string" },
+                },
+                ["id"],
+            ),
+        }),
+
+        commandTool(commands.fleet_review, {
+            name: "fleet_review",
+            description: "Record an independent review. APPROVE_WITH_NOTES counts as approval; BLOCK reopens the task.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    family: { type: "string", enum: ["primary", "secondary", "fallback"] },
+                    verdict: {
+                        type: "string",
+                        enum: ["APPROVE", "APPROVE_WITH_NOTES", "BLOCK"],
+                    },
+                    model: { type: "string" },
+                    summary: { type: "string" },
+                    findings: { type: "string" },
+                },
+                ["id", "family", "verdict"],
+            ),
+        }),
+
+        commandTool(commands.fleet_verify, {
+            name: "fleet_verify",
+            description: "Record an independent verification result for a task at its submitted HEAD.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    status: { type: "string", enum: ["PASS", "FAIL"] },
+                    evidence: { type: "string" },
+                },
+                ["id", "status"],
+            ),
+        }),
+
+        commandTool(commands.fleet_finish, {
+            name: "fleet_finish",
+            description: "Finish a reviewed task. Use degraded_review only when reviewers are genuinely unavailable.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    summary: { type: "string" },
+                    degraded_review: { type: "string" },
+                    force: { type: "boolean" },
+                },
+                ["id"],
+            ),
+        }),
+
+        commandTool(commands.fleet_deliver, {
+            name: "fleet_deliver",
+            description:
+                "Push a reviewed task branch and open or reuse its GitHub/GitLab pull request. delivery_body is the public explanation (why, what in behavior terms, limits/trade-offs); a file list, placeholder, or empty body is rejected. base_branch optionally targets the request at that branch instead of the stacked parent or configured base (for example the configured base after the parent was cancelled); it is stored and reused on reruns, and a blank value keeps the stored one.",
+            input: schema(
+                { id: { type: "string" }, delivery_body: { type: "string" }, base_branch: { type: "string" } },
+                ["id"],
+            ),
+        }),
+
+        commandRenamedTool(
+            "fleet_delivery_refresh",
+            {
+                description:
+                    "Refresh the task's PR/MR CI, review, and mergeability state. For a stacked child whose parent merged, also rebase the child's own commits onto the configured base, force-push its branch with a lease, and edit the request base; a merged or closed request or an unreviewed worktree head is refused without a push.",
+                input: schema({ id: { type: "string" } }, ["id"]),
+            },
+            commands.fleet_delivery,
+        ),
+
+        commandTool(commands.fleet_delivery_review, {
+            name: "fleet_delivery_review",
+            description: "Record an independent reviewer model's verdict after reviewing the pushed PR/MR diff.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    verdict: {
+                        type: "string",
+                        enum: ["APPROVE", "APPROVE_WITH_NOTES", "BLOCK", "INSUFFICIENT"],
+                    },
+                    reviewer: { type: "string" },
+                    summary: { type: "string" },
+                },
+                ["id", "verdict", "reviewer"],
+            ),
+        }),
+
+        commandPermanentTool(
+            "fleet_merge_change_request",
+            {
+                description: "Merge a green, fleet-reviewed, mergeable change request, then mark the task done.",
+                input: schema({ id: { type: "string" } }, ["id"]),
+            },
+            commands.fleet_merge_pr,
+        ),
+
+        commandTool(commands.fleet_integrate, {
+            name: "fleet_integrate",
+            description:
+                "Merge done task branches into the local integration branch for repositories without a remote.",
+            input: schema({
+                tasks: { type: "array", items: { type: "string" } },
+                auto: { type: "boolean" },
+                test: { type: "string" },
+                promote: { type: "boolean" },
+                create_conflict_tasks: { type: "boolean" },
+            }),
+        }),
+
+        commandTool(commands.fleet_block, {
+            name: "fleet_block",
+            description: "Block a task with a concrete reason.",
+            input: schema({ id: { type: "string" }, reason: { type: "string" } }, ["id", "reason"]),
+        }),
+
+        commandTool(commands.fleet_cancel, {
+            name: "fleet_cancel",
+            description:
+                "Cancel an obsolete or superseded task with a reason. Cancelled tasks are terminal and do not need attention.",
+            input: schema({ id: { type: "string" }, reason: { type: "string" } }, ["id", "reason"]),
+        }),
+
+        commandTool(commands.fleet_archive, {
+            name: "fleet_archive",
+            description:
+                "Hide an integrated done or cancelled task from the active board. Reversible with fleet_restore.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    reason: { type: "string" },
+                    actor: { type: "string" },
+                },
+                ["id", "reason"],
+            ),
+        }),
+
+        commandTool(commands.fleet_restore, {
+            name: "fleet_restore",
+            description: "Restore an archived task to the active board.",
+            input: schema({ id: { type: "string" }, actor: { type: "string" } }, ["id"]),
+        }),
+
+        commandTool(commands.fleet_export, {
+            name: "fleet_export",
+            description:
+                "Export a portable archive of durable fleet state from any project layout. Set include_config to include .fleet/config.json with a warning that it may contain local model identifiers and machine paths.",
+            input: schema({ archive: { type: "string" }, include_config: { type: "boolean" } }, ["archive"]),
+        }),
+
+        commandTool(commands.fleet_import, {
+            name: "fleet_import",
+            description:
+                "Import a portable fleet archive into an empty fleet root, or replace a non-empty fleet only when replace is true. Set verify_only to report manifest, checksum, and attachment status without modifying the target. Validation must pass before any durable state is written; unrelated local config, sync, and loop state are preserved unless the archive includes it.",
+            input: schema(
+                {
+                    archive: { type: "string" },
+                    replace: { type: "boolean" },
+                    verify_only: { type: "boolean" },
+                },
+                ["archive"],
+            ),
+        }),
+
+        commandTool(commands.fleet_assume, {
+            name: "fleet_assume",
+            description:
+                "Record a reversible assumption instead of asking the user. Set list=true to read assumptions.",
+            input: schema({
+                text: { type: "string" },
+                why: { type: "string" },
+                task_id: { type: "string" },
+                reversible: { type: "boolean" },
+                list: { type: "boolean" },
+            }),
+        }),
+
+        queryTool(queries.fleet_rules, {
+            name: "fleet_rules",
+            description:
+                "List durable project rules and constraints for this repository. Use this before planning or reviewing work; empty scope means repo-wide.",
+            input: schema({
+                include_inactive: { type: "boolean" },
+                touches: { type: "array", items: { type: "string" } },
+            }),
+        }),
+
+        queryTool(queries.fleet_rule_show, {
+            name: "fleet_rule_show",
+            description: "Read one durable project rule by ID.",
+            input: schema({ id: { type: "string" } }, ["id"]),
+        }),
+
+        commandTool(commands.fleet_rule_add, {
+            name: "fleet_rule_add",
+            description:
+                "Persist a durable project rule or constraint. Use this when the user says remember/never/always, or when a bug fix needs lasting prevention. A rule applies to future work, unlike a one-off task.",
+            input: schema(
+                {
+                    title: { type: "string" },
+                    text: { type: "string" },
+                    kind: {
+                        type: "string",
+                        enum: ["policy", "requirement", "convention", "prevention"],
+                    },
+                    severity: { type: "string", enum: ["must", "should"] },
+                    enforcement: { type: "string", enum: ["review", "command", "manual"] },
+                    check: { type: "string" },
+                    scope: { type: "array", items: { type: "string" } },
+                    source: { type: "string", enum: ["user", "agent", "bug"] },
+                    source_task: { type: "string" },
+                    prevention_task: { type: "string" },
+                },
+                ["title", "text"],
+            ),
+        }),
+
+        commandTool(commands.fleet_rule_update, {
+            name: "fleet_rule_update",
+            description:
+                "Update a durable project rule. Use prevention_task to link the task that will automate enforcement.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    title: { type: "string" },
+                    text: { type: "string" },
+                    kind: {
+                        type: "string",
+                        enum: ["policy", "requirement", "convention", "prevention"],
+                    },
+                    severity: { type: "string", enum: ["must", "should"] },
+                    enforcement: { type: "string", enum: ["review", "command", "manual"] },
+                    check: { type: "string" },
+                    scope: { type: "array", items: { type: "string" } },
+                    prevention_task: { type: "string" },
+                    active: { type: "boolean" },
+                },
+                ["id"],
+            ),
+        }),
+
+        commandTool(commands.fleet_rule_archive, {
+            name: "fleet_rule_archive",
+            description: "Archive a project rule that no longer applies. Prefer this over deleting history.",
+            input: schema({ id: { type: "string" } }, ["id"]),
+        }),
+
+        queryTool(queries.fleet_postmortems, {
+            name: "fleet_postmortems",
+            description:
+                "List bug post-mortems for this repository. Post-mortems turn major bugs into lasting rules, gates, or linked prevention tasks.",
+            input: schema({ include_closed: { type: "boolean" } }),
+        }),
+
+        queryTool(queries.fleet_postmortem_show, {
+            name: "fleet_postmortem_show",
+            description: "Read one bug post-mortem by ID.",
+            input: schema({ id: { type: "string" } }, ["id"]),
+        }),
+
+        commandTool(commands.fleet_postmortem_add, {
+            name: "fleet_postmortem_add",
+            description:
+                "Record a post-mortem for a major bug. Capture root cause, detection, resolution, and prevention. Link the rules and gate/checker tasks that prevent recurrence.",
+            input: schema(
+                {
+                    title: { type: "string" },
+                    root_cause: { type: "string" },
+                    resolution: { type: "string" },
+                    summary: { type: "string" },
+                    impact: { type: "string" },
+                    detection: { type: "string" },
+                    prevention: { type: "string" },
+                    severity: { type: "string", enum: ["major", "critical"] },
+                    status: { type: "string", enum: ["open", "closed"] },
+                    source_task: { type: "string" },
+                    rule_ids: { type: "array", items: { type: "string" } },
+                    gate_task_ids: { type: "array", items: { type: "string" } },
+                },
+                ["title", "root_cause", "resolution"],
+            ),
+        }),
+
+        commandTool(commands.fleet_postmortem_update, {
+            name: "fleet_postmortem_update",
+            description: "Update a bug post-mortem, including its prevention, linked rules, gate tasks, and status.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    title: { type: "string" },
+                    summary: { type: "string" },
+                    impact: { type: "string" },
+                    root_cause: { type: "string" },
+                    detection: { type: "string" },
+                    resolution: { type: "string" },
+                    prevention: { type: "string" },
+                    severity: { type: "string", enum: ["major", "critical"] },
+                    status: { type: "string", enum: ["open", "closed"] },
+                    source_task: { type: "string" },
+                    rule_ids: { type: "array", items: { type: "string" } },
+                    gate_task_ids: { type: "array", items: { type: "string" } },
+                },
+                ["id"],
+            ),
+        }),
+
+        commandTool(commands.fleet_postmortem_close, {
+            name: "fleet_postmortem_close",
+            description: "Close a bug post-mortem after its rules and prevention tasks are recorded.",
+            input: schema({ id: { type: "string" } }, ["id"]),
+        }),
+
+        queryTool(queries.fleet_glossary, {
+            name: "fleet_glossary",
+            description:
+                "List the project's ubiquitous-language glossary: canonical terms, definitions, and aliases to avoid. Pass touches to get only global terms and terms scoped to those paths. Read-only.",
+            input: schema({
+                touches: { type: "array", items: { type: "string" } },
+                include_archived: { type: "boolean" },
+            }),
+        }),
+
+        queryTool(queries.fleet_glossary_show, {
+            name: "fleet_glossary_show",
+            description: "Read one glossary term by its canonical name. Read-only.",
+            input: schema({ term: { type: "string" } }, ["term"]),
+        }),
+
+        commandTool(commands.fleet_term_add, {
+            name: "fleet_term_add",
+            description:
+                "Add a canonical term to the project glossary. Aliases are the words the project avoids in favor of the term; a term or alias may not collide with another active term.",
+            input: schema(
+                {
+                    term: { type: "string" },
+                    definition: { type: "string" },
+                    aliases: { type: "array", items: { type: "string" } },
+                    scope: { type: "array", items: { type: "string" } },
+                },
+                ["term", "definition"],
+            ),
+        }),
+
+        commandTool(commands.fleet_term_update, {
+            name: "fleet_term_update",
+            description:
+                "Update a glossary term's definition, aliases to avoid, or scope paths. Set active to true to restore an archived term.",
+            input: schema(
+                {
+                    term: { type: "string" },
+                    definition: { type: "string" },
+                    aliases: { type: "array", items: { type: "string" } },
+                    scope: { type: "array", items: { type: "string" } },
+                    active: { type: "boolean" },
+                },
+                ["term"],
+            ),
+        }),
+
+        commandTool(commands.fleet_term_archive, {
+            name: "fleet_term_archive",
+            description: "Archive a glossary term that no longer applies. The term is kept for history, never deleted.",
+            input: schema({ term: { type: "string" } }, ["term"]),
+        }),
+
+        commandTool(commands.fleet_rules_review, {
+            name: "fleet_rules_review",
+            description:
+                "Create or reuse the periodic project-rules review task. Use when rules are due for cleanup and contradiction checks.",
+            input: schema({
+                interval_days: { type: "integer" },
+            }),
+        }),
+
+        queryTool(queries.fleet_rules_review_status, {
+            name: "fleet_rules_review_status",
+            description:
+                "Read whether the project rule book is due for periodic review and which board task owns the review.",
+            input: schema({}),
+        }),
+
+        commandTool(commands.fleet_rules_review_complete, {
+            name: "fleet_rules_review_complete",
+            description:
+                "Mark the periodic rules review complete and schedule the next one. Call only after duplicates, stale rules, and contradictions are resolved.",
+            input: schema({
+                interval_days: { type: "integer" },
+            }),
+        }),
+
+        commandRenamedTool(
+            "fleet_hygiene_pass",
+            {
+                description: "Create or reuse the periodic hygiene pass task. Use when a hygiene pass is due.",
+                input: schema({ interval_days: { type: "integer" } }),
+            },
+            commands.fleet_board_review,
+        ),
+
+        queryRenamedTool(
+            "fleet_hygiene_pass_status",
+            {
+                description:
+                    "Read whether the fleet board is due for its periodic hygiene pass and which task owns it.",
+                input: schema({}),
+            },
+            queries.fleet_board_review_status,
+        ),
+
+        commandRenamedTool(
+            "fleet_hygiene_pass_complete",
+            {
+                description:
+                    "Mark the periodic hygiene pass complete and schedule the next one. Call only after task columns and metadata are clean.",
+                input: schema({ interval_days: { type: "integer" } }),
+            },
+            commands.fleet_board_review_complete,
+        ),
+
+        queryTool(queries.fleet_sync_plan, {
+            name: "fleet_sync_plan",
+            description:
+                "Dry-run GitHub/GitLab board sync. Discovers the board, snapshots it, and reports import/export/conflict actions without writing anything.",
+            input: syncSchema(),
+        }),
+
+        commandTool(commands.fleet_sync_enable, {
+            name: "fleet_sync_enable",
+            description:
+                "Enable opt-in board sync after the user explicitly confirms the dry-run plan. Never call without user confirmation.",
+            input: syncSchema(["confirmed"]),
+        }),
+
+        queryTool(queries.fleet_sync_status, {
+            name: "fleet_sync_status",
+            description: "Read opt-in board sync configuration, links, last run, and conflict count.",
+            input: schema({}),
+        }),
+
+        commandTool(commands.fleet_sync_now, {
+            name: "fleet_sync_now",
+            description: "Run one safe board sync reconciliation using the saved opt-in configuration.",
+            input: schema({ dry_run: { type: "boolean" } }),
+        }),
+
+        commandTool(commands.fleet_sync_disable, {
+            name: "fleet_sync_disable",
+            description: "Disable board sync without deleting links or remote data.",
+            input: schema({}),
+        }),
+
+        commandTool(commands.fleet_refine, {
+            name: "fleet_refine",
+            description:
+                "Refine a task's title, acceptance, touches, size, risk, priority, or body, and optionally promote it to ready.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    title: { type: "string" },
+                    acceptance: { type: "string" },
+                    touches: { type: "array", items: { type: "string" } },
+                    size: { type: "string", enum: ["XS", "S", "M", "L"] },
+                    risk: { type: "string", enum: ["trivial", "standard", "risky"] },
+                    priority: { type: "integer" },
+                    body: { type: "string" },
+                    tags: { type: "array", items: { type: "string" } },
+                    ready: { type: "boolean" },
+                },
+                ["id"],
+            ),
+        }),
+
+        commandTool(commands.fleet_dep, {
+            name: "fleet_dep",
+            description: "Add a dependency edge between two tasks.",
+            input: schema({ id: { type: "string" }, depends_on: { type: "string" } }, ["id", "depends_on"]),
+        }),
+
+        commandRenamedTool(
+            "fleet_bind_session",
+            {
+                description: "Attach the OpenCode session ID that is executing a claimed task.",
+                input: schema({ id: { type: "string" }, session: { type: "string" } }, ["id", "session"]),
+            },
+            commands.fleet_attach,
+        ),
+
+        commandTool(commands.fleet_attach_file, {
+            name: "fleet_attach_file",
+            description:
+                "Attach a file to a task. Provide exactly one of path (a file inside the task worktree, absolute or worktree-relative; preferred for screenshots) or content (base64). file_name or label names the attachment; with path it defaults to the file name. Bytes are size-capped, hashed, stored locally in the board and never uploaded to a remote.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    file_name: { type: "string" },
+                    label: { type: "string" },
+                    media_type: { type: "string" },
+                    content: { type: "string" },
+                    path: { type: "string" },
+                },
+                ["id", "media_type"],
+            ),
+        }),
+
+        commandTool(commands.fleet_capture_attachment, {
+            name: "fleet_capture_attachment",
+            description:
+                "Capture a pasted or attached file from the current OpenCode session's user messages and attach it to a task through the board attachment command. Matches an optional filename or mention (for example @pasted-image-1.png or [Image 1]); omits the reference to use the most recent file. Only embedded bytes from approved session attachments are read, never arbitrary filesystem paths. Missing, expired, or path-only attachments return a clear error without blocking other work.",
+            input: schema({ id: { type: "string" }, reference: { type: "string" } }, ["id"]),
+        }),
+
+        queryTool(queries.fleet_attachments, {
+            name: "fleet_attachments",
+            description: "List a task's attachment metadata and count.",
+            input: schema({ id: { type: "string" } }, ["id"]),
+        }),
+
+        queryTool(queries.fleet_open_attachment, {
+            name: "fleet_open_attachment",
+            description: "Open one task attachment and return its metadata with base64-encoded bytes.",
+            input: schema({ id: { type: "string" }, attachment_id: { type: "string" } }, ["id", "attachment_id"]),
+        }),
+
+        commandTool(commands.fleet_remove_attachment, {
+            name: "fleet_remove_attachment",
+            description: "Remove one task attachment and its stored bytes.",
+            input: schema({ id: { type: "string" }, attachment_id: { type: "string" } }, ["id", "attachment_id"]),
+        }),
+
+        commandTool(commands.fleet_red, {
+            name: "fleet_red",
+            description:
+                "Record the RED result of test-first work: the test command you ran, the failing test names, and why they fail. The engine stores the claim and records the worktree head; it does not run the command.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    command: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "command", "tests"],
+            ),
+        }),
+
+        commandTool(commands.fleet_green, {
+            name: "fleet_green",
+            description:
+                "Record the GREEN result of test-first work: the same test command now passing. The engine stores the claim and records the worktree head; it does not run the command.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    command: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "command"],
+            ),
+        }),
+
+        commandTool(commands.fleet_tdd_skip, {
+            name: "fleet_tdd_skip",
+            description:
+                "Record that a task has no testable behavior, with the reason, instead of a red and green result.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    reason: { type: "string" },
+                },
+                ["id", "reason"],
+            ),
+        }),
+
+        commandTool(commands.fleet_tdd_map, {
+            name: "fleet_tdd_map",
+            description:
+                "Record the acceptance-to-test mapping for one acceptance criterion: put the criterion text (or its 1-based number) in reason and the proving test names in tests. Record one per criterion; the engine stores the claim and does not run the tests.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "tests", "reason"],
+            ),
+        }),
+
+        commandTool(commands.fleet_tdd_revert, {
+            name: "fleet_tdd_revert",
+            description:
+                "Record the revert-fails check: the test command you ran with the production change reverted, and the mapped tests that failed. The engine stores the claim and the worktree head of the reverted state; it does not run the command. Never commit the revert.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    command: { type: "string" },
+                    tests: { type: "array", items: { type: "string" } },
+                    reason: { type: "string" },
+                },
+                ["id", "command", "tests"],
+            ),
+        }),
+
+        commandTool(commands.fleet_heartbeat, {
+            name: "fleet_heartbeat",
+            description: "Extend a task lease while a worker is still active.",
+            input: schema({ id: { type: "string" }, minutes: { type: "integer" } }, ["id"]),
+        }),
+
+        commandTool(commands.fleet_quota_wait, {
+            name: "fleet_quota_wait",
+            description:
+                "Mark a ready or review task as waiting for quota after every configured fallback is exhausted. The task keeps its lane; a later fleet_recover resumes it when a model is available. Never use fleet_block for quota.",
+            input: schema(
+                {
+                    id: { type: "string" },
+                    role: { type: "string" },
+                    stage: { type: "string", enum: ["ready", "review"] },
+                    reason: { type: "string" },
+                },
+                ["id", "role", "stage"],
+            ),
+        }),
+
+        commandTool(commands.fleet_unblock, {
+            name: "fleet_unblock",
+            description: "Return a blocked task to ready.",
+            input: schema({ id: { type: "string" } }, ["id"]),
+        }),
+
+        commandTool(commands.fleet_retry, {
+            name: "fleet_retry",
+            description: "Schedule another attempt for a blocked or failed task.",
+            input: schema({ id: { type: "string" } }, ["id"]),
+        }),
+
+        commandTool(commands.fleet_gc, {
+            name: "fleet_gc",
+            description: "Remove integrated task worktrees and branches.",
+            input: schema({ force: { type: "boolean" }, dry_run: { type: "boolean" } }),
+        }),
+
+        queryTool(queries.fleet_doctor, {
+            name: "fleet_doctor",
+            description: "Check git, board, engine, and capacity health.",
+            input: schema({}),
+        }),
+
+        queryTool(queries.fleet_quota, {
+            name: "fleet_quota",
+            description:
+                "Probe reviewer quota and select fallback reviewers. Never blocks when smart models are exhausted.",
+            input: schema({
+                for_review: { type: "integer" },
+                refresh: { type: "boolean" },
+                max_age: { type: "integer" },
+                task: { type: "string" },
+                role: { type: "string" },
+                diff_lines: { type: "integer" },
+            }),
+        }),
+
+        queryTool(queries.fleet_stats, {
+            name: "fleet_stats",
+            description: "Read throughput, cycle time, review block rate, blocked reasons, and assumptions.",
+            input: schema({}),
+        }),
+
+        commandRenamedTool(
+            "fleet_recover_leases",
+            {
+                description: "Recover expired leases and return them to ready or block after the retry limit.",
+                input: schema({}),
+            },
+            commands.fleet_recover,
+        ),
+    ]
+}
+
+function registerFleetTools(editor: ToolEditor, handlers: FleetToolHandlers): void {
+    editor.namespace({
+        name: "fleet",
+        description: "Durable kanban board for the OpenCode fleet",
+    })
+    const commands = fleetCommandHandlers(handlers)
+    const queries = fleetQueryHandlers(handlers)
+    for (const entry of fleetToolEntries(commands, queries)) {
+        entry.register(editor)
+    }
+}
+
 function pausedMessage(reason?: string | null): string {
     return reason ? `fleet auto-ticks are paused: ${reason}` : "fleet auto-ticks are paused"
 }
@@ -3343,7 +3766,9 @@ export function createFileMaintenanceLease(
 ): MaintenanceLease {
     const warned = new Map<string, string>()
     const pathFor = (projectRoot: string) => filesystem.join(projectRoot, ".fleet", "loop", "maintenance.lock")
-    const warnLine = (line: string) => warn(scrubSessionIds(line))
+    const warnLine = (line: string) => {
+        warn(scrubSessionIds(line))
+    }
     const warnOnce = (projectRoot: string, error: unknown) => {
         const text = message(error)
         if (warned.get(projectRoot) === text) {
