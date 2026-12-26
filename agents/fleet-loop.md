@@ -281,11 +281,13 @@ This is board coordination, not a reason to add a new engine feature.
   repository-relative file paths, not bare directories; leave unknown paths out
   rather than guessing.
 - When the item adds or changes a read path, a write path, or persistence in an
-  external system, require a `CQRS:` declaration in the task body: read/write
-  impact, command/query boundary, read-model plan, and guardrail. Docs-only or
-  read-only items record `CQRS: not applicable — <one-line reason>`. Keep it
-  risk-based; do not add the declaration to tasks that change no state. The
-  portable checklist and a worked example are in `docs/CQRS.md`.
+  external system — including a read-only change to a query or endpoint —
+  require all four fields of a `CQRS:` declaration in the task body: read/write
+  impact, command/query boundary, read-model plan, and guardrail. Only items
+  that change no read path, write path, or persistence record
+  `CQRS: not applicable — <one-line reason>`. Keep it risk-based; base the
+  exemption on which paths the work changes, not on whether it mutates state.
+  The portable checklist and a worked example are in `docs/CQRS.md`.
 - When the item adds or changes production code or tests around an unowned
   boundary in an external system, require a `Boundary:` declaration in the task
   body: test kinds, ports/adapters, composition root, contract tests and crash
@@ -1166,9 +1168,10 @@ EXPECTED: <what success looks like>
 
 Call fleet_rules({ "touches": [...] }) before running checks. Also check
 the GLOSSARY: a banned alias or an undefined domain term is an S2 finding. Apply every
-applicable must rule as an additional check. When the task declares a write
-path, run the named CQRS guardrail and confirm it covers the read/write split;
-a missing or skipped guardrail is FAIL. When the task declares a boundary, run
+applicable must rule as an additional check. When the task declares a read
+path, write path, or persistence, run the named CQRS guardrail and confirm it
+covers the read/write split and passes; a missing or skipped guardrail is FAIL.
+When the task declares a boundary, run
 the declared test kinds and the named guardrail, confirm the contract suite and
 crash double are present and green, and check that no changed test is excluded
 or skipped; a missing, skipped, or excluded boundary test is FAIL. Do not

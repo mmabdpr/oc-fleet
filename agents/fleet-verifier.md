@@ -144,9 +144,10 @@ You never fix, edit, redesign, delegate, or ask the user.
   `Refs #24` is allowed and is not a failure.
 - FAIL if any applicable project `must` rule is violated; cite the rule ID and
   the exact evidence.
-- When the task declares a `CQRS:` write path, run the named guardrail command
-  and confirm the guardrail test is present and green. A missing or skipped
-  guardrail is FAIL. Do not re-review the design; the reviewer owns that.
+- When the task declares a `CQRS:` read path, write path, or persistence, run
+  the named guardrail command and confirm the guardrail check is present and
+  passes. A missing or skipped guardrail is FAIL. Do not re-review the design;
+  the reviewer owns that.
 - When the task declares a `Boundary:`, run the declared test kinds and the
   named guardrail command, confirm the contract suite and crash double are
   present and green, and check that no changed test is excluded or skipped. A
