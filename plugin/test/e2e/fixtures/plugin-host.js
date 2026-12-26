@@ -689,6 +689,9 @@
                 el.style.fontSize = "11px"
             }
         }
+        // Legacy-only fixture styling: the legacy design token comparison in
+        // visual-regression.test.tsx asserts the risk label colors differ from
+        // the current design tokens, so keep the flat legacy color here.
         for (const el of container.querySelectorAll('[data-key^="fleet-card-risk-"]')) {
             el.style.color = "#e6e6e6"
         }

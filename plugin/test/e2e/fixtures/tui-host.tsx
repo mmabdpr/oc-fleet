@@ -52,6 +52,29 @@ function isHostRegisteredSlot(value: unknown): value is HostRegisteredSlot {
     return "placement" in value && "render" in value
 }
 
+type ToastSnapshot = {
+    readonly currentToast?: {
+        readonly title?: string
+        readonly message: string
+        readonly variant?: string
+    } | null
+}
+
+function HarnessToast(props: { cols: number }) {
+    const toast = useToast() as HostToast & ToastSnapshot
+    return (
+        <Show when={toast.currentToast}>
+            {(current) => (
+                <box position="absolute" left={1} bottom={1} width={props.cols - 2}>
+                    <text wrapMode="word">
+                        {`${current().title ? `${current().title}: ` : ""}${current().message}`}
+                    </text>
+                </box>
+            )}
+        </Show>
+    )
+}
+
 function createMemoryStorage(): Storage {
     const stores = new Map<string, unknown>()
     const memories = new Map<string, unknown>()
@@ -332,6 +355,7 @@ function HarnessApp(props: {
                             : ""
                     }`}</text>
                 </box>
+                <HarnessToast cols={props.cols} />
             </box>
         </PluginSlotProvider>
     )
@@ -380,7 +404,12 @@ async function main() {
     }
     // Interaction and visual suites keep the read-only deterministic port;
     // workflow scenarios opt into the mutable isolated port through a snapshot path.
-    const workflowPort = statePath ? createWorkflowBoardPort(persistSnapshot) : undefined
+    const fail = process.env.TUI_HOST_FAIL
+    const failureOptions = {
+        failModelRecover: fail === "model_recover",
+        failLoopRestart: fail === "loop_restart",
+    }
+    const workflowPort = statePath ? createWorkflowBoardPort(persistSnapshot, failureOptions) : undefined
     if (workflowPort) persistSnapshot(workflowPort.snapshot())
     const fixtureState = process.env.TUI_HOST_STATE ?? "populated"
     const scenario = process.env.TUI_HOST_SCENARIO
@@ -394,6 +423,7 @@ async function main() {
                     ? fixtureState
                     : "populated",
             loop: loopOverride,
+            ...failureOptions,
         })
     const fetchImpl =
         fixtureState === "loading"

@@ -18,6 +18,13 @@ export type BoardDataPortOptions = {
     state?: BoardFixtureState
     loop?: Partial<LoopInfo>
     long?: boolean
+    failModelRecover?: boolean
+    failLoopRestart?: boolean
+}
+
+export type WorkflowBoardPortOptions = {
+    failModelRecover?: boolean
+    failLoopRestart?: boolean
 }
 
 export type BoardDataPort = {
@@ -298,52 +305,109 @@ function modelSelectionRecord(value: unknown, label: string): Record<string, unk
     return value as Record<string, unknown>
 }
 
-function isModelReference(value: unknown): value is string {
-    return typeof value === "string" && /^[^/\s#]+\/[^/\s#]+(?:#[^/\s#]+)?$/.test(value)
+function modelReferenceProblem(value: unknown): string | null {
+    if (typeof value !== "string") return "model must be a provider/model reference"
+    if (value.length === 0 || /\s/.test(value)) return "model must not be empty or contain whitespace"
+    const hash = value.indexOf("#")
+    if (hash >= 0 && hash === value.length - 1) return "model has an empty variant; use provider/model#variant"
+    const spec = value.split("#")[0]
+    const slash = spec.indexOf("/")
+    return slash <= 0 || slash === spec.length - 1 ? "model must be a provider/model reference" : null
+}
+
+function withoutVariant(model: string): string {
+    const hash = model.indexOf("#")
+    return hash < 0 ? model : model.slice(0, hash)
 }
 
 function setModelSelections(state: ModelSelectionState, params?: Record<string, unknown>): ModelSelectionView {
     const models = params?.models
     const efforts = params?.efforts
-    const pendingModels: Array<{ index: number; model: string }> = []
-    const pendingEfforts: Array<{ index: number; effort: string | null }> = []
-    if (models !== undefined) {
-        const entries = modelSelectionRecord(models, "models")
-        for (const [role, model] of Object.entries(entries)) {
-            const index = state.roles.findIndex((item) => item.role === role)
-            if (index < 0) throw new Error(`${role}: unknown role`)
-            if (!isModelReference(model)) {
-                throw new Error(`${role}: model ${String(model)} must be a provider/model reference`)
-            }
-            if (!MODEL_SELECTION_CATALOG.includes(model)) {
-                throw new Error(`${role}: model ${model} is not in the model catalog`)
-            }
-            pendingModels.push({ index, model })
-        }
+    const modelEntries = models === undefined ? {} : modelSelectionRecord(models, "models")
+    const effortEntries = efforts === undefined ? {} : modelSelectionRecord(efforts, "efforts")
+    const problems: Array<{ role: string; reason: string }> = []
+    if (Object.keys(modelEntries).length === 0 && Object.keys(effortEntries).length === 0) {
+        problems.push({ role: "request", reason: "names no model or effort to change" })
     }
-    if (efforts !== undefined) {
-        const entries = modelSelectionRecord(efforts, "efforts")
-        for (const [role, effort] of Object.entries(entries)) {
-            const index = state.roles.findIndex((item) => item.role === role)
-            if (index < 0) throw new Error(`${role}: unknown role`)
-            if (!MODEL_EFFORT_ROLES.includes(role)) {
-                throw new Error(`${role}: role does not accept an effort level`)
-            }
-            if (typeof effort !== "string" || (effort !== "" && !MODEL_EFFORT_LEVELS.includes(effort))) {
-                throw new Error(`${role}: effort ${String(effort)} is not a valid effort level`)
-            }
-            pendingEfforts.push({ index, effort: effort === "" ? null : effort })
+    const pendingModels: Array<{ index: number; model: string }> = []
+    const pendingEfforts: Array<{ index: number; effort: string }> = []
+    const known = MODEL_SELECTION_CATALOG.map(withoutVariant)
+    for (const [role, model] of Object.entries(modelEntries)) {
+        const index = state.roles.findIndex((item) => item.role === role)
+        if (index < 0) {
+            problems.push({ role, reason: "is not a selectable role" })
+            continue
         }
+        const malformed = modelReferenceProblem(model)
+        if (malformed) {
+            problems.push({ role, reason: malformed })
+            continue
+        }
+        const modelValue = String(model)
+        if (!known.includes(withoutVariant(modelValue))) {
+            problems.push({ role, reason: `model ${modelValue} is not in the model catalog` })
+            continue
+        }
+        pendingModels.push({ index, model: modelValue })
+    }
+    for (const [role, effort] of Object.entries(effortEntries)) {
+        const index = state.roles.findIndex((item) => item.role === role)
+        if (!MODEL_EFFORT_ROLES.includes(role)) {
+            problems.push({ role, reason: "does not support an effort selection" })
+            continue
+        }
+        const level = String(effort)
+        if (typeof effort !== "string" || !MODEL_EFFORT_LEVELS.includes(level)) {
+            problems.push({ role, reason: `effort ${level} is not one of ${MODEL_EFFORT_LEVELS.join(", ")}` })
+            continue
+        }
+        pendingEfforts.push({ index, effort: level })
+    }
+    if (problems.length > 0) {
+        throw new Error(
+            `invalid model selection: ${problems.map((problem) => `${problem.role} ${problem.reason}`).join("; ")}`,
+        )
     }
     for (const update of pendingModels) state.roles[update.index].model = update.model
     for (const update of pendingEfforts) state.roles[update.index].effort = update.effort
     return modelSelectionsView(state)
 }
 
-function recoverModelSelections(state: ModelSelectionState): { recovered: boolean } {
+function recoverModelSelections(state: ModelSelectionState, options: BoardDataPortOptions): unknown {
+    if (options.failModelRecover) {
+        return {
+            ok: false,
+            action: "busy",
+            error: "a Fleet loop operation is already in progress for this project",
+            next_step:
+                "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_model_recover.",
+        }
+    }
     state.needs_recovery = false
     state.recovery_hint = null
-    return { recovered: true }
+    return {
+        ok: true,
+        action: "retargeted",
+        next_step: "The live loop session now uses the configured model.",
+    }
+}
+
+function restartLoop(options: BoardDataPortOptions): unknown {
+    if (options.failLoopRestart) {
+        return {
+            ok: false,
+            action: "busy",
+            error: "a Fleet loop operation is already in progress for this project",
+            next_step:
+                "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_loop_restart.",
+        }
+    }
+    return {
+        ok: true,
+        action: "restarted",
+        session: "ses_loop",
+        next_step: "Run fleet_tick if you want a fresh loop to start ticking.",
+    }
 }
 
 const blockedTask: BoardTask = makeTask({
@@ -732,9 +796,9 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
                 case "set_model_selections":
                     return setModelSelections(selections, params)
                 case "model_recover":
-                    return recoverModelSelections(selections)
+                    return recoverModelSelections(selections, options)
                 case "loop_restart":
-                    return { action: "restarted" }
+                    return restartLoop(options)
                 default:
                     return rpcResult(data, method)
             }
@@ -775,7 +839,10 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
  * per instance, while each instance owns mutable attachment state for
  * attach_file/remove_attachment and serves attachment detail through show.
  */
-export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnapshot) => void): WorkflowBoardPort {
+export function createWorkflowBoardPort(
+    onChange?: (snapshot: WorkflowBoardSnapshot) => void,
+    options: WorkflowBoardPortOptions = {},
+): WorkflowBoardPort {
     const initialTasks = tasks.map((task) => structuredClone(task))
     initialTasks[1].acceptance = "Acceptance: verify isolated fixture workflow"
     initialTasks[1].body = "Workflow fixture task body"
@@ -912,9 +979,9 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
             case "set_model_selections":
                 return setModelSelections(state.modelSelections, params)
             case "model_recover":
-                return recoverModelSelections(state.modelSelections)
+                return recoverModelSelections(state.modelSelections, options)
             case "loop_restart":
-                return { action: "restarted" }
+                return restartLoop(options)
             default:
                 return undefined
         }

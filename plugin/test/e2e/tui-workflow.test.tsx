@@ -136,7 +136,7 @@ async function waitForFocused(host: TuiTerminalHost, label: string, timeoutMs = 
 async function runTuiScenario(
     scenario: string,
     run: (context: TuiScenarioContext) => Promise<void>,
-    options: { command?: string; view?: "panel" | "popup" } = {},
+    options: { command?: string; view?: "panel" | "popup"; waitForCommand?: boolean } = {},
 ): Promise<void> {
     const artifacts = createArtifacts("tui-workflow", scenario)
     const tempDirectory = mkdtempSync(join(tmpdir(), "oc-fleet-tui-workflow-"))
@@ -151,11 +151,11 @@ async function runTuiScenario(
             command: options.command,
             view: options.view,
         })
-        if (options.command) {
+        if (options.command && options.waitForCommand !== false) {
             await host.waitForText("Fleet settings")
             artifacts.write("settings-open.txt", host.text())
             artifacts.log("settings-open", "Settings opened through the registered /fleet command")
-        } else {
+        } else if (!options.command) {
             await host.waitForText("Fleet board")
             await host.waitForText("T-0102")
             await host.waitForText("[ host panel: panel ]")
@@ -376,134 +376,331 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
             TEST_TIMEOUT_MS,
         )
 
-        async function runTuiSettingsJourney(scenario: string, view: "panel" | "popup", restart: boolean) {
-            await runTuiScenario(
-                scenario,
-                async ({ host, statePath, artifacts }) => {
-                    // Arrange: the registered /fleet settings command opens the menu over the board.
-                    const initial = await waitForState(statePath, (snapshot) => snapshot.tasks.length === 6)
-                    await host.waitForText("Fleet settings")
-                    await host.waitForText(view === "panel" ? "[ host panel: panel ]" : "[ host panel: fullscreen ]")
-                    expect(host.text()).toContain("fleet: p/a-model")
-                    expect(host.text()).toContain("architect: p/b-model · effort high · overridden glob")
-                    expect(host.text()).toContain("primary: p/b-model · effort medium")
-                    expect(host.text()).toContain("Recover loop")
-                    expect(host.text()).toContain("Restart Fleet loop")
-                    expect(initial.modelSelections.needs_recovery).toBe(true)
-
-                    // Act: try an invalid typed model, then save a valid effort and recover the loop.
-                    await clickText(host, "primary: p/b-model · effort medium")
-                    await host.waitForText("Change")
-                    await clickText(host, "Model")
-                    await host.waitForText("Model for primary")
-                    expect(host.text()).toContain("p/a-model")
-                    expect(host.text()).toContain("p/b-model")
-                    expect(host.text()).toContain("p/c-model")
-                    expect(host.text()).toContain("Other model…")
-                    await clickText(host, "Other model…")
-                    await host.waitForText("Model for primary")
-                    host.write("x")
-                    await host.sync()
-                    host.key("enter")
-                    await host.sync()
-
-                    // Assert: the rejection reason is shown and the saved state is unchanged.
-                    const rejected = await waitForState(
-                        statePath,
-                        (snapshot) =>
-                            snapshot.calls.filter((call) => call.method === "set_model_selections").length === 1,
-                    )
-                    expect(rejected.modelSelections.roles.find((role) => role.role === "primary")).toMatchObject({
-                        model: "p/b-model",
-                        effort: "medium",
-                    })
-                    expect(rejected.calls.find((call) => call.method === "set_model_selections")?.params).toEqual({
-                        models: { primary: "p/b-modelx" },
-                    })
-                    await host.waitForText("Fleet settings")
-                    expect(host.text()).toContain("Settings not saved")
-                    expect(host.text()).toContain("not in the model catalog")
-                    artifacts.write("settings-invalid.txt", host.text())
-                    artifacts.log("settings-invalid", "Invalid model rejected with the engine reason")
-
-                    await clickText(host, "primary: p/b-model · effort medium")
-                    await host.waitForText("Change")
-                    await clickText(host, "Effort")
-                    await host.waitForText("Effort for primary")
-                    expect(host.text()).toContain("low")
-                    expect(host.text()).toContain("medium")
-                    expect(host.text()).toContain("high")
-                    expect(host.text()).toContain("Default")
-                    await clickText(host, "high")
-                    await host.waitForText("Loop recovery needed")
-                    expect(host.text()).toContain("Apply the configured models now?")
-                    await clickText(host, "Recover")
-                    const recovered = await waitForState(statePath, (snapshot) =>
-                        snapshot.calls.some((call) => call.method === "model_recover"),
-                    )
-                    expect(recovered.modelSelections.needs_recovery).toBe(false)
-                    expect(recovered.modelSelections.roles.find((role) => role.role === "primary")).toMatchObject({
-                        model: "p/b-model",
-                        effort: "high",
-                    })
-                    await host.waitForText("Fleet settings")
-                    await host.waitForTextGone("Recover loop")
-                    expect(host.text()).not.toContain("Loop recovery needed")
-                    artifacts.write("settings-recovered.txt", host.text())
-                    artifacts.log("settings-recovered", "Loop recovery applied from the settings flow")
-
-                    if (restart) {
-                        await clickText(host, "Restart Fleet loop")
-                        await host.waitForText("Restart loop")
-                        expect(host.text()).toContain("Replace the live Fleet loop with a fresh one?")
-                        await clickText(host, "Confirm")
-                        await waitForState(statePath, (snapshot) =>
-                            snapshot.calls.some((call) => call.method === "loop_restart"),
-                        )
-                        await host.waitForText("Fleet settings")
-                    }
-
-                    await clickText(host, "worker: p/a-model")
-                    await host.waitForText("Model for worker")
-                    await clickText(host, "p/c-model")
-                    const saved = await waitForState(
-                        statePath,
-                        (snapshot) =>
-                            snapshot.modelSelections.roles.find((role) => role.role === "worker")?.model ===
-                            "p/c-model",
-                    )
-                    expect(
-                        saved.calls.filter((call) => call.method === "set_model_selections").map((call) => call.params),
-                    ).toEqual([
-                        { models: { primary: "p/b-modelx" } },
-                        { efforts: { primary: "high" } },
-                        { models: { worker: "p/c-model" } },
-                    ])
-                    expect(saved.calls.filter((call) => call.method === "model_recover")).toHaveLength(1)
-                    expect(saved.calls.filter((call) => call.method === "loop_restart")).toHaveLength(restart ? 1 : 0)
-                    await host.waitForText("Fleet settings")
-                    await host.waitForText("worker: p/c-model")
-                    artifacts.write("settings-updated.txt", host.text())
-                    artifacts.log("settings-updated", "Valid worker model saved through the engine operation")
-                },
-                { command: "settings", view },
-            )
+        async function withTuiSettings(
+            scenario: string,
+            view: "panel" | "popup",
+            fail: "model_recover" | "loop_restart" | undefined,
+            run: (context: TuiScenarioContext) => Promise<void>,
+        ): Promise<void> {
+            const previous = process.env.TUI_HOST_FAIL
+            if (fail) process.env.TUI_HOST_FAIL = fail
+            else delete process.env.TUI_HOST_FAIL
+            try {
+                await runTuiScenario(scenario, run, { command: "settings", view })
+            } finally {
+                if (previous === undefined) delete process.env.TUI_HOST_FAIL
+                else process.env.TUI_HOST_FAIL = previous
+            }
         }
 
-        it(
-            "opens settings in the panel layout, shows effective values, rejects an invalid model, and recovers the loop",
-            async () => {
-                await runTuiSettingsJourney("settings-panel", "panel", false)
-            },
-            TEST_TIMEOUT_MS,
-        )
+        async function openPrimaryChange(host: TuiTerminalHost): Promise<void> {
+            await clickText(host, "primary: p/b-model · effort medium")
+            await host.waitForText("Change")
+        }
 
-        it(
-            "opens settings in the popup layout, shows effective values, rejects an invalid model, recovers and restarts the loop",
-            async () => {
-                await runTuiSettingsJourney("settings-popup", "popup", true)
-            },
-            TEST_TIMEOUT_MS,
-        )
+        for (const view of ["panel", "popup"] as const) {
+            it(
+                `${view} layout: shows effective role models, effort levels, conflicts, and recovery in Settings`,
+                async () => {
+                    await withTuiSettings(
+                        `settings-${view}-effective`,
+                        view,
+                        undefined,
+                        async ({ host, artifacts }) => {
+                            // Arrange is the registered /fleet settings command launch.
+
+                            // Act
+                            await host.waitForText("Fleet settings")
+                            const screen = host.text()
+                            artifacts.write("settings-open.txt", screen)
+                            artifacts.log("settings-open", "Settings opened through the registered /fleet command")
+
+                            // Assert
+                            expect(screen).toContain(
+                                view === "panel" ? "[ host panel: panel ]" : "[ host panel: fullscreen ]",
+                            )
+                            expect(screen).toContain("fleet: p/a-model")
+                            expect(screen).toContain("architect: p/b-model · effort high · overridden glob")
+                            expect(screen).toContain("primary: p/b-model · effort medium")
+                            expect(screen).toContain("Recover loop")
+                            expect(screen).toContain("Restart Fleet loop")
+                            expect(screen).toContain("Global override for architect (p/x-model)")
+                            expect(screen).not.toContain("Default")
+                        },
+                    )
+                },
+                TEST_TIMEOUT_MS,
+            )
+
+            it(
+                `${view} layout: effort picker offers configured effort levels and no Default option`,
+                async () => {
+                    await withTuiSettings(`settings-${view}-effort-options`, view, undefined, async ({ host }) => {
+                        // Arrange
+                        await openPrimaryChange(host)
+
+                        // Act
+                        await clickText(host, "Effort")
+
+                        // Assert
+                        await host.waitForText("Effort for primary")
+                        const screen = host.text()
+                        expect(screen).toContain("low")
+                        expect(screen).toContain("medium")
+                        expect(screen).toContain("high")
+                        expect(screen).not.toContain("Default")
+                    })
+                },
+                TEST_TIMEOUT_MS,
+            )
+
+            it(
+                `${view} layout: rejects an invalid model with the engine reason and leaves fixture state unchanged`,
+                async () => {
+                    await withTuiSettings(`settings-${view}-invalid`, view, undefined, async ({ host, statePath }) => {
+                        // Arrange
+                        const initial = await waitForState(
+                            statePath,
+                            (snapshot) => snapshot.tasks.length === 6 && snapshot.modelSelections.needs_recovery,
+                        )
+                        await openPrimaryChange(host)
+                        await clickText(host, "Model")
+                        await host.waitForText("Model for primary")
+                        await clickText(host, "Other model…")
+                        await host.waitForText("Model for primary")
+                        host.write("x")
+                        await host.sync()
+
+                        // Act
+                        host.key("enter")
+                        await host.sync()
+
+                        // Assert
+                        const rejected = await waitForState(
+                            statePath,
+                            (snapshot) =>
+                                snapshot.calls.filter((call) => call.method === "set_model_selections").length === 1,
+                        )
+                        expect(rejected.modelSelections.roles.find((role) => role.role === "primary")).toMatchObject({
+                            model: "p/b-model",
+                            effort: "medium",
+                        })
+                        expect(rejected.modelSelections.needs_recovery).toBe(initial.modelSelections.needs_recovery)
+                        expect(rejected.calls.find((call) => call.method === "set_model_selections")?.params).toEqual({
+                            models: { primary: "p/b-modelx" },
+                        })
+                        await host.waitForText("Fleet settings")
+                        const screen = host.text().replace(/\s+/g, " ")
+                        expect(screen).toContain(
+                            "Settings not saved: invalid model selection: primary model p/b-modelx is not in the model catalog",
+                        )
+                    })
+                },
+                TEST_TIMEOUT_MS,
+            )
+
+            it(
+                `${view} layout: saves a selected effort level and offers loop recovery`,
+                async () => {
+                    await withTuiSettings(
+                        `settings-${view}-effort-save`,
+                        view,
+                        undefined,
+                        async ({ host, statePath }) => {
+                            // Arrange
+                            await openPrimaryChange(host)
+                            await clickText(host, "Effort")
+                            await host.waitForText("Effort for primary")
+
+                            // Act
+                            await clickText(host, "high")
+
+                            // Assert
+                            await host.waitForText("Loop recovery needed")
+                            expect(host.text()).toContain("Apply the configured models now?")
+                            const saved = await waitForState(statePath, (snapshot) =>
+                                snapshot.calls.some((call) => call.method === "set_model_selections"),
+                            )
+                            expect(saved.modelSelections.roles.find((role) => role.role === "primary")?.effort).toBe(
+                                "high",
+                            )
+                            expect(saved.calls.find((call) => call.method === "set_model_selections")?.params).toEqual({
+                                efforts: { primary: "high" },
+                            })
+                        },
+                    )
+                },
+                TEST_TIMEOUT_MS,
+            )
+
+            it(
+                `${view} layout: saves a selected model for a role without effort support`,
+                async () => {
+                    await withTuiSettings(
+                        `settings-${view}-model-save`,
+                        view,
+                        undefined,
+                        async ({ host, statePath }) => {
+                            // Arrange
+                            await clickText(host, "worker: p/a-model")
+                            await host.waitForText("Model for worker")
+
+                            // Act
+                            await clickText(host, "p/c-model")
+
+                            // Assert
+                            const saved = await waitForState(
+                                statePath,
+                                (snapshot) =>
+                                    snapshot.modelSelections.roles.find((role) => role.role === "worker")?.model ===
+                                    "p/c-model",
+                            )
+                            expect(saved.calls.find((call) => call.method === "set_model_selections")?.params).toEqual({
+                                models: { worker: "p/c-model" },
+                            })
+                            await host.waitForText("Loop recovery needed")
+                        },
+                    )
+                },
+                TEST_TIMEOUT_MS,
+            )
+
+            it(
+                `${view} layout: recovers the loop after confirmation and reports success`,
+                async () => {
+                    await withTuiSettings(
+                        `settings-${view}-recover-ok`,
+                        view,
+                        undefined,
+                        async ({ host, statePath, artifacts }) => {
+                            // Arrange
+                            await clickText(host, "Recover loop")
+                            await host.waitForText("Loop recovery needed")
+                            expect(host.text()).toContain("Apply the configured models now?")
+
+                            // Act
+                            await clickText(host, "Recover")
+
+                            // Assert
+                            const recovered = await waitForState(statePath, (snapshot) =>
+                                snapshot.calls.some((call) => call.method === "model_recover"),
+                            )
+                            expect(recovered.modelSelections.needs_recovery).toBe(false)
+                            expect(recovered.calls.filter((call) => call.method === "model_recover")).toHaveLength(1)
+                            await host.waitForText("Loop recovered")
+                            await host.waitForText("Fleet settings")
+                            await host.waitForTextGone("Recover loop")
+                            expect(host.text()).not.toContain("Loop recovery needed")
+                            artifacts.write("settings-recovered.txt", host.text())
+                            artifacts.log("settings-recovered", "Loop recovery applied from the settings flow")
+                        },
+                    )
+                },
+                TEST_TIMEOUT_MS,
+            )
+
+            it(
+                `${view} layout: reports a failed loop recovery with error and next step and leaves state unchanged`,
+                async () => {
+                    await withTuiSettings(
+                        `settings-${view}-recover-fail`,
+                        view,
+                        "model_recover",
+                        async ({ host, statePath, artifacts }) => {
+                            // Arrange
+                            const before = await waitForState(statePath, (snapshot) => snapshot.tasks.length === 6)
+                            await clickText(host, "Recover loop")
+                            await host.waitForText("Loop recovery needed")
+
+                            // Act
+                            await clickText(host, "Recover")
+
+                            // Assert
+                            const after = await waitForState(statePath, (snapshot) =>
+                                snapshot.calls.some((call) => call.method === "model_recover"),
+                            )
+                            expect(after.modelSelections).toEqual(before.modelSelections)
+                            expect(after.calls.filter((call) => call.method === "model_recover")).toHaveLength(1)
+                            await host.waitForText("Loop recovery failed")
+                            const screen = host.text().replace(/\s+/g, " ")
+                            expect(screen).toContain(
+                                "Loop recovery failed: a Fleet loop operation is already in progress for this project. Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_model_recover.",
+                            )
+                            expect(screen).not.toContain("Loop recovered")
+                            artifacts.write("recover-failed.txt", screen)
+                            artifacts.log("recover-failed", "Loop recovery failure shown as an error")
+                        },
+                    )
+                },
+                TEST_TIMEOUT_MS,
+            )
+
+            it(
+                `${view} layout: restarts the loop after confirmation and reports the new session`,
+                async () => {
+                    await withTuiSettings(
+                        `settings-${view}-restart-ok`,
+                        view,
+                        undefined,
+                        async ({ host, statePath, artifacts }) => {
+                            // Arrange
+                            await clickText(host, "Restart Fleet loop")
+                            await host.waitForText("Restart loop")
+                            expect(host.text()).toContain("Replace the live Fleet loop with a fresh one?")
+
+                            // Act
+                            await clickText(host, "Confirm")
+
+                            // Assert
+                            const restarted = await waitForState(statePath, (snapshot) =>
+                                snapshot.calls.some((call) => call.method === "loop_restart"),
+                            )
+                            expect(restarted.calls.filter((call) => call.method === "loop_restart")).toHaveLength(1)
+                            await host.waitForText("Loop restarted. New session ses_loop.")
+                            await host.waitForText("Fleet settings")
+                            artifacts.write("settings-restarted.txt", host.text())
+                            artifacts.log("settings-restarted", "Loop restart applied from the settings flow")
+                        },
+                    )
+                },
+                TEST_TIMEOUT_MS,
+            )
+
+            it(
+                `${view} layout: reports a failed loop restart with error and next step`,
+                async () => {
+                    await withTuiSettings(
+                        `settings-${view}-restart-fail`,
+                        view,
+                        "loop_restart",
+                        async ({ host, statePath, artifacts }) => {
+                            // Arrange
+                            const before = await waitForState(statePath, (snapshot) => snapshot.tasks.length === 6)
+                            await clickText(host, "Restart Fleet loop")
+                            await host.waitForText("Restart loop")
+
+                            // Act
+                            await clickText(host, "Confirm")
+
+                            // Assert
+                            const after = await waitForState(statePath, (snapshot) =>
+                                snapshot.calls.some((call) => call.method === "loop_restart"),
+                            )
+                            expect(after.modelSelections).toEqual(before.modelSelections)
+                            expect(after.calls.filter((call) => call.method === "loop_restart")).toHaveLength(1)
+                            await host.waitForText("Loop restart failed")
+                            const screen = host.text().replace(/\s+/g, " ")
+                            expect(screen).toContain(
+                                "Loop restart failed: a Fleet loop operation is already in progress for this project. Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_loop_restart.",
+                            )
+                            expect(screen).not.toContain("Loop restarted.")
+                            artifacts.write("restart-failed.txt", screen)
+                            artifacts.log("restart-failed", "Loop restart failure shown as an error")
+                        },
+                    )
+                },
+                TEST_TIMEOUT_MS,
+            )
+        }
     },
 )

@@ -1572,8 +1572,17 @@ describe("model selection fixture state (state-based unit tests)", () => {
         expect(initial.roles.find((role) => role.role === "worker")?.model).toBe("p/a-model")
         expect(updated.roles.find((role) => role.role === "worker")?.model).toBe("p/c-model")
         expect(updated.roles.find((role) => role.role === "primary")?.effort).toBe("high")
-        expect(recovered).toEqual({ recovered: true })
-        expect(restarted).toEqual({ action: "restarted" })
+        expect(recovered).toEqual({
+            ok: true,
+            action: "retargeted",
+            next_step: "The live loop session now uses the configured model.",
+        })
+        expect(restarted).toEqual({
+            ok: true,
+            action: "restarted",
+            session: "ses_loop",
+            next_step: "Run fleet_tick if you want a fresh loop to start ticking.",
+        })
     })
 
     it("exposes the initial model selections and recovery state in the workflow snapshot", () => {
@@ -1604,18 +1613,17 @@ describe("model selection fixture state (state-based unit tests)", () => {
         // Act
         const result = port.call("set_model_selections", {
             models: { worker: "p/c-model" },
-            efforts: { primary: "high", secondary: "" },
+            efforts: { primary: "high" },
         }) as { roles: Array<{ role: string; model: string | null; effort: string | null }> }
 
         // Assert
         expect(result.roles.find((role) => role.role === "worker")?.model).toBe("p/c-model")
         expect(result.roles.find((role) => role.role === "primary")?.effort).toBe("high")
-        expect(result.roles.find((role) => role.role === "secondary")?.effort).toBeNull()
         expect(port.snapshot().modelSelections.roles.find((role) => role.role === "worker")?.model).toBe("p/c-model")
         expect(port.snapshot().calls).toEqual([
             {
                 method: "set_model_selections",
-                params: { models: { worker: "p/c-model" }, efforts: { primary: "high", secondary: "" } },
+                params: { models: { worker: "p/c-model" }, efforts: { primary: "high" } },
             },
         ])
     })
@@ -1652,19 +1660,40 @@ describe("model selection fixture state (state-based unit tests)", () => {
         })
     })
 
-    it("returns the current view for an empty selection update", () => {
+    it("accepts a model reference with a variant when the base model is in the catalog", () => {
         // Arrange
         const port = createWorkflowBoardPort()
 
         // Act
-        const result = port.call("set_model_selections") as { needs_recovery: boolean }
+        const result = port.call("set_model_selections", { models: { primary: "p/a-model#high" } }) as {
+            roles: Array<{ role: string; model: string | null; effort: string | null }>
+        }
 
         // Assert
-        expect(result.needs_recovery).toBe(true)
+        expect(result.roles.find((role) => role.role === "primary")).toMatchObject({
+            model: "p/a-model#high",
+            effort: "medium",
+        })
+    })
+
+    it("rejects an empty selection update like the engine and journals nothing", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        let error: unknown
+        try {
+            port.call("set_model_selections")
+        } catch (caught) {
+            error = caught
+        }
+
+        // Assert
+        expect((error as Error).message).toBe("invalid model selection: request names no model or effort to change")
         expect(port.snapshot().calls).toEqual([{ method: "set_model_selections" }])
     })
 
-    it("journals loop recovery and clears the recovery state", () => {
+    it("journals loop recovery, reports ok/action/next_step, and clears the recovery state", () => {
         // Arrange
         const port = createWorkflowBoardPort()
 
@@ -1672,13 +1701,17 @@ describe("model selection fixture state (state-based unit tests)", () => {
         const result = port.call("model_recover")
 
         // Assert
-        expect(result).toEqual({ recovered: true })
+        expect(result).toEqual({
+            ok: true,
+            action: "retargeted",
+            next_step: "The live loop session now uses the configured model.",
+        })
         expect(port.snapshot().modelSelections.needs_recovery).toBe(false)
         expect(port.snapshot().modelSelections.recovery_hint).toBeNull()
         expect(port.snapshot().calls).toEqual([{ method: "model_recover" }])
     })
 
-    it("journals a loop restart request", () => {
+    it("journals a loop restart request and reports ok/action/next_step", () => {
         // Arrange
         const port = createWorkflowBoardPort()
 
@@ -1686,7 +1719,50 @@ describe("model selection fixture state (state-based unit tests)", () => {
         const result = port.call("loop_restart")
 
         // Assert
-        expect(result).toEqual({ action: "restarted" })
+        expect(result).toEqual({
+            ok: true,
+            action: "restarted",
+            session: "ses_loop",
+            next_step: "Run fleet_tick if you want a fresh loop to start ticking.",
+        })
+        expect(port.snapshot().calls).toEqual([{ method: "loop_restart" }])
+    })
+
+    it("reports a forced recovery failure with ok false and leaves selection state unchanged", () => {
+        // Arrange
+        const port = createWorkflowBoardPort(undefined, { failModelRecover: true })
+        const before = port.snapshot().modelSelections
+
+        // Act
+        const result = port.call("model_recover")
+
+        // Assert
+        expect(result).toEqual({
+            ok: false,
+            action: "busy",
+            error: "a Fleet loop operation is already in progress for this project",
+            next_step:
+                "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_model_recover.",
+        })
+        expect(port.snapshot().modelSelections).toEqual(before)
+        expect(port.snapshot().calls).toEqual([{ method: "model_recover" }])
+    })
+
+    it("reports a forced restart failure with ok false and journals the request", () => {
+        // Arrange
+        const port = createWorkflowBoardPort(undefined, { failLoopRestart: true })
+
+        // Act
+        const result = port.call("loop_restart")
+
+        // Assert
+        expect(result).toEqual({
+            ok: false,
+            action: "busy",
+            error: "a Fleet loop operation is already in progress for this project",
+            next_step:
+                "Another Fleet loop operation is already using this project; run fleet_models to check the result or retry fleet_loop_restart.",
+        })
         expect(port.snapshot().calls).toEqual([{ method: "loop_restart" }])
     })
 
@@ -1694,37 +1770,65 @@ describe("model selection fixture state (state-based unit tests)", () => {
         { name: "a non-object models payload", params: { models: "worker" }, message: "models must be an object" },
         { name: "an array models payload", params: { models: [] }, message: "models must be an object" },
         { name: "a non-object efforts payload", params: { efforts: [] }, message: "efforts must be an object" },
-        { name: "an unknown model role", params: { models: { ghost: "p/a-model" } }, message: "ghost: unknown role" },
+        {
+            name: "an unknown model role",
+            params: { models: { ghost: "p/a-model" } },
+            message: "invalid model selection: ghost is not a selectable role",
+        },
         {
             name: "a non-string model",
             params: { models: { worker: 42 } },
-            message: "worker: model 42 must be a provider/model reference",
+            message: "invalid model selection: worker model must be a provider/model reference",
+        },
+        {
+            name: "an empty model",
+            params: { models: { worker: "" } },
+            message: "invalid model selection: worker model must not be empty or contain whitespace",
+        },
+        {
+            name: "a model with whitespace",
+            params: { models: { worker: "p/a model" } },
+            message: "invalid model selection: worker model must not be empty or contain whitespace",
+        },
+        {
+            name: "a model with an empty variant",
+            params: { models: { worker: "p/a-model#" } },
+            message: "invalid model selection: worker model has an empty variant; use provider/model#variant",
         },
         {
             name: "a malformed model",
             params: { models: { worker: "invalid" } },
-            message: "worker: model invalid must be a provider/model reference",
+            message: "invalid model selection: worker model must be a provider/model reference",
         },
         {
             name: "a model outside the catalog",
             params: { models: { worker: "p/missing-model" } },
-            message: "worker: model p/missing-model is not in the model catalog",
+            message: "invalid model selection: worker model p/missing-model is not in the model catalog",
         },
-        { name: "an unknown effort role", params: { efforts: { ghost: "low" } }, message: "ghost: unknown role" },
+        {
+            name: "an unknown effort role",
+            params: { efforts: { ghost: "low" } },
+            message: "invalid model selection: ghost does not support an effort selection",
+        },
         {
             name: "an effort for a role without effort levels",
             params: { efforts: { worker: "low" } },
-            message: "worker: role does not accept an effort level",
+            message: "invalid model selection: worker does not support an effort selection",
         },
         {
             name: "a non-string effort",
             params: { efforts: { primary: 5 } },
-            message: "primary: effort 5 is not a valid effort level",
+            message: "invalid model selection: primary effort 5 is not one of low, medium, high",
         },
         {
             name: "an unsupported effort level",
             params: { efforts: { primary: "extreme" } },
-            message: "primary: effort extreme is not a valid effort level",
+            message: "invalid model selection: primary effort extreme is not one of low, medium, high",
+        },
+        {
+            name: "the empty effort clear value",
+            params: { efforts: { primary: "" } },
+            message: "invalid model selection: primary effort  is not one of low, medium, high",
         },
     ])("rejects $name without changing selection state", ({ params, message }) => {
         // Arrange
@@ -1759,7 +1863,30 @@ describe("model selection fixture state (state-based unit tests)", () => {
         }
 
         // Assert
-        expect((error as Error).message).toBe("worker: role does not accept an effort level")
+        expect((error as Error).message).toBe("invalid model selection: worker does not support an effort selection")
+        expect(port.snapshot().modelSelections).toEqual(before)
+    })
+
+    it("collects every validation problem in the engine's order and prefix", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+        const before = port.snapshot().modelSelections
+
+        // Act
+        let error: unknown
+        try {
+            port.call("set_model_selections", {
+                models: { worker: "p/missing-model" },
+                efforts: { primary: "" },
+            })
+        } catch (caught) {
+            error = caught
+        }
+
+        // Assert
+        expect((error as Error).message).toBe(
+            "invalid model selection: worker model p/missing-model is not in the model catalog; primary effort  is not one of low, medium, high",
+        )
         expect(port.snapshot().modelSelections).toEqual(before)
     })
 })
