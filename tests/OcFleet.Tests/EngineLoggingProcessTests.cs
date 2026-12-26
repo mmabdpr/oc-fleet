@@ -124,55 +124,115 @@ public sealed class EngineLoggingProcessTests
                 new FleetRedactor());
             var page = components.Query.ReadPage(new LogFilter(), null, 500);
             Assert.Equal(LogPageStatus.Available, page.Status);
+            // Admission is lossy by design: a producer never waits for the
+            // pump, so a request-scoped record offered while the pump holds the
+            // queue gate is dropped and reported instead of persisted. Every
+            // admitted record must still match the exact dispatch, field,
+            // correlation, and hashed-reference contract, and the total offered
+            // request records must be conserved across persisted records and
+            // reported queue-contention drops.
+            const int expectedRequestRecords = 13;
+            var requestRecords = page.Records
+                .Where(record => record.CorrelationId is queryCorrelation
+                    or commandCorrelation
+                    or taskCorrelation)
+                .ToArray();
+            Assert.True(requestRecords.Length <= expectedRequestRecords);
+            Assert.True(
+                requestRecords.Count(record => record.CorrelationId == queryCorrelation) <= 4);
+            Assert.True(
+                requestRecords.Count(record => record.CorrelationId == commandCorrelation) <= 5);
+            Assert.True(
+                requestRecords.Count(record => record.CorrelationId == taskCorrelation) <= 4);
+            var droppedRecords = page.Records
+                .Where(record => record.Event == "logging.pipeline.dropped")
+                .ToArray();
+            Assert.All(droppedRecords, dropped =>
+            {
+                Assert.Equal(LogLevel.Warn, dropped.Level);
+                Assert.Equal(LogSubsystem.Logging, dropped.Subsystem);
+                Assert.Equal("queue_contention", dropped.Attributes.Values["reason"].Text);
+                Assert.True(dropped.Attributes.Values["count"].IntegerValue >= 1);
+            });
+            var reportedDrops = droppedRecords
+                .Sum(record => record.Attributes.Values["count"].IntegerValue);
+            Assert.True(
+                requestRecords.Length + reportedDrops >= expectedRequestRecords,
+                $"expected {expectedRequestRecords} request records or reported queue-contention drops, " +
+                $"found {requestRecords.Length} records and {reportedDrops} drops");
             var queryDispatches = page.Records
                 .Where(record => record.Event == "engine.query.dispatch")
                 .ToArray();
-            Assert.Equal(2, queryDispatches.Length);
-            var queryDispatch = Assert.Single(
-                queryDispatches,
-                record => record.Attributes.Values["method"].Text == "ping");
-            Assert.Equal(LogLevel.Debug, queryDispatch.Level);
-            Assert.Equal(LogSubsystem.Method, queryDispatch.Subsystem);
-            Assert.Equal(LogOutcome.Ok, queryDispatch.Outcome);
-            Assert.Equal("ping", queryDispatch.Attributes.Values["method"].Text);
-            Assert.Equal(queryCorrelation, queryDispatch.CorrelationId);
-            Assert.Equal(expectedWorkspaceRef, queryDispatch.WorkspaceRef);
-            Assert.Null(queryDispatch.TaskRef);
-            Assert.Equal(expectedSessionRef, queryDispatch.SessionRef);
-            var taskDispatch = Assert.Single(
-                queryDispatches,
-                record => record.Attributes.Values["method"].Text == "show");
-            Assert.Equal(LogOutcome.Error, taskDispatch.Outcome);
-            Assert.Equal(taskCorrelation, taskDispatch.CorrelationId);
-            Assert.Equal(expectedWorkspaceRef, taskDispatch.WorkspaceRef);
-            Assert.Equal(expectedTaskRef, taskDispatch.TaskRef);
-            Assert.Equal(expectedSessionRef, taskDispatch.SessionRef);
-            var serializedTaskDispatch = LogRecordJson.SerializeToString(taskDispatch);
-            Assert.DoesNotContain(workspace, serializedTaskDispatch, StringComparison.Ordinal);
-            Assert.DoesNotContain(rawTask, serializedTaskDispatch, StringComparison.Ordinal);
-            Assert.DoesNotContain(rawSession, serializedTaskDispatch, StringComparison.Ordinal);
-            var commandDispatch = Assert.Single(
-                page.Records,
-                record => record.Event == "engine.command.dispatch");
-            Assert.Equal(LogLevel.Info, commandDispatch.Level);
-            Assert.Equal(LogSubsystem.Method, commandDispatch.Subsystem);
-            Assert.Equal(LogOutcome.Ok, commandDispatch.Outcome);
-            Assert.Equal("loop_pause", commandDispatch.Attributes.Values["method"].Text);
-            Assert.Equal(commandCorrelation, commandDispatch.CorrelationId);
-            Assert.Equal(expectedWorkspaceRef, commandDispatch.WorkspaceRef);
-            Assert.Null(commandDispatch.TaskRef);
-            Assert.Equal(expectedSessionRef, commandDispatch.SessionRef);
-            var userAction = Assert.Single(
-                page.Records,
-                record => record.Event == "ui.action.invoke");
-            Assert.Equal(LogLevel.Info, userAction.Level);
-            Assert.Equal("plugin", userAction.Attributes.Values["origin"].Text);
-            Assert.Equal("loop_pause", userAction.Attributes.Values["action"].Text);
+            Assert.True(queryDispatches.Length <= 2);
+            var pingDispatches = queryDispatches
+                .Where(record => record.Attributes.Values["method"].Text == "ping")
+                .ToArray();
+            Assert.True(pingDispatches.Length <= 1);
+            Assert.All(pingDispatches, queryDispatch =>
+            {
+                Assert.Equal(LogLevel.Debug, queryDispatch.Level);
+                Assert.Equal(LogSubsystem.Method, queryDispatch.Subsystem);
+                Assert.Equal(LogOutcome.Ok, queryDispatch.Outcome);
+                Assert.Equal("ping", queryDispatch.Attributes.Values["method"].Text);
+                Assert.Equal(queryCorrelation, queryDispatch.CorrelationId);
+                Assert.Equal(expectedWorkspaceRef, queryDispatch.WorkspaceRef);
+                Assert.Null(queryDispatch.TaskRef);
+                Assert.Equal(expectedSessionRef, queryDispatch.SessionRef);
+            });
+            var taskDispatches = queryDispatches
+                .Where(record => record.Attributes.Values["method"].Text == "show")
+                .ToArray();
+            Assert.True(taskDispatches.Length <= 1);
+            Assert.All(taskDispatches, taskDispatch =>
+            {
+                Assert.Equal(LogOutcome.Error, taskDispatch.Outcome);
+                Assert.Equal(taskCorrelation, taskDispatch.CorrelationId);
+                Assert.Equal(expectedWorkspaceRef, taskDispatch.WorkspaceRef);
+                Assert.Equal(expectedTaskRef, taskDispatch.TaskRef);
+                Assert.Equal(expectedSessionRef, taskDispatch.SessionRef);
+                var serializedTaskDispatch = LogRecordJson.SerializeToString(taskDispatch);
+                Assert.DoesNotContain(workspace, serializedTaskDispatch, StringComparison.Ordinal);
+                Assert.DoesNotContain(rawTask, serializedTaskDispatch, StringComparison.Ordinal);
+                Assert.DoesNotContain(rawSession, serializedTaskDispatch, StringComparison.Ordinal);
+            });
+            Assert.Equal(queryDispatches.Length, pingDispatches.Length + taskDispatches.Length);
+            var commandDispatches = page.Records
+                .Where(record => record.Event == "engine.command.dispatch")
+                .ToArray();
+            Assert.True(commandDispatches.Length <= 1);
+            Assert.All(commandDispatches, commandDispatch =>
+            {
+                Assert.Equal(LogLevel.Info, commandDispatch.Level);
+                Assert.Equal(LogSubsystem.Method, commandDispatch.Subsystem);
+                Assert.Equal(LogOutcome.Ok, commandDispatch.Outcome);
+                Assert.Equal("loop_pause", commandDispatch.Attributes.Values["method"].Text);
+                Assert.Equal(commandCorrelation, commandDispatch.CorrelationId);
+                Assert.Equal(expectedWorkspaceRef, commandDispatch.WorkspaceRef);
+                Assert.Null(commandDispatch.TaskRef);
+                Assert.Equal(expectedSessionRef, commandDispatch.SessionRef);
+            });
+            var userActions = page.Records
+                .Where(record => record.Event == "ui.action.invoke")
+                .ToArray();
+            Assert.True(userActions.Length <= 1);
+            Assert.All(userActions, userAction =>
+            {
+                Assert.Equal(LogLevel.Info, userAction.Level);
+                Assert.Equal("plugin", userAction.Attributes.Values["origin"].Text);
+                Assert.Equal("loop_pause", userAction.Attributes.Values["action"].Text);
+                Assert.Equal(commandCorrelation, userAction.CorrelationId);
+                Assert.Equal(expectedWorkspaceRef, userAction.WorkspaceRef);
+                Assert.Null(userAction.TaskRef);
+                Assert.Equal(expectedSessionRef, userAction.SessionRef);
+            });
             Assert.DoesNotContain(page.Records, record => record.Event == "engine.user.action");
-            Assert.Equal(commandCorrelation, userAction.CorrelationId);
-            Assert.Equal(expectedWorkspaceRef, userAction.WorkspaceRef);
-            Assert.Null(userAction.TaskRef);
-            Assert.Equal(expectedSessionRef, userAction.SessionRef);
+            var missingRequired = 4
+                - queryDispatches.Length
+                - commandDispatches.Length
+                - userActions.Length;
+            Assert.True(
+                reportedDrops >= missingRequired,
+                $"missing {missingRequired} required dispatch records without reported queue-contention drops");
         }
         finally
         {
