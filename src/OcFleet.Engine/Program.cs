@@ -144,12 +144,18 @@ internal sealed partial class EngineHost : IDisposable
         }
         finally
         {
-            await Task.WhenAll(inFlight).ConfigureAwait(false);
-            await logging.StopAsync(
-                    FleetEngine.EngineProtocol,
-                    Stopwatch.GetElapsedTime(started))
-                .ConfigureAwait(false);
-            state?.Dispose();
+            try
+            {
+                await Task.WhenAll(inFlight).ConfigureAwait(false);
+                await logging.StopAsync(
+                        FleetEngine.EngineProtocol,
+                        Stopwatch.GetElapsedTime(started))
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                state?.Dispose();
+            }
         }
     }
 
@@ -426,18 +432,19 @@ internal sealed partial class EngineHost : IDisposable
             return;
         }
 
+        var logLabel = logMethod ?? method;
         RecordDispatch(
             logging,
             lifecycle,
             operation,
             kind,
-            logMethod!,
+            logLabel,
             LogOutcome.Error,
             errorCode,
             dispatchStarted);
         if (EngineLog.IsRejectionReason(errorCode))
         {
-            logging.Log.RequestRejected(operation, logMethod, errorCode);
+            logging.Log.RequestRejected(operation, logLabel, errorCode);
         }
     }
 

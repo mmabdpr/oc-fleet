@@ -164,12 +164,15 @@ public sealed partial class EngineTests
         Assert.True(gate.Disposed);
     }
 
-    // Test kind: state-based unit test.
+    // Test kind: collaboration test. A startup failure before the output is
+    // opened still stops the injected logging facade exactly once.
     [Fact]
     public async Task Host_RequestLoopFailureBeforeOutputOpened_StopsLogging()
     {
         // Arrange
         var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
         harness.Paths.Resolver = _ => throw new InvalidOperationException("bad root");
 
         // Act
@@ -179,6 +182,8 @@ public sealed partial class EngineTests
         // Assert
         Assert.Equal("bad root", error.Message);
         Assert.Equal(0, harness.Console.OpenCount);
+        var stop = Assert.Single(logging.Stops);
+        Assert.Equal(12, stop.Protocol);
     }
 
     [Fact]
@@ -779,6 +784,32 @@ public sealed partial class EngineTests
         var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "query");
         Assert.Equal("list", dispatch.Method);
         Assert.DoesNotContain(logging.Events.Events, call => call.Event is "command" or "user");
+    }
+
+    // Test kind: collaboration test. An escaped unpaired surrogate in the
+    // wrapped tool name fails during classification; the error path still
+    // labels the dispatch with the fallback wrapper method and returns a
+    // single engine error response.
+    [Fact]
+    public async Task Host_ToolNameWithEscapedUnpairedSurrogate_ReportsToolDispatchAndEngineError()
+    {
+        // Arrange
+        var harness = new HostHarness();
+        var logging = new RecordingEngineLogging();
+        harness.Logging = logging;
+        harness.Console.Enqueue(
+            "{\"id\":\"x\",\"method\":\"tool\",\"params\":{\"name\":\"\\ud800\"}}");
+
+        // Act
+        var code = await harness.Run();
+
+        // Assert
+        Assert.Equal(0, code);
+        var error = harness.Console.Responses().Single().GetProperty("error");
+        Assert.Equal("engine_error", error.GetProperty("code").GetString());
+        var dispatch = Assert.Single(logging.Events.Events, call => call.Event == "command");
+        Assert.Equal("tool", dispatch.Method);
+        Assert.Equal("internal_error", dispatch.Detail);
     }
 
     // Test kind: collaboration test. When the persistent store is unavailable,
