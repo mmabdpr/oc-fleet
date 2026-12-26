@@ -9,6 +9,10 @@ namespace OcFleet.Tests;
 [CollectionDefinition(Name, DisableParallelization = true)]
 public sealed class LogStorageBenchmarkSuite
 {
+    private LogStorageBenchmarkSuite()
+    {
+    }
+
     public const string Name = "LogStorageBenchmarks";
 }
 
@@ -35,32 +39,32 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var catalog = LogStorageFixtures.Catalog();
+        LogCatalog catalog = LogStorageFixtures.Catalog();
         var sink = new JsonlSegmentSink(
             clock,
             layout,
             catalog,
             new FleetRedactor(),
             policy: LogRetentionPolicy.Default);
-        var records = Enumerable.Range(1, 4_096)
+        LogRecord[] records = Enumerable.Range(1, 4_096)
             .Select(sequence => LogStorageFixtures.Record(sequence))
             .ToArray();
-        var batchRecords = LogLimits.BatchMaxRecords;
+        const int batchRecords = LogLimits.BatchMaxRecords;
         try
         {
             // Act
             var start = Stopwatch.GetTimestamp();
             for (var offset = 0; offset < records.Length; offset += batchRecords)
             {
-                var batch = records.AsMemory(
+                Memory<LogRecord> batch = records.AsMemory(
                     offset,
                     Math.Min(batchRecords, records.Length - offset));
                 await sink.AppendBatchAsync(batch, CancellationToken.None);
             }
 
-            var elapsed = Stopwatch.GetElapsedTime(start);
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(start);
             var rate = records.Length / elapsed.TotalSeconds;
 
             // Assert
@@ -86,41 +90,39 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
         const int recordCount = 2_048;
         const int warmupRecords = 64;
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var catalog = BenchmarkCatalog();
-        var policy = LogStorageFixtures.Policy(
-            maxSegmentBytes: 64 * 1024,
+        LogCatalog catalog = BenchmarkCatalog();
+        LogRetentionPolicy policy = LogStorageFixtures.Policy(
+            maxAccountedBytes: 2 * 1024 * 1024,
             maxSealedSegments: 4,
             maxSealedBytes: 512 * 1024,
-            maxAccountedBytes: 2 * 1024 * 1024);
+            maxSegmentBytes: 64 * 1024);
         var sink = new JsonlSegmentSink(
             clock,
             layout,
             catalog,
             new FleetRedactor(),
             policy: policy);
-        var records = Enumerable.Range(1, recordCount)
+        LogRecord[] records = Enumerable.Range(1, recordCount)
             .Select(sequence => BenchmarkRecord(catalog, sequence))
             .ToArray();
-        var batchRecords = LogLimits.BatchMaxRecords;
+        const int batchRecords = LogLimits.BatchMaxRecords;
         try
         {
             await sink.AppendBatchAsync(
                 records.AsMemory(0, warmupRecords),
                 CancellationToken.None);
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
+            CollectGarbage();
             var retainedBefore = GC.GetTotalMemory(forceFullCollection: true);
             var process = Process.GetCurrentProcess();
-            var processorBefore = process.TotalProcessorTime;
+            TimeSpan processorBefore = process.TotalProcessorTime;
             var start = Stopwatch.GetTimestamp();
 
             // Act
             for (var offset = warmupRecords; offset < records.Length; offset += batchRecords)
             {
-                var batch = records.AsMemory(
+                Memory<LogRecord> batch = records.AsMemory(
                     offset,
                     Math.Min(batchRecords, records.Length - offset));
                 await sink.AppendBatchAsync(batch, CancellationToken.None);
@@ -129,15 +131,13 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
             clock.Advance(TimeSpan.FromMinutes(11));
             await sink.SealStaleAsync(CancellationToken.None);
             await sink.ApplyRetentionAsync(CancellationToken.None);
-            var elapsed = Stopwatch.GetElapsedTime(start);
-            var processor = process.TotalProcessorTime - processorBefore;
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            GC.Collect();
+            TimeSpan elapsed = Stopwatch.GetElapsedTime(start);
+            TimeSpan processor = process.TotalProcessorTime - processorBefore;
+            CollectGarbage();
             var retainedManaged = GC.GetTotalMemory(forceFullCollection: true) - retainedBefore;
 
             // Assert
-            var measuredRecords = recordCount - warmupRecords;
+            const int measuredRecords = recordCount - warmupRecords;
             var cpuPerRecord = processor.TotalMicroseconds / measuredRecords;
             var cpuBudget = Strict ? 5_000 : 20_000;
             var bytes = DirectoryBytes(root);
@@ -176,9 +176,9 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var catalog = BenchmarkCatalog();
+        LogCatalog catalog = BenchmarkCatalog();
         var sink = new JsonlSegmentSink(
             clock,
             layout,
@@ -201,7 +201,7 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
                 await sink.AppendBatchAsync(
                     new[] { BenchmarkRecord(catalog, sequence) },
                     CancellationToken.None);
-                var page = query.ReadPage(new LogFilter(), null, 500);
+                LogPage page = query.ReadPage(new LogFilter(), null, 500);
                 visible.Add(page.Records.Any(record => record.Sequence == sequence));
                 samples.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             }
@@ -227,9 +227,9 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         var layout = new LogStoreLayout(root);
-        var catalog = BenchmarkCatalog();
+        LogCatalog catalog = BenchmarkCatalog();
         var sink = new JsonlSegmentSink(
             clock,
             layout,
@@ -247,8 +247,7 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
                 clock,
                 sealedIdentities,
                 activeIdentities,
-                recordsPerSegment,
-                seal: true);
+                recordsPerSegment);
             var query = new JsonlLogQuery(
                 new LogStoreDescriptor(root),
                 new FileLogSegmentReader(layout, new LogStoreLeases()),
@@ -295,8 +294,7 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
         TestClock clock,
         int sealedIdentities,
         int activeIdentities,
-        int recordsPerSegment,
-        bool seal)
+        int recordsPerSegment)
     {
         var sealedCount = 0;
         for (var identity = 0; identity < sealedIdentities; identity++)
@@ -401,6 +399,13 @@ public sealed class LogStorageBenchmarkTests(ITestOutputHelper output)
         var ordered = samples.Order().ToArray();
         var index = (int)Math.Ceiling(percentile * ordered.Length) - 1;
         return ordered[Math.Clamp(index, 0, ordered.Length - 1)];
+    }
+
+    private static void CollectGarbage()
+    {
+        _ = GC.GetTotalMemory(forceFullCollection: true);
+        GC.WaitForPendingFinalizers();
+        _ = GC.GetTotalMemory(forceFullCollection: true);
     }
 
     private static long DirectoryBytes(string root)

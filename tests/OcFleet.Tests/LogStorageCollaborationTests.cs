@@ -23,18 +23,18 @@ public sealed class LogStorageCollaborationTests
         {
             State = new LogPositionState(4, 0, "epoch", Retired: false),
         };
-        var first = FakeSegment("engine-a.ndjson", [(1, LogStorageFixtures.Record(1))]);
-        var second = FakeSegment("engine-b.ndjson", [(2, LogStorageFixtures.Record(2))]);
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) first = FakeSegment("engine-a.ndjson", [(1, LogStorageFixtures.Record(1))]);
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) second = FakeSegment("engine-b.ndjson", [(2, LogStorageFixtures.Record(2))]);
         reader.Segments.Add(first.Info);
         reader.Segments.Add(second.Info);
         reader.Metas[first.Info.FileName] = first.Meta;
         reader.Metas[second.Info.FileName] = second.Meta;
         reader.Files[first.Info.FileName] = first.Bytes;
         reader.Files[second.Info.FileName] = second.Bytes;
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal(2, page.Records.Count);
@@ -62,10 +62,10 @@ public sealed class LogStorageCollaborationTests
         {
             State = new LogPositionState(4, 0, "epoch", Retired: false),
         };
-        var first = FakeSegment(
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) first = FakeSegment(
             "engine-a.ndjson",
             [(1, LogStorageFixtures.Record(1)), (3, LogStorageFixtures.Record(3))]);
-        var second = FakeSegment(
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) second = FakeSegment(
             "engine-b.ndjson",
             [(2, LogStorageFixtures.Record(2)), (4, LogStorageFixtures.Record(4))]);
         reader.Segments.Add(first.Info);
@@ -74,10 +74,10 @@ public sealed class LogStorageCollaborationTests
         reader.Metas[second.Info.FileName] = second.Meta;
         reader.Files[first.Info.FileName] = first.Bytes;
         reader.Files[second.Info.FileName] = second.Bytes;
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal([1L, 2, 3, 4], page.Records.Select(record => record.Sequence));
@@ -96,14 +96,14 @@ public sealed class LogStorageCollaborationTests
             State = new LogPositionState(1, 0, "epoch", Retired: false),
             FailOpenCount = 2,
         };
-        var segment = FakeSegment("engine-a.ndjson", [(1, LogStorageFixtures.Record(1))]);
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) segment = FakeSegment("engine-a.ndjson", [(1, LogStorageFixtures.Record(1))]);
         reader.Segments.Add(segment.Info);
         reader.Metas[segment.Info.FileName] = segment.Meta;
         reader.Files[segment.Info.FileName] = segment.Bytes;
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Busy, page.Status);
@@ -119,14 +119,14 @@ public sealed class LogStorageCollaborationTests
         var oldState = new LogPositionState(2, 0, "epoch", Retired: false);
         var newState = new LogPositionState(2, 1, "epoch", Retired: false);
         var inner = new FakeLogSegmentReader { State = oldState };
-        var retained = FakeSegment("retained.ndjson", [(2, LogStorageFixtures.Record(2))]);
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) retained = FakeSegment("retained.ndjson", [(2, LogStorageFixtures.Record(2))]);
         inner.Segments.Add(retained.Info);
         inner.Metas[retained.Info.FileName] = retained.Meta;
         inner.Files[retained.Info.FileName] = retained.Bytes;
         var reader = new StateRaceReader(inner, newState);
 
         // Act
-        var page = Query(reader).ReadPage(new LogFilter(), new LogCursor(0, "epoch"), 10);
+        LogPage page = Query(reader).ReadPage(new LogFilter(), new LogCursor(0, "epoch"), 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Expired, page.Status);
@@ -140,10 +140,10 @@ public sealed class LogStorageCollaborationTests
     {
         // Arrange
         var reader = new FakeLogSegmentReader { FailList = true };
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Unavailable, page.Status);
@@ -156,10 +156,10 @@ public sealed class LogStorageCollaborationTests
     {
         // Arrange
         var reader = new FakeLogSegmentReader { FailState = true };
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Unavailable, page.Status);
@@ -184,14 +184,14 @@ public sealed class LogStorageCollaborationTests
             "partial.ndjson",
             [(2, LogStorageFixtures.Record(2))]).Meta with
         { Complete = false };
-        var healthy = FakeSegment("ok.ndjson", [(3, LogStorageFixtures.Record(3))]);
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) healthy = FakeSegment("ok.ndjson", [(3, LogStorageFixtures.Record(3))]);
         reader.Segments.Add(healthy.Info);
         reader.Metas[healthy.Info.FileName] = healthy.Meta;
         reader.Files[healthy.Info.FileName] = healthy.Bytes;
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var page = query.ReadPage(new LogFilter(), null, 10);
+        LogPage page = query.ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Single(page.Records);
@@ -210,11 +210,11 @@ public sealed class LogStorageCollaborationTests
         {
             State = new LogPositionState(7, 2, "old", Retired: true),
         };
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var empty = query.ReadPage(new LogFilter(), null, 10);
-        var expired = query.ReadPage(new LogFilter(), new LogCursor(0), 10);
+        LogPage empty = query.ReadPage(new LogFilter(), null, 10);
+        LogPage expired = query.ReadPage(new LogFilter(), new LogCursor(0), 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Available, empty.Status);
@@ -233,12 +233,12 @@ public sealed class LogStorageCollaborationTests
             State = new LogPositionState(0, 0, "epoch", Retired: false),
         };
         var corruptReader = new FakeLogSegmentReader { State = null };
-        var segment = FakeSegment("engine-a.ndjson", [(1, LogStorageFixtures.Record(1))]);
+        (LogSegmentInfo Info, LogSegmentMeta Meta, byte[] Bytes) segment = FakeSegment("engine-a.ndjson", [(1, LogStorageFixtures.Record(1))]);
         corruptReader.Segments.Add(segment.Info);
 
         // Act
-        var empty = Query(emptyReader).ReadPage(new LogFilter(), null, 10);
-        var unavailable = Query(corruptReader).ReadPage(new LogFilter(), null, 10);
+        LogPage empty = Query(emptyReader).ReadPage(new LogFilter(), null, 10);
+        LogPage unavailable = Query(corruptReader).ReadPage(new LogFilter(), null, 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Available, empty.Status);
@@ -252,11 +252,11 @@ public sealed class LogStorageCollaborationTests
     {
         // Arrange
         var reader = new FakeLogSegmentReader();
-        var query = Query(reader);
+        JsonlLogQuery query = Query(reader);
 
         // Act
-        var empty = query.ReadPage(new LogFilter(), null, 10);
-        var above = query.ReadPage(new LogFilter(), new LogCursor(5), 10);
+        LogPage empty = query.ReadPage(new LogFilter(), null, 10);
+        LogPage above = query.ReadPage(new LogFilter(), new LogCursor(5), 10);
 
         // Assert
         Assert.Equal(LogPageStatus.Available, empty.Status);
@@ -271,10 +271,10 @@ public sealed class LogStorageCollaborationTests
     {
         // Arrange
         var root = LogStorageFixtures.NewRoot();
-        var clock = TestClocks.Fixed(LogStorageFixtures.Start);
+        TestClock clock = TestClocks.Fixed(LogStorageFixtures.Start);
         try
         {
-            var components = LogStoreComposition.Create(
+            LogStoreComponents components = LogStoreComposition.Create(
                 root,
                 clock,
                 LogStorageFixtures.Catalog(),
@@ -283,11 +283,11 @@ public sealed class LogStorageCollaborationTests
             await components.Sink.AppendBatchAsync(
                 new[] { LogStorageFixtures.Record(1) },
                 CancellationToken.None);
-            var page = components.Query.ReadPage(new LogFilter(), null, 10);
+            LogPage page = components.Query.ReadPage(new LogFilter(), null, 10);
 
             // Act
             components.Dispose();
-            var second = LogStoreComposition.Create(
+            LogStoreComponents second = LogStoreComposition.Create(
                 root,
                 clock,
                 LogStorageFixtures.Catalog(),
@@ -315,7 +315,7 @@ public sealed class LogStorageCollaborationTests
         // Arrange
         var root = LogStorageFixtures.NewRoot();
         var layout = new TestStoreLayout(root);
-        var lockLease = new FakeLogStoreLock();
+        using var lockLease = new FakeLogStoreLock();
         var sink = new JsonlSegmentSink(
             TestClocks.Fixed(LogStorageFixtures.Start),
             layout,
@@ -398,16 +398,21 @@ public sealed class LogStorageCollaborationTests
     public void LayoutRejectsAnEmptyHomeOrRoot(int invalidCase)
     {
         // Act
-        var failure = Record.Exception(() => invalidCase switch
+        Exception failure = Record.Exception(() => InvalidLayout(invalidCase));
+
+        // Assert
+        Assert.IsType<ArgumentException>(failure);
+    }
+
+    private static object InvalidLayout(int invalidCase)
+    {
+        return invalidCase switch
         {
             0 => LogStoreLayout.ResolveRoot("", null, windows: false, macOS: false),
             1 => new LogStoreLayout(""),
             2 => new LogStoreLayout(" "),
             _ => throw new ArgumentOutOfRangeException(nameof(invalidCase)),
-        });
-
-        // Assert
-        Assert.IsType<ArgumentException>(failure);
+        };
     }
 
     // Test kind: state-based unit test. Directory creation is writer-only and
@@ -425,7 +430,7 @@ public sealed class LogStorageCollaborationTests
             // Act
             layout.EnsureCreated();
             windowsLayout.EnsureCreated();
-            var mode = OperatingSystem.IsWindows()
+            UnixFileMode mode = OperatingSystem.IsWindows()
                 ? UnixFileMode.UserRead
                 : File.GetUnixFileMode(layout.SegmentsDirectory);
 
@@ -489,7 +494,7 @@ public sealed class LogStorageCollaborationTests
         try
         {
             // Act
-            var busy = Record.Exception(() => LogStoreLock.Acquire(layout));
+            Exception busy = Record.Exception(() => LogStoreLock.Acquire(layout));
 
             // Assert
             Assert.IsType<LogStoreBusyException>(busy);
@@ -510,13 +515,14 @@ public sealed class LogStorageCollaborationTests
     {
         // Arrange
         var leases = new LogStoreLeases();
-        var first = leases.AcquireShared("a.ndjson");
-        var second = leases.AcquireShared("a.ndjson");
+        IDisposable first = leases.AcquireShared("a.ndjson");
+        IDisposable second = leases.AcquireShared("a.ndjson");
 
         // Act
         var pinned = leases.IsPinned("a.ndjson");
         first.Dispose();
-        first.Dispose();
+        DisposeAgain(first);
+
         var stillPinned = leases.IsPinned("a.ndjson");
         second.Dispose();
         var free = leases.IsPinned("a.ndjson");
@@ -526,6 +532,8 @@ public sealed class LogStorageCollaborationTests
         Assert.True(stillPinned);
         Assert.False(free);
     }
+
+    private static void DisposeAgain(IDisposable disposable) => disposable.Dispose();
 
     // Test kind: state-based unit test.
     [Fact]
@@ -544,7 +552,7 @@ public sealed class LogStorageCollaborationTests
         counters.RecordPostCommitFailure();
 
         // Assert
-        var snapshot = counters.Snapshot();
+        LogStorageCounterSnapshot snapshot = counters.Snapshot();
         Assert.Equal(1, snapshot.Revalidated);
         Assert.Equal(1, snapshot.Duplicate);
         Assert.Equal(1, snapshot.IdentityRejected);
@@ -586,11 +594,11 @@ public sealed class LogStorageCollaborationTests
         string fileName,
         IReadOnlyList<(long Position, LogRecord Record)> entries)
     {
-        var runs = entries
+        LogPositionRun[] runs = entries
             .Select(entry => new LogPositionRun(entry.Position, 1))
             .ToArray();
         var bytes = new MemoryStream();
-        foreach (var entry in entries)
+        foreach ((long Position, LogRecord Record) entry in entries)
         {
             var line = Encoding.UTF8.GetBytes(LogRecordJson.SerializeToString(entry.Record) + "\n");
             bytes.Write(line);
@@ -646,7 +654,7 @@ public sealed class LogStorageCollaborationTests
     {
         public IReadOnlyList<LogSegmentInfo> List(LogStoreDescriptor store)
         {
-            var listed = inner.List(store);
+            IReadOnlyList<LogSegmentInfo> listed = inner.List(store);
             inner.State = afterList;
             return listed;
         }

@@ -69,7 +69,7 @@ public sealed class LogStoragePlannerTests
     public void RetentionPolicyDefaultsEncodeTheApprovedBudget(string property, long expected)
     {
         // Arrange
-        var policy = LogRetentionPolicy.Default;
+        LogRetentionPolicy policy = LogRetentionPolicy.Default;
 
         // Act
         var actual = property switch
@@ -118,7 +118,7 @@ public sealed class LogStoragePlannerTests
     public void PositionMapAcceptsAValidOpenPrefix()
     {
         // Arrange
-        var meta = Meta(
+        LogSegmentMeta meta = Meta(
             records: 3,
             runs: [new LogPositionRun(5, 2), new LogPositionRun(9, 1)],
             firstPosition: 5,
@@ -138,7 +138,7 @@ public sealed class LogStoragePlannerTests
     public void PositionMapRejectsAnEmptySegmentWithARun()
     {
         // Arrange
-        var meta = Meta(records: 0, runs: [new LogPositionRun(1, 1)], firstPosition: 1, lastPosition: 1);
+        LogSegmentMeta meta = Meta(records: 0, runs: [new LogPositionRun(1, 1)], firstPosition: 1, lastPosition: 1);
 
         // Act
         var intact = meta.HasIntactPositionMap;
@@ -152,7 +152,7 @@ public sealed class LogStoragePlannerTests
     public void PositionMapRejectsAnEmptySegmentWithAPosition()
     {
         // Arrange
-        var meta = Meta(records: 0, runs: [], firstPosition: 0, lastPosition: 1);
+        LogSegmentMeta meta = Meta(records: 0, runs: [], firstPosition: 0, lastPosition: 1);
 
         // Act
         var intact = meta.HasIntactPositionMap;
@@ -187,7 +187,7 @@ public sealed class LogStoragePlannerTests
     public void PositionMapAcceptsAnEmptySegment()
     {
         // Arrange
-        var meta = Meta(records: 0, runs: [], firstPosition: 0, lastPosition: 0);
+        LogSegmentMeta meta = Meta(records: 0, runs: [], firstPosition: 0, lastPosition: 0);
 
         // Act
         var intact = meta.HasIntactPositionMap;
@@ -215,7 +215,7 @@ public sealed class LogStoragePlannerTests
     public void PositionMapRejectsInconsistentMetadata(string corruption)
     {
         // Arrange
-        var meta = Meta(records: 2, runs: [new LogPositionRun(5, 2)], firstPosition: 5, lastPosition: 6);
+        LogSegmentMeta meta = Meta(records: 2, runs: [new LogPositionRun(5, 2)], firstPosition: 5, lastPosition: 6);
         meta = corruption switch
         {
             "version" => meta with { Version = 2 },
@@ -263,7 +263,7 @@ public sealed class LogStoragePlannerTests
     public void SealedSegmentReportsItsState()
     {
         // Arrange
-        var meta = Meta(state: LogSegmentStates.Sealed);
+        LogSegmentMeta meta = Meta(state: LogSegmentStates.Sealed);
 
         // Act
         var sealedState = meta.Sealed;
@@ -318,7 +318,7 @@ public sealed class LogStoragePlannerTests
     {
         // Arrange
         var state = new LogPositionState(8, 0, "epoch", Retired: false);
-        var corrupt = Meta(records: 2, runs: [new LogPositionRun(100, 1)], firstPosition: 100, lastPosition: 100);
+        LogSegmentMeta corrupt = Meta(records: 2, runs: [new LogPositionRun(100, 1)], firstPosition: 100, lastPosition: 100);
 
         // Act
         var next = JsonlSegmentPlanner.RecoveryNextPosition(state, [corrupt]);
@@ -335,7 +335,7 @@ public sealed class LogStoragePlannerTests
         var runs = new List<LogPositionRun> { new(5, 2) };
 
         // Act
-        var updated = JsonlSegmentPlanner.AppendRun(runs, 7);
+        IReadOnlyList<LogPositionRun> updated = JsonlSegmentPlanner.AppendRun(runs, 7);
 
         // Assert
         Assert.Equal([new LogPositionRun(5, 3)], updated);
@@ -349,7 +349,7 @@ public sealed class LogStoragePlannerTests
         var runs = new List<LogPositionRun> { new(5, 2) };
 
         // Act
-        var updated = JsonlSegmentPlanner.AppendRun(runs, 9);
+        IReadOnlyList<LogPositionRun> updated = JsonlSegmentPlanner.AppendRun(runs, 9);
 
         // Assert
         Assert.Equal([new LogPositionRun(5, 2), new LogPositionRun(9, 1)], updated);
@@ -363,7 +363,7 @@ public sealed class LogStoragePlannerTests
         IReadOnlyList<LogPositionRun> runs = [];
 
         // Act
-        var updated = JsonlSegmentPlanner.AppendRun(runs, 1);
+        IReadOnlyList<LogPositionRun> updated = JsonlSegmentPlanner.AppendRun(runs, 1);
 
         // Assert
         Assert.Equal([new LogPositionRun(1, 1)], updated);
@@ -424,16 +424,16 @@ public sealed class LogStoragePlannerTests
     public void RetentionKeepsEverythingWhenNoTriggerFires()
     {
         // Arrange
-        var now = LogStorageFixtures.Start;
-        var policy = LogStorageFixtures.Policy();
-        var segments = new[]
+        DateTimeOffset now = LogStorageFixtures.Start;
+        LogRetentionPolicy policy = LogStorageFixtures.Policy();
+        JsonlSegmentPlanner.StoredSegment[] segments = new[]
         {
             Stored(1, now, account: 2_000),
             Stored(2, now, account: 2_000),
         };
 
         // Act
-        var plan = JsonlSegmentPlanner.SelectRetention(segments, 4_000, policy, now);
+        JsonlSegmentPlanner.RetentionPlan plan = JsonlSegmentPlanner.SelectRetention(segments, 4_000, policy, now);
 
         // Assert
         Assert.Empty(plan.Delete);
@@ -445,13 +445,13 @@ public sealed class LogStoragePlannerTests
     public void RetentionDeletesOnlyTheAgedOldestPrefix()
     {
         // Arrange
-        var now = LogStorageFixtures.Start.AddHours(2);
-        var policy = LogStorageFixtures.Policy();
-        var old = Stored(1, now.AddHours(-2), account: 2_000);
-        var young = Stored(2, now.AddMinutes(-1), account: 2_000);
+        DateTimeOffset now = LogStorageFixtures.Start.AddHours(2);
+        LogRetentionPolicy policy = LogStorageFixtures.Policy();
+        JsonlSegmentPlanner.StoredSegment old = Stored(1, now.AddHours(-2), account: 2_000);
+        JsonlSegmentPlanner.StoredSegment young = Stored(2, now.AddMinutes(-1), account: 2_000);
 
         // Act
-        var plan = JsonlSegmentPlanner.SelectRetention([young, old], 4_000, policy, now);
+        JsonlSegmentPlanner.RetentionPlan plan = JsonlSegmentPlanner.SelectRetention([young, old], 4_000, policy, now);
 
         // Assert
         Assert.Equal([old.Info], plan.Delete);
@@ -462,14 +462,14 @@ public sealed class LogStoragePlannerTests
     public void RetentionDeletesOldestUntilTheByteBudgetFits()
     {
         // Arrange
-        var now = LogStorageFixtures.Start;
-        var policy = LogStorageFixtures.Policy(maxAccountedBytes: 2_500);
-        var first = Stored(1, now, account: 1_000);
-        var second = Stored(2, now, account: 1_000);
-        var third = Stored(3, now, account: 1_000);
+        DateTimeOffset now = LogStorageFixtures.Start;
+        LogRetentionPolicy policy = LogStorageFixtures.Policy(maxAccountedBytes: 2_500);
+        JsonlSegmentPlanner.StoredSegment first = Stored(1, now, account: 1_000);
+        JsonlSegmentPlanner.StoredSegment second = Stored(2, now, account: 1_000);
+        JsonlSegmentPlanner.StoredSegment third = Stored(3, now, account: 1_000);
 
         // Act
-        var plan = JsonlSegmentPlanner.SelectRetention([first, second, third], 3_000, policy, now);
+        JsonlSegmentPlanner.RetentionPlan plan = JsonlSegmentPlanner.SelectRetention([first, second, third], 3_000, policy, now);
 
         // Assert
         Assert.Equal([first.Info], plan.Delete);
@@ -481,12 +481,12 @@ public sealed class LogStoragePlannerTests
     public void RetentionReportsOverBudgetWhenSegmentsCannotReclaimEnough()
     {
         // Arrange
-        var now = LogStorageFixtures.Start;
-        var policy = LogStorageFixtures.Policy(maxAccountedBytes: 500);
-        var first = Stored(1, now, account: 1_000);
+        DateTimeOffset now = LogStorageFixtures.Start;
+        LogRetentionPolicy policy = LogStorageFixtures.Policy(maxAccountedBytes: 500);
+        JsonlSegmentPlanner.StoredSegment first = Stored(1, now, account: 1_000);
 
         // Act
-        var plan = JsonlSegmentPlanner.SelectRetention([first], 5_000, policy, now);
+        JsonlSegmentPlanner.RetentionPlan plan = JsonlSegmentPlanner.SelectRetention([first], 5_000, policy, now);
 
         // Assert
         Assert.Equal([first.Info], plan.Delete);
@@ -498,13 +498,13 @@ public sealed class LogStoragePlannerTests
     public void RetentionUsesTheSealedByteAndCountCaps()
     {
         // Arrange
-        var now = LogStorageFixtures.Start;
-        var policy = LogStorageFixtures.Policy(maxSealedSegments: 1, maxSealedBytes: 1_000);
-        var first = Stored(1, now, account: 600, segmentBytes: 600);
-        var second = Stored(2, now, account: 600, segmentBytes: 600);
+        DateTimeOffset now = LogStorageFixtures.Start;
+        LogRetentionPolicy policy = LogStorageFixtures.Policy(maxSealedSegments: 1, maxSealedBytes: 1_000);
+        JsonlSegmentPlanner.StoredSegment first = Stored(1, now, account: 600, segmentBytes: 600);
+        JsonlSegmentPlanner.StoredSegment second = Stored(2, now, account: 600, segmentBytes: 600);
 
         // Act
-        var plan = JsonlSegmentPlanner.SelectRetention([first, second], 1_200, policy, now);
+        JsonlSegmentPlanner.RetentionPlan plan = JsonlSegmentPlanner.SelectRetention([first, second], 1_200, policy, now);
 
         // Assert
         Assert.Equal([first.Info], plan.Delete);
@@ -515,17 +515,17 @@ public sealed class LogStoragePlannerTests
     public void RetentionTreatsACorruptSealedSegmentAsOldest()
     {
         // Arrange
-        var now = LogStorageFixtures.Start;
-        var policy = LogStorageFixtures.Policy(maxSealedSegments: 1);
+        DateTimeOffset now = LogStorageFixtures.Start;
+        LogRetentionPolicy policy = LogStorageFixtures.Policy(maxSealedSegments: 1);
         var corrupt = new JsonlSegmentPlanner.StoredSegment(
             new LogSegmentInfo("broken.ndjson", Sealed: true),
             Meta: null,
             SegmentBytes: 10,
             AccountedBytes: 10);
-        var valid = Stored(1, now, account: 10, segmentBytes: 10);
+        JsonlSegmentPlanner.StoredSegment valid = Stored(1, now, account: 10, segmentBytes: 10);
 
         // Act
-        var plan = JsonlSegmentPlanner.SelectRetention([valid, corrupt], 20, policy, now);
+        JsonlSegmentPlanner.RetentionPlan plan = JsonlSegmentPlanner.SelectRetention([valid, corrupt], 20, policy, now);
 
         // Assert
         Assert.Equal([corrupt.Info], plan.Delete);
@@ -536,7 +536,7 @@ public sealed class LogStoragePlannerTests
     public void RotationTriggersOnTheByteBudget()
     {
         // Arrange
-        var policy = LogStorageFixtures.Policy(maxSegmentBytes: 100);
+        LogRetentionPolicy policy = LogStorageFixtures.Policy(maxSegmentBytes: 100);
 
         // Act
         var rotate = JsonlSegmentPlanner.ShouldRotate(
@@ -555,7 +555,7 @@ public sealed class LogStoragePlannerTests
     public void RotationTriggersOnAUtcDateChange()
     {
         // Arrange
-        var policy = LogStorageFixtures.Policy();
+        LogRetentionPolicy policy = LogStorageFixtures.Policy();
 
         // Act
         var rotate = JsonlSegmentPlanner.ShouldRotate(
@@ -574,7 +574,7 @@ public sealed class LogStoragePlannerTests
     public void RotationDoesNotTriggerInsideTheSameDayAndBudget()
     {
         // Arrange
-        var policy = LogStorageFixtures.Policy(maxSegmentBytes: 100);
+        LogRetentionPolicy policy = LogStorageFixtures.Policy(maxSegmentBytes: 100);
 
         // Act
         var rotate = JsonlSegmentPlanner.ShouldRotate(
@@ -595,10 +595,10 @@ public sealed class LogStoragePlannerTests
     public void RotationRejectsNegativeSizes(bool activeNegative)
     {
         // Arrange
-        var policy = LogStorageFixtures.Policy();
+        LogRetentionPolicy policy = LogStorageFixtures.Policy();
 
         // Act
-        var failure = Record.Exception(() => JsonlSegmentPlanner.ShouldRotate(
+        Exception failure = Record.Exception(() => JsonlSegmentPlanner.ShouldRotate(
             activeNegative ? -1 : 1,
             activeNegative ? 1 : -1,
             LogStorageFixtures.Start,
@@ -617,7 +617,7 @@ public sealed class LogStoragePlannerTests
     {
         // Arrange
         var filter = new LogFilter();
-        var meta = empty
+        LogSegmentMeta meta = empty
             ? Meta(records: 0, runs: [], firstPosition: 0, lastPosition: 0)
             : Meta(records: 2, runs: [new LogPositionRun(1, 1)], firstPosition: 1, lastPosition: 1);
 
@@ -644,10 +644,10 @@ public sealed class LogStoragePlannerTests
         bool expected)
     {
         // Arrange
-        var meta = RichMeta();
-        var bloom = JsonlSegmentPlanner.BuildBloom([LogStorageFixtures.CorrelationA]);
+        LogSegmentMeta meta = RichMeta();
+        CorrelationBloom bloom = JsonlSegmentPlanner.BuildBloom([LogStorageFixtures.CorrelationA]);
         meta = meta with { CorrelationBloom = bloom };
-        var filter = filterCase switch
+        LogFilter filter = filterCase switch
         {
             "minimum-fatal" => new LogFilter(MinimumLevel: LogLevel.Fatal),
             "minimum-info" => new LogFilter(MinimumLevel: LogLevel.Info),
@@ -675,7 +675,7 @@ public sealed class LogStoragePlannerTests
     public void PruningIsDisabledWhenOptionalFieldsAreDamaged()
     {
         // Arrange
-        var meta = RichMeta() with { PruningIntact = false };
+        LogSegmentMeta meta = RichMeta() with { PruningIntact = false };
 
         // Act
         var keep = JsonlSegmentPlanner.MayContain(meta, new LogFilter(
@@ -695,7 +695,7 @@ public sealed class LogStoragePlannerTests
     public void BloomFindsIncludedCorrelationsAndRejectsEmptyBits(bool included)
     {
         // Arrange
-        var bloom = included
+        CorrelationBloom bloom = included
             ? JsonlSegmentPlanner.BuildBloom([LogStorageFixtures.CorrelationA])
             : JsonlSegmentPlanner.BuildBloom([]);
         var correlation = included
@@ -733,7 +733,7 @@ public sealed class LogStoragePlannerTests
     public void InvalidBase64OrShortBloomDegradesToScan(bool badBase64)
     {
         // Arrange
-        var bloom = badBase64
+        CorrelationBloom bloom = badBase64
             ? new CorrelationBloom(64, 2, "base64", "not-base64!")
             : new CorrelationBloom(1024, 2, "base64", "AAAA");
 
@@ -767,7 +767,7 @@ public sealed class LogStoragePlannerTests
     public void AddToBloomRejectsAnEmptyArray()
     {
         // Act
-        var failure = Record.Exception(() => JsonlSegmentPlanner.AddToBloom([], "x"));
+        Exception failure = Record.Exception(() => JsonlSegmentPlanner.AddToBloom([], "x"));
 
         // Assert
         Assert.IsType<ArgumentException>(failure);
@@ -778,10 +778,10 @@ public sealed class LogStoragePlannerTests
     public void LevelNamesRoundTrip()
     {
         // Arrange
-        var levels = Enum.GetValues<LogLevel>();
+        LogLevel[] levels = Enum.GetValues<LogLevel>();
 
         // Act
-        var parsed = levels
+        LogLevel[] parsed = levels
             .Select(level => JsonlSegmentPlanner.ParseLevel(JsonlSegmentPlanner.LevelName(level)))
             .Select(level => level!.Value)
             .ToArray();
@@ -813,13 +813,13 @@ public sealed class LogStoragePlannerTests
     public void MetaCodecRoundTripsEveryField()
     {
         // Arrange
-        var meta = RichMeta() with
+        LogSegmentMeta meta = RichMeta() with
         {
             Sha256 = new string('a', 64),
         };
 
         // Act
-        var parsed = JsonlSegmentMeta.TryParse(
+        LogSegmentMeta? parsed = JsonlSegmentMeta.TryParse(
             Encoding.UTF8.GetString(JsonlSegmentMeta.Serialize(meta)),
             meta.File);
 
@@ -859,7 +859,7 @@ public sealed class LogStoragePlannerTests
         var replaced = json.Replace("[[1,1],[5,1]]", runs, StringComparison.Ordinal);
 
         // Act
-        var parsed = JsonlSegmentMeta.TryParse(replaced, RichMeta().File);
+        LogSegmentMeta? parsed = JsonlSegmentMeta.TryParse(replaced, RichMeta().File);
 
         // Assert
         Assert.Null(parsed);
@@ -871,10 +871,10 @@ public sealed class LogStoragePlannerTests
     {
         // Arrange
         var json = File.ReadAllText(LogStorageFixtures.ManifestPath());
-        var meta = RichMeta() with { Sha256 = new string('a', 64) };
+        LogSegmentMeta meta = RichMeta() with { Sha256 = new string('a', 64) };
 
         // Act
-        var parsed = JsonlSegmentMeta.TryParse(json, meta.File);
+        LogSegmentMeta? parsed = JsonlSegmentMeta.TryParse(json, meta.File);
 
         // Assert
         Assert.NotNull(parsed);
@@ -898,7 +898,7 @@ public sealed class LogStoragePlannerTests
     public void MetaParseRejectsUnparseableOrUnknownSchemas(string json)
     {
         // Act
-        var parsed = JsonlSegmentMeta.TryParse(json, "engine-x.ndjson");
+        LogSegmentMeta? parsed = JsonlSegmentMeta.TryParse(json, "engine-x.ndjson");
 
         // Assert
         Assert.Null(parsed);
@@ -912,7 +912,7 @@ public sealed class LogStoragePlannerTests
         var json = Encoding.UTF8.GetString(JsonlSegmentMeta.Serialize(RichMeta()));
 
         // Act
-        var parsed = JsonlSegmentMeta.TryParse(json, "other.ndjson");
+        LogSegmentMeta? parsed = JsonlSegmentMeta.TryParse(json, "other.ndjson");
 
         // Assert
         Assert.Null(parsed);
@@ -952,7 +952,7 @@ public sealed class LogStoragePlannerTests
         };
 
         // Act
-        var parsed = JsonlSegmentMeta.TryParse(json, RichMeta().File);
+        LogSegmentMeta? parsed = JsonlSegmentMeta.TryParse(json, RichMeta().File);
 
         // Assert
         Assert.NotNull(parsed);
@@ -965,11 +965,11 @@ public sealed class LogStoragePlannerTests
     public void MetaParseRejectsAnOpenMetaMarkedComplete()
     {
         // Arrange
-        var meta = Meta(state: LogSegmentStates.Open, complete: true);
+        LogSegmentMeta meta = Meta(state: LogSegmentStates.Open, complete: true);
         var json = Encoding.UTF8.GetString(JsonlSegmentMeta.Serialize(meta));
 
         // Act
-        var parsed = JsonlSegmentMeta.TryParse(json, meta.File);
+        LogSegmentMeta? parsed = JsonlSegmentMeta.TryParse(json, meta.File);
 
         // Assert
         Assert.Null(parsed);
@@ -986,7 +986,7 @@ public sealed class LogStoragePlannerTests
         json = RemoveProperty(json, "correlation_bloom");
 
         // Act
-        var parsed = JsonlSegmentMeta.TryParse(json, RichMeta().File);
+        LogSegmentMeta? parsed = JsonlSegmentMeta.TryParse(json, RichMeta().File);
 
         // Assert
         Assert.NotNull(parsed);
@@ -1002,7 +1002,7 @@ public sealed class LogStoragePlannerTests
     public void ValidatorAcceptsAWellFormedRecord()
     {
         // Arrange
-        var record = LogStorageFixtures.Record(1);
+        LogRecord record = LogStorageFixtures.Record(1);
 
         // Act
         var valid = LogRecordValidator.IsValid(record, LogStorageFixtures.Catalog());
@@ -1040,8 +1040,8 @@ public sealed class LogStoragePlannerTests
     public void ValidatorRejectsStructurallyInvalidRecords(string corruption)
     {
         // Arrange
-        var catalog = RestrictedCatalog();
-        var record = LogStorageFixtures.Record(1);
+        LogCatalog catalog = RestrictedCatalog();
+        LogRecord record = LogStorageFixtures.Record(1);
         record = corruption switch
         {
             "version" => record with { Version = 2 },
@@ -1086,14 +1086,14 @@ public sealed class LogStoragePlannerTests
     public void ValidatorRejectsNullAndReportsTheCatalogDefinition()
     {
         // Arrange
-        var catalog = LogStorageFixtures.Catalog();
+        LogCatalog catalog = LogStorageFixtures.Catalog();
 
         // Act
         var nullValid = LogRecordValidator.IsValid(null, catalog);
         var valid = LogRecordValidator.IsValid(
             LogStorageFixtures.Record(1),
             catalog,
-            out var definition);
+            out LogEventDefinition? definition);
 
         // Assert
         Assert.False(nullValid);
@@ -1147,7 +1147,7 @@ public sealed class LogStoragePlannerTests
 
     private static LogSegmentMeta RichMeta()
     {
-        var levels = Enum.GetValues<LogLevel>().ToDictionary(level => level, level =>
+        Dictionary<LogLevel, long> levels = Enum.GetValues<LogLevel>().ToDictionary(level => level, level =>
             level == LogLevel.Info ? 1L : 0L);
         return new LogSegmentMeta(
             LogLimits.SchemaVersion,
@@ -1183,33 +1183,21 @@ public sealed class LogStoragePlannerTests
         var start = json.IndexOf(marker, StringComparison.Ordinal);
         Assert.True(start >= 0);
         var valueStart = start + marker.Length;
+        var end = FindPropertyValueEnd(json, valueStart);
+        var removeEnd = end < json.Length && json[end] == ',' ? end + 1 : end;
+        return json.Remove(start, removeEnd - start);
+    }
+
+    private static int FindPropertyValueEnd(string json, int valueStart)
+    {
         var depth = 0;
         var inString = false;
         var escaped = false;
-        for (var index = valueStart; index < json.Length; index++)
+        for (var end = valueStart; end < json.Length; end++)
         {
-            var character = json[index];
-            if (inString)
+            var character = json[end];
+            if (IsInsideString(character, ref inString, ref escaped))
             {
-                if (escaped)
-                {
-                    escaped = false;
-                }
-                else if (character == '\\')
-                {
-                    escaped = true;
-                }
-                else if (character == '"')
-                {
-                    inString = false;
-                }
-
-                continue;
-            }
-
-            if (character == '"')
-            {
-                inString = true;
                 continue;
             }
 
@@ -1222,65 +1210,45 @@ public sealed class LogStoragePlannerTests
                 depth--;
                 if (depth <= 0)
                 {
-                    break;
+                    return end + 1;
                 }
             }
             else if (character == ',' && depth == 0)
             {
-                break;
+                return end;
             }
         }
 
-        var end = valueStart;
-        var scan = 0;
-        var inString2 = false;
-        var escaped2 = false;
-        for (; end < json.Length; end++)
+        return json.Length;
+    }
+
+    private static bool IsInsideString(char character, ref bool inString, ref bool escaped)
+    {
+        if (inString)
         {
-            var character = json[end];
-            if (inString2)
+            if (escaped)
             {
-                if (escaped2)
-                {
-                    escaped2 = false;
-                }
-                else if (character == '\\')
-                {
-                    escaped2 = true;
-                }
-                else if (character == '"')
-                {
-                    inString2 = false;
-                }
-
-                continue;
+                escaped = false;
+            }
+            else if (character == '\\')
+            {
+                escaped = true;
+            }
+            else if (character == '"')
+            {
+                inString = false;
             }
 
-            if (character == '"')
-            {
-                inString2 = true;
-            }
-            else if (character is '[' or '{')
-            {
-                scan++;
-            }
-            else if (character is ']' or '}')
-            {
-                scan--;
-                if (scan <= 0)
-                {
-                    end++;
-                    break;
-                }
-            }
-            else if (character == ',' && scan == 0)
-            {
-                break;
-            }
+            return true;
         }
 
-        var removeEnd = end < json.Length && json[end] == ',' ? end + 1 : end;
-        return json.Remove(start, removeEnd - start);
+        if (character == '"')
+        {
+            inString = true;
+            return true;
+        }
+
+        return false;
     }
 
     private static JsonlSegmentPlanner.StoredSegment Stored(
@@ -1289,7 +1257,7 @@ public sealed class LogStoragePlannerTests
         long account,
         long segmentBytes = 500)
     {
-        var meta = Meta(
+        LogSegmentMeta meta = Meta(
             records: 1,
             runs: [new LogPositionRun(firstPosition, 1)],
             firstPosition: firstPosition,
