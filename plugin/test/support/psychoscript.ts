@@ -457,8 +457,6 @@ export type BoardModelModule = {
     withBoardTagInput(filters: TagFilters, value: string): TagFilters
     withColumnTagInput(filters: TagFilters, column: string, value: string): TagFilters
     withLaneTags(filters: TagFilters, column: string, tags: string[]): TagFilters
-    coordinatorId(loop: BoardLoop | null, sessionId: string): string
-    coordinatorLabel(loop: BoardLoop | null, sessionId: string, openLabel: string, backLabel: string): string
     countsLine(status: BoardStatus): string
     defaultDirection(key: string): string
     defaultSortState(): BoardSortState
