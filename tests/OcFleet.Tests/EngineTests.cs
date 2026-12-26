@@ -3735,7 +3735,7 @@ public sealed partial class EngineTests
         Assert.Equal("M file.cs", result.GetProperty("git").GetProperty("status").GetString());
         Assert.Equal("one", result.GetProperty("git").GetProperty("recent_commits")[0].GetString());
         Assert.Equal(0, result.GetProperty("repo").GetProperty("tracked_files").GetInt32());
-        Assert.Contains("Working tree:\nM file.cs", result.GetProperty("text").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("Working tree:\nM file.cs", result.GetProperty("text").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
