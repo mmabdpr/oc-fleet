@@ -215,6 +215,33 @@ reviewer blocks the change request as S1 when a test restates the
 implementation or private structure instead of the outcome (unless it is a
 published contract), or when an acceptance criterion has no test.
 
+### Mandatory submit evidence versus the opt-in mutation gate
+
+Two independent checks relate to these tests, and neither proves the other:
+
+- **Mandatory evidence on the active submit path.** `fleet_init` enables
+  `tdd_enabled` by default, and in that configuration the engine's submit write
+  path rejects a submission that lacks recorded test-first evidence. The worker
+  records the failing test with `fleet_red` before the change, the passing run
+  with `fleet_green` after it, one `fleet_tdd_map` per acceptance criterion
+  (the criterion in the reason, the proving tests in the test list), and the
+  revert-fails check with `fleet_tdd_revert` (the mapped tests that fail with
+  the production change reverted, recorded at a commit that precedes or equals
+  the submitted head). A task with no testable behavior records
+  `fleet_tdd_skip` with a reason instead. The gate validates the recorded
+  claims and their Git ancestry: `fleet_tdd_map` and `fleet_tdd_revert` record
+  claims and do not execute the test command, so they are not proof that a
+  test actually failed. A reviewer still checks the claim against the
+  acceptance criteria and the diff. Setting `tdd_enabled` to `false` relaxes
+  this gate for a workspace.
+- **Opt-in mutation gate.** The deterministic mutation gate described in
+  [mutation-gate.md](mutation-gate.md) is off by default
+  (`mutation_gate: "off"`). When a workspace sets `mutation_gate` to `fail`, a
+  submit rejects a surviving mutant on added C# production lines or an
+  untrustworthy verdict. It complements the recorded evidence above, does not
+  replace the red run, criterion mapping, revert check, or reviewer
+  verification, and is not universal enforcement.
+
 ### Why implementation-mirroring tests appear
 
 In a sample of recent changes, a test that only restates the code (style
@@ -224,7 +251,7 @@ causes, with the practice that counters each one:
 
 | Cause | Why it produces mirroring tests | Counter-practice |
 | --- | --- | --- |
-| At the time the sampled changes merged, coverage was the only mechanical test check (a later gate records the criterion-to-test mapping and revert evidence but does not execute tests); Arrange-Act-Assert is enforced in review | A 100% metric gate is satisfied by any test that executes a line, and review can stop at test kind and one Act without asking whether the test can fail | Treat coverage and Arrange-Act-Assert as necessary, not sufficient; add the red run and criterion mapping above, and check that each recorded test fails for the defect it names |
+| At the time the sampled changes merged, coverage was the only mechanical test check (the submit gate records the criterion-to-test mapping and revert evidence as claims and does not execute tests, and the opt-in mutation gate is off by default); Arrange-Act-Assert is enforced in review | A 100% metric gate is satisfied by any test that executes a line, and review can stop at test kind and one Act without asking whether the test can fail | Treat coverage and Arrange-Act-Assert as necessary, not sufficient; add the red run and criterion mapping above, and check that each recorded test fails for the defect it names |
 | Task text and design notes that prescribe implementation facts or test shapes (specific style values, render-key order, schema regexes, field scans) | Authors implement the checklist literally; the listed facts or structural checks become the tests instead of the outcome | Write acceptance criteria and test plans as observable outcomes and failure modes first, and add a structural check only for a published contract |
 | Author reads the implementation before writing the test | The test is derived from the code path, so it passes by construction | Sketch the test from the criterion first, then read the code |
 | Review guidance that checks test form (kind, layout, one Act) but not whether the test can fail | A well-formed test that cannot fail is approved | Ask of each test: which defect makes it fail? Require the red run |
@@ -261,6 +288,9 @@ required.
 
 Consequences when the phase is skipped:
 
+- The engine rejects `fleet_submit` with a stable error code when the required
+  red, green, criterion mapping, or revert evidence is missing or unprovable,
+  unless a task recorded a skip with a reason or `tdd_enabled` is false.
 - The orchestrator rejects a worker handoff that has no red evidence unless the
   task is exempt, and sends the task back to in progress.
 - A reviewer blocks the change request as S1 when red evidence is missing or the

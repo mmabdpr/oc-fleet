@@ -39,6 +39,28 @@ public sealed class FleetInitializerTests : IDisposable
         Assert.Contains(".fleet/config.json", rule.Text, StringComparison.Ordinal);
     }
 
+    // Test kind: contract test of the rule book fresh init publishes.
+    [Fact]
+    public void FreshInitSeedsARuleRequiringOutcomeBasedTestsMappedToEveryAcceptanceCriterion()
+    {
+        // Arrange
+        var rules = Rules();
+
+        // Act
+        Init();
+
+        // Assert
+        var rule = Assert.Single(rules.List(), static r => r.Title.Contains("red/green", StringComparison.Ordinal));
+        Assert.Equal("prevention", rule.Kind);
+        Assert.Equal("must", rule.Severity);
+        Assert.Contains("black-box", rule.Text, StringComparison.Ordinal);
+        Assert.Contains("outcome-based", rule.Text, StringComparison.Ordinal);
+        Assert.Contains("observable public outcomes", rule.Text, StringComparison.Ordinal);
+        Assert.Contains("Map every acceptance criterion to at least one test", rule.Text, StringComparison.Ordinal);
+        Assert.Contains("fleet_tdd_map", rule.Text, StringComparison.Ordinal);
+        Assert.Contains("fleet_tdd_revert", rule.Text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void FreshInitSeedsBothDefaultRules()
     {
