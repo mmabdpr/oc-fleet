@@ -20,6 +20,8 @@ public sealed class CompositionRootTests : IDisposable
         {
             Directory.Delete(root, recursive: true);
         }
+
+        GC.SuppressFinalize(this);
     }
 
     [Fact]
@@ -28,7 +30,7 @@ public sealed class CompositionRootTests : IDisposable
         // Arrange
         var path = Path.Combine(root, "rates.json");
         File.WriteAllText(path, """{"USD":1.25}""");
-        var converter = CompositionRoot.Create(path);
+        PriceConverter converter = CompositionRoot.Create(path);
 
         // Act
         var result = converter.ConvertToBase(4m, "USD");

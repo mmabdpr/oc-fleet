@@ -8,21 +8,30 @@ namespace BoundarySkeleton.Tests;
 /// </summary>
 public abstract class ExchangeRateSourceContract : IDisposable
 {
-    private readonly string root = Path.Combine(
+    protected ExchangeRateSourceContract() => Directory.CreateDirectory(Root);
+
+    protected string Root { get; } = Path.Combine(
         Path.GetTempPath(),
         $"boundary-skeleton-{Guid.NewGuid():N}");
-
-    protected ExchangeRateSourceContract() => Directory.CreateDirectory(root);
-
-    protected string Root => root;
 
     protected abstract IExchangeRateSource ArrangeSource(IReadOnlyDictionary<string, decimal>? rates);
 
     public void Dispose()
     {
-        if (Directory.Exists(root))
+        Dispose(true);
+        GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (!disposing)
         {
-            Directory.Delete(root, recursive: true);
+            return;
+        }
+
+        if (Directory.Exists(Root))
+        {
+            Directory.Delete(Root, recursive: true);
         }
     }
 
@@ -30,7 +39,7 @@ public abstract class ExchangeRateSourceContract : IDisposable
     public void ReturnsTheRateForAKnownCurrency()
     {
         // Arrange
-        var source = ArrangeSource(new Dictionary<string, decimal> { ["USD"] = 1.25m });
+        IExchangeRateSource source = ArrangeSource(new Dictionary<string, decimal> { ["USD"] = 1.25m });
 
         // Act
         var rate = source.RateFor("USD");
@@ -43,13 +52,13 @@ public abstract class ExchangeRateSourceContract : IDisposable
     public void RejectsACurrencyWithNoRate()
     {
         // Arrange
-        var source = ArrangeSource(new Dictionary<string, decimal> { ["USD"] = 1.25m });
+        IExchangeRateSource source = ArrangeSource(new Dictionary<string, decimal> { ["USD"] = 1.25m });
 
         // Act
-        var exception = Record.Exception(() => source.RateFor("EUR"));
+        Exception? exception = Record.Exception(() => source.RateFor("EUR"));
 
         // Assert
-        var thrown = Assert.IsType<KeyNotFoundException>(exception);
+        KeyNotFoundException thrown = Assert.IsType<KeyNotFoundException>(exception);
         Assert.Contains("EUR", thrown.Message, StringComparison.Ordinal);
     }
 
@@ -57,13 +66,13 @@ public abstract class ExchangeRateSourceContract : IDisposable
     public void RejectsAMissingRateTable()
     {
         // Arrange
-        var source = ArrangeSource(null);
+        IExchangeRateSource source = ArrangeSource(null);
 
         // Act
-        var exception = Record.Exception(() => source.RateFor("USD"));
+        Exception? exception = Record.Exception(() => source.RateFor("USD"));
 
         // Assert
-        var thrown = Assert.IsType<InvalidDataException>(exception);
+        InvalidDataException thrown = Assert.IsType<InvalidDataException>(exception);
         Assert.Contains("no rate table", thrown.Message, StringComparison.OrdinalIgnoreCase);
     }
 }
@@ -73,6 +82,19 @@ public sealed class FakeExchangeRateSourceContract : ExchangeRateSourceContract
 {
     protected override IExchangeRateSource ArrangeSource(IReadOnlyDictionary<string, decimal>? rates) =>
         new FakeExchangeRateSource(rates);
+
+    [Fact]
+    public void DisposeFalseKeepsTheTempDirectory()
+    {
+        // Arrange
+        var root = Root;
+
+        // Act
+        Dispose(false);
+
+        // Assert
+        Assert.True(Directory.Exists(root));
+    }
 }
 
 /// <summary>

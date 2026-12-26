@@ -18,10 +18,10 @@ public sealed class ArchitectureGuardrailTests
     public void ReferenceProductionTypesHaveNoStaticMutableState()
     {
         // Arrange
-        var productionTypes = typeof(PriceConverter).Assembly.GetTypes();
+        Type[] productionTypes = typeof(PriceConverter).Assembly.GetTypes();
 
         // Act
-        var violations = ArchitectureGuardrail.StaticMutableViolations(productionTypes);
+        IReadOnlyList<string> violations = ArchitectureGuardrail.StaticMutableViolations(productionTypes);
 
         // Assert
         Assert.Empty(violations);
@@ -34,7 +34,7 @@ public sealed class ArchitectureGuardrailTests
         // The catalog lists every double the fixture ships.
 
         // Act
-        var violations = ArchitectureGuardrail.UnownedMockViolations(ReferenceDoubles);
+        IReadOnlyList<string> violations = ArchitectureGuardrail.UnownedMockViolations(ReferenceDoubles);
 
         // Assert
         Assert.Empty(violations);
@@ -44,10 +44,10 @@ public sealed class ArchitectureGuardrailTests
     public void UnownedTypeDoubleIsRejected()
     {
         // Arrange
-        var doubles = new[] { typeof(UnownedTypeDouble) };
+        Type[] doubles = new[] { typeof(UnownedTypeDouble) };
 
         // Act
-        var violations = ArchitectureGuardrail.UnownedMockViolations(doubles);
+        IReadOnlyList<string> violations = ArchitectureGuardrail.UnownedMockViolations(doubles);
 
         // Assert
         var violation = Assert.Single(violations);
@@ -58,10 +58,10 @@ public sealed class ArchitectureGuardrailTests
     public void SingletonProbeIsRejected()
     {
         // Arrange
-        var types = new[] { typeof(SingletonProbe) };
+        Type[] types = new[] { typeof(SingletonProbe) };
 
         // Act
-        var violations = ArchitectureGuardrail.StaticMutableViolations(types);
+        IReadOnlyList<string> violations = ArchitectureGuardrail.StaticMutableViolations(types);
 
         // Assert
         var violation = Assert.Single(violations);
@@ -69,13 +69,26 @@ public sealed class ArchitectureGuardrailTests
     }
 
     [Fact]
+    public void SingletonProbeConstructsItsStaticInstance()
+    {
+        // Arrange
+        // The static property owns the instance behind a private constructor.
+
+        // Act
+        SingletonProbe instance = SingletonProbe.Instance;
+
+        // Assert
+        Assert.IsType<SingletonProbe>(instance);
+    }
+
+    [Fact]
     public void StaticMutableFieldIsRejectedAndConstantsAndReadOnlyFieldsAreNot()
     {
         // Arrange
-        var types = new[] { typeof(StaticStateProbe) };
+        Type[] types = new[] { typeof(StaticStateProbe) };
 
         // Act
-        var violations = ArchitectureGuardrail.StaticMutableViolations(types);
+        IReadOnlyList<string> violations = ArchitectureGuardrail.StaticMutableViolations(types);
 
         // Assert
         var violation = Assert.Single(violations);
