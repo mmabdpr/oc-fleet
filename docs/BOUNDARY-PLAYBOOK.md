@@ -750,13 +750,15 @@ provider signature and writes a delivery row. Its change description carries:
 
 ```text
 Boundary:
-Test kinds: state-based unit for signature validation (valid, invalid, stale);
-  collaboration for the receiver-to-pipeline call; contract for
-  SignatureVerifier and DeliveryWritePort; two thin true external-boundary
-  integrations, one real boundary each: SignatureVerifier against the provider's
-  signing format, and DeliveryWritePort against the real database driver,
-  because the signature format is the provider's and the SQL adaptation is the
-  database's.
+Test kinds: state-based unit for signature validation from provider-format
+  fixtures (valid, invalid, stale); collaboration for the receiver-to-pipeline
+  call; contract for SignatureVerifier (adapter and fakes) and
+  DeliveryWritePort; one thin true external-boundary integration for the real
+  database driver: the receiver built by the src/server.ts composition root
+  writes through SqliteDeliveryAdapter, because a port double cannot prove the
+  production wiring reaches the real database. The provider-format fixture
+  check is not an integration test: it stays a unit or contract test because it
+  never reaches the provider system.
 Ports/adapters: provider signature -> SignatureVerifier -> ProviderSignatureAdapter;
   delivery row -> DeliveryWritePort -> SqliteDeliveryAdapter. The provider SDK is
   imported only by the adapter and is never mocked.
@@ -808,12 +810,17 @@ contract case. A third example: the composition root validates the signature
 before calling the adapter, so the rule lives where only a full graph can test
 it. The reviewer asks for the decision to move into the receiver subject.
 
-Verification does not re-review the design. It runs the declared test kinds and
-any named guardrail command, confirms the declared contract suite and any named
-crash double are present and green (or that the declaration records why none
-applies), and reports the exact commands and exit codes. For a change that
-declares boundary tests, a missing, skipped, or excluded test is a blocking
-failure, not a note.
+Verification does not re-review the design. It runs every declared test kind and
+any named guardrail command, confirms that each declared contract suite and each
+named crash double is present and green, and reports the exact commands and exit
+codes. Every declared test kind remains mandatory: for a change that declares
+boundary tests, a missing, skipped, or excluded test is a blocking failure, not
+a note. Only the checks for declared contract suites, crash doubles, and
+guardrails are conditional on the declaration: when the declaration records
+"none — <reason>" because the change reaches no port, uses no test double, or
+has no automatable check, verification confirms the reason instead of demanding
+that check. A declared contract suite, crash double, or guardrail that is
+missing, skipped, or excluded still blocks.
 
 ## 13. Reference skeleton
 
