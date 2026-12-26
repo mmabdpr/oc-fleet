@@ -22,15 +22,17 @@ public static class KanbanProviders
         };
 }
 
-internal sealed class SyncCli(IProcessRunner processes)
+internal sealed partial class SyncCli(IProcessRunner processes)
 {
-    private static readonly Regex SecretPattern = new(
+    [GeneratedRegex(
         @"(?i)\b(?:gh[pousr]_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_\-]{20,}|bearer\s+[A-Za-z0-9._\-]{12,})",
-        RegexOptions.CultureInvariant);
+        RegexOptions.CultureInvariant)]
+    private static partial Regex SecretPattern();
 
-    private static readonly Regex HttpStatusPattern = new(
+    [GeneratedRegex(
         @"\b(401|403|404)\b",
-        RegexOptions.CultureInvariant);
+        RegexOptions.CultureInvariant)]
+    private static partial Regex HttpStatusPattern();
 
     public string Require(string cli)
     {
@@ -42,7 +44,7 @@ internal sealed class SyncCli(IProcessRunner processes)
 
     public ProcessResult Run(string root, string cli, IReadOnlyList<string> arguments)
     {
-        var result = processes.Run(Require(cli), arguments, root);
+        ProcessResult result = processes.Run(Require(cli), arguments, root);
         if (result.TimedOut)
         {
             throw new FleetException($"{cli} command timed out", "sync_cli_failed");
@@ -60,14 +62,14 @@ internal sealed class SyncCli(IProcessRunner processes)
             return "no output";
         }
 
-        return redacted.Length <= 600 ? redacted : string.Concat(redacted.AsSpan(0, 600), "…");
+        return redacted.Length <= 600 ? redacted : $"{redacted.AsSpan(0, 600)}…";
     }
 
-    public static string Redact(string value) => SecretPattern.Replace(value, "[redacted]");
+    public static string Redact(string value) => SecretPattern().Replace(value, "[redacted]");
 
     public static int StatusOf(string text)
     {
-        var match = HttpStatusPattern.Match(text);
+        Match match = HttpStatusPattern().Match(text);
         return match.Success
             ? int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture)
             : 0;
@@ -117,7 +119,7 @@ internal static class SyncJson
             return null;
         }
 
-        foreach (var property in element.EnumerateObject())
+        foreach (JsonProperty property in element.EnumerateObject())
         {
             if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
             {
@@ -145,14 +147,14 @@ internal static class SyncJson
     public static IReadOnlyList<string> Labels(JsonElement element)
     {
         if (element.ValueKind != JsonValueKind.Object
-            || !element.TryGetProperty("labels", out var labels)
+            || !element.TryGetProperty("labels", out JsonElement labels)
             || labels.ValueKind != JsonValueKind.Array)
         {
             return [];
         }
 
         var result = new List<string>();
-        foreach (var label in labels.EnumerateArray())
+        foreach (JsonElement label in labels.EnumerateArray())
         {
             var value = label.ValueKind == JsonValueKind.String
                 ? label.GetString()
@@ -175,7 +177,7 @@ internal static class SyncJson
         }
 
         if (element.ValueKind == JsonValueKind.Object
-            && element.TryGetProperty("closed", out var closed))
+            && element.TryGetProperty("closed", out JsonElement closed))
         {
             return closed.ValueKind == JsonValueKind.True;
         }
@@ -184,7 +186,7 @@ internal static class SyncJson
     }
 
     public static string? FirstNonEmpty(params string?[] values) =>
-        values.FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value))?.Trim();
+        Array.Find(values, static value => !string.IsNullOrWhiteSpace(value))?.Trim();
 }
 
 public sealed class GithubKanbanProvider : IKanbanProvider
@@ -211,7 +213,7 @@ public sealed class GithubKanbanProvider : IKanbanProvider
 
     public RemoteBoard Discover(FleetSyncConfig config)
     {
-        var repo = ResolveRepo(config);
+        GhRepo repo = ResolveRepo(config);
         var owner = config.Board.Owner?.Trim();
         if (string.IsNullOrWhiteSpace(owner))
         {
@@ -223,30 +225,10 @@ public sealed class GithubKanbanProvider : IKanbanProvider
             return ProjectBoard(owner, configured, repo);
         }
 
-        var (projects, listError) = ListProjects(owner);
+        (List<GhProject>? projects, var listError) = ListProjects(owner);
         if (projects.Count > 0)
         {
-            var name = config.Board.Name?.Trim();
-            GhProject? match = null;
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                if (projects.Count == 1)
-                {
-                    match = projects[0];
-                }
-            }
-            else
-            {
-                foreach (var project in projects)
-                {
-                    if (string.Equals(project.Name, name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        match = project;
-                        break;
-                    }
-                }
-            }
-
+            GhProject? match = FindProject(config.Board.Name?.Trim(), projects);
             if (match is not null)
             {
                 return ProjectBoard(owner, match.Value.Number, repo);
@@ -270,6 +252,22 @@ public sealed class GithubKanbanProvider : IKanbanProvider
         };
     }
 
+    private static GhProject? FindProject(string? name, List<GhProject> projects)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return projects
+                .Where(_ => projects.Count == 1)
+                .Select(project => (GhProject?)project)
+                .FirstOrDefault();
+        }
+
+        return projects
+            .Where(project => string.Equals(project.Name, name, StringComparison.OrdinalIgnoreCase))
+            .Select(project => (GhProject?)project)
+            .FirstOrDefault();
+    }
+
     public IReadOnlyList<RemoteItem> Snapshot(FleetSyncConfig config, RemoteBoard board)
     {
         if (board.UsedIssuesFallback)
@@ -288,17 +286,8 @@ public sealed class GithubKanbanProvider : IKanbanProvider
     public RemoteItem Create(FleetSyncConfig config, RemoteBoard board, RemoteDraft draft)
     {
         var repo = board.Repo ?? ResolveRepo(config).Full;
-        var fields = new List<(string Key, string Value)>
-        {
-            ("title", draft.Title),
-            ("body", draft.Body),
-        };
-        if (draft.Labels.Count > 0)
-        {
-            fields.Add(("labels", string.Join(',', draft.Labels)));
-        }
-
-        var result = _cli.Run(
+        List<(string Key, string Value)> fields = CreateIssueFields(draft);
+        ProcessResult result = _cli.Run(
             _root,
             "gh",
             ["api", $"repos/{repo}/issues", "--method", "POST", .. Fields(fields)]);
@@ -307,7 +296,7 @@ public sealed class GithubKanbanProvider : IKanbanProvider
             throw SyncCli.Failure("gh issue create", result);
         }
 
-        using var document = SyncJson.Parse(result.StdOut, "gh issue create");
+        using JsonDocument document = SyncJson.Parse(result.StdOut, "gh issue create");
         var number = SyncJson.String(document.RootElement, "number") ?? string.Empty;
         var url = SyncJson.String(document.RootElement, "html_url") ?? string.Empty;
         var item = new RemoteItem
@@ -326,13 +315,40 @@ public sealed class GithubKanbanProvider : IKanbanProvider
             return item;
         }
 
+        return AddCreatedItemToProject(config, board, board.Number!.Value, draft, repo, url, item);
+    }
+
+    private static List<(string Key, string Value)> CreateIssueFields(RemoteDraft draft)
+    {
+        var fields = new List<(string Key, string Value)>
+        {
+            ("title", draft.Title),
+            ("body", draft.Body),
+        };
+        if (draft.Labels.Count > 0)
+        {
+            fields.Add(("labels", string.Join(',', draft.Labels)));
+        }
+
+        return fields;
+    }
+
+    private RemoteItem AddCreatedItemToProject(
+        FleetSyncConfig config,
+        RemoteBoard board,
+        int projectNumber,
+        RemoteDraft draft,
+        string repo,
+        string url,
+        RemoteItem item)
+    {
         var owner = SyncJson.FirstNonEmpty(board.Owner, config.Board.Owner) ?? repo.Split('/')[0];
-        var add = _cli.Run(
+        ProcessResult add = _cli.Run(
             _root,
             "gh",
             [
                 "project", "item-add",
-                board.Number.Value.ToString(CultureInfo.InvariantCulture),
+                projectNumber.ToString(CultureInfo.InvariantCulture),
                 "--owner", owner,
                 "--url", url,
                 "--format", "json",
@@ -342,13 +358,13 @@ public sealed class GithubKanbanProvider : IKanbanProvider
             throw SyncCli.Failure("gh project item-add", add);
         }
 
-        using var added = SyncJson.Parse(add.StdOut, "gh project item-add");
+        using JsonDocument added = SyncJson.Parse(add.StdOut, "gh project item-add");
         var itemId = SyncJson.String(added.RootElement, "id")
                      ?? throw new FleetException("gh project item-add returned no item id", "sync_cli_failed");
-        var addedItem = item with { Id = itemId };
+        RemoteItem addedItem = item with { Id = itemId };
         if (!string.IsNullOrWhiteSpace(draft.Status))
         {
-            UpdateProjectStatus(config, board, board.Number.Value, addedItem, draft.Status);
+            UpdateProjectStatus(config, board, projectNumber, addedItem, draft.Status);
         }
 
         return addedItem;
@@ -360,7 +376,7 @@ public sealed class GithubKanbanProvider : IKanbanProvider
         if (int.TryParse(item.Number, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)
             && !string.Equals(item.Title, draft.Title, StringComparison.Ordinal))
         {
-            var edit = _cli.Run(
+            ProcessResult edit = _cli.Run(
                 _root,
                 "gh",
                 [
@@ -386,7 +402,7 @@ public sealed class GithubKanbanProvider : IKanbanProvider
 
     private RemoteBoard ProjectBoard(string owner, int number, GhRepo repo)
     {
-        var result = _cli.Run(
+        ProcessResult result = _cli.Run(
             _root,
             "gh",
             [
@@ -413,7 +429,7 @@ public sealed class GithubKanbanProvider : IKanbanProvider
             };
         }
 
-        using var document = SyncJson.Parse(result.StdOut, "gh project view");
+        using JsonDocument document = SyncJson.Parse(result.StdOut, "gh project view");
         return new RemoteBoard
         {
             Provider = Name,
@@ -428,7 +444,7 @@ public sealed class GithubKanbanProvider : IKanbanProvider
 
     private (List<GhProject> Projects, string? Error) ListProjects(string owner)
     {
-        var result = _cli.Run(
+        ProcessResult result = _cli.Run(
             _root,
             "gh",
             ["project", "list", "--owner", owner, "--format", "json", "--limit", "100"]);
@@ -442,15 +458,15 @@ public sealed class GithubKanbanProvider : IKanbanProvider
             return ([], SyncCli.Describe(result));
         }
 
-        using var document = SyncJson.Parse(result.StdOut, "gh project list");
-        if (!document.RootElement.TryGetProperty("projects", out var projects)
+        using JsonDocument document = SyncJson.Parse(result.StdOut, "gh project list");
+        if (!document.RootElement.TryGetProperty("projects", out JsonElement projects)
             || projects.ValueKind != JsonValueKind.Array)
         {
             return ([], null);
         }
 
         var list = new List<GhProject>();
-        foreach (var project in projects.EnumerateArray())
+        foreach (JsonElement project in projects.EnumerateArray())
         {
             var number = SyncJson.Int(project, "number");
             if (number is null)
@@ -468,7 +484,7 @@ public sealed class GithubKanbanProvider : IKanbanProvider
     {
         var owner = SyncJson.FirstNonEmpty(board.Owner, config.Board.Owner)
                     ?? throw new FleetException("GitHub project owner is required", "sync_board_missing");
-        var result = _cli.Run(
+        ProcessResult result = _cli.Run(
             _root,
             "gh",
             [
@@ -483,50 +499,64 @@ public sealed class GithubKanbanProvider : IKanbanProvider
             throw SyncCli.Failure("gh project item-list", result);
         }
 
-        using var document = SyncJson.Parse(result.StdOut, "gh project item-list");
-        if (!document.RootElement.TryGetProperty("items", out var items)
+        using JsonDocument document = SyncJson.Parse(result.StdOut, "gh project item-list");
+        if (!document.RootElement.TryGetProperty("items", out JsonElement items)
             || items.ValueKind != JsonValueKind.Array)
         {
             return [];
         }
 
         var list = new List<RemoteItem>();
-        foreach (var item in items.EnumerateArray())
+        foreach (JsonElement item in items.EnumerateArray())
         {
-            var content = item.TryGetProperty("content", out var value)
-                          && value.ValueKind == JsonValueKind.Object
-                ? value
-                : item;
-            var title = SyncJson.String(content, "title") ?? SyncJson.String(item, "title");
-            var id = SyncJson.String(item, "id") ?? SyncJson.String(content, "id");
-            if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(id))
+            if (MapProjectItem(item) is { } mapped)
             {
-                continue;
+                list.Add(mapped);
             }
-
-            var type = SyncJson.String(content, "type") ?? SyncJson.String(item, "type") ?? "Issue";
-            list.Add(new RemoteItem
-            {
-                Id = id,
-                Number = SyncJson.String(content, "number") ?? SyncJson.String(item, "number"),
-                Title = title,
-                Body = SyncJson.String(content, "body") ?? string.Empty,
-                Status = SyncJson.String(item, StatusField) ?? string.Empty,
-                Url = SyncJson.String(content, "url") ?? SyncJson.String(item, "url") ?? string.Empty,
-                UpdatedAt = SyncJson.String(content, "updatedAt") ?? SyncJson.String(item, "updatedAt"),
-                IsPullRequest = string.Equals(type, "PullRequest", StringComparison.OrdinalIgnoreCase),
-                IsClosed = SyncJson.IsClosed(content) || SyncJson.IsClosed(item),
-                Labels = SyncJson.Labels(content),
-            });
         }
 
         return list;
     }
 
+    private static RemoteItem? MapProjectItem(JsonElement item)
+    {
+        JsonElement content = ProjectItemContent(item);
+        var title = FirstString(content, item, "title");
+        var id = FirstString(item, content, "id");
+        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(id))
+        {
+            return null;
+        }
+
+        var type = FirstString(content, item, "type") ?? "Issue";
+        return new RemoteItem
+        {
+            Id = id,
+            Number = FirstString(content, item, "number"),
+            Title = title,
+            Body = SyncJson.String(content, "body") ?? string.Empty,
+            Status = SyncJson.String(item, StatusField) ?? string.Empty,
+            Url = FirstString(content, item, "url") ?? string.Empty,
+            UpdatedAt = FirstString(content, item, "updatedAt"),
+            IsPullRequest = string.Equals(type, "PullRequest", StringComparison.OrdinalIgnoreCase),
+            IsClosed = SyncJson.IsClosed(content) || SyncJson.IsClosed(item),
+            Labels = SyncJson.Labels(content),
+        };
+    }
+
+    private static JsonElement ProjectItemContent(JsonElement item) =>
+        item.TryGetProperty("content", out JsonElement value)
+        && value.ValueKind == JsonValueKind.Object
+            ? value
+            : item;
+
+    private static string? FirstString(JsonElement primary, JsonElement fallback, string name) =>
+        SyncJson.String(primary, name) ?? SyncJson.String(fallback, name);
+
     private List<RemoteItem> SnapshotIssues(FleetSyncConfig config, RemoteBoard board)
     {
         var repo = board.Repo ?? ResolveRepo(config).Full;
-        var result = _cli.Run(
+        ProcessResult result = _cli.Run(
             _root,
             "gh",
             [
@@ -541,43 +571,51 @@ public sealed class GithubKanbanProvider : IKanbanProvider
             throw SyncCli.Failure("gh issue list", result);
         }
 
-        using var document = SyncJson.Parse(result.StdOut, "gh issue list");
+        using JsonDocument document = SyncJson.Parse(result.StdOut, "gh issue list");
         if (document.RootElement.ValueKind != JsonValueKind.Array)
         {
             return [];
         }
 
         var list = new List<RemoteItem>();
-        foreach (var issue in document.RootElement.EnumerateArray())
+        foreach (JsonElement issue in document.RootElement.EnumerateArray())
         {
-            if (string.Equals(SyncJson.String(issue, "isPullRequest"), "true", StringComparison.OrdinalIgnoreCase))
+            if (MapIssue(config, issue) is { } mapped)
             {
-                continue;
+                list.Add(mapped);
             }
-
-            var number = SyncJson.String(issue, "number");
-            var title = SyncJson.String(issue, "title");
-            if (string.IsNullOrWhiteSpace(number) || string.IsNullOrWhiteSpace(title))
-            {
-                continue;
-            }
-
-            var labels = SyncJson.Labels(issue);
-            list.Add(new RemoteItem
-            {
-                Id = number,
-                Number = number,
-                Title = title,
-                Body = SyncJson.String(issue, "body") ?? string.Empty,
-                Status = SyncMapping.ColumnFromLabels(config, labels) ?? SyncMapping.DefaultColumn(config),
-                Url = SyncJson.String(issue, "url") ?? string.Empty,
-                UpdatedAt = SyncJson.String(issue, "updatedAt"),
-                IsClosed = SyncJson.IsClosed(issue),
-                Labels = labels,
-            });
         }
 
         return list;
+    }
+
+    private static RemoteItem? MapIssue(FleetSyncConfig config, JsonElement issue)
+    {
+        if (string.Equals(SyncJson.String(issue, "isPullRequest"), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var number = SyncJson.String(issue, "number");
+        var title = SyncJson.String(issue, "title");
+        if (string.IsNullOrWhiteSpace(number) || string.IsNullOrWhiteSpace(title))
+        {
+            return null;
+        }
+
+        IReadOnlyList<string> labels = SyncJson.Labels(issue);
+        return new RemoteItem
+        {
+            Id = number,
+            Number = number,
+            Title = title,
+            Body = SyncJson.String(issue, "body") ?? string.Empty,
+            Status = SyncMapping.ColumnFromLabels(config, labels) ?? SyncMapping.DefaultColumn(config),
+            Url = SyncJson.String(issue, "url") ?? string.Empty,
+            UpdatedAt = SyncJson.String(issue, "updatedAt"),
+            IsClosed = SyncJson.IsClosed(issue),
+            Labels = labels,
+        };
     }
 
     private void UpdateIssueStatus(
@@ -623,7 +661,7 @@ public sealed class GithubKanbanProvider : IKanbanProvider
             return;
         }
 
-        var result = _cli.Run(_root, "gh", arguments);
+        ProcessResult result = _cli.Run(_root, "gh", arguments);
         if (result.ExitCode != 0)
         {
             throw SyncCli.Failure("gh issue edit labels", result);
@@ -646,83 +684,9 @@ public sealed class GithubKanbanProvider : IKanbanProvider
         var owner = SyncJson.FirstNonEmpty(board.Owner, config.Board.Owner)
                     ?? throw new FleetException("GitHub project owner is required", "sync_board_missing");
         var numberText = number.ToString(CultureInfo.InvariantCulture);
-
-        var view = _cli.Run(
-            _root,
-            "gh",
-            ["project", "view", numberText, "--owner", owner, "--format", "json"]);
-        if (view.ExitCode != 0)
-        {
-            throw SyncCli.Failure("gh project view", view);
-        }
-
-        string? projectId;
-        using (var viewDocument = SyncJson.Parse(view.StdOut, "gh project view"))
-        {
-            projectId = SyncJson.String(viewDocument.RootElement, "id");
-        }
-
-        if (string.IsNullOrWhiteSpace(projectId))
-        {
-            throw new FleetException("gh project view returned no project id", "sync_cli_failed");
-        }
-
-        var fields = _cli.Run(
-            _root,
-            "gh",
-            ["project", "field-list", numberText, "--owner", owner, "--format", "json", "--limit", "100"]);
-        if (fields.ExitCode != 0)
-        {
-            throw SyncCli.Failure("gh project field-list", fields);
-        }
-
-        string? fieldId = null;
-        string? optionId = null;
-        using (var fieldDocument = SyncJson.Parse(fields.StdOut, "gh project field-list"))
-        {
-            if (fieldDocument.RootElement.TryGetProperty("fields", out var fieldList)
-                && fieldList.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var field in fieldList.EnumerateArray())
-                {
-                    if (!string.Equals(
-                            SyncJson.String(field, "name"),
-                            "Status",
-                            StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    fieldId = SyncJson.String(field, "id");
-                    if (field.TryGetProperty("options", out var options)
-                        && options.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var option in options.EnumerateArray())
-                        {
-                            if (string.Equals(
-                                    SyncJson.String(option, "name"),
-                                    status,
-                                    StringComparison.OrdinalIgnoreCase))
-                            {
-                                optionId = SyncJson.String(option, "id");
-                                break;
-                            }
-                        }
-                    }
-
-                    break;
-                }
-            }
-        }
-
-        if (string.IsNullOrWhiteSpace(fieldId) || string.IsNullOrWhiteSpace(optionId))
-        {
-            throw new FleetException(
-                $"GitHub project has no Status field option '{status}'",
-                "sync_unsupported");
-        }
-
-        var edit = _cli.Run(
+        var projectId = ReadProjectId(owner, numberText);
+        (var fieldId, var optionId) = ReadStatusFieldOption(owner, numberText, status);
+        ProcessResult edit = _cli.Run(
             _root,
             "gh",
             [
@@ -738,28 +702,137 @@ public sealed class GithubKanbanProvider : IKanbanProvider
         }
     }
 
+    private string ReadProjectId(string owner, string numberText)
+    {
+        ProcessResult view = _cli.Run(
+            _root,
+            "gh",
+            ["project", "view", numberText, "--owner", owner, "--format", "json"]);
+        if (view.ExitCode != 0)
+        {
+            throw SyncCli.Failure("gh project view", view);
+        }
+
+        string? projectId;
+        using (JsonDocument viewDocument = SyncJson.Parse(view.StdOut, "gh project view"))
+        {
+            projectId = SyncJson.String(viewDocument.RootElement, "id");
+        }
+
+        if (string.IsNullOrWhiteSpace(projectId))
+        {
+            throw new FleetException("gh project view returned no project id", "sync_cli_failed");
+        }
+
+        return projectId;
+    }
+
+    private (string FieldId, string OptionId) ReadStatusFieldOption(
+        string owner,
+        string numberText,
+        string status)
+    {
+        ProcessResult fields = _cli.Run(
+            _root,
+            "gh",
+            ["project", "field-list", numberText, "--owner", owner, "--format", "json", "--limit", "100"]);
+        if (fields.ExitCode != 0)
+        {
+            throw SyncCli.Failure("gh project field-list", fields);
+        }
+
+        string? fieldId;
+        string? optionId;
+        using (JsonDocument fieldDocument = SyncJson.Parse(fields.StdOut, "gh project field-list"))
+        {
+            (string? FieldId, string? OptionId) found = (null, null);
+            if (fieldDocument.RootElement.TryGetProperty("fields", out JsonElement fieldList)
+                && fieldList.ValueKind == JsonValueKind.Array)
+            {
+                found = fieldList.EnumerateArray()
+                    .Where(field => string.Equals(
+                        SyncJson.String(field, "name"),
+                        "Status",
+                        StringComparison.OrdinalIgnoreCase))
+                    .Select(field => (
+                        FieldId: SyncJson.String(field, "id"),
+                        OptionId: ReadStatusOptionId(field, status)))
+                    .FirstOrDefault();
+            }
+
+            fieldId = found.FieldId;
+            optionId = found.OptionId;
+        }
+
+        if (string.IsNullOrWhiteSpace(fieldId) || string.IsNullOrWhiteSpace(optionId))
+        {
+            throw new FleetException(
+                $"GitHub project has no Status field option '{status}'",
+                "sync_unsupported");
+        }
+
+        return (fieldId, optionId);
+    }
+
+    private static string? ReadStatusOptionId(JsonElement field, string status)
+    {
+        if (!field.TryGetProperty("options", out JsonElement options)
+            || options.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        return options.EnumerateArray()
+            .Where(option => string.Equals(
+                SyncJson.String(option, "name"),
+                status,
+                StringComparison.OrdinalIgnoreCase))
+            .Select(option => SyncJson.String(option, "id"))
+            .FirstOrDefault();
+    }
+
     private GhRepo ResolveRepo(FleetSyncConfig config)
     {
         var owner = config.Board.Owner?.Trim();
         var repo = config.Board.Repo?.Trim();
-        if (!string.IsNullOrWhiteSpace(repo))
+        if (TryConfiguredRepo(owner, repo) is { } configured)
         {
-            if (repo.Contains('/', StringComparison.Ordinal))
-            {
-                var parts = repo.Split('/', 2, StringSplitOptions.None);
-                if (parts[0].Length > 0 && parts[1].Length > 0)
-                {
-                    var full = $"{parts[0]}/{parts[1]}";
-                    return new GhRepo(parts[0], parts[1], full, $"https://github.com/{full}");
-                }
-            }
-            else if (!string.IsNullOrWhiteSpace(owner))
-            {
-                return new GhRepo(owner, repo, $"{owner}/{repo}", $"https://github.com/{owner}/{repo}");
-            }
+            return configured;
         }
 
-        var result = _cli.Run(_root, "gh", ["repo", "view", "--json", "nameWithOwner,url"]);
+        return ResolveRepoFromCli();
+    }
+
+    private static GhRepo? TryConfiguredRepo(string? owner, string? repo)
+    {
+        if (string.IsNullOrWhiteSpace(repo))
+        {
+            return null;
+        }
+
+        if (repo.Contains('/', StringComparison.Ordinal))
+        {
+            var parts = repo.Split('/', 2, StringSplitOptions.None);
+            if (parts[0].Length > 0 && parts[1].Length > 0)
+            {
+                var full = $"{parts[0]}/{parts[1]}";
+                return new GhRepo(parts[0], parts[1], full, $"https://github.com/{full}");
+            }
+
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(owner))
+        {
+            return new GhRepo(owner, repo, $"{owner}/{repo}", $"https://github.com/{owner}/{repo}");
+        }
+
+        return null;
+    }
+
+    private GhRepo ResolveRepoFromCli()
+    {
+        ProcessResult result = _cli.Run(_root, "gh", ["repo", "view", "--json", "nameWithOwner,url"]);
         if (result.ExitCode != 0)
         {
             if (SyncCli.LooksLikeAuth(result.Combined))
@@ -772,7 +845,7 @@ public sealed class GithubKanbanProvider : IKanbanProvider
                 "sync_board_missing");
         }
 
-        using var document = SyncJson.Parse(result.StdOut, "gh repo view");
+        using JsonDocument document = SyncJson.Parse(result.StdOut, "gh repo view");
         var nameWithOwner = SyncJson.String(document.RootElement, "nameWithOwner");
         if (string.IsNullOrWhiteSpace(nameWithOwner)
             || !nameWithOwner.Contains('/', StringComparison.Ordinal))
@@ -790,7 +863,7 @@ public sealed class GithubKanbanProvider : IKanbanProvider
 
     private static IEnumerable<string> Fields(IReadOnlyList<(string Key, string Value)> fields)
     {
-        foreach (var (key, value) in fields)
+        foreach ((var key, var value) in fields)
         {
             yield return "-f";
             yield return $"{key}={value}";
@@ -838,7 +911,7 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
             };
         }
 
-        var (boards, note) = ListBoards(encoded, path);
+        (List<GlBoard>? boards, var note) = ListBoards(encoded, path);
         if (boards.Count == 0)
         {
             return new RemoteBoard
@@ -855,16 +928,14 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
         }
 
         var name = config.Board.Name?.Trim();
-        var chosen = boards[0];
+        GlBoard chosen = boards[0];
         if (!string.IsNullOrWhiteSpace(name))
         {
-            foreach (var board in boards)
+            var index = boards.FindIndex(board =>
+                string.Equals(board.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
             {
-                if (string.Equals(board.Name, name, StringComparison.OrdinalIgnoreCase))
-                {
-                    chosen = board;
-                    break;
-                }
+                chosen = boards[index];
             }
         }
         return new RemoteBoard
@@ -882,7 +953,7 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
     public IReadOnlyList<RemoteItem> Snapshot(FleetSyncConfig config, RemoteBoard board)
     {
         var path = board.Repo ?? ResolveProjectPath(config);
-        var result = Api(
+        ApiResult result = Api(
             "GET",
             $"projects/{Encode(path)}/issues?state=opened&per_page=100&order_by=updated_at");
         if (!result.Ok)
@@ -890,14 +961,14 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
             throw Failure("glab api issues", result);
         }
 
-        using var document = SyncJson.Parse(result.Body, "glab api issues");
+        using JsonDocument document = SyncJson.Parse(result.Body, "glab api issues");
         if (document.RootElement.ValueKind != JsonValueKind.Array)
         {
             return [];
         }
 
         var list = new List<RemoteItem>();
-        foreach (var issue in document.RootElement.EnumerateArray())
+        foreach (JsonElement issue in document.RootElement.EnumerateArray())
         {
             var number = SyncJson.String(issue, "iid");
             var title = SyncJson.String(issue, "title");
@@ -906,7 +977,7 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
                 continue;
             }
 
-            var labels = SyncJson.Labels(issue);
+            IReadOnlyList<string> labels = SyncJson.Labels(issue);
             list.Add(new RemoteItem
             {
                 Id = number,
@@ -937,13 +1008,13 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
             fields.Add(("labels", string.Join(',', draft.Labels)));
         }
 
-        var result = Api("POST", $"projects/{Encode(path)}/issues", [.. fields]);
+        ApiResult result = Api("POST", $"projects/{Encode(path)}/issues", [.. fields]);
         if (!result.Ok)
         {
             throw Failure("glab api issue create", result);
         }
 
-        using var document = SyncJson.Parse(result.Body, "glab api issue create");
+        using JsonDocument document = SyncJson.Parse(result.Body, "glab api issue create");
         var number = SyncJson.String(document.RootElement, "iid");
         return new RemoteItem
         {
@@ -974,7 +1045,7 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
             fields.Add(("title", draft.Title));
         }
 
-        var labels = DesiredLabels(config, item, draft.Status);
+        List<string> labels = DesiredLabels(config, item, draft.Status);
         if (!labels.SequenceEqual(item.Labels, StringComparer.Ordinal))
         {
             fields.Add(("labels", string.Join(',', labels)));
@@ -985,7 +1056,7 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
             return;
         }
 
-        var result = Api(
+        ApiResult result = Api(
             "PUT",
             $"projects/{Encode(path)}/issues/{item.Number}",
             [.. fields]);
@@ -1017,7 +1088,7 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
 
     private GlProject? GetProject(string encoded, string path)
     {
-        var result = Api("GET", $"projects/{encoded}");
+        ApiResult result = Api("GET", $"projects/{encoded}");
         if (!result.Ok)
         {
             if (result.Auth)
@@ -1034,7 +1105,7 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
             throw Failure("glab api project", result);
         }
 
-        using var document = SyncJson.Parse(result.Body, "glab api project");
+        using JsonDocument document = SyncJson.Parse(result.Body, "glab api project");
         return new GlProject(
             SyncJson.String(document.RootElement, "path_with_namespace") ?? path,
             SyncJson.String(document.RootElement, "name") ?? path,
@@ -1043,7 +1114,7 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
 
     private (List<GlBoard> Boards, string? Note) ListBoards(string encoded, string path)
     {
-        var result = Api("GET", $"projects/{encoded}/boards");
+        ApiResult result = Api("GET", $"projects/{encoded}/boards");
         if (!result.Ok)
         {
             if (result.Auth)
@@ -1054,14 +1125,14 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
             return ([], $"GitLab boards unavailable: {result.Error}");
         }
 
-        using var document = SyncJson.Parse(result.Body, "glab api boards");
+        using JsonDocument document = SyncJson.Parse(result.Body, "glab api boards");
         if (document.RootElement.ValueKind != JsonValueKind.Array)
         {
             return ([], null);
         }
 
         var boards = new List<GlBoard>();
-        foreach (var board in document.RootElement.EnumerateArray())
+        foreach (JsonElement board in document.RootElement.EnumerateArray())
         {
             var id = SyncJson.Int(board, "id");
             if (id is not null)
@@ -1082,13 +1153,13 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
             arguments.Add(method);
         }
 
-        foreach (var (key, value) in fields)
+        foreach ((var key, var value) in fields)
         {
             arguments.Add("-f");
             arguments.Add($"{key}={value}");
         }
 
-        var result = _cli.Run(_root, "glab", arguments);
+        ProcessResult result = _cli.Run(_root, "glab", arguments);
         if (result.ExitCode != 0)
         {
             return new ApiResult(
@@ -1156,7 +1227,7 @@ public sealed class GitlabKanbanProvider : IKanbanProvider
                 value = value[(colon + 1)..];
             }
         }
-        else if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
+        else if (Uri.TryCreate(value, UriKind.Absolute, out Uri? uri))
         {
             value = uri.AbsolutePath;
         }

@@ -95,35 +95,86 @@ public static class LoopContextRefreshPolicy
     /// <summary>Decide Keep, Defer, or Refresh for one set of facts.</summary>
     public static LoopRefreshDecision Decide(LoopContextFacts facts, LoopRefreshThresholds thresholds)
     {
-        if (facts.ContextAge is not { } age || facts.ContextTokens is not { } tokens
-            || facts.BlockDisagreement is not { } disagreement)
+        if (ReadStale(facts) is not { } stale)
         {
             return Defer(LoopRefreshReasons.UnknownField);
         }
 
-        var staleReason = StaleReason(age, tokens, disagreement, thresholds);
+        var staleReason = StaleReason(stale.Age, stale.Tokens, stale.Disagreement, thresholds);
         if (staleReason is null)
         {
             return new LoopRefreshDecision(LoopRefreshAction.Keep, LoopRefreshReasons.Fresh);
         }
 
-        if (facts.InFlightWorkers is not { } workers || facts.InFlightReviewers is not { } reviewers
-            || facts.InFlightArchitects is not { } architects || facts.PendingDeliveries is not { } deliveries
-            || facts.PendingMerges is not { } merges || facts.ToolInFlight is not { } tool)
+        if (ReadBusy(facts) is not { } busy)
         {
             return Defer(LoopRefreshReasons.UnknownField);
         }
 
-        var busyReason = workers > 0 ? LoopRefreshReasons.WorkersInFlight
-            : reviewers > 0 ? LoopRefreshReasons.ReviewersInFlight
-            : architects > 0 ? LoopRefreshReasons.ArchitectsInFlight
-            : deliveries > 0 ? LoopRefreshReasons.DeliveryPending
-            : merges > 0 ? LoopRefreshReasons.MergePending
-            : tool ? LoopRefreshReasons.ToolInFlight
-            : null;
+        var busyReason = BusyReason(
+            busy.Workers,
+            busy.Reviewers,
+            busy.Architects,
+            busy.Deliveries,
+            busy.Merges,
+            busy.Tool);
         return busyReason is null
             ? new LoopRefreshDecision(LoopRefreshAction.Refresh, staleReason)
             : Defer(busyReason);
+    }
+
+    private static (TimeSpan Age, long Tokens, bool Disagreement)? ReadStale(LoopContextFacts facts) =>
+        facts.ContextAge is { } age
+        && facts.ContextTokens is { } tokens
+        && facts.BlockDisagreement is { } disagreement
+            ? (age, tokens, disagreement)
+            : null;
+
+    private static (int Workers, int Reviewers, int Architects, int Deliveries, int Merges, bool Tool)? ReadBusy(
+        LoopContextFacts facts) =>
+        facts.InFlightWorkers is { } workers
+        && facts.InFlightReviewers is { } reviewers
+        && facts.InFlightArchitects is { } architects
+        && facts.PendingDeliveries is { } deliveries
+        && facts.PendingMerges is { } merges
+        && facts.ToolInFlight is { } tool
+            ? (workers, reviewers, architects, deliveries, merges, tool)
+            : null;
+
+    private static string? BusyReason(
+        int workers,
+        int reviewers,
+        int architects,
+        int deliveries,
+        int merges,
+        bool tool)
+    {
+        if (workers > 0)
+        {
+            return LoopRefreshReasons.WorkersInFlight;
+        }
+
+        if (reviewers > 0)
+        {
+            return LoopRefreshReasons.ReviewersInFlight;
+        }
+
+        if (architects > 0)
+        {
+            return LoopRefreshReasons.ArchitectsInFlight;
+        }
+
+        if (deliveries > 0)
+        {
+            return LoopRefreshReasons.DeliveryPending;
+        }
+
+        if (merges > 0)
+        {
+            return LoopRefreshReasons.MergePending;
+        }
+
+        return tool ? LoopRefreshReasons.ToolInFlight : null;
     }
 
     private static LoopRefreshDecision Defer(string reason) => new(LoopRefreshAction.Defer, reason);
@@ -132,11 +183,20 @@ public static class LoopContextRefreshPolicy
         TimeSpan age,
         long tokens,
         bool disagreement,
-        LoopRefreshThresholds thresholds) =>
-        thresholds.MaxAge > TimeSpan.Zero && age >= thresholds.MaxAge ? LoopRefreshReasons.ContextAge
-        : thresholds.MaxTokens > 0 && tokens >= thresholds.MaxTokens ? LoopRefreshReasons.ContextSize
-        : disagreement ? LoopRefreshReasons.BlockDisagreement
-        : null;
+        LoopRefreshThresholds thresholds)
+    {
+        if (thresholds.MaxAge > TimeSpan.Zero && age >= thresholds.MaxAge)
+        {
+            return LoopRefreshReasons.ContextAge;
+        }
+
+        if (thresholds.MaxTokens > 0 && tokens >= thresholds.MaxTokens)
+        {
+            return LoopRefreshReasons.ContextSize;
+        }
+
+        return disagreement ? LoopRefreshReasons.BlockDisagreement : null;
+    }
 }
 
 /// <summary>A read-only view of the refresh deferral for status.</summary>

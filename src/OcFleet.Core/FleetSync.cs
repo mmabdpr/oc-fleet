@@ -103,11 +103,11 @@ internal sealed class SyncProviderFactory(
         new KanbanWriter(KanbanProviders.Create(root, provider, git, processes, clock));
 }
 
-internal sealed class FixedSyncProviderFactory(IKanbanProvider provider) : ISyncWriterFactory
+internal sealed class FixedSyncProviderFactory(IKanbanProvider kanban) : ISyncWriterFactory
 {
-    public ISyncRemoteReader CreateReader(string _) => new KanbanReader(provider);
+    public ISyncRemoteReader CreateReader(string provider) => new KanbanReader(kanban);
 
-    public ISyncRemoteWriter CreateWriter(string _) => new KanbanWriter(provider);
+    public ISyncRemoteWriter CreateWriter(string provider) => new KanbanWriter(kanban);
 }
 
 internal sealed class KanbanReader(IKanbanProvider provider) : ISyncRemoteReader
@@ -201,29 +201,14 @@ internal sealed class SyncQueryHandler(
     public SyncPlanReadModel Plan(FleetSyncConfig? proposal = null)
     {
         var explicitPlan = proposal is not null;
-        var config = SyncRules.Sanitize(proposal ?? store.LoadConfig());
-        var provider = providers.CreateReader(config.Provider);
+        FleetSyncConfig config = SyncRules.Sanitize(proposal ?? store.LoadConfig());
+        ISyncRemoteReader provider = providers.CreateReader(config.Provider);
         if (!explicitPlan && !config.Enabled)
         {
-            return new SyncPlanReadModel(new SyncPlan
-            {
-                Provider = provider.Name,
-                Board = new RemoteBoard
-                {
-                    Provider = provider.Name,
-                    Exists = false,
-                    Error = "sync is disabled",
-                },
-                Enabled = false,
-                Discovered = false,
-                Mode = config.Mode,
-                Actions = [],
-                Warnings = ["sync is disabled; no remote discovery, board mutation, or config change"],
-                RequiresConfirmation = true,
-            });
+            return DisabledPlan(provider, config);
         }
 
-        var remoteBoard = provider.Discover(config);
+        RemoteBoard remoteBoard = provider.Discover(config);
         var actions = new List<SyncAction>();
         var warnings = new List<string>();
         if (!string.IsNullOrWhiteSpace(remoteBoard.Error))
@@ -234,21 +219,11 @@ internal sealed class SyncQueryHandler(
         if (!remoteBoard.Exists)
         {
             warnings.Add("remote board is unavailable; no import or export is possible");
-            return new SyncPlanReadModel(new SyncPlan
-            {
-                Provider = provider.Name,
-                Board = remoteBoard,
-                Enabled = config.Enabled,
-                Discovered = false,
-                Mode = config.Mode,
-                Actions = actions,
-                Warnings = warnings,
-                RequiresConfirmation = true,
-            });
+            return UnavailablePlan(provider, config, remoteBoard, actions, warnings);
         }
 
-        var remote = provider.Snapshot(config, remoteBoard);
-        var links = store.LoadLinks();
+        IReadOnlyList<RemoteItem> remote = provider.Snapshot(config, remoteBoard);
+        SyncLinkBook links = store.LoadLinks();
         var providerLinks = links.Links
             .Where(link => SyncRules.SameProvider(link.Provider, provider.Name))
             .ToList();
@@ -260,187 +235,13 @@ internal sealed class SyncQueryHandler(
         var linkedTaskIds = providerLinks
             .Select(static link => link.TaskId)
             .ToHashSet(StringComparer.Ordinal);
-        if (config.ImportNew && config.Mode is "import" or "bidirectional")
+        AddPlanImportActions(config, remote, linkedRemoteIds, actions);
+        AddPlanExportActions(config, board, linkedTaskIds, actions);
+
+        Dictionary<string, RemoteItem> itemsById = SyncRules.IndexRemote(remote);
+        foreach (SyncLink link in providerLinks)
         {
-            foreach (var item in remote.Where(item =>
-                         !item.IsPullRequest
-                         && !item.IsClosed
-                         && !linkedRemoteIds.Contains(item.Id)))
-            {
-                actions.Add(new SyncAction
-                {
-                    Action = "import_to_backlog",
-                    RemoteId = item.Id,
-                    Title = item.Title,
-                    Reason = "unlinked open remote item",
-                });
-            }
-        }
-
-        if (config.ExportNew && config.Mode is "export" or "bidirectional")
-        {
-            foreach (var task in SyncRules.ExportCandidates(board, linkedTaskIds))
-            {
-                actions.Add(new SyncAction
-                {
-                    Action = "export_new",
-                    TaskId = task.Id,
-                    Title = task.Title,
-                    Reason = "unlinked local task; export_new enabled",
-                });
-            }
-        }
-
-        var itemsById = SyncRules.IndexRemote(remote);
-        foreach (var link in providerLinks)
-        {
-            if (!itemsById.TryGetValue(link.RemoteId, out var item))
-            {
-                actions.Add(new SyncAction
-                {
-                    Action = "remote_missing",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Reason = "remote item was deleted or is inaccessible; fleet task preserved",
-                });
-                continue;
-            }
-
-            if (item.IsPullRequest)
-            {
-                actions.Add(new SyncAction
-                {
-                    Action = "noop",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Reason = "pull requests are not synced",
-                });
-                continue;
-            }
-
-            if (item.IsClosed)
-            {
-                actions.Add(new SyncAction
-                {
-                    Action = "noop",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Reason = "remote item is closed; fleet task and remote history preserved",
-                });
-                continue;
-            }
-
-            var task = SyncRules.TryTask(board, link.TaskId);
-            if (task is null)
-            {
-                actions.Add(new SyncAction
-                {
-                    Action = "noop",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Reason = "local task is missing; remote item preserved",
-                });
-                continue;
-            }
-
-            if (SyncMapping.IsDoneColumn(config, item.Status)
-                && task.Status != TaskStatus.Done
-                && task.Delivery?.Merged != true)
-            {
-                actions.Add(SyncRules.Conflict(
-                    link,
-                    task,
-                    SyncRules.ConflictReason(config, "remote item is Done but Fleet has no merged delivery evidence")));
-                continue;
-            }
-
-            var fleetHash = SyncRules.FleetHash(config, task);
-            var remoteHash = SyncRules.RemoteHash(config, item);
-            var hasBaseline = SyncRules.HasBaseline(link);
-            if (!hasBaseline)
-            {
-                actions.Add(new SyncAction
-                {
-                    Action = "noop",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Title = task.Title,
-                    Reason = "baseline pending; the next sync records hashes without writing",
-                });
-                continue;
-            }
-
-            var fleetChanged = !string.Equals(link.LastFleetHash, fleetHash, StringComparison.Ordinal);
-            var remoteChanged = !string.Equals(link.LastRemoteHash, remoteHash, StringComparison.Ordinal);
-            if (fleetChanged && remoteChanged)
-            {
-                actions.Add(SyncRules.Conflict(
-                    link,
-                    task,
-                    SyncRules.ConflictReason(config, "both Fleet and remote changed; no write")));
-                continue;
-            }
-
-            if (remoteChanged)
-            {
-                if (SyncMapping.IsDoneColumn(config, item.Status) && task.Delivery?.Merged == true)
-                {
-                    actions.Add(new SyncAction
-                    {
-                        Action = "pull_remote",
-                        TaskId = link.TaskId,
-                        RemoteId = link.RemoteId,
-                        Title = task.Title,
-                        Reason = "remote Done backed by merged delivery evidence; Fleet lifecycle owns Done",
-                    });
-                }
-                else
-                {
-                    actions.Add(SyncRules.Conflict(
-                        link,
-                        task,
-                        SyncRules.ConflictReason(config, "remote changed while Fleet did not; no automatic pull")));
-                }
-
-                continue;
-            }
-
-            if (fleetChanged)
-            {
-                if (config.Mode == "import")
-                {
-                    actions.Add(new SyncAction
-                    {
-                        Action = "noop",
-                        TaskId = link.TaskId,
-                        RemoteId = link.RemoteId,
-                        Title = task.Title,
-                        Reason = "export is disabled by import mode",
-                    });
-                }
-                else
-                {
-                    actions.Add(new SyncAction
-                    {
-                        Action = "export_local",
-                        TaskId = link.TaskId,
-                        RemoteId = link.RemoteId,
-                        Title = task.Title,
-                        Reason = "local mapped fields changed",
-                    });
-                }
-
-                continue;
-            }
-
-            actions.Add(new SyncAction
-            {
-                Action = "noop",
-                TaskId = link.TaskId,
-                RemoteId = link.RemoteId,
-                Title = task.Title,
-                Reason = "in sync",
-            });
+            actions.Add(PlanLinkAction(config, board, itemsById, link));
         }
 
         return new SyncPlanReadModel(new SyncPlan
@@ -456,6 +257,241 @@ internal sealed class SyncQueryHandler(
             Warnings = warnings,
             RequiresConfirmation = true,
         });
+    }
+
+    private static SyncPlanReadModel DisabledPlan(ISyncRemoteReader provider, FleetSyncConfig config) =>
+        new(new SyncPlan
+        {
+            Provider = provider.Name,
+            Board = new RemoteBoard
+            {
+                Provider = provider.Name,
+                Exists = false,
+                Error = "sync is disabled",
+            },
+            Enabled = false,
+            Discovered = false,
+            Mode = config.Mode,
+            Actions = [],
+            Warnings = ["sync is disabled; no remote discovery, board mutation, or config change"],
+            RequiresConfirmation = true,
+        });
+
+    private static SyncPlanReadModel UnavailablePlan(
+        ISyncRemoteReader provider,
+        FleetSyncConfig config,
+        RemoteBoard remoteBoard,
+        List<SyncAction> actions,
+        List<string> warnings) =>
+        new(new SyncPlan
+        {
+            Provider = provider.Name,
+            Board = remoteBoard,
+            Enabled = config.Enabled,
+            Discovered = false,
+            Mode = config.Mode,
+            Actions = actions,
+            Warnings = warnings,
+            RequiresConfirmation = true,
+        });
+
+    private static void AddPlanImportActions(
+        FleetSyncConfig config,
+        IReadOnlyList<RemoteItem> remote,
+        HashSet<string> linkedRemoteIds,
+        List<SyncAction> actions)
+    {
+        if (!config.ImportNew || config.Mode is not ("import" or "bidirectional"))
+        {
+            return;
+        }
+
+        foreach (RemoteItem item in remote.Where(item =>
+                     !item.IsPullRequest
+                     && !item.IsClosed
+                     && !linkedRemoteIds.Contains(item.Id)))
+        {
+            actions.Add(new SyncAction
+            {
+                Action = "import_to_backlog",
+                RemoteId = item.Id,
+                Title = item.Title,
+                Reason = "unlinked open remote item",
+            });
+        }
+    }
+
+    private static void AddPlanExportActions(
+        FleetSyncConfig config,
+        ISyncBoardReader board,
+        HashSet<string> linkedTaskIds,
+        List<SyncAction> actions)
+    {
+        if (!config.ExportNew || config.Mode is not ("export" or "bidirectional"))
+        {
+            return;
+        }
+
+        foreach (FleetTask task in SyncRules.ExportCandidates(board, linkedTaskIds))
+        {
+            actions.Add(new SyncAction
+            {
+                Action = "export_new",
+                TaskId = task.Id,
+                Title = task.Title,
+                Reason = "unlinked local task; export_new enabled",
+            });
+        }
+    }
+
+    private static SyncAction PlanLinkAction(
+        FleetSyncConfig config,
+        ISyncBoardReader board,
+        Dictionary<string, RemoteItem> itemsById,
+        SyncLink link)
+    {
+        if (!itemsById.TryGetValue(link.RemoteId, out RemoteItem? item))
+        {
+            return new SyncAction
+            {
+                Action = "remote_missing",
+                TaskId = link.TaskId,
+                RemoteId = link.RemoteId,
+                Reason = "remote item was deleted or is inaccessible; fleet task preserved",
+            };
+        }
+
+        if (item.IsPullRequest)
+        {
+            return NoopPlanAction(link, "pull requests are not synced");
+        }
+
+        if (item.IsClosed)
+        {
+            return NoopPlanAction(link, "remote item is closed; fleet task and remote history preserved");
+        }
+
+        FleetTask? task = SyncRules.TryTask(board, link.TaskId);
+        if (task is null)
+        {
+            return NoopPlanAction(link, "local task is missing; remote item preserved");
+        }
+
+        return PlanAvailableLinkAction(config, link, item, task);
+    }
+
+    private static SyncAction NoopPlanAction(SyncLink link, string reason) => new()
+    {
+        Action = "noop",
+        TaskId = link.TaskId,
+        RemoteId = link.RemoteId,
+        Reason = reason,
+    };
+
+    private static SyncAction PlanAvailableLinkAction(
+        FleetSyncConfig config,
+        SyncLink link,
+        RemoteItem item,
+        FleetTask task)
+    {
+        if (SyncMapping.IsDoneColumn(config, item.Status)
+            && task.Status != TaskStatus.Done
+            && task.Delivery?.Merged != true)
+        {
+            return SyncRules.Conflict(
+                link,
+                task,
+                SyncRules.ConflictReason(config, "remote item is Done but Fleet has no merged delivery evidence"));
+        }
+
+        var fleetHash = SyncRules.FleetHash(config, task);
+        var remoteHash = SyncRules.RemoteHash(config, item);
+        var hasBaseline = SyncRules.HasBaseline(link);
+        if (!hasBaseline)
+        {
+            return new SyncAction
+            {
+                Action = "noop",
+                TaskId = link.TaskId,
+                RemoteId = link.RemoteId,
+                Title = task.Title,
+                Reason = "baseline pending; the next sync records hashes without writing",
+            };
+        }
+
+        var fleetChanged = !string.Equals(link.LastFleetHash, fleetHash, StringComparison.Ordinal);
+        var remoteChanged = !string.Equals(link.LastRemoteHash, remoteHash, StringComparison.Ordinal);
+        if (fleetChanged && remoteChanged)
+        {
+            return SyncRules.Conflict(
+                link,
+                task,
+                SyncRules.ConflictReason(config, "both Fleet and remote changed; no write"));
+        }
+
+        return PlanChangedLinkAction(config, link, item, task, fleetChanged, remoteChanged);
+    }
+
+    private static SyncAction PlanChangedLinkAction(
+        FleetSyncConfig config,
+        SyncLink link,
+        RemoteItem item,
+        FleetTask task,
+        bool fleetChanged,
+        bool remoteChanged)
+    {
+        if (remoteChanged)
+        {
+            if (SyncMapping.IsDoneColumn(config, item.Status) && task.Delivery?.Merged == true)
+            {
+                return new SyncAction
+                {
+                    Action = "pull_remote",
+                    TaskId = link.TaskId,
+                    RemoteId = link.RemoteId,
+                    Title = task.Title,
+                    Reason = "remote Done backed by merged delivery evidence; Fleet lifecycle owns Done",
+                };
+            }
+
+            return SyncRules.Conflict(
+                link,
+                task,
+                SyncRules.ConflictReason(config, "remote changed while Fleet did not; no automatic pull"));
+        }
+
+        if (fleetChanged)
+        {
+            if (config.Mode == "import")
+            {
+                return new SyncAction
+                {
+                    Action = "noop",
+                    TaskId = link.TaskId,
+                    RemoteId = link.RemoteId,
+                    Title = task.Title,
+                    Reason = "export is disabled by import mode",
+                };
+            }
+
+            return new SyncAction
+            {
+                Action = "export_local",
+                TaskId = link.TaskId,
+                RemoteId = link.RemoteId,
+                Title = task.Title,
+                Reason = "local mapped fields changed",
+            };
+        }
+
+        return new SyncAction
+        {
+            Action = "noop",
+            TaskId = link.TaskId,
+            RemoteId = link.RemoteId,
+            Title = task.Title,
+            Reason = "in sync",
+        };
     }
 
     public SyncStatusReadModel Status() => new(SyncStatusProjection.Project(store));
@@ -481,8 +517,8 @@ internal sealed class SyncCommandHandler(
                 "confirmation_required");
         }
 
-        var normalized = SyncRules.Normalize(config) with { Enabled = true };
-        using var guard = syncLock.Acquire();
+        FleetSyncConfig normalized = SyncRules.Normalize(config) with { Enabled = true };
+        using IDisposable guard = syncLock.Acquire();
         store.SaveConfig(normalized);
         store.AppendEvent(new SyncEvent
         {
@@ -498,7 +534,7 @@ internal sealed class SyncCommandHandler(
     /// <summary>One controlled reconciliation. Remote writes happen only here.</summary>
     public SyncRunResult Now(bool dryRun = false)
     {
-        var config = store.LoadConfig();
+        FleetSyncConfig config = store.LoadConfig();
         if (!config.Enabled)
         {
             throw new FleetException(
@@ -506,31 +542,24 @@ internal sealed class SyncCommandHandler(
                 "sync_disabled");
         }
 
-        using var guard = dryRun ? null : syncLock.Acquire();
+        using IDisposable? guard = dryRun ? null : syncLock.Acquire();
         config = SyncRules.Sanitize(store.LoadConfig());
         if (!config.Enabled)
         {
             throw new FleetException("sync was disabled by another process", "sync_disabled");
         }
 
-        var provider = providers.CreateWriter(config.Provider);
-        var remoteBoard = provider.Discover(config);
-        if (!remoteBoard.Exists)
-        {
-            throw new FleetException(
-                remoteBoard.Error ?? "remote board is unavailable",
-                "sync_board_missing");
-        }
-
-        var remote = provider.Snapshot(config, remoteBoard);
-        var links = store.LoadLinks();
-        var state = store.LoadState();
+        ISyncRemoteWriter provider = providers.CreateWriter(config.Provider);
+        RemoteBoard remoteBoard = DiscoverRequiredBoard(provider, config);
+        IReadOnlyList<RemoteItem> remote = provider.Snapshot(config, remoteBoard);
+        SyncLinkBook links = store.LoadLinks();
+        SyncState state = store.LoadState();
         var actions = new List<SyncAction>();
         var warnings = new List<string>();
         SyncRules.AddModeWarnings(config, remote, warnings);
 
         var now = FleetTime.Format(clock.UtcNow);
-        var itemsById = SyncRules.IndexRemote(remote);
+        Dictionary<string, RemoteItem> itemsById = SyncRules.IndexRemote(remote);
         var providerLinks = links.Links
             .Where(link => SyncRules.SameProvider(link.Provider, provider.Name))
             .ToList();
@@ -540,449 +569,611 @@ internal sealed class SyncCommandHandler(
         var linkedTaskIds = providerLinks
             .Select(static link => link.TaskId)
             .ToHashSet(StringComparer.Ordinal);
-        var importedRemoteIds = new HashSet<string>(StringComparer.Ordinal);
-        var imported = 0;
-        var pushed = 0;
-        var pulled = 0;
-        var conflicts = 0;
-        var skipped = 0;
+        var run = new SyncRunContext(
+            config,
+            provider,
+            remoteBoard,
+            links,
+            itemsById,
+            [with(StringComparer.Ordinal)],
+            now,
+            dryRun,
+            actions);
+        ImportNewRemoteItems(run, linkedRemoteIds, linkedTaskIds);
+        ExportNewTasks(run, linkedTaskIds);
+        ReconcileLinks(run);
 
-        if (config.ImportNew && config.Mode is "import" or "bidirectional")
-        {
-            foreach (var item in itemsById.Values
-                         .Where(item => !item.IsPullRequest
-                                        && !item.IsClosed
-                                        && !linkedRemoteIds.Contains(item.Id))
-                         .OrderBy(static item => item.Number, StringComparer.Ordinal))
-            {
-                actions.Add(new SyncAction
-                {
-                    Action = "import_to_backlog",
-                    RemoteId = item.Id,
-                    Title = item.Title,
-                    Reason = "unlinked open remote item",
-                });
-                importedRemoteIds.Add(item.Id);
-                imported++;
-                if (dryRun)
-                {
-                    continue;
-                }
-
-                var task = board.AddTask(new AddTaskRequest
-                {
-                    Title = item.Title,
-                    Body = item.Body,
-                    Acceptance = string.Empty,
-                    Touches = [],
-                    Size = TaskSize.S,
-                    Risk = TaskRisk.Standard,
-                    Priority = 50,
-                    Ready = false,
-                    Actor = "fleet-sync",
-                });
-                links.Links.Add(new SyncLink
-                {
-                    TaskId = task.Id,
-                    Provider = provider.Name,
-                    RemoteId = item.Id,
-                    RemoteNumber = item.Number,
-                    RemoteUrl = item.Url,
-                    RemoteColumn = item.Status,
-                    LastFleetHash = SyncRules.FleetHash(config, task),
-                    LastRemoteHash = SyncRules.RemoteHash(config, item),
-                    RemoteUpdatedAt = item.UpdatedAt,
-                    Status = "active",
-                    LastSyncedAt = now,
-                });
-                store.SaveLinks(links);
-                store.AppendEvent(new SyncEvent
-                {
-                    At = now,
-                    Kind = "import",
-                    Provider = provider.Name,
-                    Action = "import_to_backlog",
-                    TaskId = task.Id,
-                    RemoteId = item.Id,
-                    Detail = item.Title,
-                });
-                linkedTaskIds.Add(task.Id);
-            }
-        }
-
-        if (config.ExportNew && config.Mode is "export" or "bidirectional")
-        {
-            foreach (var task in SyncRules.ExportCandidates(board, linkedTaskIds))
-            {
-                var column = SyncMapping.ColumnFor(config, task.Status);
-                var draft = new RemoteDraft
-                {
-                    Title = task.Title,
-                    Body = task.Body,
-                    Status = column,
-                };
-                actions.Add(new SyncAction
-                {
-                    Action = "export_new",
-                    TaskId = task.Id,
-                    Title = task.Title,
-                    Reason = "unlinked local task; export_new enabled",
-                });
-                pushed++;
-                if (dryRun)
-                {
-                    continue;
-                }
-
-                var created = provider.Create(config, remoteBoard, draft);
-                links.Links.Add(new SyncLink
-                {
-                    TaskId = task.Id,
-                    Provider = provider.Name,
-                    RemoteId = created.Id,
-                    RemoteNumber = created.Number,
-                    RemoteUrl = created.Url,
-                    RemoteColumn = created.Status,
-                    LastFleetHash = SyncRules.FleetHash(config, task),
-                    LastRemoteHash = SyncRules.RemoteHash(config, created),
-                    RemoteUpdatedAt = created.UpdatedAt,
-                    Status = "active",
-                    LastSyncedAt = now,
-                });
-                linkedTaskIds.Add(task.Id);
-                itemsById[created.Id] = created;
-                store.SaveLinks(links);
-                store.AppendEvent(new SyncEvent
-                {
-                    At = now,
-                    Kind = "export_new",
-                    Provider = provider.Name,
-                    Action = "export_new",
-                    TaskId = task.Id,
-                    RemoteId = created.Id,
-                    Detail = task.Title,
-                });
-            }
-        }
-
-        for (var index = 0; index < links.Links.Count; index++)
-        {
-            var link = links.Links[index];
-            if (!SyncRules.SameProvider(link.Provider, provider.Name))
-            {
-                continue;
-            }
-
-            if (importedRemoteIds.Contains(link.RemoteId))
-            {
-                continue;
-            }
-
-            if (!itemsById.TryGetValue(link.RemoteId, out var item))
-            {
-                skipped++;
-                actions.Add(new SyncAction
-                {
-                    Action = "remote_missing",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Reason = "remote item was deleted or is inaccessible; fleet task preserved",
-                });
-                if (!dryRun && !string.Equals(link.Status, "remote_closed", StringComparison.Ordinal))
-                {
-                    links.Links[index] = link with { Status = "remote_closed" };
-                    store.AppendEvent(new SyncEvent
-                    {
-                        At = now,
-                        Kind = "remote_missing",
-                        Provider = provider.Name,
-                        Action = "remote_missing",
-                        TaskId = link.TaskId,
-                        RemoteId = link.RemoteId,
-                    });
-                }
-
-                continue;
-            }
-
-            if (item.IsPullRequest)
-            {
-                skipped++;
-                actions.Add(new SyncAction
-                {
-                    Action = "noop",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Reason = "pull requests are not synced",
-                });
-                continue;
-            }
-
-            if (item.IsClosed)
-            {
-                skipped++;
-                if (!dryRun && !string.Equals(link.Status, "remote_closed", StringComparison.Ordinal))
-                {
-                    links.Links[index] = link with { Status = "remote_closed" };
-                }
-
-                actions.Add(new SyncAction
-                {
-                    Action = "noop",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Reason = "remote item is closed; fleet task preserved",
-                });
-                continue;
-            }
-
-            var task = SyncRules.TryTask(board, link.TaskId);
-            if (task is null)
-            {
-                skipped++;
-                if (!dryRun && !string.Equals(link.Status, "stale", StringComparison.Ordinal))
-                {
-                    links.Links[index] = link with { Status = "stale" };
-                }
-
-                actions.Add(new SyncAction
-                {
-                    Action = "noop",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Reason = "local task is missing; remote item preserved",
-                });
-                continue;
-            }
-
-            var fleetHash = SyncRules.FleetHash(config, task);
-            var remoteHash = SyncRules.RemoteHash(config, item);
-            var remoteDone = SyncMapping.IsDoneColumn(config, item.Status);
-            var hasBaseline = SyncRules.HasBaseline(link);
-            var fleetChanged = hasBaseline
-                               && !string.Equals(link.LastFleetHash, fleetHash, StringComparison.Ordinal);
-            var remoteChanged = hasBaseline
-                                && !string.Equals(link.LastRemoteHash, remoteHash, StringComparison.Ordinal);
-            if (remoteDone && task.Status != TaskStatus.Done && task.Delivery?.Merged != true)
-            {
-                conflicts++;
-                links.Links[index] = link with
-                {
-                    Status = "conflict",
-                    RemoteColumn = item.Status,
-                };
-                var conflictReason = SyncRules.ConflictReason(
-                    config,
-                    "remote item is Done but Fleet has no merged delivery evidence");
-                actions.Add(SyncRules.Conflict(link, task, conflictReason));
-                if (!dryRun)
-                {
-                    store.AppendEvent(new SyncEvent
-                    {
-                        At = now,
-                        Kind = "conflict",
-                        Provider = provider.Name,
-                        Action = "conflict",
-                        TaskId = link.TaskId,
-                        RemoteId = link.RemoteId,
-                        Detail = conflictReason,
-                    });
-                    ApplyConflictPolicy(config, task, conflictReason);
-                }
-
-                continue;
-            }
-
-            if (!hasBaseline)
-            {
-                skipped++;
-                if (!dryRun)
-                {
-                    links.Links[index] = link with
-                    {
-                        LastFleetHash = fleetHash,
-                        LastRemoteHash = remoteHash,
-                        RemoteUpdatedAt = item.UpdatedAt,
-                        RemoteColumn = item.Status,
-                        Status = "active",
-                        LastSyncedAt = now,
-                    };
-                }
-
-                actions.Add(new SyncAction
-                {
-                    Action = "noop",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Title = task.Title,
-                    Reason = "baseline established; no write",
-                });
-                continue;
-            }
-
-            if (!fleetChanged && !remoteChanged)
-            {
-                skipped++;
-                actions.Add(new SyncAction
-                {
-                    Action = "noop",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Title = task.Title,
-                    Reason = "in sync",
-                });
-                continue;
-            }
-
-            if (remoteChanged)
-            {
-                if (!fleetChanged && remoteDone && task.Status != TaskStatus.Done)
-                {
-                    pulled++;
-                    if (!dryRun)
-                    {
-                        links.Links[index] = link with
-                        {
-                            LastFleetHash = fleetHash,
-                            LastRemoteHash = remoteHash,
-                            RemoteUpdatedAt = item.UpdatedAt,
-                            RemoteColumn = item.Status,
-                            Status = "active",
-                            LastSyncedAt = now,
-                        };
-                    }
-
-                    actions.Add(new SyncAction
-                    {
-                        Action = "pull_remote",
-                        TaskId = link.TaskId,
-                        RemoteId = link.RemoteId,
-                        Title = task.Title,
-                        Reason = "remote Done backed by merged delivery evidence; Fleet lifecycle owns Done",
-                    });
-                    continue;
-                }
-
-                conflicts++;
-                links.Links[index] = link with
-                {
-                    Status = "conflict",
-                    RemoteColumn = item.Status,
-                };
-                var reason = SyncRules.ConflictReason(
-                    config,
-                    fleetChanged
-                        ? "both Fleet and remote changed; no write"
-                        : "remote changed while Fleet did not; no automatic pull");
-                actions.Add(SyncRules.Conflict(link, task, reason));
-                if (!dryRun)
-                {
-                    store.AppendEvent(new SyncEvent
-                    {
-                        At = now,
-                        Kind = "conflict",
-                        Provider = provider.Name,
-                        Action = "conflict",
-                        TaskId = link.TaskId,
-                        RemoteId = link.RemoteId,
-                        Detail = reason,
-                    });
-                    ApplyConflictPolicy(config, task, reason);
-                }
-
-                continue;
-            }
-
-            if (config.Mode == "import")
-            {
-                skipped++;
-                actions.Add(new SyncAction
-                {
-                    Action = "noop",
-                    TaskId = link.TaskId,
-                    RemoteId = link.RemoteId,
-                    Title = task.Title,
-                    Reason = "export is disabled by import mode",
-                });
-                continue;
-            }
-
-            var column = SyncMapping.ColumnFor(config, task.Status);
-            var exportDraft = new RemoteDraft
-            {
-                Title = task.Title,
-                Body = task.Body,
-                Status = column.Length > 0 ? column : item.Status,
-                Labels = item.Labels,
-            };
-            actions.Add(new SyncAction
-            {
-                Action = "export_local",
-                TaskId = link.TaskId,
-                RemoteId = link.RemoteId,
-                Title = task.Title,
-                Reason = "local mapped fields changed",
-            });
-            pushed++;
-            if (dryRun)
-            {
-                continue;
-            }
-
-            provider.Update(config, remoteBoard, item, exportDraft);
-            links.Links[index] = link with
-            {
-                LastFleetHash = fleetHash,
-                LastRemoteHash = SyncRules.RemoteHash(
-                    config,
-                    item with { Title = exportDraft.Title, Status = exportDraft.Status }),
-                RemoteUpdatedAt = item.UpdatedAt,
-                RemoteColumn = exportDraft.Status,
-                Status = "active",
-                LastSyncedAt = now,
-            };
-            store.SaveLinks(links);
-            store.AppendEvent(new SyncEvent
-            {
-                At = now,
-                Kind = "push",
-                Provider = provider.Name,
-                Action = "export_local",
-                TaskId = link.TaskId,
-                RemoteId = link.RemoteId,
-                Detail = task.Title,
-            });
-        }
-
-        var summary = $"imported={imported} pushed={pushed} pulled={pulled} conflicts={conflicts} skipped={skipped}";
+        var summary = $"imported={run.Imported} pushed={run.Pushed} pulled={run.Pulled} conflicts={run.Conflicts} skipped={run.Skipped}";
         if (!dryRun)
         {
-            store.SaveLinks(links);
+            store.SaveLinks(run.Links);
             store.SaveState(state with
             {
                 LastRunAt = now,
                 LastResult = summary,
-                Conflicts = state.Conflicts + conflicts,
+                Conflicts = state.Conflicts + run.Conflicts,
             });
         }
 
         return new SyncRunResult
         {
             Provider = provider.Name,
-            Imported = imported,
-            Pushed = pushed,
-            Pulled = pulled,
-            Conflicts = conflicts,
-            Skipped = skipped,
-            Actions = actions,
+            Imported = run.Imported,
+            Pushed = run.Pushed,
+            Pulled = run.Pulled,
+            Conflicts = run.Conflicts,
+            Skipped = run.Skipped,
+            Actions = run.Actions,
             Warnings = warnings,
         };
     }
 
+    private static RemoteBoard DiscoverRequiredBoard(ISyncRemoteWriter provider, FleetSyncConfig config)
+    {
+        RemoteBoard remoteBoard = provider.Discover(config);
+        if (!remoteBoard.Exists)
+        {
+            throw new FleetException(
+                remoteBoard.Error ?? "remote board is unavailable",
+                "sync_board_missing");
+        }
+
+        return remoteBoard;
+    }
+
+    private void ImportNewRemoteItems(
+        SyncRunContext run,
+        HashSet<string> linkedRemoteIds,
+        HashSet<string> linkedTaskIds)
+    {
+        if (!run.Config.ImportNew || run.Config.Mode is not ("import" or "bidirectional"))
+        {
+            return;
+        }
+
+        foreach (RemoteItem item in run.ItemsById.Values
+                     .Where(item => !item.IsPullRequest
+                                    && !item.IsClosed
+                                    && !linkedRemoteIds.Contains(item.Id))
+                     .OrderBy(static item => item.Number, StringComparer.Ordinal))
+        {
+            run.Actions.Add(new SyncAction
+            {
+                Action = "import_to_backlog",
+                RemoteId = item.Id,
+                Title = item.Title,
+                Reason = "unlinked open remote item",
+            });
+            run.ImportedRemoteIds.Add(item.Id);
+            run.Imported++;
+            if (run.DryRun)
+            {
+                continue;
+            }
+
+            FleetTask task = board.AddTask(new AddTaskRequest
+            {
+                Title = item.Title,
+                Body = item.Body,
+                Acceptance = string.Empty,
+                Touches = [],
+                Size = TaskSize.S,
+                Risk = TaskRisk.Standard,
+                Priority = 50,
+                Ready = false,
+                Actor = "fleet-sync",
+            });
+            run.Links.Links.Add(new SyncLink
+            {
+                TaskId = task.Id,
+                Provider = run.Provider.Name,
+                RemoteId = item.Id,
+                RemoteNumber = item.Number,
+                RemoteUrl = item.Url,
+                RemoteColumn = item.Status,
+                LastFleetHash = SyncRules.FleetHash(run.Config, task),
+                LastRemoteHash = SyncRules.RemoteHash(run.Config, item),
+                RemoteUpdatedAt = item.UpdatedAt,
+                Status = "active",
+                LastSyncedAt = run.Now,
+            });
+            store.SaveLinks(run.Links);
+            store.AppendEvent(new SyncEvent
+            {
+                At = run.Now,
+                Kind = "import",
+                Provider = run.Provider.Name,
+                Action = "import_to_backlog",
+                TaskId = task.Id,
+                RemoteId = item.Id,
+                Detail = item.Title,
+            });
+            linkedTaskIds.Add(task.Id);
+        }
+    }
+
+    private void ExportNewTasks(SyncRunContext run, HashSet<string> linkedTaskIds)
+    {
+        if (!run.Config.ExportNew || run.Config.Mode is not ("export" or "bidirectional"))
+        {
+            return;
+        }
+
+        foreach (FleetTask task in SyncRules.ExportCandidates(board, linkedTaskIds))
+        {
+            var column = SyncMapping.ColumnFor(run.Config, task.Status);
+            var draft = new RemoteDraft
+            {
+                Title = task.Title,
+                Body = task.Body,
+                Status = column,
+            };
+            run.Actions.Add(new SyncAction
+            {
+                Action = "export_new",
+                TaskId = task.Id,
+                Title = task.Title,
+                Reason = "unlinked local task; export_new enabled",
+            });
+            run.Pushed++;
+            if (run.DryRun)
+            {
+                continue;
+            }
+
+            RemoteItem created = run.Provider.Create(run.Config, run.RemoteBoard, draft);
+            run.Links.Links.Add(new SyncLink
+            {
+                TaskId = task.Id,
+                Provider = run.Provider.Name,
+                RemoteId = created.Id,
+                RemoteNumber = created.Number,
+                RemoteUrl = created.Url,
+                RemoteColumn = created.Status,
+                LastFleetHash = SyncRules.FleetHash(run.Config, task),
+                LastRemoteHash = SyncRules.RemoteHash(run.Config, created),
+                RemoteUpdatedAt = created.UpdatedAt,
+                Status = "active",
+                LastSyncedAt = run.Now,
+            });
+            linkedTaskIds.Add(task.Id);
+            run.ItemsById[created.Id] = created;
+            store.SaveLinks(run.Links);
+            store.AppendEvent(new SyncEvent
+            {
+                At = run.Now,
+                Kind = "export_new",
+                Provider = run.Provider.Name,
+                Action = "export_new",
+                TaskId = task.Id,
+                RemoteId = created.Id,
+                Detail = task.Title,
+            });
+        }
+    }
+
+    private void ReconcileLinks(SyncRunContext run)
+    {
+        for (var index = 0; index < run.Links.Links.Count; index++)
+        {
+            SyncLink link = run.Links.Links[index];
+            if (!SyncRules.SameProvider(link.Provider, run.Provider.Name))
+            {
+                continue;
+            }
+
+            if (run.ImportedRemoteIds.Contains(link.RemoteId))
+            {
+                continue;
+            }
+
+            ReconcileLink(run, index, link);
+        }
+    }
+
+    private void ReconcileLink(SyncRunContext run, int index, SyncLink link)
+    {
+        if (TryHandleUnavailableLink(run, index, link, out RemoteItem? item))
+        {
+            return;
+        }
+
+        FleetTask? task = SyncRules.TryTask(board, link.TaskId);
+        if (task is null)
+        {
+            run.Skipped++;
+            if (!run.DryRun && !string.Equals(link.Status, "stale", StringComparison.Ordinal))
+            {
+                run.Links.Links[index] = link with { Status = "stale" };
+            }
+
+            run.Actions.Add(new SyncAction
+            {
+                Action = "noop",
+                TaskId = link.TaskId,
+                RemoteId = link.RemoteId,
+                Reason = "local task is missing; remote item preserved",
+            });
+            return;
+        }
+
+        ReconcileAvailableLink(run, index, link, item!, task);
+    }
+
+    private bool TryHandleUnavailableLink(
+        SyncRunContext run,
+        int index,
+        SyncLink link,
+        out RemoteItem? item)
+    {
+        if (!run.ItemsById.TryGetValue(link.RemoteId, out item))
+        {
+            run.Skipped++;
+            run.Actions.Add(new SyncAction
+            {
+                Action = "remote_missing",
+                TaskId = link.TaskId,
+                RemoteId = link.RemoteId,
+                Reason = "remote item was deleted or is inaccessible; fleet task preserved",
+            });
+            if (!run.DryRun && !string.Equals(link.Status, "remote_closed", StringComparison.Ordinal))
+            {
+                run.Links.Links[index] = link with { Status = "remote_closed" };
+                store.AppendEvent(new SyncEvent
+                {
+                    At = run.Now,
+                    Kind = "remote_missing",
+                    Provider = run.Provider.Name,
+                    Action = "remote_missing",
+                    TaskId = link.TaskId,
+                    RemoteId = link.RemoteId,
+                });
+            }
+
+            return true;
+        }
+
+        if (item.IsPullRequest)
+        {
+            run.Skipped++;
+            run.Actions.Add(new SyncAction
+            {
+                Action = "noop",
+                TaskId = link.TaskId,
+                RemoteId = link.RemoteId,
+                Reason = "pull requests are not synced",
+            });
+            return true;
+        }
+
+        if (!item.IsClosed)
+        {
+            return false;
+        }
+
+        run.Skipped++;
+        if (!run.DryRun && !string.Equals(link.Status, "remote_closed", StringComparison.Ordinal))
+        {
+            run.Links.Links[index] = link with { Status = "remote_closed" };
+        }
+
+        run.Actions.Add(new SyncAction
+        {
+            Action = "noop",
+            TaskId = link.TaskId,
+            RemoteId = link.RemoteId,
+            Reason = "remote item is closed; fleet task preserved",
+        });
+        return true;
+    }
+
+    private void ReconcileAvailableLink(
+        SyncRunContext run,
+        int index,
+        SyncLink link,
+        RemoteItem item,
+        FleetTask task)
+    {
+        var fleetHash = SyncRules.FleetHash(run.Config, task);
+        var remoteHash = SyncRules.RemoteHash(run.Config, item);
+        var remoteDone = SyncMapping.IsDoneColumn(run.Config, item.Status);
+        var hasBaseline = SyncRules.HasBaseline(link);
+        var fleetChanged = ChangedHash(link.LastFleetHash, fleetHash, hasBaseline);
+        var remoteChanged = ChangedHash(link.LastRemoteHash, remoteHash, hasBaseline);
+        if (IsDoneConflict(remoteDone, task))
+        {
+            ApplyDoneConflict(run, index, link, item, task);
+            return;
+        }
+
+        if (!hasBaseline)
+        {
+            ApplyBaseline(run, index, link, item, task, fleetHash, remoteHash);
+            return;
+        }
+
+        if (!fleetChanged && !remoteChanged)
+        {
+            ApplyInSync(run, link, task);
+            return;
+        }
+
+        if (remoteChanged)
+        {
+            ApplyRemoteChanged(run, index, link, item, task, fleetHash, remoteHash, remoteDone, fleetChanged);
+            return;
+        }
+
+        if (run.Config.Mode == "import")
+        {
+            ApplyExportDisabled(run, link, task);
+            return;
+        }
+
+        ApplyExportLocal(run, index, link, item, task, fleetHash);
+    }
+
+    private static bool ChangedHash(string? lastHash, string currentHash, bool hasBaseline) =>
+        hasBaseline && !string.Equals(lastHash, currentHash, StringComparison.Ordinal);
+
+    private static bool IsDoneConflict(bool remoteDone, FleetTask task) =>
+        remoteDone && task.Status != TaskStatus.Done && task.Delivery?.Merged != true;
+
+    private void ApplyDoneConflict(
+        SyncRunContext run,
+        int index,
+        SyncLink link,
+        RemoteItem item,
+        FleetTask task)
+    {
+        run.Conflicts++;
+        run.Links.Links[index] = link with
+        {
+            Status = "conflict",
+            RemoteColumn = item.Status,
+        };
+        var conflictReason = SyncRules.ConflictReason(
+            run.Config,
+            "remote item is Done but Fleet has no merged delivery evidence");
+        run.Actions.Add(SyncRules.Conflict(link, task, conflictReason));
+        if (!run.DryRun)
+        {
+            store.AppendEvent(new SyncEvent
+            {
+                At = run.Now,
+                Kind = "conflict",
+                Provider = run.Provider.Name,
+                Action = "conflict",
+                TaskId = link.TaskId,
+                RemoteId = link.RemoteId,
+                Detail = conflictReason,
+            });
+            ApplyConflictPolicy(run.Config, task, conflictReason);
+        }
+    }
+
+    private static void ApplyBaseline(
+        SyncRunContext run,
+        int index,
+        SyncLink link,
+        RemoteItem item,
+        FleetTask task,
+        string fleetHash,
+        string remoteHash)
+    {
+        run.Skipped++;
+        if (!run.DryRun)
+        {
+            run.Links.Links[index] = link with
+            {
+                LastFleetHash = fleetHash,
+                LastRemoteHash = remoteHash,
+                RemoteUpdatedAt = item.UpdatedAt,
+                RemoteColumn = item.Status,
+                Status = "active",
+                LastSyncedAt = run.Now,
+            };
+        }
+
+        run.Actions.Add(new SyncAction
+        {
+            Action = "noop",
+            TaskId = link.TaskId,
+            RemoteId = link.RemoteId,
+            Title = task.Title,
+            Reason = "baseline established; no write",
+        });
+    }
+
+    private static void ApplyInSync(SyncRunContext run, SyncLink link, FleetTask task)
+    {
+        run.Skipped++;
+        run.Actions.Add(new SyncAction
+        {
+            Action = "noop",
+            TaskId = link.TaskId,
+            RemoteId = link.RemoteId,
+            Title = task.Title,
+            Reason = "in sync",
+        });
+    }
+
+    private void ApplyRemoteChanged(
+        SyncRunContext run,
+        int index,
+        SyncLink link,
+        RemoteItem item,
+        FleetTask task,
+        string fleetHash,
+        string remoteHash,
+        bool remoteDone,
+        bool fleetChanged)
+    {
+        if (!fleetChanged && remoteDone && task.Status != TaskStatus.Done)
+        {
+            run.Pulled++;
+            if (!run.DryRun)
+            {
+                run.Links.Links[index] = link with
+                {
+                    LastFleetHash = fleetHash,
+                    LastRemoteHash = remoteHash,
+                    RemoteUpdatedAt = item.UpdatedAt,
+                    RemoteColumn = item.Status,
+                    Status = "active",
+                    LastSyncedAt = run.Now,
+                };
+            }
+
+            run.Actions.Add(new SyncAction
+            {
+                Action = "pull_remote",
+                TaskId = link.TaskId,
+                RemoteId = link.RemoteId,
+                Title = task.Title,
+                Reason = "remote Done backed by merged delivery evidence; Fleet lifecycle owns Done",
+            });
+            return;
+        }
+
+        ApplyChangedConflict(run, index, link, item, task, fleetChanged);
+    }
+
+    private void ApplyChangedConflict(
+        SyncRunContext run,
+        int index,
+        SyncLink link,
+        RemoteItem item,
+        FleetTask task,
+        bool fleetChanged)
+    {
+        run.Conflicts++;
+        run.Links.Links[index] = link with
+        {
+            Status = "conflict",
+            RemoteColumn = item.Status,
+        };
+        var reason = SyncRules.ConflictReason(
+            run.Config,
+            fleetChanged
+                ? "both Fleet and remote changed; no write"
+                : "remote changed while Fleet did not; no automatic pull");
+        run.Actions.Add(SyncRules.Conflict(link, task, reason));
+        if (!run.DryRun)
+        {
+            store.AppendEvent(new SyncEvent
+            {
+                At = run.Now,
+                Kind = "conflict",
+                Provider = run.Provider.Name,
+                Action = "conflict",
+                TaskId = link.TaskId,
+                RemoteId = link.RemoteId,
+                Detail = reason,
+            });
+            ApplyConflictPolicy(run.Config, task, reason);
+        }
+    }
+
+    private static void ApplyExportDisabled(SyncRunContext run, SyncLink link, FleetTask task)
+    {
+        run.Skipped++;
+        run.Actions.Add(new SyncAction
+        {
+            Action = "noop",
+            TaskId = link.TaskId,
+            RemoteId = link.RemoteId,
+            Title = task.Title,
+            Reason = "export is disabled by import mode",
+        });
+    }
+
+    private void ApplyExportLocal(
+        SyncRunContext run,
+        int index,
+        SyncLink link,
+        RemoteItem item,
+        FleetTask task,
+        string fleetHash)
+    {
+        var column = SyncMapping.ColumnFor(run.Config, task.Status);
+        var exportDraft = new RemoteDraft
+        {
+            Title = task.Title,
+            Body = task.Body,
+            Status = column.Length > 0 ? column : item.Status,
+            Labels = item.Labels,
+        };
+        run.Actions.Add(new SyncAction
+        {
+            Action = "export_local",
+            TaskId = link.TaskId,
+            RemoteId = link.RemoteId,
+            Title = task.Title,
+            Reason = "local mapped fields changed",
+        });
+        run.Pushed++;
+        if (run.DryRun)
+        {
+            return;
+        }
+
+        run.Provider.Update(run.Config, run.RemoteBoard, item, exportDraft);
+        run.Links.Links[index] = link with
+        {
+            LastFleetHash = fleetHash,
+            LastRemoteHash = SyncRules.RemoteHash(
+                run.Config,
+                item with { Title = exportDraft.Title, Status = exportDraft.Status }),
+            RemoteUpdatedAt = item.UpdatedAt,
+            RemoteColumn = exportDraft.Status,
+            Status = "active",
+            LastSyncedAt = run.Now,
+        };
+        store.SaveLinks(run.Links);
+        store.AppendEvent(new SyncEvent
+        {
+            At = run.Now,
+            Kind = "push",
+            Provider = run.Provider.Name,
+            Action = "export_local",
+            TaskId = link.TaskId,
+            RemoteId = link.RemoteId,
+            Detail = task.Title,
+        });
+    }
+
+    private sealed class SyncRunContext(
+        FleetSyncConfig config,
+        ISyncRemoteWriter provider,
+        RemoteBoard remoteBoard,
+        SyncLinkBook links,
+        Dictionary<string, RemoteItem> itemsById,
+        HashSet<string> importedRemoteIds,
+        string now,
+        bool dryRun,
+        List<SyncAction> actions)
+    {
+        public FleetSyncConfig Config { get; } = config;
+        public ISyncRemoteWriter Provider { get; } = provider;
+        public RemoteBoard RemoteBoard { get; } = remoteBoard;
+        public SyncLinkBook Links { get; } = links;
+        public Dictionary<string, RemoteItem> ItemsById { get; } = itemsById;
+        public HashSet<string> ImportedRemoteIds { get; } = importedRemoteIds;
+        public string Now { get; } = now;
+        public bool DryRun { get; } = dryRun;
+        public List<SyncAction> Actions { get; } = actions;
+        public int Imported { get; set; }
+        public int Pushed { get; set; }
+        public int Pulled { get; set; }
+        public int Conflicts { get; set; }
+        public int Skipped { get; set; }
+    }
+
     public SyncStatus Disable()
     {
-        using var guard = syncLock.Acquire();
-        var config = SyncRules.Sanitize(store.LoadConfig());
+        using IDisposable guard = syncLock.Acquire();
+        FleetSyncConfig config = SyncRules.Sanitize(store.LoadConfig());
         store.SaveConfig(config with { Enabled = false });
         store.AppendEvent(new SyncEvent
         {
@@ -1016,9 +1207,9 @@ internal static class SyncStatusProjection
 {
     public static SyncStatus Project(ISyncQueryStore store)
     {
-        var config = SyncRules.Sanitize(store.LoadConfig());
-        var links = store.LoadLinks();
-        var state = store.LoadState();
+        FleetSyncConfig config = SyncRules.Sanitize(store.LoadConfig());
+        SyncLinkBook links = store.LoadLinks();
+        SyncState state = store.LoadState();
         var byStatus = links.Links
             .GroupBy(static link => string.IsNullOrWhiteSpace(link.Status) ? "active" : link.Status)
             .ToDictionary(static group => group.Key, static group => group.Count(), StringComparer.Ordinal);
@@ -1110,7 +1301,7 @@ internal static class SyncRules
     public static Dictionary<string, RemoteItem> IndexRemote(IReadOnlyList<RemoteItem> remote)
     {
         var result = new Dictionary<string, RemoteItem>(StringComparer.Ordinal);
-        foreach (var item in remote)
+        foreach (RemoteItem item in remote)
         {
             result.TryAdd(item.Id, item);
         }
@@ -1158,45 +1349,10 @@ internal static class SyncRules
     public static FleetSyncConfig Normalize(FleetSyncConfig config)
     {
         config = Sanitize(config);
-        var provider = string.IsNullOrWhiteSpace(config.Provider)
-            ? "github"
-            : config.Provider.Trim().ToLowerInvariant();
-        if (provider is not ("github" or "gitlab"))
-        {
-            throw new FleetException(
-                $"unsupported kanban provider '{config.Provider}'; expected github or gitlab",
-                "sync_unsupported");
-        }
-
+        var provider = NormalizeProvider(config.Provider);
         var mode = NormalizeMode(config.Mode);
-        var mapping = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var pair in config.Mapping)
-        {
-            var key = pair.Key.Trim().ToLowerInvariant();
-            if (key.Length > 0)
-            {
-                mapping[key] = pair.Value?.Trim() ?? string.Empty;
-            }
-        }
-
-        foreach (var pair in FleetSyncConfig.DefaultMapping())
-        {
-            if (!mapping.TryGetValue(pair.Key, out var value) || string.IsNullOrWhiteSpace(value))
-            {
-                mapping[pair.Key] = pair.Value;
-            }
-        }
-
-        var conflictPolicy = (config.ConflictPolicy ?? string.Empty).Trim().ToLowerInvariant();
-        conflictPolicy = conflictPolicy switch
-        {
-            "" or "skip" => "skip",
-            "block" => "block",
-            _ => throw new FleetException(
-                "conflict_policy must be skip or block",
-                "invalid_params"),
-        };
-
+        Dictionary<string, string> mapping = NormalizeMapping(config.Mapping);
+        var conflictPolicy = NormalizeConflictPolicy(config.ConflictPolicy);
         return config with
         {
             Schema = 1,
@@ -1205,6 +1361,62 @@ internal static class SyncRules
             Mapping = mapping,
             ConflictPolicy = conflictPolicy,
         };
+    }
+
+    private static string NormalizeProvider(string? provider)
+    {
+        var value = string.IsNullOrWhiteSpace(provider)
+            ? "github"
+            : provider.Trim().ToLowerInvariant();
+        if (value is not ("github" or "gitlab"))
+        {
+            throw new FleetException(
+                $"unsupported kanban provider '{provider}'; expected github or gitlab",
+                "sync_unsupported");
+        }
+
+        return value;
+    }
+
+    private static Dictionary<string, string> NormalizeMapping(IReadOnlyDictionary<string, string> source)
+    {
+        var mapping = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, string> pair in source)
+        {
+            var key = pair.Key.Trim().ToLowerInvariant();
+            if (key.Length > 0)
+            {
+                mapping[key] = pair.Value?.Trim() ?? string.Empty;
+            }
+        }
+
+        foreach (KeyValuePair<string, string> pair in FleetSyncConfig.DefaultMapping())
+        {
+            if (!mapping.TryGetValue(pair.Key, out var value) || string.IsNullOrWhiteSpace(value))
+            {
+                mapping[pair.Key] = pair.Value;
+            }
+        }
+
+        return mapping;
+    }
+
+    private static string NormalizeConflictPolicy(string? conflictPolicy)
+    {
+        var value = (conflictPolicy ?? string.Empty).Trim().ToLowerInvariant();
+        if (value is "" or "skip")
+        {
+            return "skip";
+        }
+
+        if (value == "block")
+        {
+            return "block";
+        }
+
+        throw new FleetException(
+            "conflict_policy must be skip or block",
+            "invalid_params");
     }
 
     private static string NormalizeMode(string? mode)

@@ -139,8 +139,11 @@ public sealed class FleetConfig
     }
 
     /// <summary>The config used when no config file exists for a root.</summary>
-    public static FleetConfig Defaults(IFleetFileSystem files) =>
-        new();
+    public static FleetConfig Defaults(IFleetFileSystem files)
+    {
+        _ = files;
+        return new();
+    }
 
     /// <summary>
     /// Parses and validates raw config text. Shared by the file loader and the
@@ -148,9 +151,10 @@ public sealed class FleetConfig
     /// </summary>
     public static FleetConfig Parse(string json, string path, IFleetFileSystem files)
     {
+        _ = files;
         try
         {
-            var config = JsonSerializer.Deserialize<FleetConfig>(json, FleetJson.ConfigOptions)
+            FleetConfig config = JsonSerializer.Deserialize<FleetConfig>(json, FleetJson.ConfigOptions)
                          ?? new FleetConfig();
             config.Wip ??= new WipConfig();
             config.QuotaStatusKeys ??= new QuotaStatusKeys();
@@ -172,7 +176,7 @@ public sealed class FleetConfig
             config.EffortLevels ??= [.. EffortPolicy.DefaultLevels];
             config.EffortPins ??= new EffortPins();
             EffortPolicy.Validate(config.EffortLevels, config.EffortPins, path);
-            if (config.QuotaProbe?.Any(static part => part is null) == true)
+            if (config.QuotaProbe?.Exists(static part => part is null) == true)
             {
                 throw new FleetException(
                     $"invalid fleet config {path}: quota_probe elements must be strings",
@@ -208,7 +212,7 @@ public sealed class FleetConfig
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (document.RootElement.ValueKind == JsonValueKind.Object)
         {
-            foreach (var property in document.RootElement.EnumerateObject())
+            foreach (JsonProperty property in document.RootElement.EnumerateObject())
             {
                 names.Add(property.Name);
             }
@@ -308,7 +312,7 @@ public sealed class FleetConfig
             return false;
         }
 
-        var rest = name.AsSpan(Prefix.Length);
+        ReadOnlySpan<char> rest = name.AsSpan(Prefix.Length);
         return rest.IsEmpty
                || (rest[0] == '.' && rest.Length > 1 && rest[1..].IndexOfAnyExceptInRange('0', '9') < 0);
     }

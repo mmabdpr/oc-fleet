@@ -137,7 +137,7 @@ public sealed class FleetLoop
     /// <summary>The stable violation code: a tick required claims and made no claim attempt.</summary>
     public const string ClaimNotAttempted = "claim_not_attempted";
 
-    private static readonly long BackoffMs = NoProgressBackoffSeconds * 1_000L;
+    private const long BackoffMs = NoProgressBackoffSeconds * 1_000L;
     private readonly string _root;
     private readonly IClock _clock;
     private readonly IFleetFileSystem _files;
@@ -193,13 +193,13 @@ public sealed class FleetLoop
     /// </summary>
     public LoopPauseState PauseState()
     {
-        var manual = ManualPauseState();
+        LoopPauseState manual = ManualPauseState();
         if (manual.Paused)
         {
             return manual;
         }
 
-        var (peak, diagnostic) = PeakHourPause();
+        (LoopPauseState? peak, var diagnostic) = PeakHourPause();
         return (peak ?? manual) with
         {
             ConfigDiagnostic = diagnostic,
@@ -214,7 +214,7 @@ public sealed class FleetLoop
 
         try
         {
-            var state = JsonSerializer.Deserialize<LoopPauseState>(
+            LoopPauseState? state = JsonSerializer.Deserialize<LoopPauseState>(
                 _files.ReadAllText(path),
                 FleetJson.Options);
             return state is null
@@ -256,7 +256,7 @@ public sealed class FleetLoop
             return (null, exception.Message);
         }
 
-        var decision = schedule.Evaluate(_clock.UtcNow);
+        PeakHourDecision decision = schedule.Evaluate(_clock.UtcNow);
         return (
             decision.Active
                 ? new LoopPauseState
@@ -300,7 +300,7 @@ public sealed class FleetLoop
     private BoardStatus Status(bool force, LoopPauseState pause, ILoopBoardReads board)
     {
         var paused = pause.Paused;
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
         if (paused)
         {
             status = status with
@@ -348,38 +348,59 @@ public sealed class FleetLoop
     private LoopDecision DecideCore(LoopObservation observation, LoopPauseState pause, ILoopBoardReads board)
     {
         var paused = pause.Paused;
-        var status = Status(observation.Force, pause, board);
+        BoardStatus status = Status(observation.Force, pause, board);
         var phase = Phase(observation);
         var now = Now();
-        var state = Load();
+        LoopState state = Load();
 
         if (paused && !observation.Force)
         {
-            // Compaction is maintenance, not a tick: a paused idle loop still
-            // gets its context bounded before the pause early return.
-            if (phase == "idle"
-                && observation.ContextTokens is int pausedTokens
-                && pausedTokens >= ContextLimit)
-            {
-                return Decision(
-                    "compact",
-                    $"loop context is {pausedTokens} tokens; compacting while paused",
-                    paused,
-                    status,
-                    observation,
-                    phase,
-                    state);
-            }
-
-            return Decision("wait", PauseReason(pause), paused, status, observation, phase, state);
+            return PausedDecision(observation, pause, status, phase, state);
         }
 
+        return ActiveDecision(observation, pause, status, phase, now, state);
+    }
+
+    private static LoopDecision PausedDecision(
+        LoopObservation observation,
+        LoopPauseState pause,
+        BoardStatus status,
+        string phase,
+        LoopState state)
+    {
+        // Compaction is maintenance, not a tick: a paused idle loop still
+        // gets its context bounded before the pause early return.
+        if (phase == "idle"
+            && observation.ContextTokens is int pausedTokens
+            && pausedTokens >= ContextLimit)
+        {
+            return Decision(
+                "compact",
+                $"loop context is {pausedTokens} tokens; compacting while paused",
+                pause.Paused,
+                status,
+                observation,
+                phase,
+                state);
+        }
+
+        return Decision("wait", PauseReason(pause), pause.Paused, status, observation, phase, state);
+    }
+
+    private LoopDecision ActiveDecision(
+        LoopObservation observation,
+        LoopPauseState pause,
+        BoardStatus status,
+        string phase,
+        long now,
+        LoopState state)
+    {
         if (phase == "working")
         {
             return Decision(
                 "wait",
                 "loop session is already working",
-                paused,
+                pause.Paused,
                 status,
                 observation,
                 phase,
@@ -394,7 +415,7 @@ public sealed class FleetLoop
             return Decision(
                 "wait",
                 $"loop session is waiting for user{detail}",
-                paused,
+                pause.Paused,
                 status,
                 observation,
                 phase,
@@ -406,7 +427,7 @@ public sealed class FleetLoop
             return Decision(
                 "wait",
                 "a fleet tick is already queued",
-                paused,
+                pause.Paused,
                 status,
                 observation,
                 phase,
@@ -418,37 +439,70 @@ public sealed class FleetLoop
             return Decision(
                 "rotate",
                 $"loop session failed {state.ConsecutiveFailures} consecutive ticks",
-                paused,
+                pause.Paused,
                 status,
                 observation,
                 phase,
                 state);
         }
 
+        return ContextDecision(observation, pause, status, phase, now, state);
+    }
+
+    private LoopDecision ContextDecision(
+        LoopObservation observation,
+        LoopPauseState pause,
+        BoardStatus status,
+        string phase,
+        long now,
+        LoopState state)
+    {
         if (observation.ContextTokens is int tokens && tokens >= ContextLimit)
         {
-            if (observation.CompactionFailed)
-            {
-                return Decision(
-                    "rotate",
-                    $"full compaction failed at {tokens} context tokens",
-                    paused,
-                    status,
-                    observation,
-                    phase,
-                    state);
-            }
+            return ContextLimitDecision(observation, pause, status, phase, state, tokens);
+        }
 
+        return ProgressDecision(observation, pause, status, phase, now, state);
+    }
+
+    private static LoopDecision ContextLimitDecision(
+        LoopObservation observation,
+        LoopPauseState pause,
+        BoardStatus status,
+        string phase,
+        LoopState state,
+        int tokens)
+    {
+        if (observation.CompactionFailed)
+        {
             return Decision(
-                "compact",
-                $"loop context is {tokens} tokens; compacting before the next tick",
-                paused,
+                "rotate",
+                $"full compaction failed at {tokens} context tokens",
+                pause.Paused,
                 status,
                 observation,
                 phase,
                 state);
         }
 
+        return Decision(
+            "compact",
+            $"loop context is {tokens} tokens; compacting before the next tick",
+            pause.Paused,
+            status,
+            observation,
+            phase,
+            state);
+    }
+
+    private LoopDecision ProgressDecision(
+        LoopObservation observation,
+        LoopPauseState pause,
+        BoardStatus status,
+        string phase,
+        long now,
+        LoopState state)
+    {
         var signature = Signature(status);
         if (!observation.Force
             && state.NextTickAt is long nextTickAt
@@ -458,7 +512,7 @@ public sealed class FleetLoop
             return Decision(
                 "wait",
                 "no board progress since the last tick",
-                paused,
+                pause.Paused,
                 status,
                 observation,
                 phase,
@@ -470,7 +524,7 @@ public sealed class FleetLoop
             return Decision(
                 "wait",
                 "no actionable board work",
-                paused,
+                pause.Paused,
                 status,
                 observation,
                 phase,
@@ -491,7 +545,7 @@ public sealed class FleetLoop
         return Decision(
             "tick",
             status.Reasons.Count > 0 ? string.Join("; ", status.Reasons) : "forced tick",
-            paused,
+            pause.Paused,
             status,
             observation,
             phase,
@@ -510,15 +564,11 @@ public sealed class FleetLoop
         ILoopBoardReads board)
     {
         var now = Now();
-        var state = Load();
-        var next = state with
+        LoopState state = Load();
+        LoopState next = state with
         {
             LastReason = error,
-            ConsecutiveFailures = success
-                ? 0
-                : contextError
-                    ? 3
-                    : state.ConsecutiveFailures + 1,
+            ConsecutiveFailures = NextFailures(success, contextError, state.ConsecutiveFailures),
         };
 
         if (success)
@@ -543,7 +593,7 @@ public sealed class FleetLoop
 
         // The claim facts are re-read under the lock so an attempt recorded
         // while this tick was being evaluated is never overwritten.
-        var saved = Update(current => WithViolation(
+        LoopState saved = Update(current => WithViolation(
             next with
             {
                 RequiredClaims = current.RequiredClaims,
@@ -551,6 +601,16 @@ public sealed class FleetLoop
             },
             now));
         return StatusInfo(saved, PauseState());
+    }
+
+    private static int NextFailures(bool success, bool contextError, int consecutiveFailures)
+    {
+        if (success)
+        {
+            return 0;
+        }
+
+        return contextError ? 3 : consecutiveFailures + 1;
     }
 
     /// <summary>
@@ -729,7 +789,7 @@ public sealed class FleetLoop
     private void Save(LoopState state)
     {
         _files.CreateDirectory(Path.GetDirectoryName(_path)!);
-        using var guard = Acquire();
+        using Stream guard = Acquire();
         Write(state);
     }
 
@@ -737,8 +797,8 @@ public sealed class FleetLoop
     private LoopState Update(Func<LoopState, LoopState> change)
     {
         _files.CreateDirectory(Path.GetDirectoryName(_path)!);
-        using var guard = Acquire();
-        var next = change(Load());
+        using Stream guard = Acquire();
+        LoopState next = change(Load());
         Write(next);
         return next;
     }
@@ -752,7 +812,7 @@ public sealed class FleetLoop
 
     private Stream Acquire()
     {
-        var deadline = _clock.UtcNow.AddSeconds(3);
+        DateTimeOffset deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try

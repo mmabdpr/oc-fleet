@@ -43,7 +43,7 @@ public sealed record ModelSelectionEdit(
     /// <summary>Reads the current selections from an accepted config.</summary>
     public static ModelSelectionEdit From(FleetConfig config)
     {
-        var agents = config.AgentModels;
+        AgentModels agents = config.AgentModels;
         var agentValues = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["fleet"] = agents.Fleet,
@@ -54,14 +54,14 @@ public sealed record ModelSelectionEdit(
             ["verifier"] = agents.Verifier,
             ["scout"] = agents.Scout,
         };
-        var reviews = config.ReviewModels;
+        ReviewModels reviews = config.ReviewModels;
         var reviewValues = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["primary"] = reviews.Primary,
             ["secondary"] = reviews.Secondary,
             ["fallback"] = reviews.Fallback,
         };
-        var pins = config.EffortPins;
+        EffortPins pins = config.EffortPins;
         var pinValues = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             ["review_primary"] = pins.ReviewPrimary,
@@ -88,12 +88,12 @@ public sealed record ModelSelectionEdit(
         var agents = new Dictionary<string, string>(AgentModels, StringComparer.Ordinal);
         var reviews = new Dictionary<string, string>(ReviewModels, StringComparer.Ordinal);
         var pins = new Dictionary<string, string>(EffortPins, StringComparer.Ordinal);
-        foreach (var (role, model) in request.Models)
+        foreach ((var role, var model) in request.Models)
         {
             (ModelSelectionRoles.ReviewTiers.Contains(role) ? reviews : agents)[role] = model;
         }
 
-        foreach (var (role, level) in request.Efforts)
+        foreach ((var role, var level) in request.Efforts)
         {
             pins[ModelSelectionRoles.EffortKey(role)] = level;
         }
@@ -137,27 +137,15 @@ public static class ModelSelectionValidator
         }
 
         var known = catalog.Select(ModelReference.WithoutVariant).ToHashSet(StringComparer.Ordinal);
-        foreach (var (role, model) in request.Models)
+        foreach ((var role, var model) in request.Models)
         {
-            if (!ModelSelectionRoles.All.Contains(role))
+            if (ModelProblem(role, model, known) is { } problem)
             {
-                problems.Add(new ModelSelectionProblem(role, "is not a selectable role"));
-            }
-            else if (ReferenceProblem(model) is { } malformed)
-            {
-                problems.Add(new ModelSelectionProblem(role, malformed));
-            }
-            else if (known.Count == 0)
-            {
-                problems.Add(new ModelSelectionProblem(role, "cannot be checked because the model catalog is empty"));
-            }
-            else if (!known.Contains(ModelReference.WithoutVariant(model)))
-            {
-                problems.Add(new ModelSelectionProblem(role, $"model {model} is not in the model catalog"));
+                problems.Add(problem);
             }
         }
 
-        foreach (var (role, level) in request.Efforts)
+        foreach ((var role, var level) in request.Efforts)
         {
             if (!ModelSelectionRoles.EffortRoles.Contains(role))
             {
@@ -172,6 +160,34 @@ public static class ModelSelectionValidator
         }
 
         return problems;
+    }
+
+    private static ModelSelectionProblem? ModelProblem(
+        string role,
+        string model,
+        HashSet<string> known)
+    {
+        if (!ModelSelectionRoles.All.Contains(role))
+        {
+            return new ModelSelectionProblem(role, "is not a selectable role");
+        }
+
+        if (ReferenceProblem(model) is { } malformed)
+        {
+            return new ModelSelectionProblem(role, malformed);
+        }
+
+        if (known.Count == 0)
+        {
+            return new ModelSelectionProblem(role, "cannot be checked because the model catalog is empty");
+        }
+
+        if (!known.Contains(ModelReference.WithoutVariant(model)))
+        {
+            return new ModelSelectionProblem(role, $"model {model} is not in the model catalog");
+        }
+
+        return null;
     }
 
     /// <summary>The same <c>provider/model#variant</c> rules the config loader enforces.</summary>
@@ -238,11 +254,14 @@ public static class ModelSelectionResolver
             .ToList();
         var resolved = selections.ModelOf("fleet-loop");
         var needsRecovery = loopModel is not null && !string.Equals(loopModel, resolved, StringComparison.Ordinal);
-        var hint = !needsRecovery
-            ? null
-            : resolved is null
+        string? hint = null;
+        if (needsRecovery)
+        {
+            hint = resolved is null
                 ? "the live loop session runs a model but fleet-loop is unset; set fleet-loop, then run fleet_model_recover"
                 : $"the live loop session runs {loopModel} but fleet-loop resolves to {resolved}; run fleet_model_recover to retarget it";
+        }
+
         return new ModelSelectionsView(roles, overrides?.Conflicts ?? [], effortLevels, needsRecovery, hint);
     }
 }

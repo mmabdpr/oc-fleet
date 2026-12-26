@@ -58,9 +58,9 @@ public static class FleetBoardRenderer
         }
 
         builder.AppendLine();
-        foreach (var (column, label) in Columns)
+        foreach ((TaskStatus column, var label) in Columns)
         {
-            var items = tasks.Where(task => task.Status == column).ToArray();
+            BoardTask[] items = tasks.Where(task => task.Status == column).ToArray();
             builder.Append("## ").Append(label).Append(" (").Append(items.Length).AppendLine(")");
             builder.AppendLine();
             if (items.Length == 0)
@@ -68,7 +68,7 @@ public static class FleetBoardRenderer
                 builder.AppendLine("_empty_");
             }
 
-            foreach (var task in items)
+            foreach (BoardTask? task in items)
             {
                 var marker = task.LeaseExpired ? " ⚠" : string.Empty;
                 builder.Append("- **").Append(task.Id).Append("** ").Append(task.Title)
@@ -84,7 +84,7 @@ public static class FleetBoardRenderer
 
                 if (task.Deps.Count > 0)
                 {
-                    builder.Append("  - deps: ").AppendLine(string.Join(", ", task.Deps));
+                    builder.Append("  - deps: ").AppendJoin(", ", task.Deps).AppendLine();
                 }
             }
 
@@ -116,12 +116,12 @@ public static class FleetBoardRenderer
 
         if (status.Reasons.Count > 0)
         {
-            builder.Append("Next: ").AppendLine(string.Join("; ", status.Reasons));
+            builder.Append("Next: ").AppendJoin("; ", status.Reasons).AppendLine();
         }
 
-        foreach (var (column, label) in Columns)
+        foreach ((TaskStatus column, var label) in Columns)
         {
-            var items = tasks.Where(task => task.Status == column).ToArray();
+            BoardTask[] items = tasks.Where(task => task.Status == column).ToArray();
             if (items.Length == 0)
             {
                 continue;
@@ -129,20 +129,9 @@ public static class FleetBoardRenderer
 
             builder.AppendLine();
             builder.Append(label).Append(" (").Append(items.Length).AppendLine(")");
-            foreach (var task in items)
+            foreach (BoardTask? task in items)
             {
-                var flags = new List<string>();
-                if (task.LeaseExpired)
-                {
-                    flags.Add("lease-expired");
-                }
-
-                if (task.Deps.Count > 0)
-                {
-                    flags.Add("deps " + string.Join(",", task.Deps));
-                }
-
-                var suffix = flags.Count > 0 ? " [" + string.Join("; ", flags) + "]" : string.Empty;
+                var suffix = TaskSuffix(task);
                 builder.Append("  ").Append(task.Id).Append("  ")
                     .Append(FleetValues.Shorten(task.Title, 58).PadRight(58)).Append("  ")
                     .Append(task.Size.ToDb().PadRight(2)).Append("  ")
@@ -159,6 +148,22 @@ public static class FleetBoardRenderer
         return builder.ToString().TrimEnd();
     }
 
+    private static string TaskSuffix(BoardTask task)
+    {
+        var flags = new List<string>();
+        if (task.LeaseExpired)
+        {
+            flags.Add("lease-expired");
+        }
+
+        if (task.Deps.Count > 0)
+        {
+            flags.Add("deps " + string.Join(",", task.Deps));
+        }
+
+        return flags.Count > 0 ? " [" + string.Join("; ", flags) + "]" : string.Empty;
+    }
+
     private static string RenderHtml(
         BoardStatus status,
         string root,
@@ -166,49 +171,20 @@ public static class FleetBoardRenderer
     {
         var cards = new Dictionary<TaskStatus, List<string>>(
             Columns.ToDictionary(column => column.Status, _ => new List<string>()));
-        foreach (var task in tasks)
+        foreach (BoardTask task in tasks)
         {
-            if (!cards.TryGetValue(task.Status, out var list))
+            if (!cards.TryGetValue(task.Status, out List<string>? list))
             {
                 continue;
             }
 
-            var badges = new List<string>
-            {
-                $"<span class='badge'>{Encode(task.Size.ToDb())}</span>",
-                $"<span class='badge risk-{Encode(task.Risk.ToDb())}'>{Encode(task.Risk.ToDb())}</span>",
-            };
-            if (task.LeaseExpired)
-            {
-                badges.Add("<span class='badge warn'>lease expired</span>");
-            }
-
-            if (task.Status == TaskStatus.Done && task.IntegratedAt is null)
-            {
-                badges.Add("<span class='badge warn'>unmerged</span>");
-            }
-
-            var deps = task.Deps.Count > 0
-                ? $"<div class='meta'>deps: {Encode(string.Join(", ", task.Deps))}</div>"
-                : string.Empty;
-            var blocked = task.Status == TaskStatus.Blocked
-                ? $"<div class='blocked'>blocked: {Encode(task.BlockedReason ?? string.Empty)}</div>"
-                : string.Empty;
-            list.Add(
-                "<article class='card'>"
-                + $"<div class='id'>{Encode(task.Id)} <span class='prio'>P{task.Priority}</span></div>"
-                + $"<h3>{Encode(task.Title)}</h3>"
-                + $"<div class='badges'>{string.Join(string.Empty, badges)}</div>"
-                + $"<div class='meta'>reviews {task.Approvals}/{task.ReviewCount}</div>"
-                + deps
-                + blocked
-                + "</article>");
+            list.Add(Card(task));
         }
 
         var columnHtml = new StringBuilder();
-        foreach (var (column, label) in Columns)
+        foreach ((TaskStatus column, var label) in Columns)
         {
-            var items = cards[column];
+            List<string> items = cards[column];
             columnHtml.Append("<section class='column'><header><span>")
                 .Append(label)
                 .Append("</span><b>")
@@ -258,6 +234,40 @@ public static class FleetBoardRenderer
             <div class="board">{{columnHtml}}</div>
             </main></body></html>
             """;
+    }
+
+    private static string Card(BoardTask task)
+    {
+        var badges = new List<string>
+        {
+            $"<span class='badge'>{Encode(task.Size.ToDb())}</span>",
+            $"<span class='badge risk-{Encode(task.Risk.ToDb())}'>{Encode(task.Risk.ToDb())}</span>",
+        };
+        if (task.LeaseExpired)
+        {
+            badges.Add("<span class='badge warn'>lease expired</span>");
+        }
+
+        if (task.Status == TaskStatus.Done && task.IntegratedAt is null)
+        {
+            badges.Add("<span class='badge warn'>unmerged</span>");
+        }
+
+        var deps = task.Deps.Count > 0
+            ? $"<div class='meta'>deps: {Encode(string.Join(", ", task.Deps))}</div>"
+            : string.Empty;
+        var blocked = task.Status == TaskStatus.Blocked
+            ? $"<div class='blocked'>blocked: {Encode(task.BlockedReason ?? string.Empty)}</div>"
+            : string.Empty;
+        return
+            "<article class='card'>"
+            + $"<div class='id'>{Encode(task.Id)} <span class='prio'>P{task.Priority}</span></div>"
+            + $"<h3>{Encode(task.Title)}</h3>"
+            + $"<div class='badges'>{string.Concat(badges)}</div>"
+            + $"<div class='meta'>reviews {task.Approvals}/{task.ReviewCount}</div>"
+            + deps
+            + blocked
+            + "</article>";
     }
 
     private static string Subject(string root)

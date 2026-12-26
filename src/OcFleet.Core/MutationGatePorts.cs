@@ -29,7 +29,7 @@ public sealed class GitMutationDiffSource(
 
     public string? ResolveHead(string taskId, string? suppliedHead)
     {
-        var result = git.Run(
+        GitResult result = git.Run(
             root,
             "rev-parse",
             "--verify",
@@ -54,7 +54,7 @@ public sealed class GitMutationDiffSource(
 
     public IReadOnlyList<MutationFileLines>? AddedLines(string taskId, string head)
     {
-        var result = git.Run(
+        GitResult result = git.Run(
             root,
             "-c",
             "core.quotepath=off",
@@ -111,14 +111,14 @@ public static class MutationTestMapRule
         foreach (var raw in testSource.Split('\n'))
         {
             var line = raw.TrimEnd('\r');
-            var namespaceMatch = NamespaceLine.Match(line);
+            Match namespaceMatch = NamespaceLine.Match(line);
             if (namespaceMatch.Success)
             {
                 namespaceName = namespaceMatch.Groups[1].Value;
                 continue;
             }
 
-            var classMatch = ClassLine.Match(line);
+            Match classMatch = ClassLine.Match(line);
             if (!classMatch.Success)
             {
                 continue;
@@ -150,7 +150,7 @@ public sealed class GitMutationTestMap(IGit git, string root) : IMutationTestMap
 
     public IReadOnlyList<string>? MappedTests(string sha, string file)
     {
-        var tree = git.Run(root, "ls-tree", "-r", "--name-only", sha, "--", TestRoot);
+        GitResult tree = git.Run(root, "ls-tree", "-r", "--name-only", sha, "--", TestRoot);
         if (!tree.Ok)
         {
             return null;
@@ -166,19 +166,13 @@ public sealed class GitMutationTestMap(IGit git, string root) : IMutationTestMap
                 continue;
             }
 
-            var shown = git.Run(root, "show", $"{sha}:{path}");
+            GitResult shown = git.Run(root, "show", $"{sha}:{path}");
             if (!shown.Ok)
             {
                 return null;
             }
 
-            foreach (var name in MutationTestMapRule.Match(file, shown.StdOut))
-            {
-                if (seen.Add(name))
-                {
-                    names.Add(name);
-                }
-            }
+            names.AddRange(MutationTestMapRule.Match(file, shown.StdOut).Where(name => seen.Add(name)));
         }
 
         return names;
@@ -213,7 +207,7 @@ public sealed class GitWorktreeMutationFixture(IGit git, IFleetFileSystem files,
     public IMutationFixture Create(string taskId, string head)
     {
         var root = files.NewTemporaryPath("oc-fleet-mutation-", string.Empty);
-        var result = git.Run(repoRoot, "worktree", "add", "--detach", root, head);
+        GitResult result = git.Run(repoRoot, "worktree", "add", "--detach", root, head);
         if (result.ExitCode != 0)
         {
             Cleanup(root);
@@ -240,7 +234,6 @@ public sealed class GitWorktreeMutationFixture(IGit git, IFleetFileSystem files,
         private readonly IGit _git;
         private readonly IFleetFileSystem _files;
         private readonly string _repoRoot;
-        private readonly string _root;
         private readonly Action<string> _cleanup;
         private string? _appliedPath;
         private int _appliedLineNumber;
@@ -256,15 +249,15 @@ public sealed class GitWorktreeMutationFixture(IGit git, IFleetFileSystem files,
             _git = git;
             _files = files;
             _repoRoot = repoRoot;
-            _root = root;
+            Root = root;
             _cleanup = cleanup;
         }
 
-        public string Root => _root;
+        public string Root { get; }
 
         public void Apply(string file, int lineNumber, string line)
         {
-            var path = Path.Combine(_root, file.Replace('/', Path.DirectorySeparatorChar));
+            var path = Path.Combine(Root, file.Replace('/', Path.DirectorySeparatorChar));
             var lines = _files.ReadAllText(path).Split('\n');
             if (lineNumber < 1 || lineNumber > lines.Length)
             {
@@ -295,15 +288,18 @@ public sealed class GitWorktreeMutationFixture(IGit git, IFleetFileSystem files,
 
         public void Dispose()
         {
-            var remove = _git.Run(_repoRoot, "worktree", "remove", "--force", _root);
+            GitResult remove = _git.Run(_repoRoot, "worktree", "remove", "--force", Root);
             if (remove.ExitCode != 0)
             {
-                _cleanup(_root);
-                throw new FleetException(
-                    $"cannot remove mutation fixture {_root}: {remove.Detail}",
-                    FailureCode);
+                _cleanup(Root);
+                FailRemoval(remove);
             }
         }
+
+        private void FailRemoval(GitResult remove) =>
+            throw new FleetException(
+                $"cannot remove mutation fixture {Root}: {remove.Detail}",
+                FailureCode);
     }
 }
 
@@ -349,7 +345,7 @@ public sealed class DotnetMutationTestProcess(IProcessRunner processes) : IMutat
 
     private MutationProcessResult Run(string root, int timeoutMilliseconds, params string[] arguments)
     {
-        var result = processes.Run("dotnet", arguments, root, timeoutMilliseconds);
+        ProcessResult result = processes.Run("dotnet", arguments, root, timeoutMilliseconds);
         return new MutationProcessResult(result.ExitCode, result.TimedOut);
     }
 }

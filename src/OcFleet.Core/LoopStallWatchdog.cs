@@ -90,7 +90,7 @@ public sealed class LoopStallWatchdog(IClock clock)
     {
         lock (_gate)
         {
-            var now = clock.UtcNow;
+            DateTimeOffset now = clock.UtcNow;
             var session = string.IsNullOrWhiteSpace(observation.Session) ? null : observation.Session.Trim();
             if (thresholdMinutes <= 0)
             {
@@ -98,10 +98,7 @@ public sealed class LoopStallWatchdog(IClock clock)
                 return Decide(false, null, thresholdMinutes, now);
             }
 
-            var actionable = observation is { NeedsTick: true, InFlight: 0, Paused: false, PendingForms: 0 }
-                             && session is not null
-                             && observation.Busy != false;
-            if (!actionable)
+            if (!IsActionable(observation, session))
             {
                 Reset(LoopStallStates.Idle);
                 return Decide(false, null, thresholdMinutes, now);
@@ -125,30 +122,51 @@ public sealed class LoopStallWatchdog(IClock clock)
                 return Decide(false, null, thresholdMinutes, now);
             }
 
-            _silentFrom = observation.LastActivity.Value > _since ? observation.LastActivity.Value : _since;
-            var stalled = now - _silentFrom >= TimeSpan.FromMinutes(thresholdMinutes);
-            _state = stalled ? LoopStallStates.Stalled : LoopStallStates.Watching;
-            if (!stalled)
-            {
-                _nudged = false;
-            }
-
-            var due = stalled
-                      && (_lastRequest is null || now - _lastRequest.Value >= TimeSpan.FromMinutes(thresholdMinutes));
-            if (due)
-            {
-                _lastRequest = now;
-            }
-
-            if (due && observation.ClaimViolation && !_nudged)
-            {
-                _nudged = true;
-                return Decide(false, null, thresholdMinutes, now, nudge: true);
-            }
-
-            return Decide(due, due ? session : null, thresholdMinutes, now);
+            return ObserveActivity(observation, session, thresholdMinutes, now);
         }
     }
+
+    private static bool IsActionable(LoopStallObservation observation, string? session) =>
+        observation is { NeedsTick: true, InFlight: 0, Paused: false, PendingForms: 0 }
+        && session is not null
+        && observation.Busy != false;
+
+    private LoopStallDecision ObserveActivity(
+        LoopStallObservation observation,
+        string? session,
+        int thresholdMinutes,
+        DateTimeOffset now)
+    {
+        _silentFrom = observation.LastActivity!.Value > _since ? observation.LastActivity.Value : _since;
+        var stalled = now - _silentFrom >= TimeSpan.FromMinutes(thresholdMinutes);
+        _state = stalled ? LoopStallStates.Stalled : LoopStallStates.Watching;
+        if (!stalled)
+        {
+            _nudged = false;
+        }
+
+        var due = IsDue(stalled, _lastRequest, now, thresholdMinutes);
+        if (due)
+        {
+            _lastRequest = now;
+        }
+
+        if (due && observation.ClaimViolation && !_nudged)
+        {
+            _nudged = true;
+            return Decide(false, null, thresholdMinutes, now, nudge: true);
+        }
+
+        return Decide(due, due ? session : null, thresholdMinutes, now);
+    }
+
+    private static bool IsDue(
+        bool stalled,
+        DateTimeOffset? lastRequest,
+        DateTimeOffset now,
+        int thresholdMinutes) =>
+        stalled
+        && (lastRequest is null || now - lastRequest.Value >= TimeSpan.FromMinutes(thresholdMinutes));
 
     /// <summary>Record how the last restart request ended.</summary>
     /// <param name="session">The session the request targeted; ignored when it is no longer the watched one.</param>

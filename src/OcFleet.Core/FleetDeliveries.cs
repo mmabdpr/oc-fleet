@@ -156,7 +156,7 @@ public static class DeliveryStackPlanner
         var overrideBranch = string.IsNullOrWhiteSpace(baseBranchOverride)
             ? null
             : baseBranchOverride.Trim();
-        var parent = FindStackParent(task, tasks);
+        FleetTask? parent = FindStackParent(task, tasks);
         var baseBranch = overrideBranch ?? parent?.Branch ?? configuredBase;
         return new DeliveryStackPlan(
             baseBranch,
@@ -178,7 +178,7 @@ public static class DeliveryStackPlanner
     {
         if (task.ParentId is { } parentId
             && !string.Equals(parentId, task.Id, StringComparison.Ordinal)
-            && tasks.TryGetValue(parentId, out var parent)
+            && tasks.TryGetValue(parentId, out FleetTask? parent)
             && IsStackParent(parent))
         {
             return parent;
@@ -191,7 +191,7 @@ public static class DeliveryStackPlanner
                 continue;
             }
 
-            if (tasks.TryGetValue(dependency, out var candidate) && IsStackParent(candidate))
+            if (tasks.TryGetValue(dependency, out FleetTask? candidate) && IsStackParent(candidate))
             {
                 return candidate;
             }
@@ -222,7 +222,7 @@ public static class DeliveryStackPlanner
     private static int StackOrder(FleetTask task, IReadOnlyDictionary<string, FleetTask> tasks)
     {
         var order = 1;
-        var current = task;
+        FleetTask current = task;
         var seen = new HashSet<string>(StringComparer.Ordinal) { task.Id };
         while (FindStackParent(current, tasks) is { } parent && seen.Add(parent.Id))
         {
@@ -314,7 +314,7 @@ public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
     public IReadOnlyList<DeliveryRecord> All() => ReadDeliveries();
 
     public DeliveryRecord? ReadDelivery(string taskId) =>
-        Load().Tasks.FirstOrDefault(task => string.Equals(task.TaskId, taskId, StringComparison.Ordinal));
+        Load().Tasks.Find(task => string.Equals(task.TaskId, taskId, StringComparison.Ordinal));
 
     public IReadOnlyList<DeliveryRecord> ReadDeliveries() => Load().Tasks;
 
@@ -327,8 +327,8 @@ public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
             throw new FleetException("delivery task id is required", "invalid_params");
         }
 
-        using var guard = Acquire();
-        var book = Load();
+        using Stream guard = Acquire();
+        DeliveryBook book = Load();
         var index = book.Tasks.FindIndex(task =>
             string.Equals(task.TaskId, record.TaskId, StringComparison.Ordinal));
         if (index >= 0)
@@ -349,7 +349,7 @@ public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
 
     public DeliveryRecord UpdateDelivery(string taskId, Func<DeliveryRecord, DeliveryRecord> change)
     {
-        var existing = ReadDelivery(taskId)
+        DeliveryRecord existing = ReadDelivery(taskId)
                        ?? throw new FleetException($"no delivery for {taskId}", "delivery_missing");
         return SaveDelivery(change(existing));
     }
@@ -363,7 +363,7 @@ public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
 
         try
         {
-            var book = JsonSerializer.Deserialize<DeliveryBook>(
+            DeliveryBook? book = JsonSerializer.Deserialize<DeliveryBook>(
                 _files.ReadAllText(_path),
                 FleetJson.Options);
             return book ?? new DeliveryBook();
@@ -387,7 +387,7 @@ public sealed class FleetDeliveries : IDeliveryReadPort, IDeliveryWritePort
     private Stream Acquire()
     {
         _files.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
-        var deadline = _clock.UtcNow.AddSeconds(3);
+        DateTimeOffset deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try

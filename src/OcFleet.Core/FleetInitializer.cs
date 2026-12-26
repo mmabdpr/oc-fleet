@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace OcFleet.Core;
 
@@ -74,28 +75,12 @@ public static class FleetInitializer
         SeedDefaultRules(mainRoot, clock, files);
         new FleetGlossary(mainRoot, clock, files).Seed();
 
-        var store = stores.Create(mainRoot);
+        IBoardStore store = stores.Create(mainRoot);
         store.EnsureCreated();
-        using (var database = store.Create())
-        using (var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable))
+        using (FleetDbContext database = store.Create())
+        using (IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable))
         {
-            database.SetMeta("schema", SchemaVersion.ToString(CultureInfo.InvariantCulture));
-            database.SetMeta("base_branch", chosenBase);
-            if (database.GetMeta("next_task") is null)
-            {
-                database.SetMeta("next_task", "1");
-            }
-
-            if (database.GetMeta("current_iteration") is null)
-            {
-                database.SetMeta("current_iteration", "1");
-            }
-
-            if (database.GetMeta("initialized_at") is null)
-            {
-                database.SetMeta("initialized_at", FleetTime.Format(clock.UtcNow));
-            }
-
+            SeedMetadata(database, clock, chosenBase);
             database.LogEvent(clock, null, "init", "fleetctl", new { base_branch = chosenBase });
             database.SaveChanges();
             transaction.Commit();
@@ -108,6 +93,26 @@ public static class FleetInitializer
             BaseBranch = chosenBase,
             WipDoing = config.Wip.Doing,
         };
+    }
+
+    private static void SeedMetadata(FleetDbContext database, IClock clock, string baseBranch)
+    {
+        database.SetMeta("schema", SchemaVersion.ToString(CultureInfo.InvariantCulture));
+        database.SetMeta("base_branch", baseBranch);
+        if (database.GetMeta("next_task") is null)
+        {
+            database.SetMeta("next_task", "1");
+        }
+
+        if (database.GetMeta("current_iteration") is null)
+        {
+            database.SetMeta("current_iteration", "1");
+        }
+
+        if (database.GetMeta("initialized_at") is null)
+        {
+            database.SetMeta("initialized_at", FleetTime.Format(clock.UtcNow));
+        }
     }
 
     /// <summary>
@@ -167,7 +172,7 @@ public static class FleetInitializer
         files.CreateDirectory(infoDirectory);
         var excludePath = Path.Combine(infoDirectory, "exclude");
         var existing = files.FileExists(excludePath) ? files.ReadAllText(excludePath) : string.Empty;
-        if (existing.Split('\n').Any(static line => line.Trim() == ".fleet/"))
+        if (Array.Exists(existing.Split('\n'), static line => line.Trim() == ".fleet/"))
         {
             return;
         }

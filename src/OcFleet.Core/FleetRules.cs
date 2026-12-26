@@ -74,7 +74,7 @@ public sealed class FleetRules
 
         try
         {
-            var book = JsonSerializer.Deserialize<RuleBook>(_files.ReadAllText(path), FleetJson.ConfigOptions)
+            RuleBook book = JsonSerializer.Deserialize<RuleBook>(_files.ReadAllText(path), FleetJson.ConfigOptions)
                 ?? throw new FleetException("rules.json is empty", "invalid_rules");
             return book with
             {
@@ -91,8 +91,8 @@ public sealed class FleetRules
     public IReadOnlyList<ProjectRule> List(bool includeInactive = false, IReadOnlyList<string>? touches = null)
     {
         var rules = Load().Rules
-            .Where(rule => includeInactive || rule.Active)
-            .Where(rule => touches is null || rule.AppliesTo(touches))
+            .Where(rule => (includeInactive || rule.Active)
+                           && (touches is null || rule.AppliesTo(touches)))
             .OrderByDescending(rule => rule.Active)
             .ThenBy(rule => rule.Id, StringComparer.Ordinal)
             .ToList();
@@ -120,7 +120,7 @@ public sealed class FleetRules
     {
         lock (_gate)
         {
-            var book = Load();
+            RuleBook book = Load();
             var now = FleetTime.Format(_clock.UtcNow);
             var id = $"R-{book.NextId:0000}";
             var rule = new ProjectRule
@@ -140,7 +140,7 @@ public sealed class FleetRules
                 UpdatedAt = now,
                 Active = true,
             };
-            var next = book with
+            RuleBook next = book with
             {
                 NextId = book.NextId + 1,
                 Rules = [.. book.Rules, rule],
@@ -154,7 +154,7 @@ public sealed class FleetRules
     {
         lock (_gate)
         {
-            var book = Load();
+            RuleBook book = Load();
             var normalized = NormalizeId(id);
             var index = book.Rules.ToList().FindIndex(rule =>
                 string.Equals(rule.Id, normalized, StringComparison.OrdinalIgnoreCase));
@@ -163,24 +163,8 @@ public sealed class FleetRules
                 throw new FleetException($"rule {normalized} not found", "rule_not_found");
             }
 
-            var old = book.Rules[index];
-            var rule = old with
-            {
-                Title = update.Title is null ? old.Title : Require(update.Title, "title"),
-                Text = update.Text is null ? old.Text : Require(update.Text, "text"),
-                Kind = update.Kind is null ? old.Kind : Allowed(NormalizeKind(update.Kind), Kinds, "kind"),
-                Severity = update.Severity is null ? old.Severity : Allowed(update.Severity, Severities, "severity"),
-                Enforcement = update.Enforcement is null
-                    ? old.Enforcement
-                    : Allowed(update.Enforcement, Enforcements, "enforcement"),
-                Check = update.Check is null ? old.Check : Blank(update.Check),
-                Scope = update.Scope is null ? old.Scope : FleetValues.NormalizeTouches(update.Scope),
-                PreventionTask = update.PreventionTask is null
-                    ? old.PreventionTask
-                    : Blank(update.PreventionTask),
-                Active = update.Active ?? old.Active,
-                UpdatedAt = FleetTime.Format(_clock.UtcNow),
-            };
+            ProjectRule old = book.Rules[index];
+            ProjectRule rule = ApplyUpdate(old, update);
             var rules = book.Rules.ToList();
             rules[index] = rule;
             Save(book with { Rules = rules });
@@ -189,6 +173,25 @@ public sealed class FleetRules
     }
 
     public ProjectRule Archive(string id) => Update(id, new RuleUpdate { Active = false });
+
+    private ProjectRule ApplyUpdate(ProjectRule old, RuleUpdate update) =>
+        old with
+        {
+            Title = update.Title is null ? old.Title : Require(update.Title, "title"),
+            Text = update.Text is null ? old.Text : Require(update.Text, "text"),
+            Kind = update.Kind is null ? old.Kind : Allowed(NormalizeKind(update.Kind), Kinds, "kind"),
+            Severity = update.Severity is null ? old.Severity : Allowed(update.Severity, Severities, "severity"),
+            Enforcement = update.Enforcement is null
+                ? old.Enforcement
+                : Allowed(update.Enforcement, Enforcements, "enforcement"),
+            Check = update.Check is null ? old.Check : Blank(update.Check),
+            Scope = update.Scope is null ? old.Scope : FleetValues.NormalizeTouches(update.Scope),
+            PreventionTask = update.PreventionTask is null
+                ? old.PreventionTask
+                : Blank(update.PreventionTask),
+            Active = update.Active ?? old.Active,
+            UpdatedAt = FleetTime.Format(_clock.UtcNow),
+        };
 
     public string RenderMarkdown(IReadOnlyList<ProjectRule>? rules = null)
     {
@@ -204,11 +207,11 @@ public sealed class FleetRules
             return builder.ToString();
         }
 
-        foreach (var group in rules.GroupBy(rule => rule.Severity))
+        foreach (IGrouping<string, ProjectRule> group in rules.GroupBy(rule => rule.Severity))
         {
             builder.AppendLine(group.Key == "must" ? "## Must" : "## Should");
             builder.AppendLine();
-            foreach (var rule in group)
+            foreach (ProjectRule? rule in group)
             {
                 builder.AppendLine(CultureInfo.InvariantCulture, $"### {rule.Id} — {rule.Title}{(rule.Active ? "" : " (archived)")}");
                 builder.AppendLine();
@@ -245,7 +248,7 @@ public sealed class FleetRules
         _files.CreateDirectory(directory);
         var path = FleetRoot.RulesPath(_root);
         var lockPath = Path.Combine(directory, "rules.lock");
-        using var lockFile = AcquireLock(lockPath);
+        using Stream lockFile = AcquireLock(lockPath);
         var temp = $"{path}.tmp-{_files.ProcessId}";
         _files.WriteAllText(temp, JsonSerializer.Serialize(book, FleetJson.Options));
         _files.Move(temp, path);
@@ -254,7 +257,8 @@ public sealed class FleetRules
 
     private Stream AcquireLock(string path)
     {
-        for (var attempt = 0; ; attempt++)
+        var attempt = 0;
+        while (true)
         {
             try
             {
@@ -263,29 +267,38 @@ public sealed class FleetRules
             catch (IOException) when (attempt < 59)
             {
                 _clock.Sleep(TimeSpan.FromMilliseconds(50));
+                attempt++;
             }
         }
     }
 
     private static int NextNumber(IReadOnlyList<ProjectRule> rules)
     {
-        var max = 0;
-        foreach (var rule in rules)
-        {
-            if (rule.Id.StartsWith("R-", StringComparison.Ordinal)
-                && int.TryParse(rule.Id[2..], NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+        IEnumerable<int> numbers = rules
+            .Select(rule => rule.Id)
+            .Where(id => id.StartsWith("R-", StringComparison.Ordinal))
+            .Select(id =>
             {
-                max = Math.Max(max, number);
-            }
-        }
-
-        return max + 1;
+                _ = int.TryParse(
+                    id[2..],
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var number);
+                return number;
+            });
+        return numbers.DefaultIfEmpty(0).Max() + 1;
     }
 
-    private static string NormalizeId(string id) =>
-        id.Trim().ToUpperInvariant() is { Length: > 0 } value
-            ? value.StartsWith('R', StringComparison.Ordinal) ? value : $"R-{value}"
-            : throw new FleetException("rule id is required", "invalid_rule");
+    private static string NormalizeId(string id)
+    {
+        var value = id.Trim().ToUpperInvariant();
+        if (value.Length == 0)
+        {
+            throw new FleetException("rule id is required", "invalid_rule");
+        }
+
+        return value.StartsWith('R', StringComparison.Ordinal) ? value : $"R-{value}";
+    }
 
     private static string Require(string value, string name) =>
         string.IsNullOrWhiteSpace(value)

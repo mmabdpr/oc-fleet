@@ -32,28 +32,24 @@ public sealed class FleetSyncStore(
     };
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
-    private readonly string _configPath = FleetRoot.SyncConfigPath(root);
-    private readonly string _linksPath = FleetRoot.SyncLinksPath(root);
-    private readonly string _eventsPath = FleetRoot.SyncEventsPath(root);
-    private readonly string _statePath = FleetRoot.SyncStatePath(root);
     private readonly string _lockPath = FleetRoot.SyncLockPath(root);
     private readonly IClock _clock = clock;
     private readonly IFleetFileSystem _files = files;
     private readonly Action<string> _deleteFile = deleteFile ?? files.DeleteFile;
 
-    public string ConfigPath => _configPath;
+    public string ConfigPath { get; } = FleetRoot.SyncConfigPath(root);
 
-    public string LinksPath => _linksPath;
+    public string LinksPath { get; } = FleetRoot.SyncLinksPath(root);
 
-    public string EventsPath => _eventsPath;
+    public string EventsPath { get; } = FleetRoot.SyncEventsPath(root);
 
-    public string StatePath => _statePath;
+    public string StatePath { get; } = FleetRoot.SyncStatePath(root);
 
-    public bool HasConfig => _files.FileExists(_configPath);
+    public bool HasConfig => _files.FileExists(ConfigPath);
 
     public FleetSyncConfig LoadConfig()
     {
-        var config = Read<FleetSyncConfig>(_configPath, "config") ?? new FleetSyncConfig();
+        FleetSyncConfig config = Read<FleetSyncConfig>(ConfigPath, "config") ?? new FleetSyncConfig();
         return config with
         {
             Board = config.Board ?? new SyncBoardRef(),
@@ -63,11 +59,11 @@ public sealed class FleetSyncStore(
         };
     }
 
-    public void SaveConfig(FleetSyncConfig config) => Write(_configPath, config);
+    public void SaveConfig(FleetSyncConfig config) => Write(ConfigPath, config);
 
     public SyncLinkBook LoadLinks()
     {
-        var book = Read<SyncLinkBook>(_linksPath, "links") ?? new SyncLinkBook();
+        SyncLinkBook book = Read<SyncLinkBook>(LinksPath, "links") ?? new SyncLinkBook();
         return book with { Links = book.Links ?? [] };
     }
 
@@ -84,10 +80,10 @@ public sealed class FleetSyncStore(
             return null;
         }
 
-        var links = LoadLinks().Links;
+        List<SyncLink> links = LoadLinks().Links;
         for (var index = links.Count - 1; index >= 0; index--)
         {
-            var link = links[index];
+            SyncLink link = links[index];
             if (!string.Equals(link.TaskId, taskId.Trim(), StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(link.Status, "active", StringComparison.OrdinalIgnoreCase))
             {
@@ -103,25 +99,25 @@ public sealed class FleetSyncStore(
         return null;
     }
 
-    public void SaveLinks(SyncLinkBook book) => Write(_linksPath, book);
+    public void SaveLinks(SyncLinkBook book) => Write(LinksPath, book);
 
     public SyncState LoadState() =>
-        Read<SyncState>(_statePath, "state") ?? new SyncState();
+        Read<SyncState>(StatePath, "state") ?? new SyncState();
 
-    public void SaveState(SyncState state) => Write(_statePath, state);
+    public void SaveState(SyncState state) => Write(StatePath, state);
 
     /// <summary>Append one audit event. Callers should hold the sync lock.</summary>
     public void AppendEvent(SyncEvent syncEvent)
     {
-        _files.CreateDirectory(Path.GetDirectoryName(_eventsPath)!);
+        _files.CreateDirectory(Path.GetDirectoryName(EventsPath)!);
         var line = JsonSerializer.Serialize(syncEvent, LineOptions);
-        _files.AppendAllText(_eventsPath, line + _files.NewLine, Utf8NoBom);
+        _files.AppendAllText(EventsPath, line + _files.NewLine, Utf8NoBom);
     }
 
     public Stream AcquireLock()
     {
         _files.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
-        var deadline = _clock.UtcNow.AddSeconds(5);
+        DateTimeOffset deadline = _clock.UtcNow.AddSeconds(5);
         while (true)
         {
             try
@@ -150,7 +146,7 @@ public sealed class FleetSyncStore(
         }
 
         if (string.IsNullOrEmpty(value)
-            && Uri.TryCreate(link.RemoteUrl, UriKind.Absolute, out var uri)
+            && Uri.TryCreate(link.RemoteUrl, UriKind.Absolute, out Uri? uri)
             && uri.Segments.LastOrDefault() is { } segment)
         {
             value = segment.Trim('/');
@@ -181,17 +177,17 @@ public sealed class FleetSyncStore(
             return text;
         }
 
-        foreach (var prefix in (string[])["gh-", "gl-", "github-", "gitlab-"])
+        string[] prefixes = ["gh-", "gl-", "github-", "gitlab-"];
+        if (Array.Exists(prefixes, prefix => HasDigitsPrefix(text, prefix)))
         {
-            if (text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                && IsDigits(text[prefix.Length..]))
-            {
-                return text;
-            }
+            return text;
         }
 
         return null;
     }
+
+    private static bool HasDigitsPrefix(string text, string prefix) =>
+        text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && IsDigits(text[prefix.Length..]);
 
     private static bool IsDigits(string value) =>
         value.Length > 0 && value.All(char.IsAsciiDigit);

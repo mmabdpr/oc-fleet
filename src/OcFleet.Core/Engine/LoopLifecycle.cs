@@ -218,12 +218,18 @@ public sealed class LoopLifecycle
         Clean(session) is { } id && ApplyLive(current =>
             current.Fenced?.Contains(id) == true
                 ? null
-                : current with
-                {
-                    Placement = current.Placement == id ? null : current.Placement,
-                    Candidate = current.Candidate == id ? null : current.Candidate,
-                    Fenced = [.. (current.Fenced ?? []).Append(id).TakeLast(FencedCapacity)],
-                });
+                : FenceLive(current, id));
+
+    private static LoopLifecycleCheckpoint FenceLive(LoopLifecycleCheckpoint current, string id) =>
+        current with
+        {
+            Placement = ClearPlacement(current.Placement, id),
+            Candidate = ClearPlacement(current.Candidate, id),
+            Fenced = [.. (current.Fenced ?? []).Append(id).TakeLast(FencedCapacity)],
+        };
+
+    private static string? ClearPlacement(string? value, string id) =>
+        value == id ? null : value;
 
     /// <summary>
     /// Records <paramref name="session"/> as the loop placement at the live
@@ -253,7 +259,7 @@ public sealed class LoopLifecycle
     /// <returns>The generation after the write, to pass to the acknowledgement; null when refused.</returns>
     public long? RecordQuotaStop(long expectedGeneration, string id, string session)
     {
-        var intent = CleanIntent(id, session);
+        QuotaStopIntent? intent = CleanIntent(id, session);
         return intent is null
             ? null
             : Apply(expectedGeneration, current => current.PendingQuotaStop is null ? current with { PendingQuotaStop = intent } : null);
@@ -289,7 +295,7 @@ public sealed class LoopLifecycle
                 return null;
             }
 
-            var next = changed with { Generation = _current.Generation + 1 };
+            LoopLifecycleCheckpoint next = changed with { Generation = _current.Generation + 1 };
             _writer.Save(next);
             _current = next;
             return next.Generation;

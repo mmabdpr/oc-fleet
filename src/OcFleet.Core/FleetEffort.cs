@@ -155,6 +155,20 @@ public static class EffortPolicy
             throw new FleetException($"{field} must not be empty", "invalid_config");
         }
 
+        HashSet<string> seen = ValidateLevels(levels, field);
+        foreach (var role in Roles)
+        {
+            if (pins.For(role) is { } pin && !seen.Contains(pin))
+            {
+                throw new FleetException(
+                    $"fleet config {path} effort_pins.{role} '{pin}' is not in effort_levels",
+                    "invalid_config");
+            }
+        }
+    }
+
+    private static HashSet<string> ValidateLevels(IReadOnlyList<string> levels, string field)
+    {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var lastKnown = -1;
         foreach (var level in levels)
@@ -183,15 +197,7 @@ public static class EffortPolicy
             }
         }
 
-        foreach (var role in Roles)
-        {
-            if (pins.For(role) is { } pin && !seen.Contains(pin))
-            {
-                throw new FleetException(
-                    $"fleet config {path} effort_pins.{role} '{pin}' is not in effort_levels",
-                    "invalid_config");
-            }
-        }
+        return seen;
     }
 
     public static int Score(EffortSignals signals, bool includeDiff)
@@ -228,7 +234,16 @@ public static class EffortPolicy
 
         var score = Score(signals, role != EffortRoles.Architect);
         var top = levels.Count - 1;
-        var band = score >= 4 ? top : score >= 2 ? top / 2 : 0;
+        var band = 0;
+        if (score >= 4)
+        {
+            band = top;
+        }
+        else if (score >= 2)
+        {
+            band = top / 2;
+        }
+
         var index = Math.Min(top, band + Math.Max(0, signals.Reworks));
         return new EffortDecision
         {
@@ -288,7 +303,7 @@ public static class EffortPolicy
 
         var hash = model.IndexOf('#', StringComparison.Ordinal);
         var spec = hash < 0 ? model : model[..hash];
-        var applied = string.Equals(supported, decision.Level, StringComparison.Ordinal)
+        EffortDecision applied = string.Equals(supported, decision.Level, StringComparison.Ordinal)
             ? decision
             : decision with { Level = supported, Reason = decision.Reason + ";fallback" };
         return ($"{spec}#{supported}", applied);

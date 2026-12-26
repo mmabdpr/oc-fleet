@@ -68,7 +68,6 @@ public sealed class FleetPostmortems(string root, IClock clock, IFleetFileSystem
     private static readonly string[] Severities = ["major", "critical"];
     private static readonly string[] Statuses = ["open", "closed"];
 
-    private readonly string _root = root;
     private readonly IClock _clock = clock;
     private readonly IFleetFileSystem _files = files;
     private readonly string _path = FleetRoot.PostmortemsPath(root);
@@ -85,9 +84,9 @@ public sealed class FleetPostmortems(string root, IClock clock, IFleetFileSystem
         try
         {
             var json = _files.ReadAllText(_path, Encoding.UTF8);
-            var book = JsonSerializer.Deserialize<PostmortemBook>(json, FleetJson.Options) ?? new PostmortemBook();
+            PostmortemBook book = JsonSerializer.Deserialize<PostmortemBook>(json, FleetJson.Options) ?? new PostmortemBook();
             var next = book.NextId < 1 ? 1 : book.NextId;
-            foreach (var item in book.Postmortems)
+            foreach (Postmortem item in book.Postmortems)
             {
                 next = Math.Max(next, Number(item.Id) + 1);
             }
@@ -101,7 +100,7 @@ public sealed class FleetPostmortems(string root, IClock clock, IFleetFileSystem
 
     public IReadOnlyList<Postmortem> List(bool includeClosed = true)
     {
-        var items = Load().Postmortems;
+        IReadOnlyList<Postmortem> items = Load().Postmortems;
         if (!includeClosed)
         {
             items = items.Where(item => item.Status != "closed").ToList();
@@ -129,7 +128,7 @@ public sealed class FleetPostmortems(string root, IClock clock, IFleetFileSystem
         var status = Allowed(input.Status, Statuses, "status");
         var now = FleetTime.Format(_clock.UtcNow);
 
-        var book = Load();
+        PostmortemBook book = Load();
         var item = new Postmortem
         {
             Id = NextNumber(book.NextId),
@@ -162,13 +161,29 @@ public sealed class FleetPostmortems(string root, IClock clock, IFleetFileSystem
 
     public Postmortem Update(string id, PostmortemUpdate patch)
     {
-        var book = Load();
-        var current = book.Postmortems.FirstOrDefault(item => item.Id == NormalizeId(id))
+        PostmortemBook book = Load();
+        Postmortem current = book.Postmortems.FirstOrDefault(item => item.Id == NormalizeId(id))
             ?? throw new FleetException($"unknown post-mortem: {NormalizeId(id)}", "not_found");
 
         var status = patch.Status is null ? current.Status : Allowed(patch.Status, Statuses, "status");
         var now = FleetTime.Format(_clock.UtcNow);
-        var updated = current with
+        Postmortem updated = ApplyLinks(
+            ApplyContent(current, patch, status, now),
+            patch,
+            status,
+            now);
+
+        var postmortems = book.Postmortems.Select(item => item.Id == updated.Id ? updated : item).ToList();
+        Save(book with { Postmortems = postmortems });
+        return updated;
+    }
+
+    private static Postmortem ApplyContent(
+        Postmortem current,
+        PostmortemUpdate patch,
+        string status,
+        string now) =>
+        current with
         {
             Title = patch.Title is null ? current.Title : Require(patch.Title, "title"),
             Summary = patch.Summary is null ? current.Summary : Trim(patch.Summary),
@@ -179,21 +194,25 @@ public sealed class FleetPostmortems(string root, IClock clock, IFleetFileSystem
             Prevention = patch.Prevention is null ? current.Prevention : Trim(patch.Prevention),
             Severity = patch.Severity is null ? current.Severity : Allowed(patch.Severity, Severities, "severity"),
             Status = status,
+            UpdatedAt = now,
+        };
+
+    private static Postmortem ApplyLinks(
+        Postmortem current,
+        PostmortemUpdate patch,
+        string status,
+        string now) =>
+        current with
+        {
             SourceTask = patch.SourceTask is null ? current.SourceTask : NormalizeTask(patch.SourceTask),
             RuleIds = patch.RuleIds is null ? current.RuleIds : NormalizeLinks(patch.RuleIds),
             GateTaskIds = patch.GateTaskIds is null ? current.GateTaskIds : NormalizeLinks(patch.GateTaskIds),
-            UpdatedAt = now,
             ClosedAt = status == "closed" ? current.ClosedAt ?? now : null,
         };
 
-        var postmortems = book.Postmortems.Select(item => item.Id == updated.Id ? updated : item).ToList();
-        Save(book with { Postmortems = postmortems });
-        return updated;
-    }
-
     public string RenderMarkdown(IReadOnlyList<Postmortem>? items = null)
     {
-        var list = items ?? List();
+        IReadOnlyList<Postmortem> list = items ?? List();
         var builder = new StringBuilder();
         builder.AppendLine("# Fleet post-mortems");
         builder.AppendLine();
@@ -206,11 +225,11 @@ public sealed class FleetPostmortems(string root, IClock clock, IFleetFileSystem
             return builder.ToString();
         }
 
-        foreach (var group in list.GroupBy(item => item.Status == "closed" ? "Closed" : "Open"))
+        foreach (IGrouping<string, Postmortem> group in list.GroupBy(item => item.Status == "closed" ? "Closed" : "Open"))
         {
             builder.AppendLine(CultureInfo.InvariantCulture, $"## {group.Key} ({group.Count()})");
             builder.AppendLine();
-            foreach (var item in group)
+            foreach (Postmortem? item in group)
             {
                 builder.AppendLine(CultureInfo.InvariantCulture, $"### {item.Id} · {item.Title}");
                 builder.AppendLine();
@@ -235,11 +254,11 @@ public sealed class FleetPostmortems(string root, IClock clock, IFleetFileSystem
     private void Save(PostmortemBook book)
     {
         _files.CreateDirectory(Path.GetDirectoryName(_path)!);
-        for (var attempt = 0; ; attempt++)
+        for (var attempt = 0; attempt <= 59; attempt++)
         {
             try
             {
-                using var lockFile = _files.OpenExclusive(_lockPath);
+                using Stream lockFile = _files.OpenExclusive(_lockPath);
                 var json = JsonSerializer.Serialize(book, FleetJson.Options);
                 var temp = _path + ".tmp";
                 _files.WriteAllText(temp, json, Encoding.UTF8);
