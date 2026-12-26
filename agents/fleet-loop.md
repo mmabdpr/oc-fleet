@@ -1169,9 +1169,9 @@ EXPECTED: <what success looks like>
 Call fleet_rules({ "touches": [...] }) before running checks. Also check
 the GLOSSARY: a banned alias or an undefined domain term is an S2 finding. Apply every
 applicable must rule as an additional check. When the task declares a read
-path, write path, or persistence, run the named CQRS guardrail and confirm it
-covers the read/write split and passes; a missing or skipped guardrail is FAIL.
-When the task declares a boundary, run
+path, write path, or persistence, run the named CQRS guardrail command and
+confirm the guardrail check is present and passes; a missing or skipped
+guardrail is FAIL. When the task declares a boundary, run
 the declared test kinds and the named guardrail, confirm the contract suite and
 crash double are present and green, and check that no changed test is excluded
 or skipped; a missing, skipped, or excluded boundary test is FAIL. Do not
