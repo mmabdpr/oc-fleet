@@ -17,7 +17,7 @@ public sealed record BoardHostStartup(
         var options = BoardHostOptions.Parse(args);
         var root = Path.GetFullPath(options.Root ?? currentDirectory);
         var composition = BoardReadComposition.Create(root);
-        var client = composition.Client;
+        BoardClient client = composition.Client;
         _ = client.LoadInitial();
         if (options.Filter is not null)
         {

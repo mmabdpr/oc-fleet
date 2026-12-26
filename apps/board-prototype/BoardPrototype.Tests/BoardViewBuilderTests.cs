@@ -510,6 +510,57 @@ public sealed class BoardViewBuilderTests
         Assert.Equal(["branch main · checks 0/0 pending · review pending · unmerged"], delivery.Lines);
     }
 
+    // Test kind: state-based unit/microtest.
+    [Theory]
+    [InlineData("0123456789abcdef", "0123456789abcdef")]
+    [InlineData("0123456789abcdefg", "0123456789abcde…")]
+    public void BuildDetailKeepsTheHeadValueUpToSixteenCharactersAndTruncatesLongerValues(
+        string headSha,
+        string expectedHead)
+    {
+        // Arrange
+        var snapshot = new BoardSnapshot("/work/demo", "demo", "summary", []);
+        var detail = new BoardTaskDetailSnapshot(
+            "sample-task-01",
+            "Head boundary task",
+            "ready",
+            "S",
+            "standard",
+            10,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            headSha,
+            null,
+            [],
+            0,
+            null,
+            string.Empty,
+            string.Empty,
+            string.Empty,
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            null);
+
+        // Act
+        var view = BoardViewBuilder.Build(snapshot, BoardSortModel.Default(), null, detail, null);
+
+        // Assert
+        var rendered = Assert.IsType<BoardTaskDetailView>(view.Detail);
+        var fields = rendered.MetaGroups.SelectMany(group => group.Fields)
+            .ToDictionary(field => field.Label, field => field.Value, StringComparer.Ordinal);
+        Assert.Equal(expectedHead, fields["Head"]);
+    }
+
     private static BoardCardSnapshot Card(
         string id,
         string title,

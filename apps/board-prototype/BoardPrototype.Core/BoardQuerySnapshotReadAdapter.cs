@@ -11,8 +11,8 @@ public sealed class BoardQuerySnapshotReadAdapter(BoardQueryHandler queries) : I
 {
     public BoardSnapshot Read()
     {
-        var status = queries.Status();
-        var tasks = queries.List();
+        BoardStatusReadModel status = queries.Status();
+        TaskListReadModel tasks = queries.List();
         return BoardProjection.Create(status.Status, tasks.Tasks);
     }
 }
@@ -24,7 +24,7 @@ public sealed class BoardQueryDetailReadAdapter(BoardQueryHandler queries) : IBo
 {
     public BoardTaskDetailSnapshot Read(string taskId)
     {
-        var detail = queries.Show(taskId, includeReviews: true, includeAttachments: true);
+        TaskDetailReadModel detail = queries.Show(taskId, includeReviews: true, includeAttachments: true);
         return BoardDetailProjection.Create(detail.Task);
     }
 }

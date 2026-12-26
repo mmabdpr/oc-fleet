@@ -29,100 +29,130 @@ public sealed record BoardHostOptions(
     {
         ArgumentNullException.ThrowIfNull(args);
 
-        string? root = null;
-        string? readyFile = null;
-        string? screenshot = null;
-        int? refresh = null;
-        int? exitAfter = null;
-        string? filter = null;
-        string? detail = null;
-        string? sort = null;
-        string? sortDirection = null;
-
+        OptionAccumulator accumulator = new();
         for (var index = 0; index < args.Count; index++)
+        {
+            accumulator.Apply(args, ref index);
+        }
+
+        if (accumulator.SortDirection is not null && accumulator.Sort is null)
+        {
+            throw new ArgumentException($"option '--sort-direction' needs '--sort'. {Usage}");
+        }
+
+        return accumulator.ToOptions();
+    }
+
+    private sealed class OptionAccumulator
+    {
+        public string? Root { get; set; }
+
+        public string? ReadyFile { get; set; }
+
+        public string? ScreenshotPath { get; set; }
+
+        public int? RefreshMilliseconds { get; set; }
+
+        public int? ExitAfterMilliseconds { get; set; }
+
+        public string? Filter { get; set; }
+
+        public string? DetailTaskId { get; set; }
+
+        public string? Sort { get; set; }
+
+        public string? SortDirection { get; set; }
+
+        public void Apply(IReadOnlyList<string> args, ref int index)
         {
             var flag = args[index];
             switch (flag)
             {
                 case "--root":
-                    root = NextValue(args, ref index, flag);
-                    break;
+                    Root = NextValue(args, ref index, flag);
+                    return;
                 case "--ready-file":
-                    readyFile = NextValue(args, ref index, flag);
-                    break;
+                    ReadyFile = NextValue(args, ref index, flag);
+                    return;
                 case "--screenshot":
-                    screenshot = NextValue(args, ref index, flag);
-                    break;
-                case "--refresh-ms":
-                    refresh = ParsePositive(args, ref index, flag);
-                    break;
-                case "--exit-after-ms":
-                    exitAfter = ParsePositive(args, ref index, flag);
-                    break;
+                    ScreenshotPath = NextValue(args, ref index, flag);
+                    return;
                 case "--filter":
-                    filter = NextValue(args, ref index, flag);
-                    break;
+                    Filter = NextValue(args, ref index, flag);
+                    return;
                 case "--detail":
-                    detail = NextValue(args, ref index, flag);
-                    break;
+                    DetailTaskId = NextValue(args, ref index, flag);
+                    return;
                 case "--sort":
-                    sort = NextValue(args, ref index, flag);
-                    break;
+                    Sort = NextValue(args, ref index, flag);
+                    return;
+                default:
+                    ApplyValueOption(args, ref index, flag);
+                    return;
+            }
+        }
+
+        public BoardHostOptions ToOptions() =>
+            new(
+                Root,
+                ReadyFile,
+                ScreenshotPath,
+                RefreshMilliseconds,
+                ExitAfterMilliseconds,
+                Filter,
+                DetailTaskId,
+                Sort,
+                SortDirection);
+
+        private void ApplyValueOption(IReadOnlyList<string> args, ref int index, string flag)
+        {
+            switch (flag)
+            {
+                case "--refresh-ms":
+                    RefreshMilliseconds = ParsePositive(args, ref index, flag);
+                    return;
+                case "--exit-after-ms":
+                    ExitAfterMilliseconds = ParsePositive(args, ref index, flag);
+                    return;
                 case "--sort-direction":
-                    sortDirection = ParseDirection(args, ref index, flag);
-                    break;
+                    SortDirection = ParseDirection(args, ref index, flag);
+                    return;
                 default:
                     throw new ArgumentException($"unknown option '{flag}'. {Usage}");
             }
         }
 
-        if (sortDirection is not null && sort is null)
+        private static string NextValue(IReadOnlyList<string> args, ref int index, string flag)
         {
-            throw new ArgumentException($"option '--sort-direction' needs '--sort'. {Usage}");
+            if (index + 1 >= args.Count || string.IsNullOrWhiteSpace(args[index + 1]))
+            {
+                throw new ArgumentException($"option '{flag}' needs a value. {Usage}");
+            }
+
+            index++;
+            return args[index];
         }
 
-        return new BoardHostOptions(
-            root,
-            readyFile,
-            screenshot,
-            refresh,
-            exitAfter,
-            filter,
-            detail,
-            sort,
-            sortDirection);
-    }
-
-    private static string NextValue(IReadOnlyList<string> args, ref int index, string flag)
-    {
-        if (index + 1 >= args.Count || string.IsNullOrWhiteSpace(args[index + 1]))
+        private static int ParsePositive(IReadOnlyList<string> args, ref int index, string flag)
         {
-            throw new ArgumentException($"option '{flag}' needs a value. {Usage}");
+            var raw = NextValue(args, ref index, flag);
+            if (!int.TryParse(raw, out var value) || value <= 0)
+            {
+                throw new ArgumentException($"option '{flag}' needs a positive integer. {Usage}");
+            }
+
+            return value;
         }
 
-        index++;
-        return args[index];
-    }
-
-    private static int ParsePositive(IReadOnlyList<string> args, ref int index, string flag)
-    {
-        var raw = NextValue(args, ref index, flag);
-        if (!int.TryParse(raw, out var value) || value <= 0)
+        private static string ParseDirection(IReadOnlyList<string> args, ref int index, string flag)
         {
-            throw new ArgumentException($"option '{flag}' needs a positive integer. {Usage}");
+            var raw = NextValue(args, ref index, flag);
+            if (raw is not ("asc" or "desc"))
+            {
+                throw new ArgumentException($"option '{flag}' needs 'asc' or 'desc'. {Usage}");
+            }
+
+            return raw;
         }
-
-        return value;
-    }
-
-    private static string ParseDirection(IReadOnlyList<string> args, ref int index, string flag)
-    {
-        var raw = NextValue(args, ref index, flag);
-        if (raw is not ("asc" or "desc"))
-        {
-            throw new ArgumentException($"option '{flag}' needs 'asc' or 'desc'. {Usage}");
-        }
-
-        return raw;
     }
 }

@@ -30,7 +30,7 @@ public sealed class BoardReadComposition
             new SystemDeliveryProcess(processes, git),
             files,
             clock);
-        var board = boards.Open(root);
+        FleetBoard board = boards.Open(root);
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
         var snapshots = new BoardFileSnapshotReadGuard(
             new BoardQuerySnapshotReadAdapter(queries),
