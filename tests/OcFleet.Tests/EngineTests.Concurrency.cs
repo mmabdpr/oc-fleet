@@ -41,8 +41,15 @@ public sealed partial class EngineTests
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Records which admission entry point every request used.</summary>
-    private sealed class RecordingGate(IRootGate inner) : IRootGate
+    private sealed class RecordingGate : IRootGate, IDisposable
     {
+        private readonly RootGate inner;
+
+        public RecordingGate(TimeSpan wait)
+        {
+            inner = new RootGate(StringComparer.Ordinal, wait);
+        }
+
         public ConcurrentQueue<(string Kind, string Method)> Entries { get; } = new();
 
         public TaskCompletionSource Rejected { get; } = NewConcurrencySignal();
@@ -72,10 +79,12 @@ public sealed partial class EngineTests
             Entries.Enqueue(("exclusive", method));
             return inner.RunExclusiveAsync(root, method, work);
         }
+
+        public void Dispose() => inner.Dispose();
     }
 
     private static RecordingGate NewRecordingGate(TimeSpan? wait = null) =>
-        new(new RootGate(StringComparer.Ordinal, wait ?? TimeSpan.FromSeconds(30)));
+        new(wait ?? TimeSpan.FromSeconds(30));
 
     [Theory]
     [MemberData(nameof(GateRouting))]
@@ -83,7 +92,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        RecordingGate gate = NewRecordingGate();
+        using RecordingGate gate = NewRecordingGate();
         harness.Gate = gate;
         harness.Console.Enqueue($"{{\"id\":\"x\",\"method\":\"{method}\"}}");
 
@@ -103,7 +112,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        RecordingGate gate = NewRecordingGate();
+        using RecordingGate gate = NewRecordingGate();
         harness.Gate = gate;
         harness.Console.Enqueue($"{{\"id\":\"x\",\"method\":\"tool\",\"params\":{{\"name\":\"{name}\"}}}}");
 
@@ -256,7 +265,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        RecordingGate gate = NewRecordingGate(TimeSpan.FromMilliseconds(100));
+        using RecordingGate gate = NewRecordingGate(TimeSpan.FromMilliseconds(100));
         harness.Gate = gate;
         TaskCompletionSource release = NewConcurrencySignal();
         var firstMethod = string.Empty;

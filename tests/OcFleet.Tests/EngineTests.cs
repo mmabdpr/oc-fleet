@@ -125,7 +125,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        var gate = new TrackingGate();
+        using TrackingGate gate = new();
         var host = new EngineHost(
             harness.Console,
             harness.Environment,
@@ -147,7 +147,7 @@ public sealed partial class EngineTests
     {
         // Arrange
         var harness = new HostHarness();
-        var gate = new TrackingGate();
+        using TrackingGate gate = new();
         var host = new EngineHost(
             harness.Console,
             harness.Environment,

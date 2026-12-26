@@ -315,7 +315,7 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness(new SqliteBoardConnectionPool());
-        EngineHost host = Composition.CreateHost();
+        using EngineHost host = Composition.CreateHost();
         var archive = Path.Combine(harness.Root, "portable.zip");
         harness.ClearBoardPool();
         var snapshot = new SqliteBoardSnapshotPort().Capture(harness.Root);
@@ -346,7 +346,8 @@ public sealed partial class EngineCoverageTests
     {
         // Arrange
         using var harness = new Harness();
-        IEngineFactory factory = Composition.CreateHost().Factory;
+        using EngineHost host = Composition.CreateHost();
+        IEngineFactory factory = host.Factory;
         factory.Create(harness.Root).PrepareBoard();
         IEngine queryEngine = factory.CreateQuery(harness.Root);
         using var parameters = JsonDocument.Parse("{}");
