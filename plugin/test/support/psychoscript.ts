@@ -174,6 +174,7 @@ export type BoardTask = {
     sync_reference?: string
     archived_at?: string
     touches?: string[]
+    tags?: string[]
     verify_required?: boolean
     verified?: boolean
     attachment_count?: number
@@ -261,6 +262,7 @@ export type BoardGlossaryTerm = {
     aliases?: string[]
     status?: string
 }
+export type TagFilters = { board: string[]; lanes: Record<string, string[] | undefined> }
 
 export type BoardState = {
     version: number
@@ -274,6 +276,7 @@ export type BoardState = {
     refreshing: boolean
     fleetMissing: boolean
     filter: string
+    tagFilters?: TagFilters
     sort: BoardSortState
     detail: { id: string; task: BoardTask | null; history: string[]; loading: boolean; error: string }
     rules: { open?: boolean; rules: BoardRule[]; loading: boolean; error: string }
@@ -291,6 +294,7 @@ export type BoardState = {
 export type BoardColumnModel = {
     id: string
     title: string
+    tagLabel: string
     sortLabel: string
     direction: string
     hasSort: boolean
@@ -306,6 +310,7 @@ export type BoardColumnModel = {
         priority: string
         flags: string
         blocked: string
+        tagLine: string
     }>
 }
 
@@ -325,6 +330,10 @@ export type BoardModel = {
     paused: boolean
     filter: string
     filterActive: boolean
+    tagFilters: TagFilters
+    tagFilterActive: boolean
+    showTagControls: boolean
+    boardTagLabel: string
     sync: boolean
     syncLabel: string
     viewMode: "side" | "popup"
@@ -416,6 +425,8 @@ export type BoardModelModule = {
     EMPTY_DETAIL: BoardState["detail"]
     EMPTY_RULES: BoardState["rules"]
     EMPTY_GLOSSARY: BoardState["glossary"]
+    NO_TAG_FILTERS: TagFilters
+    CARD_TAG_WIDTH: number
     TASK_ACTION_LABELS: Record<string, string>
     BOARD_COLUMNS: ReadonlyArray<{ id: string; title: string }>
     SORT_CHOICES: ReadonlyArray<{ id: string; label: string; short: string }>
@@ -426,11 +437,26 @@ export type BoardModelModule = {
     attachmentSize(bytes: number): string
     availableTaskActions(task?: BoardTask): string[]
     boardModel(state: BoardState, signalVersion: number): BoardModel
+    boardTagButtonLabel(filters: TagFilters): string
     cardModel(task: BoardTask): BoardColumnModel["items"][number]
+    cardTagLine(task: BoardTask): string
     columnSort(sorts: Record<string, BoardSort> | undefined, column: string): BoardSort | undefined
+    columnTagButtonLabel(filters: TagFilters, column: string): string
+    columnTasksFor(tasks: BoardTask[], column: string, query: string, filters: TagFilters): BoardTask[]
     compareTasks(left: BoardTask, right: BoardTask, sort: BoardSort): number
     orchestratorId(loop: BoardLoop | null, sessionId: string): string
     orchestratorLabel(loop: BoardLoop | null, sessionId: string, openLabel: string, backLabel: string): string
+    displayWidth(value: string): number
+    effectiveTags(filters: TagFilters | undefined, column: string): string[]
+    parseTagInput(value: string): string[]
+    tagChipLine(tags: string[], width: number): string
+    tagFilterLabel(filters: TagFilters): string
+    tagsMatch(task: BoardTask, wanted: string[]): boolean
+    taskTags(task: BoardTask): string[]
+    truncate(value: string, width: number): string
+    withBoardTagInput(filters: TagFilters, value: string): TagFilters
+    withColumnTagInput(filters: TagFilters, column: string, value: string): TagFilters
+    withLaneTags(filters: TagFilters, column: string, tags: string[]): TagFilters
     countsLine(status: BoardStatus): string
     defaultDirection(key: string): string
     defaultSortState(): BoardSortState
@@ -554,6 +580,8 @@ export type BoardController = {
     search(): Promise<BoardState>
     setFilter(value: unknown): BoardState
     clearFilter(): BoardState
+    chooseBoardTags(): Promise<BoardState>
+    chooseColumnTags(column: string): Promise<BoardState>
     chooseSort(column: string): Promise<BoardState>
     flipSort(column: string): BoardState
     toggleSync(): BoardState
@@ -606,6 +634,8 @@ export type BoardViewHandlers = {
     add: () => void
     search: () => void
     clearFilter: () => void
+    chooseBoardTags: () => void
+    chooseColumnTags: (column: string) => void
     toggleSync: () => void
     chooseSort: (column: string) => void
     flipSort: (column: string) => void

@@ -1840,7 +1840,7 @@ describe("tagged board fixture (contract tests)", () => {
         ])
     })
 
-    it("keeps the default populated fixture untagged", () => {
+    it("serves the default populated fixture with empty tag lists", () => {
         // Arrange
         const port = createBoardDataPort()
 
@@ -1850,7 +1850,7 @@ describe("tagged board fixture (contract tests)", () => {
         }
 
         // Assert
-        expect(output.result.some((task) => task.tags !== undefined)).toBe(false)
+        expect(output.result.map((task) => task.tags)).toEqual(output.result.map(() => []))
     })
 })
 

@@ -93,6 +93,8 @@ const HANDLER_NAMES: ReadonlyArray<keyof BoardViewHandlers> = [
     "add",
     "search",
     "clearFilter",
+    "chooseBoardTags",
+    "chooseColumnTags",
     "toggleSync",
     "chooseSort",
     "flipSort",
@@ -372,6 +374,17 @@ const controls: readonly ControlCase[] = [
     { key: "fleet-add", handler: "add" },
     { key: "fleet-fleet-actions", handler: "fleetActions" },
     { key: "fleet-search", handler: "search" },
+    {
+        key: "fleet-tag-filter",
+        handler: "chooseBoardTags",
+        model: boardModelFor({ tagFilters: { board: ["alpha"], lanes: {} } }),
+    },
+    {
+        key: "fleet-tag-ready",
+        handler: "chooseColumnTags",
+        model: boardModelFor({ tagFilters: { board: [], lanes: { ready: ["core"] } } }),
+        derivedArgs: ["ready"],
+    },
     { key: "fleet-sort-link", handler: "toggleSync" },
     { key: "fleet-clear-filter", handler: "clearFilter", model: boardModelFor({ filter: "worker" }) },
     { key: "fleet-sort-ready", handler: "chooseSort", derivedArgs: ["ready"] },
@@ -1588,6 +1601,83 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(buttons.filter((button) => button.props.variant === "contrast").length, 1)
             assert.equal(findUiNode(rendered.node, "fleet-run")?.props.variant, "contrast")
             assert.equal(findUiNode(rendered.node, "fleet-fleet-actions")?.props.text, "Fleet actions")
+        },
+    },
+    {
+        name: "hides tag controls and card chips when no task has tags and no tag filter is active",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(boardModel, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-tag-filter"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-tag-ready"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-card-tags-T-0001"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-card-tags-T-0002"), undefined)
+        },
+    },
+    {
+        name: "renders tag controls and one chip line only on tagged cards",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = boardModelFor({
+                tasks: [{ ...richTask, tags: ["core", "ui"] }, quietTask],
+            })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-tag-filter")?.props.text, "Tags")
+            assert.equal(findUiNode(rendered.node, "fleet-tag-ready")?.props.text, "#")
+            assert.equal(findUiNode(rendered.node, "fleet-card-tags-T-0001")?.text, "#core #ui")
+            assert.equal(findUiNode(rendered.node, "fleet-card-tags-T-0001")?.props.wrap, false)
+            assert.equal(findUiNode(rendered.node, "fleet-card-tags-T-0001")?.props.size, 10)
+            assert.equal(findUiNode(rendered.node, "fleet-card-tags-T-0001")?.props.color, "text-weak")
+            assert.equal(findUiNode(rendered.node, "fleet-card-tags-T-0002"), undefined)
+        },
+    },
+    {
+        name: "shows active tag filters even when tasks carry no tags",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = boardModelFor({
+                tasks: [quietTask],
+                tagFilters: { board: ["alpha", "beta"], lanes: { ready: ["core"] } },
+            })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-tag-filter")?.props.text, "Tags: #alpha #beta")
+            assert.equal(findUiNode(rendered.node, "fleet-tag-ready")?.props.text, "#1")
+            assert.equal(findUiNode(rendered.node, "fleet-tag-backlog")?.props.text, "#")
+            assert.equal(findUiNode(rendered.node, "fleet-card-tags-T-0002"), undefined)
+        },
+    },
+    {
+        name: "shows an empty filtered column when column tags exclude its tasks",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = boardModelFor({
+                tasks: [{ ...quietTask, id: "T-0003", status: "ready", title: "Ready tagged", tags: ["alpha"] }],
+                tagFilters: { board: ["missing"], lanes: {} },
+            })
+
+            // Act
+            const rendered = subject.render(model, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-column-count-ready")?.text, "0")
+            assert.equal(findUiNode(rendered.node, "fleet-empty-ready")?.text, "No matches")
+            assert.equal(findUiNode(rendered.node, "fleet-card-T-0003"), undefined)
         },
     },
 ]

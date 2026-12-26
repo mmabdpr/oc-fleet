@@ -1873,6 +1873,8 @@ function detailHandlers(): BoardViewHandlers {
         add: noop,
         search: noop,
         clearFilter: noop,
+        chooseBoardTags: noop,
+        chooseColumnTags: noop,
         toggleSync: noop,
         chooseSort: noop,
         flipSort: noop,
@@ -2096,6 +2098,84 @@ test("the host adapter openSession opens a focused tab through the tab service",
     assert.deepEqual(fixture.tabOpenCalls, [{ sessionId: "ses_main", focus: true }])
 })
 
+test("the host adapter hide tag controls and chips without tags", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [{ ...sampleTask, tags: undefined }] } }),
+    })
+    const { panel } = await startedPlugin(fixture)
+
+    // Act
+    const node = renderedNode(panel)
+
+    // Assert
+    assert.equal(findUiNode(node, "fleet-tag-filter"), undefined)
+    assert.equal(findUiNode(node, "fleet-tag-ready"), undefined)
+    assert.equal(findUiNode(node, "fleet-card-tags-T-0001"), undefined)
+})
+
+test("the board tag control prompts for tags without host requests", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [{ ...sampleTask, tags: ["core", "ui"] }] } }),
+        dialog: {
+            prompt() {
+                return "core"
+            },
+        },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-tag-filter")
+
+    // Assert
+    const prompts = fixture.dialogCalls.filter((call) => call.kind === "prompt")
+    assert.equal(prompts.length, 1)
+    assert.deepEqual(prompts[0]?.options, {
+        title: "Filter by tags",
+        placeholder: "tags, separated by spaces or commas",
+        initial: undefined,
+    })
+    assert.equal(fixture.rpcCalls.length, 0)
+    const node = renderedNode(panel)
+    assert.equal(findUiNode(node, "fleet-tag-filter")?.props.text, "Tags: #core")
+    assert.equal(findUiNode(node, "fleet-card-tags-T-0001")?.text, "#core #ui")
+})
+
+test("the column tag control prompts for tags without host requests", async () => {
+    // Arrange
+    const fixture = createPsychoscriptHostFixture({
+        rpc: rpcWith({ board_tasks: { result: [{ ...sampleTask, tags: ["core", "ui"] }] } }),
+        dialog: {
+            prompt() {
+                return "ui"
+            },
+        },
+    })
+    const { task, panel } = await startedPlugin(fixture)
+    fixture.rpcCalls.length = 0
+    fixture.dialogCalls.length = 0
+
+    // Act
+    await activateButton(panel, task, "fleet-tag-ready")
+
+    // Assert
+    const prompts = fixture.dialogCalls.filter((call) => call.kind === "prompt")
+    assert.equal(prompts.length, 1)
+    assert.deepEqual(prompts[0]?.options, {
+        title: "Filter Ready by tags",
+        placeholder: "tags, separated by spaces or commas",
+        initial: undefined,
+    })
+    assert.equal(fixture.rpcCalls.length, 0)
+    const node = renderedNode(panel)
+    assert.equal(findUiNode(node, "fleet-tag-ready")?.props.text, "#1")
+    assert.equal(findUiNode(node, "fleet-card-tags-T-0001")?.text, "#core #ui")
+})
+
 test("the host adapter renderBoard delegates to the @opencode/ui view adapter", () => {
     // Arrange
     const { host } = createHost()
@@ -2116,6 +2196,10 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         paused: false,
         filter: "",
         filterActive: false,
+        tagFilters: { board: [], lanes: {} },
+        tagFilterActive: false,
+        showTagControls: false,
+        boardTagLabel: "Tags",
         sync: true,
         syncLabel: "Link sorts: on",
         viewMode: "side",
@@ -2144,6 +2228,8 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         add: noop,
         search: noop,
         clearFilter: noop,
+        chooseBoardTags: noop,
+        chooseColumnTags: noop,
         toggleSync: noop,
         chooseSort: noop,
         flipSort: noop,

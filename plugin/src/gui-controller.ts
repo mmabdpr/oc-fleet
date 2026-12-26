@@ -117,6 +117,8 @@ export type BoardTask = {
     completed_at?: string
     started_at?: string
     delivery?: Delivery
+    /** Free-form labels; engines without tag support omit them. */
+    tags?: string[]
 }
 
 export type TaskLink = { id: string; title: string; status: string }

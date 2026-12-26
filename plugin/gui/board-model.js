@@ -5,6 +5,128 @@
 // test keeps both surfaces on the same observable semantics. This module has
 // no host, storage, or transport side effects.
 
+// Display-cell width tables mirror plugin/src/tui-format.ts so tag chips
+// collapse to one bounded row in the standalone GUI runtime as well.
+const WIDE_RANGES = [
+    [0x1100, 0x115f],
+    [0x231a, 0x231b],
+    [0x2329, 0x232a],
+    [0x23e9, 0x23ec],
+    [0x23f0, 0x23f0],
+    [0x23f3, 0x23f3],
+    [0x25fd, 0x25fe],
+    [0x2614, 0x2615],
+    [0x2630, 0x2637],
+    [0x2648, 0x2653],
+    [0x267f, 0x267f],
+    [0x268a, 0x268f],
+    [0x2693, 0x2693],
+    [0x26a1, 0x26a1],
+    [0x26aa, 0x26ab],
+    [0x26bd, 0x26be],
+    [0x26c4, 0x26c5],
+    [0x26ce, 0x26ce],
+    [0x26d4, 0x26d4],
+    [0x26ea, 0x26ea],
+    [0x26f2, 0x26f3],
+    [0x26f5, 0x26f5],
+    [0x26fa, 0x26fa],
+    [0x26fd, 0x26fd],
+    [0x2705, 0x2705],
+    [0x270a, 0x270b],
+    [0x2728, 0x2728],
+    [0x274c, 0x274c],
+    [0x274e, 0x274e],
+    [0x2753, 0x2755],
+    [0x2757, 0x2757],
+    [0x2795, 0x2797],
+    [0x27b0, 0x27b0],
+    [0x27bf, 0x27bf],
+    [0x2b1b, 0x2b1c],
+    [0x2b50, 0x2b50],
+    [0x2b55, 0x2b55],
+    [0x2e80, 0x2e99],
+    [0x2e9b, 0x2ef3],
+    [0x2f00, 0x2fd5],
+    [0x2ff0, 0x303e],
+    [0x3041, 0x3096],
+    [0x3099, 0x30ff],
+    [0x3105, 0x312f],
+    [0x3131, 0x318e],
+    [0x3190, 0x31e5],
+    [0x31ef, 0x321e],
+    [0x3220, 0x3247],
+    [0x3250, 0xa48c],
+    [0xa490, 0xa4c6],
+    [0xa960, 0xa97c],
+    [0xac00, 0xd7a3],
+    [0xf900, 0xfaff],
+    [0xfe10, 0xfe19],
+    [0xfe30, 0xfe52],
+    [0xfe54, 0xfe66],
+    [0xfe68, 0xfe6b],
+    [0xff01, 0xff60],
+    [0xffe0, 0xffe6],
+    [0x16fe0, 0x16fe4],
+    [0x16ff0, 0x16ff6],
+    [0x17000, 0x18cd5],
+    [0x18cff, 0x18d1e],
+    [0x18d80, 0x18df2],
+    [0x1aff0, 0x1aff3],
+    [0x1aff5, 0x1affb],
+    [0x1affd, 0x1affe],
+    [0x1b000, 0x1b122],
+    [0x1b132, 0x1b132],
+    [0x1b150, 0x1b152],
+    [0x1b155, 0x1b155],
+    [0x1b164, 0x1b167],
+    [0x1b170, 0x1b2fb],
+    [0x1d300, 0x1d356],
+    [0x1d360, 0x1d376],
+    [0x1f000, 0x1f64f],
+    [0x1f680, 0x1f6ff],
+    [0x1f7e0, 0x1f7eb],
+    [0x1f7f0, 0x1f7f0],
+    [0x1f900, 0x1f9ff],
+    [0x1fa70, 0x1faff],
+    [0x20000, 0x2fffd],
+    [0x30000, 0x3fffd],
+]
+
+const ZERO_WIDTH = /[\p{M}\p{Cf}]/u
+
+function isWide(codePoint) {
+    return WIDE_RANGES.some(([start, end]) => codePoint >= start && codePoint <= end)
+}
+
+function charWidth(char) {
+    if (ZERO_WIDTH.test(char)) return 0
+    return isWide(char.codePointAt(0)) ? 2 : 1
+}
+
+function displayWidth(value) {
+    let width = 0
+    for (const char of value) width += charWidth(char)
+    return width
+}
+
+function truncate(value, width) {
+    const size = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1
+    if (displayWidth(value) <= size) return value
+    if (size <= 1) return "…"
+    let result = ""
+    let used = 0
+    for (const char of value) {
+        const next = charWidth(char)
+        if (used + next > size - 1) break
+        result += char
+        used += next
+    }
+    const kept = Array.from(result)
+    while (kept.length > 0 && charWidth(kept[kept.length - 1]) === 0) kept.pop()
+    return `${kept.join("")}…`
+}
+
 const BOARD_COLUMNS = Object.freeze([
     { id: "backlog", title: "Backlog" },
     { id: "ready", title: "Ready" },
@@ -585,6 +707,85 @@ function visibleText(value) {
     return typeof value === "string" ? value.replace(INVISIBLE_CHARACTERS, "").trim() : ""
 }
 
+const NO_TAG_FILTERS = Object.freeze({ board: Object.freeze([]), lanes: Object.freeze({}) })
+const CARD_TAG_WIDTH = 32
+
+function taskTags(task) {
+    return task.tags ?? []
+}
+
+function parseTagInput(value) {
+    const tags = value
+        .split(/[\s,]+/)
+        .map((part) => part.replace(/^#+/, "").toLowerCase())
+        .filter((part) => part.length > 0)
+    return [...new Set(tags)]
+}
+
+function tagsMatch(task, wanted) {
+    if (wanted.length === 0) return true
+    const have = new Set(taskTags(task).map((tag) => tag.toLowerCase()))
+    return wanted.every((tag) => have.has(tag.toLowerCase()))
+}
+
+function effectiveTags(filters, lane) {
+    if (!filters) return []
+    return [...filters.board, ...(filters.lanes[lane] ?? [])]
+}
+
+function withLaneTags(filters, lane, tags) {
+    const lanes = { ...filters.lanes }
+    if (tags.length > 0) lanes[lane] = tags
+    else delete lanes[lane]
+    return { board: filters.board, lanes }
+}
+
+function tagChipLine(tags, width) {
+    const chips = tags.map((tag) => `#${tag}`)
+    let line = ""
+    for (const [index, chip] of chips.entries()) {
+        const rest = chips.length - index - 1
+        const suffix = rest > 0 ? ` +${rest}` : ""
+        const next = line ? `${line} ${chip}` : chip
+        if (displayWidth(next + suffix) <= width) {
+            line = next
+            continue
+        }
+        if (line) return `${line} +${chips.length - index}`
+        return truncate(chip, Math.max(1, width - displayWidth(suffix))) + suffix
+    }
+    return line
+}
+
+function tagFilterLabel(filters) {
+    return filters.board.length > 0 ? `: ${truncate(filters.board.map((tag) => `#${tag}`).join(" "), 24)}` : ""
+}
+
+function boardTagButtonLabel(filters) {
+    return `Tags${tagFilterLabel(filters)}`
+}
+
+function columnTagButtonLabel(filters, column) {
+    const tags = filters.lanes[column] ?? []
+    return tags.length > 0 ? `#${tags.length}` : "#"
+}
+
+function withBoardTagInput(filters, value) {
+    return { board: parseTagInput(value), lanes: filters.lanes }
+}
+
+function withColumnTagInput(filters, column, value) {
+    return withLaneTags(filters, column, parseTagInput(value))
+}
+
+function cardTagLine(task) {
+    return tagChipLine(taskTags(task), CARD_TAG_WIDTH)
+}
+
+function columnTasksFor(tasks, column, query, filters) {
+    return visibleTasks(tasks, column, query).filter((task) => tagsMatch(task, effectiveTags(filters, column)))
+}
+
 function cardModel(task) {
     const flags = []
     if (task.owner) flags.push(task.owner)
@@ -608,6 +809,7 @@ function cardModel(task) {
         riskColor: riskColor(visibleText(task.risk)),
         riskTone: riskTone(visibleText(task.risk)),
         priority: Number.isFinite(task.priority) ? `P${task.priority}` : "",
+        tagLine: cardTagLine(task),
         flags: flags.join(" · "),
         blocked: task.blocked_reason
             ? `${task.status === "cancelled" ? "Cancelled" : "Blocked"}: ${task.blocked_reason}`
@@ -740,6 +942,7 @@ function initialBoardState() {
         refreshing: false,
         fleetMissing: false,
         filter: "",
+        tagFilters: { board: [], lanes: {} },
         sort: defaultSortState(),
         detail: { ...EMPTY_DETAIL, history: [] },
         rules: { ...EMPTY_RULES, rules: [] },
@@ -763,6 +966,12 @@ function boardModel(state, signalVersion) {
     const filter = state.filter || ""
     const filterQuery = filter.trim()
     const filterActive = filterQuery.length > 0
+    const tasks = state.tasks || []
+    const tagFilters = state.tagFilters || NO_TAG_FILTERS
+    const tagFilterActive =
+        tagFilters.board.length > 0 || Object.values(tagFilters.lanes).some((tags) => (tags ?? []).length > 0)
+    const showTagControls = tasks.some((task) => taskTags(task).length > 0) || tagFilterActive
+    const boardTagLabel = boardTagButtonLabel(tagFilters)
     const sort = state.sort || defaultSortState()
     const error = state.error || ""
     const missing = Boolean(state.fleetMissing) && state.phase !== "loading"
@@ -772,19 +981,20 @@ function boardModel(state, signalVersion) {
     const columns = BOARD_COLUMNS.map((column) => {
         const activeSort = columnSort(sort.columns, column.id)
         const items = state.loaded
-            ? sortTasks(visibleTasks(state.tasks || [], column.id, filter), activeSort).map(cardModel)
+            ? sortTasks(columnTasksFor(tasks, column.id, filter, tagFilters), activeSort).map(cardModel)
             : []
         matchCount += items.length
         return {
             id: column.id,
             title: column.title,
+            tagLabel: columnTagButtonLabel(tagFilters, column.id),
             sortLabel: activeSort ? sortKeyLabel(activeSort.key) : "Sort",
             direction: activeSort ? directionHint(activeSort.direction) : "",
             hasSort: Boolean(activeSort),
             items,
             countText: loading ? "…" : columnError ? "—" : String(items.length),
             empty: !loading && items.length === 0,
-            emptyText: columnError ? "Unavailable" : filterActive ? "No matches" : "No tasks",
+            emptyText: columnError ? "Unavailable" : filterActive || tagFilterActive ? "No matches" : "No tasks",
             error: columnError,
             loading,
         }
@@ -794,7 +1004,7 @@ function boardModel(state, signalVersion) {
     const compact = placement === "mobile" || placement === "popup" || (width > 0 && width < COMPACT_MAX_WIDTH)
     const layout = boardLayout(state)
     const layoutSuffix = layout.width > 0 ? `:${layout.width}` : ""
-    const detail = state.detail && state.detail.id ? detailModel(state.detail, state.tasks || []) : null
+    const detail = state.detail && state.detail.id ? detailModel(state.detail, tasks) : null
     const rules = state.rules && state.rules.open ? rulesModel(state.rules) : null
     const glossary = state.glossary && state.glossary.open ? glossaryModel(state.glossary) : null
     const viewMode = state.viewMode || "side"
@@ -823,6 +1033,10 @@ function boardModel(state, signalVersion) {
         filter,
         filterQuery,
         filterActive,
+        tagFilters,
+        tagFilterActive,
+        showTagControls,
+        boardTagLabel,
         filterCountText,
         filterSummary: filterActive ? `${filterQuery} · ${filterCountText}` : "",
         matchCount: state.loaded ? matchCount : null,
@@ -856,11 +1070,13 @@ function boardModel(state, signalVersion) {
 
 module.exports = {
     BOARD_COLUMNS,
+    CARD_TAG_WIDTH,
     COLUMN_SORT_CHOICES,
     DEFAULT_SORT,
     EMPTY_DETAIL,
     EMPTY_GLOSSARY,
     EMPTY_RULES,
+    NO_TAG_FILTERS,
     SORT_CHOICES,
     TASK_ACTION_LABELS,
     applyColumnSort,
@@ -868,15 +1084,30 @@ module.exports = {
     attachmentSize,
     availableTaskActions,
     boardModel,
+    boardTagButtonLabel,
     cardModel,
+    cardTagLine,
     visibleText,
     columnSort,
+    columnTagButtonLabel,
+    columnTasksFor,
     compareTasks,
     orchestratorId,
     orchestratorLabel,
     countsLine,
     defaultDirection,
     defaultSortState,
+    displayWidth,
+    effectiveTags,
+    parseTagInput,
+    tagChipLine,
+    tagFilterLabel,
+    tagsMatch,
+    taskTags,
+    truncate,
+    withBoardTagInput,
+    withColumnTagInput,
+    withLaneTags,
     deliveryBar,
     deliveryStack,
     deliverySummary,

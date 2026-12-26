@@ -5023,3 +5023,187 @@ test("syncMenu reuses a stored draft across menu openings", async () => {
         true,
     )
 })
+
+test("chooseBoardTags requires a workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    await harness.controller.chooseBoardTags()
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+    assert.equal(harness.calls.prompts.length, 0)
+})
+
+test("chooseColumnTags requires a workspace", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    await harness.controller.chooseColumnTags("ready")
+
+    // Assert
+    assert.deepEqual(harness.calls.notify, [{ text: "no workspace folder is available", variant: "error" }])
+    assert.equal(harness.calls.prompts.length, 0)
+})
+
+test("chooseBoardTags prompts for tags and applies parsed board tags without a server call", async () => {
+    // Arrange
+    const harness = await readyHarness({ prompts: ["#GUI, bug  core"] })
+    const queriesBefore = harness.calls.query.length
+    const commandsBefore = harness.calls.command.length
+
+    // Act
+    const state = await harness.controller.chooseBoardTags()
+
+    // Assert
+    assert.deepEqual(harness.calls.prompts.at(-1), {
+        title: "Filter by tags",
+        placeholder: "tags, separated by spaces or commas",
+    })
+    assert.deepEqual(state.tagFilters, { board: ["gui", "bug", "core"], lanes: {} })
+    assert.equal(harness.calls.query.length, queriesBefore)
+    assert.equal(harness.calls.command.length, commandsBefore)
+})
+
+test("chooseBoardTags keeps the current filters when the prompt is cancelled", async () => {
+    // Arrange
+    const existing = { board: ["gui"], lanes: { ready: ["core"] } }
+    const harness = await readyHarness({
+        prompts: [null],
+        initialStateOverrides: { tagFilters: existing },
+    })
+    const publishedBefore = harness.calls.states.length
+
+    // Act
+    const state = await harness.controller.chooseBoardTags()
+
+    // Assert
+    assert.deepEqual(state.tagFilters, existing)
+    assert.equal(harness.calls.states.length, publishedBefore)
+})
+
+test("chooseBoardTags clears board tags while keeping column tags for empty input", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        prompts: [""],
+        initialStateOverrides: { tagFilters: { board: ["gui"], lanes: { ready: ["core"] } } },
+    })
+
+    // Act
+    const state = await harness.controller.chooseBoardTags()
+
+    // Assert
+    assert.deepEqual(state.tagFilters, { board: [], lanes: { ready: ["core"] } })
+})
+
+test("chooseColumnTags scopes parsed tags to one column and keeps board and other columns", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        prompts: ["Core, #BUG"],
+        initialStateOverrides: { tagFilters: { board: ["gui"], lanes: { doing: ["other"] } } },
+    })
+    const queriesBefore = harness.calls.query.length
+    const commandsBefore = harness.calls.command.length
+
+    // Act
+    const state = await harness.controller.chooseColumnTags("ready")
+
+    // Assert
+    assert.deepEqual(harness.calls.prompts.at(-1), {
+        title: "Filter Ready by tags",
+        placeholder: "tags, separated by spaces or commas",
+    })
+    assert.deepEqual(state.tagFilters, {
+        board: ["gui"],
+        lanes: { doing: ["other"], ready: ["core", "bug"] },
+    })
+    assert.equal(harness.calls.query.length, queriesBefore)
+    assert.equal(harness.calls.command.length, commandsBefore)
+})
+
+test("chooseColumnTags falls back to the raw column id in the prompt title", async () => {
+    // Arrange
+    const harness = await readyHarness({ prompts: ["ops"] })
+
+    // Act
+    const state = await harness.controller.chooseColumnTags("custom")
+
+    // Assert
+    assert.equal(harness.calls.prompts.at(-1)?.title, "Filter custom by tags")
+    assert.deepEqual(state.tagFilters, { board: [], lanes: { custom: ["ops"] } })
+})
+
+test("chooseColumnTags keeps the current filters when the prompt is cancelled", async () => {
+    // Arrange
+    const existing = { board: ["gui"], lanes: { ready: ["core"] } }
+    const harness = await readyHarness({
+        prompts: [undefined],
+        initialStateOverrides: { tagFilters: existing },
+    })
+    const publishedBefore = harness.calls.states.length
+
+    // Act
+    const state = await harness.controller.chooseColumnTags("ready")
+
+    // Assert
+    assert.deepEqual(state.tagFilters, existing)
+    assert.equal(harness.calls.states.length, publishedBefore)
+})
+
+test("chooseColumnTags clears one column tag filter for empty input and keeps the rest", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        prompts: [""],
+        initialStateOverrides: { tagFilters: { board: ["gui"], lanes: { ready: ["core"], doing: ["other"] } } },
+    })
+
+    // Act
+    const state = await harness.controller.chooseColumnTags("ready")
+
+    // Assert
+    assert.deepEqual(state.tagFilters, { board: ["gui"], lanes: { doing: ["other"] } })
+})
+
+test("tag filters survive a column sort change", async () => {
+    // Arrange
+    const tagFilters = { board: ["gui"], lanes: { ready: ["bug"] } }
+    const harness = await readyHarness({
+        selects: ["priority"],
+        initialStateOverrides: { tagFilters },
+    })
+
+    // Act
+    const state = await harness.controller.chooseSort("ready")
+
+    // Assert
+    assert.equal(state.sort.columns.ready?.key, "priority")
+    assert.deepEqual(state.tagFilters, tagFilters)
+})
+
+test("tag filters survive toggling sort synchronization", async () => {
+    // Arrange
+    const tagFilters = { board: ["gui"], lanes: { ready: ["bug"] } }
+    const harness = await readyHarness({ initialStateOverrides: { tagFilters } })
+
+    // Act
+    const state = harness.controller.toggleSync()
+
+    // Assert
+    assert.equal(state.sort.sync, false)
+    assert.deepEqual(state.tagFilters, tagFilters)
+})
+
+test("tag filters survive a board refresh", async () => {
+    // Arrange
+    const tagFilters = { board: ["gui"], lanes: { ready: ["bug"] } }
+    const harness = await readyHarness({ initialStateOverrides: { tagFilters } })
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.loaded, true)
+    assert.deepEqual(state.tagFilters, tagFilters)
+})

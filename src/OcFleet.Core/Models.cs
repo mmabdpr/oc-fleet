@@ -264,7 +264,11 @@ public sealed record BoardTask(
     string? CreatedAt = null,
     string? CompletedAt = null,
     string? StartedAt = null,
-    QuotaWait? QuotaWait = null);
+    QuotaWait? QuotaWait = null)
+{
+    /// <summary>Tags on the task; empty when it has none.</summary>
+    public IReadOnlyList<string> Tags { get; init; } = [];
+}
 
 public sealed record DeliveryPendingTask
 {

@@ -1452,7 +1452,7 @@ describe("board fixture states", () => {
 
         // Assert
         expect(withTags.map(({ tags: _tags, ...rest }) => rest)).toEqual(plain.map(({ tags: _tags, ...rest }) => rest))
-        expect(plain.every((task) => task.tags === undefined)).toBe(true)
+        expect(plain.map((task) => task.tags)).toEqual(plain.map(() => []))
         expect(withTags.find((task) => task.id === "T-0101")?.tags).toEqual(["ui", "core"])
     })
 
@@ -1465,7 +1465,7 @@ describe("board fixture states", () => {
 
         // Assert
         expect(tasks.find((task) => task.id === "T-0103")?.tags?.length).toBeGreaterThanOrEqual(6)
-        expect(tasks.find((task) => task.id === "T-0202")?.tags).toBeUndefined()
+        expect(tasks.find((task) => task.id === "T-0202")?.tags).toEqual([])
     })
 
     it("serves all card design-token fixture variants", () => {

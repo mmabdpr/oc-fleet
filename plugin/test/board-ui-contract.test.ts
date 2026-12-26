@@ -37,6 +37,8 @@ function emptyHandlers(): BoardViewHandlers {
         add: noop,
         search: noop,
         clearFilter: noop,
+        chooseBoardTags: noop,
+        chooseColumnTags: noop,
         toggleSync: noop,
         chooseSort: noop,
         flipSort: noop,

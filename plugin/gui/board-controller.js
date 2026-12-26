@@ -47,6 +47,7 @@ function createBoardController(ports) {
     }
 
     const {
+        BOARD_COLUMNS,
         EMPTY_DETAIL,
         EMPTY_GLOSSARY,
         EMPTY_RULES,
@@ -63,6 +64,8 @@ function createBoardController(ports) {
         sortDialogTitle,
         toggledView,
         toggleSortSync,
+        withBoardTagInput,
+        withColumnTagInput,
     } = ports.model
 
     let board = initialBoardState()
@@ -364,6 +367,34 @@ function createBoardController(ports) {
 
     function clearFilter() {
         return setFilter("")
+    }
+
+    async function chooseBoardTags() {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        const value = await ports.dialogs.prompt({
+            title: "Filter by tags",
+            placeholder: "tags, separated by spaces or commas",
+        })
+        if (typeof value !== "string") return snapshot()
+        board = { ...board, tagFilters: withBoardTagInput(board.tagFilters, value) }
+        publish()
+        return snapshot()
+    }
+
+    async function chooseColumnTags(column) {
+        const root = requireRoot()
+        if (!root) return snapshot()
+        const match = BOARD_COLUMNS.find((item) => item.id === column)
+        const title = match ? match.title : column
+        const value = await ports.dialogs.prompt({
+            title: `Filter ${title} by tags`,
+            placeholder: "tags, separated by spaces or commas",
+        })
+        if (typeof value !== "string") return snapshot()
+        board = { ...board, tagFilters: withColumnTagInput(board.tagFilters, column, value) }
+        publish()
+        return snapshot()
     }
 
     async function chooseSort(column) {
@@ -1642,6 +1673,8 @@ function createBoardController(ports) {
         search,
         setFilter,
         clearFilter,
+        chooseBoardTags,
+        chooseColumnTags,
         chooseSort,
         flipSort,
         toggleSync,

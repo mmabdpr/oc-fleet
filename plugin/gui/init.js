@@ -60,6 +60,8 @@ module.exports = plugin.defineWindow((ctx) => {
             add: () => host.spawn(() => controller.add()),
             search: () => host.spawn(() => controller.search()),
             clearFilter: () => controller.clearFilter(),
+            chooseBoardTags: () => host.spawn(() => controller.chooseBoardTags()),
+            chooseColumnTags: (column) => host.spawn(() => controller.chooseColumnTags(column)),
             toggleSync: () => controller.toggleSync(),
             chooseSort: (column) => host.spawn(() => controller.chooseSort(column)),
             flipSort: (column) => controller.flipSort(column),

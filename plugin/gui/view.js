@@ -134,23 +134,29 @@ function actionRows(ui, view, model, handlers) {
 }
 
 function sortControlsRow(ui, view, model, handlers) {
+    const children = [
+        txt(ui, "fleet-sort-controls-label", "Sort columns", 12, "text-weak"),
+        ui.button({
+            key: "fleet-sort-link",
+            text: model.syncLabel,
+            variant: "ghost",
+            size: "small",
+            shrink: true,
+            minW: 0,
+            disabled: false,
+            loading: false,
+            pressed: model.sync,
+            onPress: view.Handler(handlers.toggleSync),
+        }),
+    ]
+    if (model.showTagControls) {
+        children.push(
+            btn(ui, view, "fleet-tag-filter", model.boardTagLabel, "ghost", false, false, handlers.chooseBoardTags),
+        )
+    }
     return ui.row(
         { key: "fleet-sort-controls", w: "full", minW: 0, shrink: true, gap: 6, align: "center", wrap: true },
-        [
-            txt(ui, "fleet-sort-controls-label", "Sort columns", 12, "text-weak"),
-            ui.button({
-                key: "fleet-sort-link",
-                text: model.syncLabel,
-                variant: "ghost",
-                size: "small",
-                shrink: true,
-                minW: 0,
-                disabled: false,
-                loading: false,
-                pressed: model.sync,
-                onPress: view.Handler(handlers.toggleSync),
-            }),
-        ],
+        children,
     )
 }
 
@@ -189,13 +195,20 @@ function statusLines(ui, view, model, handlers) {
     return children
 }
 
-function columnNode(ui, view, column, handlers, layout) {
-    const headerChildren = [
-        txt(ui, `fleet-column-title-${column.id}`, column.title, 14, "text-base", { weight: 600 }),
+function columnNode(ui, view, column, handlers, layout, showTagControls) {
+    const headerChildren = [txt(ui, `fleet-column-title-${column.id}`, column.title, 14, "text-base", { weight: 600 })]
+    if (showTagControls) {
+        headerChildren.push(
+            btn(ui, view, `fleet-tag-${column.id}`, column.tagLabel, "ghost", false, false, () =>
+                handlers.chooseColumnTags(column.id),
+            ),
+        )
+    }
+    headerChildren.push(
         btn(ui, view, `fleet-sort-${column.id}`, column.sortLabel, "ghost", false, false, () =>
             handlers.chooseSort(column.id),
         ),
-    ]
+    )
     if (column.hasSort) {
         headerChildren.push(
             btn(ui, view, `fleet-sort-flip-${column.id}`, column.direction, "ghost", false, false, () =>
@@ -254,6 +267,11 @@ function columnNode(ui, view, column, handlers, layout) {
             ),
             blockTxt(ui, `fleet-card-title-${item.id}`, item.title, 13, "text-base", { weight: 600 }),
         ]
+        if (item.tagLine) {
+            cardChildren.push(
+                blockTxt(ui, `fleet-card-tags-${item.id}`, item.tagLine, 10, "text-weak", { wrap: false }),
+            )
+        }
         if (item.flags) {
             cardChildren.push(blockTxt(ui, `fleet-card-flags-${item.id}`, item.flags, 11, "text-weak"))
         }
@@ -323,7 +341,7 @@ function columnsNode(ui, view, model, handlers) {
             clip: true,
             scrollX: true,
         },
-        model.columns.map((column) => columnNode(ui, view, column, handlers, layout)),
+        model.columns.map((column) => columnNode(ui, view, column, handlers, layout, model.showTagControls)),
     )
 }
 
