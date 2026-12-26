@@ -1547,6 +1547,19 @@ unitCases(
             },
         },
         {
+            name: "keeps CRLF entries separate and strips carriage returns from a multiline note",
+            input: "[2026-01-02T03:04:05Z] first\n[2026-01-02T05:06:07Z] multi\r\nline\r\n[2026-01-02T07:08:09Z] last",
+            expected: {
+                key: "checkpoint",
+                title: "Checkpoint timeline",
+                entries: [
+                    { at: "2026-01-02 03:04:05", lines: ["first"] },
+                    { at: "2026-01-02 05:06:07", lines: ["multi", "line"] },
+                    { at: "2026-01-02 07:08:09", lines: ["last"] },
+                ],
+            },
+        },
+        {
             name: "keeps text before the first stamp, and unstamped text, without a time",
             input: "  \nfree note\n\nsecond paragraph\n[2026-01-02T03:04:05Z] stamped",
             expected: {

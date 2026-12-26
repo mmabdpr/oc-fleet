@@ -648,7 +648,7 @@ function trimBlankLines(lines) {
 // an entry without a time.
 function checkpointEntries(checkpoint) {
     const entries = [{ at: "", lines: [] }]
-    for (const line of String(checkpoint || "").split("\n")) {
+    for (const line of String(checkpoint || "").split(/\r?\n/)) {
         const stamp = CHECKPOINT_STAMP.exec(line)
         if (stamp) entries.push({ at: formatWhen(stamp[1]), lines: [stamp[2]] })
         else entries[entries.length - 1].lines.push(line)
