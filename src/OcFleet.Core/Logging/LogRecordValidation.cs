@@ -9,15 +9,12 @@ namespace OcFleet.Core.Logging;
 /// It never redacts and never measures the serialized record; the sink applies
 /// those additional storage checks before persistence.
 /// </summary>
-public static class LogRecordValidator
+public static partial class LogRecordValidator
 {
-    private static readonly Regex InstancePattern = new(
-        @"\A[0-9a-f]{32}\z",
-        RegexOptions.CultureInvariant);
-
-    private static readonly Regex BuildPattern = new(
+    [GeneratedRegex(
         @"\A(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})\.(?:0|[1-9][0-9]{0,3})(?:-(?:alpha|beta|rc)(?:\.[0-9]{1,4})?)?(?:\+[0-9a-f]{7,40})?\z",
-        RegexOptions.CultureInvariant);
+        RegexOptions.CultureInvariant)]
+    private static partial Regex BuildPattern();
 
     public static bool IsValid(LogRecord? record, LogCatalog catalog)
     {
@@ -29,35 +26,62 @@ public static class LogRecordValidator
         ArgumentNullException.ThrowIfNull(catalog);
         definition = null;
         if (record is null
-            || record.Version != LogLimits.SchemaVersion
-            || record.Sequence < 1
-            || record.Instance is null
-            || !IsHex(record.Instance, 32)
-            || record.Build is null
-            || record.Build.Length == 0
-            || record.Build.Length > 64
-            || !BuildPattern.IsMatch(record.Build)
-            || !Enum.IsDefined(record.Level)
-            || !Enum.IsDefined(record.Process)
-            || !Enum.IsDefined(record.Subsystem)
-            || record.Event is null
-            || !catalog.TryGet(record.Event, out definition)
-            || definition.Subsystem != record.Subsystem
-            || record.Attributes is null
-            || !definition.AcceptsFields(record.Attributes)
-            || !definition.AllowsOutcome(record.Outcome)
-            || (record.ErrorCode is not null && !definition.AllowedErrors.Contains(record.ErrorCode))
-            || !IsHex(record.CorrelationId, 32)
-            || !IsHex(record.SpanId, 16)
-            || (record.ParentSpanId is not null && !IsHex(record.ParentSpanId, 16))
-            || !IsOptionalPseudonym(record.WorkspaceRef)
-            || !IsOptionalPseudonym(record.TaskRef)
-            || !IsOptionalPseudonym(record.SessionRef))
+            || !HasValidIdentity(record)
+            || !HasValidEnumerations(record)
+            || record.Event is null)
         {
             return false;
         }
 
-        return true;
+        if (!catalog.TryGet(record.Event, out definition))
+        {
+            return false;
+        }
+
+        return HasValidCatalogFields(record, definition)
+            && HasValidCorrelation(record);
+    }
+
+    private static bool HasValidIdentity(LogRecord record)
+    {
+        return record.Version == LogLimits.SchemaVersion
+            && record.Sequence >= 1
+            && record.Instance is not null
+            && IsHex(record.Instance, 32)
+            && record.Build is not null
+            && record.Build.Length != 0
+            && record.Build.Length <= 64
+            && BuildPattern().IsMatch(record.Build);
+    }
+
+    private static bool HasValidEnumerations(LogRecord record)
+    {
+        return Enum.IsDefined(record.Level)
+            && Enum.IsDefined(record.Process)
+            && Enum.IsDefined(record.Subsystem);
+    }
+
+    private static bool HasValidCatalogFields(LogRecord record, LogEventDefinition definition)
+    {
+        if (definition.Subsystem != record.Subsystem
+            || record.Attributes is null
+            || !definition.AcceptsFields(record.Attributes)
+            || !definition.AllowsOutcome(record.Outcome))
+        {
+            return false;
+        }
+
+        return record.ErrorCode is null || definition.AllowedErrors.Contains(record.ErrorCode);
+    }
+
+    private static bool HasValidCorrelation(LogRecord record)
+    {
+        return IsHex(record.CorrelationId, 32)
+            && IsHex(record.SpanId, 16)
+            && (record.ParentSpanId is null || IsHex(record.ParentSpanId, 16))
+            && IsOptionalPseudonym(record.WorkspaceRef)
+            && IsOptionalPseudonym(record.TaskRef)
+            && IsOptionalPseudonym(record.SessionRef);
     }
 
     private static bool IsOptionalPseudonym(string? value) => value is null || IsHex(value, 32);

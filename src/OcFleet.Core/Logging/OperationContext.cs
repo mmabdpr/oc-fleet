@@ -8,10 +8,13 @@ namespace OcFleet.Core.Logging;
 /// characters. Workspace, task, and session references are installation-keyed
 /// 128-bit pseudonyms, never raw identifiers.
 /// </summary>
-public sealed record OperationContext
+public sealed partial record OperationContext
 {
-    private static readonly Regex TraceIdPattern = new(@"\A[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
-    private static readonly Regex SpanIdPattern = new(@"\A[0-9a-f]{16}\z", RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\A[0-9a-f]{32}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex TraceIdPattern();
+
+    [GeneratedRegex(@"\A[0-9a-f]{16}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex SpanIdPattern();
 
     public OperationContext(
         string correlationId,
@@ -51,7 +54,7 @@ public sealed record OperationContext
 
     private static string ValidateCorrelation(string value, string name)
     {
-        if (value is null || !TraceIdPattern.IsMatch(value) || IsAllZero(value))
+        if (value is null || !TraceIdPattern().IsMatch(value) || IsAllZero(value))
         {
             throw new ArgumentException("correlation id must be 32 lowercase hex characters", name);
         }
@@ -61,7 +64,7 @@ public sealed record OperationContext
 
     private static string ValidateSpan(string value, string name)
     {
-        if (value is null || !SpanIdPattern.IsMatch(value) || IsAllZero(value))
+        if (value is null || !SpanIdPattern().IsMatch(value) || IsAllZero(value))
         {
             throw new ArgumentException("span id must be 16 lowercase hex characters", name);
         }
@@ -71,7 +74,7 @@ public sealed record OperationContext
 
     private static string ValidatePseudonym(string value, string name)
     {
-        if (!TraceIdPattern.IsMatch(value) || IsAllZero(value))
+        if (!TraceIdPattern().IsMatch(value) || IsAllZero(value))
         {
             throw new ArgumentException("pseudonym must be 32 lowercase hex characters", name);
         }
