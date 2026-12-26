@@ -30,13 +30,13 @@ internal sealed class ModelSelectionQuery(IEngineConfigPort configs, IOpenCodeOv
 {
     public ModelSelectionsView Read(string root, string? loopModel)
     {
-        var config = configs.Load(root);
+        FleetConfig config = configs.Load(root);
         return Project(root, config, ModelSelectionEdit.From(config), loopModel);
     }
 
     public ModelSelectionsView Project(string root, FleetConfig config, ModelSelectionEdit selections, string? loopModel)
     {
-        var report = overrides is null
+        OverrideReport? report = overrides is null
             ? null
             : OpenCodeOverrideDetector.Detect(selections.ToAgentModels(), overrides.Read(root));
         return ModelSelectionResolver.Resolve(selections, config.EffortLevels, report, loopModel);
@@ -55,9 +55,9 @@ internal sealed class SetModelSelectionsHandler(
 {
     public ModelSelectionsView Handle(string root, ModelSelectionRequest request, string? loopModel)
     {
-        var config = configs.Load(root);
-        var known = request.Models.Count == 0 ? [] : catalog.Models(root);
-        var problems = ModelSelectionValidator.Validate(request, known, config.EffortLevels);
+        FleetConfig config = configs.Load(root);
+        IReadOnlyCollection<string> known = request.Models.Count == 0 ? [] : catalog.Models(root);
+        IReadOnlyList<ModelSelectionProblem> problems = ModelSelectionValidator.Validate(request, known, config.EffortLevels);
         if (problems.Count > 0)
         {
             throw new FleetException(
@@ -65,7 +65,7 @@ internal sealed class SetModelSelectionsHandler(
                 "invalid_model_selection");
         }
 
-        var edit = ModelSelectionEdit.From(config).Apply(request);
+        ModelSelectionEdit edit = ModelSelectionEdit.From(config).Apply(request);
         writer.Replace(root, edit);
         return query.Project(root, config, edit, loopModel);
     }
@@ -96,7 +96,7 @@ internal sealed class ModelSelectionOperation(string root, ModelSelectionQuery q
 
     private static string? LoopModel(JsonElement parameters) =>
         parameters.ValueKind == JsonValueKind.Object
-        && parameters.TryGetProperty("loop_model", out var value)
+        && parameters.TryGetProperty("loop_model", out JsonElement value)
         && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
@@ -104,7 +104,7 @@ internal sealed class ModelSelectionOperation(string root, ModelSelectionQuery q
     private static Dictionary<string, string> Strings(JsonElement parameters, string name)
     {
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (parameters.ValueKind != JsonValueKind.Object || !parameters.TryGetProperty(name, out var section))
+        if (parameters.ValueKind != JsonValueKind.Object || !parameters.TryGetProperty(name, out JsonElement section))
         {
             return result;
         }
@@ -114,7 +114,7 @@ internal sealed class ModelSelectionOperation(string root, ModelSelectionQuery q
             throw new FleetException($"{name} must be an object of role to value", "invalid_params");
         }
 
-        foreach (var property in section.EnumerateObject())
+        foreach (JsonProperty property in section.EnumerateObject())
         {
             result[property.Name] = property.Value.ValueKind == JsonValueKind.String
                 ? property.Value.GetString()!
@@ -143,7 +143,7 @@ internal sealed class AtomicConfigWriter(IFleetFileSystem files) : IEngineConfig
     public void Replace(string root, ModelSelectionEdit edit)
     {
         var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
-        var document = Read(path);
+        JsonObject document = Read(path);
         document["agent_models"] = Section(edit.AgentModels);
         document["review_models"] = Section(edit.ReviewModels);
         document["effort_pins"] = Section(edit.EffortPins);
@@ -170,7 +170,7 @@ internal sealed class AtomicConfigWriter(IFleetFileSystem files) : IEngineConfig
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new JsonObject();
+            return [];
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -191,9 +191,9 @@ internal sealed class AtomicConfigWriter(IFleetFileSystem files) : IEngineConfig
     private static JsonObject Section(IReadOnlyDictionary<string, string> values)
     {
         var section = new JsonObject();
-        foreach (var (key, value) in values.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+        foreach (KeyValuePair<string, string> pair in values.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
         {
-            section[key] = value;
+            section[pair.Key] = pair.Value;
         }
 
         return section;

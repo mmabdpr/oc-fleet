@@ -62,8 +62,8 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
     private const string UnreadableKey = "unreadable";
 
     private readonly object _gate = new();
-    private readonly Dictionary<string, RootState> _roots = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, PinState> _pins = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RootState> _roots = [with(StringComparer.Ordinal)];
+    private readonly Dictionary<string, PinState> _pins = [with(StringComparer.Ordinal)];
 
     public FleetConfigLoader(IFleetFileSystem files)
         : this(files, new NullConfigReloadLog())
@@ -76,7 +76,7 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
     {
         lock (_gate)
         {
-            return _pins.TryGetValue(root, out var pin) ? pin.Resolve() : Refresh(root);
+            return _pins.TryGetValue(root, out PinState? pin) ? pin.Resolve() : Refresh(root);
         }
     }
 
@@ -84,7 +84,7 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
     {
         lock (_gate)
         {
-            if (_pins.TryGetValue(root, out var existing))
+            if (_pins.TryGetValue(root, out PinState? existing))
             {
                 existing.Depth++;
                 return new PinScope(this, root);
@@ -112,7 +112,7 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
     {
         lock (_gate)
         {
-            var pin = _pins[root];
+            PinState pin = _pins[root];
             if (--pin.Depth == 0)
             {
                 _pins.Remove(root);
@@ -122,26 +122,17 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
 
     private ConfigSnapshot Refresh(string root)
     {
-        var path = Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
-        _roots.TryGetValue(root, out var state);
+        var path = ConfigPath(root);
+        _roots.TryGetValue(root, out RootState? state);
         string? text;
         string key;
         try
         {
-            text = ReadText(path);
-            key = text is null ? AbsentKey : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+            (text, key) = ReadConfig(path);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // Repeated failures of the same kind are one observation, not one per request.
-            return state?.ObservedKey == UnreadableKey
-                ? Current(state)
-                : Reject(
-                    root,
-                    state,
-                    UnreadableKey,
-                    ConfigRejection.Unreadable,
-                    $"cannot read fleet config {path}: {exception.Message}");
+            return RejectUnreadable(root, state, path, exception);
         }
 
         if (state is not null && state.ObservedKey == key)
@@ -156,6 +147,32 @@ internal sealed class FleetConfigLoader(IFleetFileSystem files, IConfigReloadLog
             return state.Good;
         }
 
+        return Publish(root, state, path, text, key);
+    }
+
+    private static string ConfigPath(string root) =>
+        Path.Combine(root, FleetRoot.FleetDir, FleetRoot.ConfigName);
+
+    private (string? Text, string Key) ReadConfig(string path)
+    {
+        var text = ReadText(path);
+        var key = text is null ? AbsentKey : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        return (text, key);
+    }
+
+    private ConfigSnapshot RejectUnreadable(string root, RootState? state, string path, Exception exception) =>
+        // Repeated failures of the same kind are one observation, not one per request.
+        state?.ObservedKey == UnreadableKey
+            ? Current(state)
+            : Reject(
+                root,
+                state,
+                UnreadableKey,
+                ConfigRejection.Unreadable,
+                $"cannot read fleet config {path}: {exception.Message}");
+
+    private ConfigSnapshot Publish(string root, RootState? state, string path, string? text, string key)
+    {
         FleetConfig config;
         try
         {

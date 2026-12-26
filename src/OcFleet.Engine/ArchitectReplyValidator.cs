@@ -8,7 +8,7 @@ namespace OcFleet.Engine;
 /// a task only after it passes, so limits and required sections are enforced
 /// by the engine instead of by prompt wording.
 /// </summary>
-internal static class ArchitectReplyValidator
+internal static partial class ArchitectReplyValidator
 {
     /// <summary>Maximum number of lines in one architect decision.</summary>
     internal const int MaxLines = 40;
@@ -41,17 +41,17 @@ internal static class ArchitectReplyValidator
         ["Makefile", "Dockerfile", "LICENSE", "README", "none", "n/a"];
 
     /// <summary>A lowercase file extension; "OcFleet.Core" is a directory name, "a.cs" a file.</summary>
-    private static readonly Regex FileExtension =
-        new(@"\.[a-z0-9]{1,8}$", RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\.[a-z0-9]{1,8}$", RegexOptions.CultureInvariant)]
+    private static partial Regex FileExtension();
 
-    private static readonly Regex SectionHeader =
-        new(@"^[A-Z][A-Z_/-]*:", RegexOptions.CultureInvariant);
+    [GeneratedRegex("^[A-Z][A-Z_/-]*:", RegexOptions.CultureInvariant)]
+    private static partial Regex SectionHeader();
 
-    private static readonly Regex Placeholder =
-        new(@"(?<![A-Za-z0-9_])<[^<>\n]+>", RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"(?<![A-Za-z0-9_])<[^<>\n]+>", RegexOptions.CultureInvariant)]
+    private static partial Regex Placeholder();
 
-    private static readonly Regex ChoiceList =
-        new(@"\S \| \S", RegexOptions.CultureInvariant);
+    [GeneratedRegex(@"\S \| \S", RegexOptions.CultureInvariant)]
+    private static partial Regex ChoiceList();
 
     /// <summary>Reports whether a checkpoint note records an architect decision.</summary>
     internal static bool IsDecision(string note) =>
@@ -210,7 +210,7 @@ internal static class ArchitectReplyValidator
         }
 
         var name = entry[(entry.LastIndexOf('/') + 1)..];
-        return !FileExtension.IsMatch(name)
+        return !FileExtension().IsMatch(name)
             && Array.IndexOf(ExtensionlessEntries, name) < 0
             && Array.IndexOf(ExtensionlessEntries, entry) < 0;
     }
@@ -219,12 +219,12 @@ internal static class ArchitectReplyValidator
     {
         for (var index = 0; index < lines.Length; index++)
         {
-            if (Placeholder.IsMatch(lines[index]))
+            if (Placeholder().IsMatch(lines[index]))
             {
                 errors.Add($"line {index + 1} still contains an unresolved <...> placeholder");
             }
 
-            if (ChoiceList.IsMatch(lines[index]))
+            if (ChoiceList().IsMatch(lines[index]))
             {
                 errors.Add($"line {index + 1} still contains a pipe-separated choice list; keep one value");
             }
@@ -243,7 +243,7 @@ internal static class ArchitectReplyValidator
         }
 
         var body = new StringBuilder(lines[index][prefix.Length..]);
-        for (var next = index + 1; next < lines.Length && !SectionHeader.IsMatch(lines[next]); next++)
+        for (var next = index + 1; next < lines.Length && !SectionHeader().IsMatch(lines[next]); next++)
         {
             body.Append('\n').Append(lines[next]);
         }

@@ -125,7 +125,7 @@ internal sealed class RequestLifecycle
     internal void Started(IEngineLog log, OperationContext operation, string method, long now)
     {
         startedEntry = new BusyRequest(method, now);
-        var timing = RequestLifecycleTracker.MeasureStart(receivedAt, now, tracker.Busy);
+        RequestStartTiming timing = RequestLifecycleTracker.MeasureStart(receivedAt, now, tracker.Busy);
         queueWaitMs = timing.QueueWaitMs;
         log.RequestStarted(operation, Id, method, timing.QueueWaitMs, timing.BusyMethod, timing.BusyAgeMs);
     }
