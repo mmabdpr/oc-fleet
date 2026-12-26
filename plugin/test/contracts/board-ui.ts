@@ -1069,23 +1069,35 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const rendered = subject.renderDetail(detailModel, handlers)
 
             // Assert
-            assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.text, "ready · P2 · M/risky")
+            assert.deepEqual(
+                [
+                    "fleet-detail-status",
+                    "fleet-detail-chip-priority",
+                    "fleet-detail-chip-size",
+                    "fleet-detail-chip-risk",
+                ].map((key) => findUiNode(rendered.node, key)?.text),
+                ["ready", "P2", "M", "risky"],
+            )
             assert.equal(
                 findUiNode(rendered.node, "fleet-detail-review-summary")?.text,
                 "1/2 approvals · verification required",
             )
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-0")?.text, "Priority: P2")
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-4")?.text, "Owner: worker")
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-5")?.text, "Lease: 2026-01-02 03:04:05")
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-10")?.text, "Head: —")
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-12")?.text, "Touches: plugin/gui")
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-14")?.text, "Remote reference: #24")
+            const pair = (index: number) => [
+                findUiNode(rendered.node, `fleet-detail-meta-label-${index}`)?.text,
+                findUiNode(rendered.node, `fleet-detail-meta-value-${index}`)?.text,
+            ]
+            assert.deepEqual(pair(0), ["Priority", "P2"])
+            assert.deepEqual(pair(4), ["Owner", "worker"])
+            assert.deepEqual(pair(5), ["Lease", "2026-01-02 03:04:05"])
+            assert.deepEqual(pair(10), ["Head", "—"])
+            assert.equal(findUiNode(rendered.node, "fleet-detail-touch-0")?.text, "• plugin/gui")
+            assert.deepEqual(pair(14), ["Remote reference", "#24"])
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-task")?.text, "Task")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-timeline")?.text, "Timeline")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-code")?.text, "Code")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-tracking")?.text, "Tracking")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-99"), undefined)
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-label-3")?.text, "Parent:")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-label-3")?.text, "Parent")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-link-3")?.props.text, "T-0000")
             assert.equal(
                 findUiNode(rendered.node, "fleet-detail-link-dependencies-0")?.props.text,
@@ -1108,11 +1120,11 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-detail-title")?.props.size, 16)
             assert.equal(findUiNode(rendered.node, "fleet-detail-title")?.props.weight, 600)
             assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.props.size, 12)
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-0")?.props.size, 12)
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-0")?.props.color, "text-base")
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-2")?.props.color, "status-danger")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-value-0")?.props.size, 12)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-value-0")?.props.color, "text-base")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-value-2")?.props.color, "status-danger")
             assert.equal(findUiNode(rendered.node, "fleet-detail-status")?.props.color, "#d19a66")
-            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-task")?.props.color, "text-weak")
+            assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-task")?.props.color, "text-base")
             assert.equal(findUiNode(rendered.node, "fleet-detail-meta-group-task")?.props.weight, 600)
             assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.props.size, 13)
             assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.props.weight, 600)
@@ -1420,6 +1432,55 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
+        name: "renders checkpoint entries, description lines, and touches as separate items",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const model = modelFor({
+                rules: closedRules,
+                glossary: closedGlossary,
+                detail: {
+                    id: "T-0009",
+                    history: [],
+                    loading: false,
+                    error: "",
+                    task: {
+                        id: "T-0009",
+                        title: "Sparse task",
+                        status: "ready",
+                        priority: 3,
+                        body: "First paragraph\n\nSecond paragraph",
+                        checkpoint: "unstamped note\n[2026-01-02T03:04:05Z] Stamped note",
+                        touches: ["a.ts", "b.ts"],
+                    },
+                },
+            })
+
+            // Act
+            const rendered = subject.renderDetail(model, handlers)
+
+            // Assert
+            const text = (key: string) => findUiNode(rendered.node, key)?.text
+            assert.deepEqual(
+                [0, 1, 2].map((index) => text(`fleet-detail-line-description-${index}`)),
+                ["First paragraph", " ", "Second paragraph"],
+            )
+            assert.deepEqual([text("fleet-detail-touch-0"), text("fleet-detail-touch-1")], ["• a.ts", "• b.ts"])
+            assert.deepEqual(
+                [0, 1].map((index) => [
+                    text(`fleet-detail-checkpoint-time-${index}`),
+                    text(`fleet-detail-checkpoint-line-${index}-0`),
+                ]),
+                [
+                    ["No timestamp", "unstamped note"],
+                    ["2026-01-02 03:04:05", "Stamped note"],
+                ],
+            )
+            assert.equal(findUiNode(rendered.node, "fleet-detail-section-acceptance"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-section-dependencies"), undefined)
+        },
+    },
+    {
         name: "wraps detail content inside its container",
         run(_t, subject) {
             // Arrange
@@ -1431,9 +1492,20 @@ const cases: ContractCase<BoardUiSubject>[] = [
             // Assert
             assert.equal(findUiNode(rendered.node, "fleet-detail")?.props.minW, 0)
             assert.equal(findUiNode(rendered.node, "fleet-detail")?.props.shrink, true)
-            assert.equal(findUiNode(rendered.node, "fleet-detail-header")?.props.wrap, true)
-            assert.equal(findUiNode(rendered.node, "fleet-detail-header")?.props.minW, 0)
+            const header = findUiNode(rendered.node, "fleet-detail-header")
+            assert.equal(header?.props.wrap, undefined)
+            assert.equal(header?.props.minW, 0)
+            assert.deepEqual(
+                uiNodes(header)
+                    .filter((node) => node !== header)
+                    .map((node) => node.props.key),
+                ["fleet-detail-title", "fleet-detail-back", "fleet-detail-refresh", "fleet-detail-close"],
+            )
             assert.equal(findUiNode(rendered.node, "fleet-detail-title")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-detail-title")?.props.grow, 1)
+            for (const action of ["back", "refresh", "close"]) {
+                assert.equal(findUiNode(rendered.node, `fleet-detail-${action}`)?.props.shrink, false)
+            }
             assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.props.w, "full")
             assert.equal(findUiNode(rendered.node, "fleet-detail-section-sync")?.props.wrap, true)
             assert.equal(findUiNode(rendered.node, "fleet-attachment-att1")?.props.wrap, true)

@@ -824,3 +824,42 @@ export function createBoardFetch(port: BoardDataPort): BoardFetch {
         })
     }
 }
+
+const RICH_DETAIL_ACCEPTANCE = Array.from({ length: 30 }, (_, index) => `Acceptance line ${index}`).join("\n")
+
+const RICH_DETAIL_CHECKPOINT = [
+    "",
+    "[2026-01-02T03:04:05Z] Planned the change",
+    ...Array.from({ length: 8 }, (_, index) => `Planning note ${index}`),
+    "NEXT: write the failing test",
+    "",
+    "[2026-01-02T04:05:06Z] Implemented the change",
+    "NEXT: run the gates",
+    "",
+    "[2026-01-02T05:06:07Z] Gates are green",
+].join("\n")
+
+/**
+ * Populated board whose "Backlog beta" detail carries every optional field, with
+ * acceptance and checkpoint text far taller than the dialog.
+ */
+export function createRichDetailPort(): BoardDataPort {
+    const base = createBoardDataPort()
+    return {
+        ...base,
+        call(method, params) {
+            const result = base.call(method, params)
+            if (method !== "show" || params?.id !== "T-0102") return result
+            return {
+                ...(result as BoardTask),
+                title: "Backlog beta with a deliberately long title that has to wrap beside the dialog actions",
+                body: "Rich description first line\nRich description second line",
+                acceptance: RICH_DETAIL_ACCEPTANCE,
+                checkpoint: RICH_DETAIL_CHECKPOINT,
+                touches: ["plugin/gui/view.js", "plugin/gui/board-model.js", "plugin/test/board-model.test.ts"],
+                deps: ["T-0101", "T-0201"],
+                reviews: [{ verdict: "APPROVE", model_family: "primary", summary: "Reads well" }],
+            }
+        },
+    }
+}

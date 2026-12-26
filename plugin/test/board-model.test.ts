@@ -1012,7 +1012,7 @@ unitCases("detailMetaGroups", (item: BoardTask) => model.detailMetaGroups(item, 
                 rows: [
                     { id: "head", label: "Head", value: "—", linkId: "" },
                     { id: "branch", label: "Branch", value: "—", linkId: "" },
-                    { id: "touches", label: "Touches", value: "a.ts", linkId: "" },
+                    { id: "touches", label: "Touches", value: "a.ts", linkId: "", items: ["a.ts"] },
                 ],
             },
             {
@@ -1057,7 +1057,7 @@ unitCases("detailMetaGroups", (item: BoardTask) => model.detailMetaGroups(item, 
                 rows: [
                     { id: "head", label: "Head", value: "—", linkId: "" },
                     { id: "branch", label: "Branch", value: "—", linkId: "" },
-                    { id: "touches", label: "Touches", value: "—", linkId: "" },
+                    { id: "touches", label: "Touches", value: "—", linkId: "", items: [] },
                 ],
             },
             {
@@ -1529,6 +1529,89 @@ const fullDetailTask = task("T-0001", {
     })),
 })
 
+unitCases(
+    "detailSections checkpoint timeline",
+    (checkpoint: string): unknown =>
+        model.detailSections(task("T-0001", { checkpoint }), []).find((section) => section.key === "checkpoint"),
+    [
+        {
+            name: "splits a multi-entry log after leading blank lines into timestamped entries",
+            input: "\n[2026-01-02T03:04:05Z] First step\nmore detail\n\n[2026-01-02T05:06:07Z] Second step\n",
+            expected: {
+                key: "checkpoint",
+                title: "Checkpoint timeline",
+                entries: [
+                    { at: "2026-01-02 03:04:05", lines: ["First step", "more detail"] },
+                    { at: "2026-01-02 05:06:07", lines: ["Second step"] },
+                ],
+            },
+        },
+        {
+            name: "keeps CRLF entries separate and strips carriage returns from a multiline note",
+            input: "[2026-01-02T03:04:05Z] first\n[2026-01-02T05:06:07Z] multi\r\nline\r\n[2026-01-02T07:08:09Z] last",
+            expected: {
+                key: "checkpoint",
+                title: "Checkpoint timeline",
+                entries: [
+                    { at: "2026-01-02 03:04:05", lines: ["first"] },
+                    { at: "2026-01-02 05:06:07", lines: ["multi", "line"] },
+                    { at: "2026-01-02 07:08:09", lines: ["last"] },
+                ],
+            },
+        },
+        {
+            name: "keeps text before the first stamp, and unstamped text, without a time",
+            input: "  \nfree note\n\nsecond paragraph\n[2026-01-02T03:04:05Z] stamped",
+            expected: {
+                key: "checkpoint",
+                title: "Checkpoint timeline",
+                entries: [
+                    { at: "", lines: ["free note", "", "second paragraph"] },
+                    { at: "2026-01-02 03:04:05", lines: ["stamped"] },
+                ],
+            },
+        },
+        {
+            name: "keeps a stamped entry that has no text",
+            input: "[2026-01-02T03:04:05Z]",
+            expected: {
+                key: "checkpoint",
+                title: "Checkpoint timeline",
+                entries: [{ at: "2026-01-02 03:04:05", lines: [] }],
+            },
+        },
+        { name: "omits the section for a checkpoint of blank lines", input: "\n  \n", expected: undefined },
+    ],
+)
+
+unitCases(
+    "detailModel chips",
+    (overrides: Partial<BoardTask>): unknown =>
+        (
+            model.detailModel(
+                { id: "T-0001", task: task("T-0001", overrides), history: [], loading: false, error: "" },
+                [],
+            ) as unknown as { chips: unknown }
+        ).chips,
+    [
+        {
+            name: "states status, priority, size, and risk",
+            input: { status: "blocked", priority: 7, size: "L", risk: "risky" },
+            expected: [
+                { id: "status", value: "blocked", color: "#e06c75" },
+                { id: "priority", value: "P7", color: "text-base" },
+                { id: "size", value: "L", color: "text-base" },
+                { id: "risk", value: "risky", color: "status-danger" },
+            ],
+        },
+        {
+            name: "omits a chip whose value is blank",
+            input: { status: "ready", priority: Number.NaN, size: "\u200b", risk: "" },
+            expected: [{ id: "status", value: "ready", color: "#d19a66" }],
+        },
+    ],
+)
+
 test("detailSections renders every optional section and trims activity to the latest ten events", () => {
     // Arrange
     const full = fullDetailTask
@@ -1542,8 +1625,6 @@ test("detailSections renders every optional section and trims activity to the la
         sections.map((section) => section.key),
         [
             "blocked",
-            "acceptance",
-            "checkpoint",
             "description",
             "dependencies",
             "children",
@@ -1551,6 +1632,8 @@ test("detailSections renders every optional section and trims activity to the la
             "verification",
             "delivery",
             "sync",
+            "acceptance",
+            "checkpoint",
             "attachments",
             "events",
         ],

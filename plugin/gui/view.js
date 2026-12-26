@@ -41,7 +41,7 @@ function headingTxt(ui, key, content) {
     return blockTxt(ui, key, content, 13, "text-base", { weight: 600 })
 }
 
-function btn(ui, view, key, label, variant, disabled, loading, onPress) {
+function btn(ui, view, key, label, variant, disabled, loading, onPress, extra) {
     return ui.button({
         key,
         text: label,
@@ -52,6 +52,7 @@ function btn(ui, view, key, label, variant, disabled, loading, onPress) {
         disabled,
         loading,
         onPress: view.Handler(onPress),
+        ...extra,
     })
 }
 
@@ -574,99 +575,162 @@ function glossaryNode(ui, view, glossary, handlers) {
     )
 }
 
-function detailNode(ui, view, detail, handlers) {
-    const pinned = [
-        ui.row(
-            {
-                key: "fleet-detail-header",
-                w: "full",
-                minW: 0,
-                shrink: true,
-                gap: 6,
-                align: "center",
-                wrap: true,
-            },
-            [
-                txt(ui, "fleet-detail-title", detail.title, 16, "text-base", { weight: 600 }),
-                btn(ui, view, "fleet-detail-back", "Back", "ghost", !detail.canBack, false, handlers.backDetail),
+// Page order. "@" names a metadata group; the rest are section keys.
+const DETAIL_ORDER = Object.freeze([
+    "blocked",
+    "description",
+    "@task",
+    "dependencies",
+    "children",
+    "reviews",
+    "verification",
+    "@timeline",
+    "@code",
+    "@tracking",
+    "delivery",
+    "sync",
+    "acceptance",
+    "checkpoint",
+    "events",
+])
+
+// An empty text node has no height, so a blank line keeps one space.
+function lineTxt(ui, key, line, extra) {
+    return blockTxt(ui, key, line === "" ? " " : line, 12, "text-base", extra)
+}
+
+function chipsRow(ui, chips) {
+    return ui.row(
+        { key: "fleet-detail-chips", w: "full", minW: 0, gap: 6, align: "center", wrap: true },
+        chips.map((chip) =>
+            ui.row(
+                {
+                    key: `fleet-detail-chip-box-${chip.id}`,
+                    minW: 0,
+                    pad: 3,
+                    border: "border-weak",
+                    radius: 4,
+                    align: "center",
+                },
+                [
+                    txt(
+                        ui,
+                        chip.id === "status" ? "fleet-detail-status" : `fleet-detail-chip-${chip.id}`,
+                        chip.value,
+                        12,
+                        chip.color,
+                    ),
+                ],
+            ),
+        ),
+    )
+}
+
+function metaValue(ui, view, detail, row, handlers) {
+    const key = `fleet-detail-meta-value-${row.index}`
+    if (row.linkId) {
+        return btn(ui, view, `fleet-detail-meta-link-${row.index}`, row.value, "ghost", false, false, () =>
+            handlers.openLinkedTask(row.linkId),
+        )
+    }
+    if (row.items && row.items.length > 0) {
+        return ui.col(
+            { key, minW: 0, grow: 1, shrink: true, gap: 2 },
+            row.items.map((item, index) => lineTxt(ui, `fleet-detail-touch-${index}`, `• ${item}`)),
+        )
+    }
+    const color = row.id === "risk" ? detail.riskTone : "text-base"
+    return txt(ui, key, row.value, 12, color, { grow: 1 })
+}
+
+function metaGroupNodes(ui, view, detail, group, handlers) {
+    return [
+        headingTxt(ui, `fleet-detail-meta-group-${group.id}`, group.title),
+        ...group.rows.map((row) =>
+            ui.row({ key: `fleet-detail-meta-${row.index}`, w: "full", minW: 0, gap: 8, align: "start" }, [
+                txt(ui, `fleet-detail-meta-label-${row.index}`, row.label, 12, "text-weak", {
+                    w: 130,
+                    shrink: false,
+                }),
+                metaValue(ui, view, detail, row, handlers),
+            ]),
+        ),
+    ]
+}
+
+function checkpointNode(ui, entry, index) {
+    return ui.col(
+        {
+            key: `fleet-detail-checkpoint-${index}`,
+            w: "full",
+            minW: 0,
+            gap: 2,
+            pad: 6,
+            border: "border-weak",
+            radius: 4,
+        },
+        [
+            blockTxt(ui, `fleet-detail-checkpoint-time-${index}`, entry.at || "No timestamp", 11, "text-weak", {
+                weight: 600,
+            }),
+            ...entry.lines.map((line, at) => lineTxt(ui, `fleet-detail-checkpoint-line-${index}-${at}`, line)),
+        ],
+    )
+}
+
+function sectionNodes(ui, view, section, handlers) {
+    const heading = headingTxt(ui, `fleet-detail-section-${section.key}`, section.title)
+    if (section.entries) return [heading, ...section.entries.map((entry, index) => checkpointNode(ui, entry, index))]
+    if (section.links) {
+        return [
+            heading,
+            ...section.links.map((link, index) =>
                 btn(
                     ui,
                     view,
-                    "fleet-detail-refresh",
-                    "Refresh",
+                    `fleet-detail-link-${section.key}-${index}`,
+                    `${link.id} · ${link.title} (${link.status})`,
                     "ghost",
                     false,
-                    detail.loading,
-                    handlers.refreshDetail,
+                    false,
+                    () => handlers.openLinkedTask(link.id),
                 ),
-                btn(ui, view, "fleet-detail-close", "Close", "ghost", false, false, handlers.closeDetail),
-            ],
-        ),
+            ),
+        ]
+    }
+    return [
+        heading,
+        ...section.lines.map((line, index) => lineTxt(ui, `fleet-detail-line-${section.key}-${index}`, line)),
+    ]
+}
+
+function detailNode(ui, view, detail, handlers) {
+    const action = (key, label, disabled, loading, onPress) =>
+        btn(ui, view, key, label, "ghost", disabled, loading, onPress, { shrink: false })
+    // One row that never wraps: the title takes the free width and wraps inside
+    // it, so a long title cannot push an action onto its own line.
+    const pinned = [
+        ui.row({ key: "fleet-detail-header", w: "full", minW: 0, gap: 6, align: "center" }, [
+            txt(ui, "fleet-detail-title", detail.title, 16, "text-base", { weight: 600, grow: 1 }),
+            action("fleet-detail-back", "Back", !detail.canBack, false, handlers.backDetail),
+            action("fleet-detail-refresh", "Refresh", false, detail.loading, handlers.refreshDetail),
+            action("fleet-detail-close", "Close", false, false, handlers.closeDetail),
+        ]),
     ]
     const children = []
     if (detail.loading) children.push(blockTxt(ui, "fleet-detail-loading", "Loading task…", 12, "text-weak"))
     if (detail.error) children.push(blockTxt(ui, "fleet-detail-error", detail.error, 12, "status-danger"))
-    if (detail.statusLine) {
-        children.push(blockTxt(ui, "fleet-detail-status", detail.statusLine, 12, detail.statusColor))
-    }
+    if (detail.chips.length > 0) children.push(chipsRow(ui, detail.chips))
     if (detail.reviewSummary) {
         children.push(blockTxt(ui, "fleet-detail-review-summary", detail.reviewSummary, 12, "text-weak"))
     }
-    detail.metaGroups.forEach((group) => {
-        children.push(
-            blockTxt(ui, `fleet-detail-meta-group-${group.id}`, group.title, 12, "text-weak", { weight: 600 }),
-        )
-        group.rows.forEach((row) => {
-            const index = row.index
-            if (row.linkId) {
-                children.push(
-                    ui.row(
-                        {
-                            key: `fleet-detail-meta-${index}`,
-                            w: "full",
-                            minW: 0,
-                            shrink: true,
-                            gap: 4,
-                            align: "center",
-                            wrap: true,
-                        },
-                        [
-                            txt(ui, `fleet-detail-meta-label-${index}`, `${row.label}:`, 12, "text-weak"),
-                            btn(ui, view, `fleet-detail-meta-link-${index}`, row.value, "ghost", false, false, () =>
-                                handlers.openLinkedTask(row.linkId),
-                            ),
-                        ],
-                    ),
-                )
-            } else {
-                const color = row.id === "risk" ? detail.riskTone : "text-base"
-                children.push(blockTxt(ui, `fleet-detail-meta-${index}`, `${row.label}: ${row.value}`, 12, color))
-            }
-        })
-    })
-    for (const section of detail.sections) {
-        if (section.key === "attachments") continue
-        children.push(headingTxt(ui, `fleet-detail-section-${section.key}`, section.title))
-        if (section.links && section.links.length > 0) {
-            section.links.forEach((link, index) => {
-                children.push(
-                    btn(
-                        ui,
-                        view,
-                        `fleet-detail-link-${section.key}-${index}`,
-                        `${link.id} · ${link.title} (${link.status})`,
-                        "ghost",
-                        false,
-                        false,
-                        () => handlers.openLinkedTask(link.id),
-                    ),
-                )
-            })
-        } else {
-            section.lines.forEach((line, index) => {
-                children.push(blockTxt(ui, `fleet-detail-line-${section.key}-${index}`, line, 12, "text-base"))
-            })
-        }
+    const sections = new Map(detail.sections.map((section) => [section.key, section]))
+    const groups = new Map(detail.metaGroups.map((group) => [`@${group.id}`, group]))
+    for (const key of DETAIL_ORDER) {
+        const group = groups.get(key)
+        const section = sections.get(key)
+        if (group) children.push(...metaGroupNodes(ui, view, detail, group, handlers))
+        if (section) children.push(...sectionNodes(ui, view, section, handlers))
     }
     const attachments = detail.attachments
     children.push(

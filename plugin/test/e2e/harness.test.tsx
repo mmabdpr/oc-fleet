@@ -11,6 +11,7 @@ import {
     boardRpcOutput,
     createBoardDataPort,
     createBoardFetch,
+    createRichDetailPort,
     createWorkflowBoardPort,
     type BoardDataPort,
     type WorkflowBoardSnapshot,
@@ -932,6 +933,96 @@ describe("deterministic board data port (state-based unit tests)", () => {
 
         // Assert
         expect(result).toEqual({ content_base64: "" })
+    })
+})
+
+describe("rich task detail fixture (state-based unit tests)", () => {
+    it("serves every rich detail field for the selected task", () => {
+        // Arrange
+        const port = createRichDetailPort()
+
+        // Act
+        const result = port.call("show", { id: "T-0102" }) as {
+            title: string
+            body: string
+            acceptance: string
+            checkpoint: string
+            touches: string[]
+            deps: string[]
+            reviews: Array<{ verdict: string; model_family: string; summary: string }>
+        }
+
+        // Assert
+        expect(result.title).toBe(
+            "Backlog beta with a deliberately long title that has to wrap beside the dialog actions",
+        )
+        expect(result.body).toBe("Rich description first line\nRich description second line")
+        expect(result.acceptance).toContain("Acceptance line 29")
+        expect(result.touches).toEqual([
+            "plugin/gui/view.js",
+            "plugin/gui/board-model.js",
+            "plugin/test/board-model.test.ts",
+        ])
+        expect(result.deps).toEqual(["T-0101", "T-0201"])
+        expect(result.reviews).toEqual([{ verdict: "APPROVE", model_family: "primary", summary: "Reads well" }])
+        const positions = ["2026-01-02T03:04:05Z", "2026-01-02T04:05:06Z", "2026-01-02T05:06:07Z"].map((stamp) =>
+            result.checkpoint.indexOf(stamp),
+        )
+        expect(positions.every((position) => position >= 0)).toBe(true)
+        expect(positions).toEqual([...positions].sort((left, right) => left - right))
+    })
+
+    it("preserves the base attachment metadata on the rich task", () => {
+        // Arrange
+        const base = createBoardDataPort()
+        const rich = createRichDetailPort()
+        const expected = base.call("show", { id: "T-0102" }) as {
+            attachments: unknown
+            attachment_count: number
+        }
+
+        // Act
+        const result = rich.call("show", { id: "T-0102" }) as { attachments: unknown; attachment_count: number }
+
+        // Assert
+        expect(result.attachments).toEqual(expected.attachments)
+        expect(result.attachment_count).toBe(expected.attachment_count)
+    })
+
+    it("delegates unrelated methods for the rich task id to the base port", () => {
+        // Arrange
+        const port = createRichDetailPort()
+
+        // Act
+        const result = port.call("open_attachment", { id: "T-0102", attachment_id: "A-0102-1" })
+
+        // Assert
+        expect(result).toEqual({ content_base64: "" })
+    })
+
+    it("serves another task id from the base board port", () => {
+        // Arrange
+        const port = createRichDetailPort()
+
+        // Act
+        const result = port.call("show", { id: "T-0101" }) as { id: string; title: string; body?: string }
+
+        // Assert
+        expect(result.id).toBe("T-0101")
+        expect(result.title).toBe("Backlog alpha")
+        expect(result.body).toBeUndefined()
+    })
+
+    it("serves the base board fallback task when show has no id", () => {
+        // Arrange
+        const port = createRichDetailPort()
+
+        // Act
+        const result = port.call("show") as { id: string; body?: string }
+
+        // Assert
+        expect(result.id).toBe("T-0101")
+        expect(result.body).toBeUndefined()
     })
 })
 

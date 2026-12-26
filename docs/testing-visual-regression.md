@@ -125,6 +125,15 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   layout; board dialog and columns absent in the Inbox scenario). Host dismissal
   tests verify `onDismiss` clears the detail state, removes the overlay, and
   restores the board popup in the narrow layout.
+- **Task detail opens on its description, with one header row.** When the dialog
+  opens, the description is visible without scrolling, and the title, Back,
+  Refresh, and Close share one row even when the title wraps.
+  `desktop-workflow.test.tsx` asserts both in the sidebar, popup, and Inbox
+  layouts against a task with a long acceptance list and checkpoint log, and
+  separately wheel-scrolls the dialog to its last attachment. Earlier checks read
+  field text and confirmed the overlay existed, but not where anything sat, so
+  they passed while the description opened below the visible dialog area and the
+  header actions wrapped away from the title.
 - **Risk and size badges use reviewed semantic tokens.** The semantic host
   risk-tone mapping resolves standard risk to `status-info`
   (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),

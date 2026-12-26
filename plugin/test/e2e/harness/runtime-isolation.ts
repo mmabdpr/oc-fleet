@@ -72,14 +72,37 @@ export function readSystemFile(path: string): string | undefined {
     }
 }
 
+/** Explicit executable and arguments for one kernel-fact process query. */
+export type ProcessCommand = {
+    executable: string
+    args: readonly string[]
+}
+
+/** Injectable process runner used to read kernel facts without a shell. */
+export type ProcessRunner = (command: ProcessCommand) => string
+
+/** Live kernel query: the fixed system sysctl executable and its arguments. */
+const SYSTEM_SYSCTL_QUERY: ProcessCommand = {
+    executable: "/usr/sbin/sysctl",
+    args: ["-n", "kern.hv_vmm_present"],
+}
+
+function runProcess(command: ProcessCommand): string {
+    return execFileSync(command.executable, [...command.args], { encoding: "utf8" })
+}
+
 /**
- * Reads `kern.hv_vmm_present` from the macOS kernel. The sysctl executable is
- * injectable so the state-based unit test can exercise both the virtualized
- * and bare-metal answers with a temporary fixture instead of the real host.
+ * Reads `kern.hv_vmm_present` from the macOS kernel. The executable and its
+ * arguments are injectable so tests can run non-executable fixture scripts
+ * through an explicit interpreter on filesystems without executable support;
+ * the live default still calls the fixed system sysctl executable directly.
  */
-export function readMacVirtualization(sysctl: string = "/usr/sbin/sysctl"): string | null {
+export function readMacVirtualization(
+    command: ProcessCommand = SYSTEM_SYSCTL_QUERY,
+    run: ProcessRunner = runProcess,
+): string | null {
     try {
-        const value = execFileSync(sysctl, ["-n", "kern.hv_vmm_present"], { encoding: "utf8" }).trim()
+        const value = run(command).trim()
         return value === "1" ? "hypervisor" : null
     } catch {
         return null
