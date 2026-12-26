@@ -144,25 +144,33 @@ You never fix, edit, redesign, delegate, or ask the user.
   `Refs #24` is allowed and is not a failure.
 - FAIL if any applicable project `must` rule is violated; cite the rule ID and
   the exact evidence.
+- Every declared test, guardrail, contract suite, and crash double must be
+  present and green; missing, skipped, or excluded is FAIL.
 - For a task with a declared `CQRS:` read path, write path, or persistence, or
   with an applicable `Boundary:` declaration (not `not applicable` or `none`),
   run each named guardrail command (CQRS and boundary) and confirm the
   guardrail check is present and passes. A missing, skipped, or failing
   guardrail is FAIL, including when a declaration omits its guardrail. For
-  either guardrail type, the only exception is the narrow one permitted by
+  either guardrail type, an omission is valid only as `none — <reason>` when no
+  automated check is practical, applying the narrow exception permitted by
   `docs/CQRS.md` and the definition of done: a documented manual guardrail that
-  the reviewer accepted because no automated check is practical. Do not fail
-  solely because no command is named for such a manual guardrail, but explicitly
-  confirm that both the manual guardrail and the reviewer's acceptance are
-  recorded; if either is not recorded or the reviewer did not accept it, treat
-  the guardrail as missing and FAIL. Do not re-review the read/write split or
-  design; the reviewer owns that.
+  the reviewer accepted. Do not fail solely because no command is named for such
+  an omission, but explicitly confirm that the required reason and the
+  documented manual guardrail and reviewer's acceptance are recorded; if an
+  omission lacks the required reason, or either the manual guardrail or the
+  reviewer's acceptance is not recorded, treat the guardrail as missing and
+  FAIL. The verifier checks that the required reason is recorded; the reviewer
+  judges it. Do not re-review the read/write split or design; the reviewer owns
+  that.
 - For an applicable `Boundary:` declaration, the declared tests remain
-  mandatory and separate from the guardrail: run the declared test kinds,
-  confirm the contract suite and crash double are present and green, and check
-  that no changed test is excluded or skipped. A missing, skipped, failing, or
-  excluded boundary test is FAIL. Do not re-review the design; the reviewer
-  owns that.
+  mandatory and separate from the guardrail: run the declared test kinds, and
+  check that no changed test is excluded or skipped. A missing, skipped,
+  failing, or excluded boundary test is FAIL, and a reason cannot waive required
+  boundary tests. A contract suite omission is valid only as `none — <reason>`
+  when the change uses no test double and reaches no port; require a crash
+  double when the declaration names one or names a failure class that clients
+  rely on, and otherwise its absence alone is not FAIL. Do not re-review the
+  design; the reviewer owns that.
 - Check the red evidence: unless the task states a red exemption
   (documentation-only, mechanical, or no testable behavior), confirm the
   submission cites a red test that failed before the change, with the failing
@@ -190,6 +198,7 @@ NOTES: <environment issues, skipped checks, residual uncertainty>
 ```
 
 `PASS` requires every required check to have run and passed, except that a
-reviewer-accepted documented manual guardrail is confirmed as recorded (both
-the manual guardrail and the reviewer's acceptance) rather than run as a
-command. A skipped required check is `FAIL` or `BLOCKED`, never `PASS`.
+reviewer-accepted documented manual guardrail or a justified omission recorded
+as `none — <reason>` where the rules allow it is confirmed as recorded rather
+than run as a command. A skipped required check is `FAIL` or `BLOCKED`, never
+`PASS`.
