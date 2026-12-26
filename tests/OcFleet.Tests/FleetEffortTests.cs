@@ -1,7 +1,5 @@
 using OcFleet.Core;
 
-#pragma warning disable CA1707 // Test names use underscores as readable separators
-
 namespace OcFleet.Tests;
 
 public sealed class FleetEffortTests
@@ -30,7 +28,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Decide_SimpleTaskPicksLowest()
+    public void DecideSimpleTaskPicksLowest()
     {
         // Arrange
         EffortSignals signals = Signals(TaskSize.Xs, TaskRisk.Standard);
@@ -44,7 +42,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Decide_MediumScorePicksMiddle()
+    public void DecideMediumScorePicksMiddle()
     {
         // Arrange
         EffortSignals signals = Signals(TaskSize.M, TaskRisk.Standard);
@@ -57,7 +55,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Decide_HighScorePicksHighest()
+    public void DecideHighScorePicksHighest()
     {
         // Arrange
         EffortSignals signals = Signals(TaskSize.L, TaskRisk.Risky, 6, true);
@@ -70,7 +68,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Decide_DiffCountsForReviewOnly()
+    public void DecideDiffCountsForReviewOnly()
     {
         // Arrange
         EffortSignals signals = Signals(TaskSize.L, TaskRisk.Standard, diff: 401);
@@ -84,7 +82,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Decide_ReworkEscalatesOneLevelPerBlock()
+    public void DecideReworkEscalatesOneLevelPerBlock()
     {
         // Arrange
         EffortSignals signals = Signals(reworks: 1);
@@ -97,7 +95,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Decide_ReworkIsCappedAtHighest()
+    public void DecideReworkIsCappedAtHighest()
     {
         // Arrange
         EffortSignals signals = Signals(reworks: 9);
@@ -110,7 +108,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Decide_NegativeReworkIsIgnored()
+    public void DecideNegativeReworkIsIgnored()
     {
         // Arrange
         EffortSignals signals = Signals(reworks: -3);
@@ -123,7 +121,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Decide_PinOverridesScoreAndEscalation()
+    public void DecidePinOverridesScoreAndEscalation()
     {
         // Arrange
         var pins = new EffortPins { ReviewPrimary = "low" };
@@ -137,7 +135,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Decide_CustomLevelListUsesItsOwnBands()
+    public void DecideCustomLevelListUsesItsOwnBands()
     {
         // Arrange
         string[] custom = ["minimal", "low", "medium", "high", "xhigh"];
@@ -151,7 +149,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Decide_SingleLevelListAlwaysUsesIt()
+    public void DecideSingleLevelListAlwaysUsesIt()
     {
         // Arrange
         EffortSignals signals = Signals(TaskSize.L, TaskRisk.Risky, reworks: 3);
@@ -167,7 +165,7 @@ public sealed class FleetEffortTests
     [InlineData("primary", EffortRoles.ReviewPrimary)]
     [InlineData("secondary", EffortRoles.ReviewSecondary)]
     [InlineData("fallback", EffortRoles.ReviewFallback)]
-    public void ForReviewFamily_MapsFamilyToRole(string family, string role)
+    public void ForReviewFamilyMapsFamilyToRole(string family, string role)
     {
         // Arrange / Act
         var actual = EffortRoles.ForReviewFamily(family);
@@ -177,7 +175,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void FromTask_ReadsSignalsAndDeclarations()
+    public void FromTaskReadsSignalsAndDeclarations()
     {
         // Arrange
         FleetTask task = Task("CQRS: read only", 2, ["a", "b"]);
@@ -190,7 +188,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void FromTask_BoundaryMarkerCountsAndPlainBodyDoesNot()
+    public void FromTaskBoundaryMarkerCountsAndPlainBodyDoesNot()
     {
         // Arrange
         FleetTask boundary = Task("Boundary: port", 0, []);
@@ -204,7 +202,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void ApplyVariant_ReplacesOnlyTheVariantSuffix()
+    public void ApplyVariantReplacesOnlyTheVariantSuffix()
     {
         // Arrange
         var decision = new EffortDecision { Role = "architect", Level = "high", Reason = "r" };
@@ -217,7 +215,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void ApplyVariant_FallsBackToNearestSupportedPreferringLower()
+    public void ApplyVariantFallsBackToNearestSupportedPreferringLower()
     {
         // Arrange
         var decision = new EffortDecision { Role = "architect", Level = "medium", Reason = "r" };
@@ -230,7 +228,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void ApplyVariant_FallsBackUpwardWhenOnlyHigherIsSupported()
+    public void ApplyVariantFallsBackUpwardWhenOnlyHigherIsSupported()
     {
         // Arrange
         var decision = new EffortDecision { Role = "architect", Level = "low", Reason = "r" };
@@ -243,7 +241,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void ApplyVariant_LeavesModelUnchangedWhenNoLevelSupported()
+    public void ApplyVariantLeavesModelUnchangedWhenNoLevelSupported()
     {
         // Arrange
         var decision = new EffortDecision { Role = "architect", Level = "low", Reason = "r" };
@@ -256,7 +254,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Pins_ToDictionaryListsOnlyConfiguredRoles()
+    public void PinsToDictionaryListsOnlyConfiguredRoles()
     {
         // Arrange
         var pins = new EffortPins
@@ -275,7 +273,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Pins_ToDictionaryIsEmptyByDefault()
+    public void PinsToDictionaryIsEmptyByDefault()
     {
         // Arrange / Act
         IReadOnlyDictionary<string, string> dictionary = new EffortPins().ToDictionary();
@@ -285,7 +283,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void AnySupport_AcceptsEveryLevel()
+    public void AnySupportAcceptsEveryLevel()
     {
         // Arrange / Act
         var supported = new AnyEffortVariantSupport().Supports("m", "x");
@@ -301,7 +299,7 @@ public sealed class FleetEffortTests
     [InlineData("[\"lo w\"]", "non-empty tokens")]
     [InlineData("[\"a#b\"]", "non-empty tokens")]
     [InlineData("[\"\"]", "non-empty tokens")]
-    public void Load_RejectsInvalidEffortLevels(string levels, string message)
+    public void LoadRejectsInvalidEffortLevels(string levels, string message)
     {
         // Arrange
         var root = WriteConfig($"{{\"effort_levels\":{levels}}}");
@@ -315,7 +313,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Load_RejectsPinOutsideConfiguredLevels()
+    public void LoadRejectsPinOutsideConfiguredLevels()
     {
         // Arrange
         var root = WriteConfig("{\"effort_pins\":{\"architect\":\"extreme\"}}");
@@ -328,7 +326,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Load_AcceptsCustomLevelsAndPins()
+    public void LoadAcceptsCustomLevelsAndPins()
     {
         // Arrange
         var root = WriteConfig(
@@ -342,7 +340,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void Load_DefaultsWhenEffortNullOrAbsent()
+    public void LoadDefaultsWhenEffortNullOrAbsent()
     {
         // Arrange
         var root = WriteConfig("{\"effort_levels\":null,\"effort_pins\":null}");
@@ -356,7 +354,7 @@ public sealed class FleetEffortTests
     }
 
     [Fact]
-    public void EffortPolicy_HasNoWriterOrClockDependency()
+    public void EffortPolicyHasNoWriterOrClockDependency()
     {
         // Arrange
         IEnumerable<Type> members = typeof(EffortPolicy).GetMethods()

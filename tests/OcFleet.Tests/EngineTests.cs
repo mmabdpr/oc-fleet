@@ -7,8 +7,6 @@ using OcFleet.Diagnostics;
 using OcFleet.Engine;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
-#pragma warning disable CA1707 // Test names use underscores as readable separators
-
 namespace OcFleet.Tests;
 
 /// <summary>
@@ -42,7 +40,7 @@ public sealed partial class EngineTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public async Task Host_NoInput_UsesCurrentDirectoryAndReturnsZero()
+    public async Task HostNoInputUsesCurrentDirectoryAndReturnsZero()
     {
         // Arrange
         var harness = new HostHarness();
@@ -60,7 +58,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_ParsesRootSeparateArgument()
+    public async Task HostParsesRootSeparateArgument()
     {
         // Arrange
         var harness = new HostHarness();
@@ -74,7 +72,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_ParsesRootEqualsArgument()
+    public async Task HostParsesRootEqualsArgument()
     {
         // Arrange
         var harness = new HostHarness();
@@ -88,7 +86,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_RootFlagWithoutValueFallsBackToCurrentDirectory()
+    public async Task HostRootFlagWithoutValueFallsBackToCurrentDirectory()
     {
         // Arrange
         var harness = new HostHarness();
@@ -104,7 +102,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData("--help")]
     [InlineData("-h")]
-    public async Task Host_HelpFlags_WriteUsageToError(string flag)
+    public async Task HostHelpFlagsWriteUsageToError(string flag)
     {
         // Arrange
         var harness = new HostHarness();
@@ -121,7 +119,7 @@ public sealed partial class EngineTests
 
     // Test kind: collaboration test.
     [Fact]
-    public void Host_Dispose_WithInjectedGate_LeavesGateCallerOwned()
+    public void HostDisposeWithInjectedGateLeavesGateCallerOwned()
     {
         // Arrange
         var harness = new HostHarness();
@@ -143,7 +141,7 @@ public sealed partial class EngineTests
 
     // Test kind: collaboration test.
     [Fact]
-    public void Host_Dispose_WithOwnedGate_DisposesGate()
+    public void HostDisposeWithOwnedGateDisposesGate()
     {
         // Arrange
         var harness = new HostHarness();
@@ -167,7 +165,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A startup failure before the output is
     // opened still stops the injected logging facade exactly once.
     [Fact]
-    public async Task Host_RequestLoopFailureBeforeOutputOpened_StopsLogging()
+    public async Task HostRequestLoopFailureBeforeOutputOpenedStopsLogging()
     {
         // Arrange
         var harness = new HostHarness();
@@ -187,7 +185,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_RoutesEachRequestToItsRootEngineAndCachesPerRoot()
+    public async Task HostRoutesEachRequestToItsRootEngineAndCachesPerRoot()
     {
         // Arrange
         var harness = new HostHarness();
@@ -256,7 +254,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_WhileFirstRequestIsInFlight_DoesNotReadOrServeASecondRequest()
+    public async Task HostWhileFirstRequestIsInFlightDoesNotReadOrServeASecondRequest()
     {
         // Arrange
         var host = new GatedHost();
@@ -282,7 +280,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_AfterFirstRequestReturns_WritesItsResponseBeforeReadingTheSecond()
+    public async Task HostAfterFirstRequestReturnsWritesItsResponseBeforeReadingTheSecond()
     {
         // Arrange
         var host = new GatedHost();
@@ -312,7 +310,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_RoutesStatusAndBoardTasksToTheirOwnRootEngines()
+    public async Task HostRoutesStatusAndBoardTasksToTheirOwnRootEngines()
     {
         // Arrange
         var harness = new HostHarness();
@@ -338,7 +336,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_ParamsRootWinsAndWhitespaceOrNonStringRootsFallBack()
+    public async Task HostParamsRootWinsAndWhitespaceOrNonStringRootsFallBack()
     {
         // Arrange
         var harness = new HostHarness();
@@ -358,7 +356,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_ReadsStringIdsOnly()
+    public async Task HostReadsStringIdsOnly()
     {
         // Arrange
         var harness = new HostHarness();
@@ -378,7 +376,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_InvalidJson_ThrowsInvalidRequest()
+    public async Task HostInvalidJsonThrowsInvalidRequest()
     {
         // Arrange
         var harness = new HostHarness();
@@ -397,7 +395,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData("{\"id\":\"x\"}")]
     [InlineData("{\"id\":\"x\",\"method\":7}")]
-    public async Task Host_MissingOrNonStringMethod_ReturnsInvalidRequest(string line)
+    public async Task HostMissingOrNonStringMethodReturnsInvalidRequest(string line)
     {
         // Arrange
         var harness = new HostHarness();
@@ -414,7 +412,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_FleetException_ReturnsStructuredError()
+    public async Task HostFleetExceptionReturnsStructuredError()
     {
         // Arrange
         var harness = new HostHarness();
@@ -433,7 +431,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_JsonException_ReturnsInvalidRequest()
+    public async Task HostJsonExceptionReturnsInvalidRequest()
     {
         // Arrange
         var harness = new HostHarness();
@@ -451,7 +449,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_UnexpectedException_ReturnsEngineError()
+    public async Task HostUnexpectedExceptionReturnsEngineError()
     {
         // Arrange
         var harness = new HostHarness();
@@ -471,7 +469,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. The host drives the injected logging
     // facade through exactly one start and one stop per request loop.
     [Fact]
-    public async Task Host_StartAndStop_ReportLifecycle()
+    public async Task HostStartAndStopReportLifecycle()
     {
         // Arrange
         var harness = new HostHarness();
@@ -495,7 +493,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A scalar command request is observed as
     // one command dispatch plus one user action, never as a query.
     [Fact]
-    public async Task Host_CommandRequest_ReportsCommandDispatchAndUserAction()
+    public async Task HostCommandRequestReportsCommandDispatchAndUserAction()
     {
         // Arrange
         var harness = new HostHarness();
@@ -521,7 +519,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A read-only request is observed as one
     // query dispatch and never as a command or user action.
     [Fact]
-    public async Task Host_QueryRequest_ReportsOnlyQueryDispatch()
+    public async Task HostQueryRequestReportsOnlyQueryDispatch()
     {
         // Arrange
         var harness = new HostHarness();
@@ -543,7 +541,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A domain failure is a command error and a
     // failed user action, not a request-shape rejection.
     [Fact]
-    public async Task Host_FailedCommand_ReportsErrorAndUserActionWithoutRejection()
+    public async Task HostFailedCommandReportsErrorAndUserActionWithoutRejection()
     {
         // Arrange
         var harness = new HostHarness();
@@ -569,7 +567,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. An invalid query parameter is a
     // request-shape rejection in addition to the error dispatch.
     [Fact]
-    public async Task Host_FailedQuery_ReportsQueryDispatchAndRejection()
+    public async Task HostFailedQueryReportsQueryDispatchAndRejection()
     {
         // Arrange
         var harness = new HostHarness();
@@ -595,7 +593,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. Invalid JSON is rejected before a request
     // is parsed, and shutdown still runs its stop sequence.
     [Fact]
-    public async Task Host_InvalidJson_ReportsRejectionBeforeThrowing()
+    public async Task HostInvalidJsonReportsRejectionBeforeThrowing()
     {
         // Arrange
         var harness = new HostHarness();
@@ -617,7 +615,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A missing method is rejected without any
     // dispatch, command, or user-action event.
     [Fact]
-    public async Task Host_MissingMethod_ReportsRejectionWithoutADispatch()
+    public async Task HostMissingMethodReportsRejectionWithoutADispatch()
     {
         // Arrange
         var harness = new HostHarness();
@@ -641,7 +639,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. An unexpected failure is an internal
     // dispatch error, not a request-shape rejection.
     [Fact]
-    public async Task Host_UnexpectedException_ReportsInternalError()
+    public async Task HostUnexpectedExceptionReportsInternalError()
     {
         // Arrange
         var harness = new HostHarness();
@@ -664,7 +662,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A JSON payload failure raised while
     // dispatching is a request-shape rejection.
     [Fact]
-    public async Task Host_JsonExceptionFromDispatch_ReportsInvalidRequest()
+    public async Task HostJsonExceptionFromDispatchReportsInvalidRequest()
     {
         // Arrange
         var harness = new HostHarness();
@@ -688,7 +686,7 @@ public sealed partial class EngineTests
     // shaping the request still records its rejection and response with a
     // fresh operation context.
     [Fact]
-    public async Task Host_PathResolutionJsonException_ReportsInvalidRequestWithFreshOperation()
+    public async Task HostPathResolutionJsonExceptionReportsInvalidRequestWithFreshOperation()
     {
         // Arrange
         var harness = new HostHarness();
@@ -713,7 +711,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. An unexpected root-resolution failure is
     // contained as an internal error with a fresh operation context.
     [Fact]
-    public async Task Host_PathResolutionFailure_ReportsInternalErrorWithFreshOperation()
+    public async Task HostPathResolutionFailureReportsInternalErrorWithFreshOperation()
     {
         // Arrange
         var harness = new HostHarness();
@@ -739,7 +737,7 @@ public sealed partial class EngineTests
     // its wrapped fleet_* command, so a tool-wrapped mutation still produces a
     // command dispatch and a user action under the inner method token.
     [Fact]
-    public async Task Host_ToolWrappedCommand_ReportsInnerCommandAndUserAction()
+    public async Task HostToolWrappedCommandReportsInnerCommandAndUserAction()
     {
         // Arrange
         var harness = new HostHarness();
@@ -767,7 +765,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A tool-wrapped read is labeled by its
     // wrapped fleet_* query and never emits a command or user action.
     [Fact]
-    public async Task Host_ToolWrappedQuery_ReportsInnerQueryDispatch()
+    public async Task HostToolWrappedQueryReportsInnerQueryDispatch()
     {
         // Arrange
         var harness = new HostHarness();
@@ -791,7 +789,7 @@ public sealed partial class EngineTests
     // labels the dispatch with the fallback wrapper method and returns a
     // single engine error response.
     [Fact]
-    public async Task Host_ToolNameWithEscapedUnpairedSurrogate_ReportsToolDispatchAndEngineError()
+    public async Task HostToolNameWithEscapedUnpairedSurrogateReportsToolDispatchAndEngineError()
     {
         // Arrange
         var harness = new HostHarness();
@@ -818,7 +816,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData("store_busy")]
     [InlineData("store_unavailable")]
-    public async Task Host_FallbackReason_WritesAClosedNoticeToStdErr(string reason)
+    public async Task HostFallbackReasonWritesAClosedNoticeToStdErr(string reason)
     {
         // Arrange
         var harness = new HostHarness();
@@ -838,7 +836,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A failed startup probe is announced on
     // stderr so non-persisting logging is never silent.
     [Fact]
-    public async Task Host_StartupProbeFailure_WritesALoudNoticeToStdErr()
+    public async Task HostStartupProbeFailureWritesALoudNoticeToStdErr()
     {
         // Arrange
         var harness = new HostHarness();
@@ -857,7 +855,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A long-running request loop reports new
     // drop totals after every completed request, not only at shutdown.
     [Fact]
-    public async Task Host_ReportsDropsAfterEachRequest()
+    public async Task HostReportsDropsAfterEachRequest()
     {
         // Arrange
         var harness = new HostHarness();
@@ -878,7 +876,7 @@ public sealed partial class EngineTests
     // acknowledged with counters before dispatch classification and emits no
     // command, user-action, or rejection events.
     [Fact]
-    public async Task Host_LogIngest_ReturnsCountersWithoutDispatchNoise()
+    public async Task HostLogIngestReturnsCountersWithoutDispatchNoise()
     {
         // Arrange
         var harness = new HostHarness();
@@ -914,7 +912,7 @@ public sealed partial class EngineTests
     // still reaches the ingress with an undefined parameter element and the
     // resolved default root.
     [Fact]
-    public async Task Host_LogIngest_MissingParams_UsesUndefinedElementAndDefaultRoot()
+    public async Task HostLogIngestMissingParamsUsesUndefinedElementAndDefaultRoot()
     {
         // Arrange
         var harness = new HostHarness();
@@ -945,7 +943,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A successful request logs received,
     // started, finished in order under one operation.
     [Fact]
-    public async Task Host_OkRequest_LogsLifecycleInOrder()
+    public async Task HostOkRequestLogsLifecycleInOrder()
     {
         // Arrange
         var harness = new HostHarness();
@@ -965,7 +963,7 @@ public sealed partial class EngineTests
 
     // Test kind: collaboration test. A domain failure still finishes once.
     [Fact]
-    public async Task Host_FleetException_LogsOneErrorFinish()
+    public async Task HostFleetExceptionLogsOneErrorFinish()
     {
         // Arrange
         var harness = new HostHarness();
@@ -986,7 +984,7 @@ public sealed partial class EngineTests
 
     // Test kind: collaboration test. A JSON failure during dispatch finishes once.
     [Fact]
-    public async Task Host_JsonException_LogsOneErrorFinish()
+    public async Task HostJsonExceptionLogsOneErrorFinish()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1007,7 +1005,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A request rejected before it starts still
     // reports received then finished, with no started event or method.
     [Fact]
-    public async Task Host_MissingMethod_LogsReceivedAndFinishedWithoutStart()
+    public async Task HostMissingMethodLogsReceivedAndFinishedWithoutStart()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1026,7 +1024,7 @@ public sealed partial class EngineTests
 
     // Test kind: collaboration test. Log ingest is excluded from the lifecycle.
     [Fact]
-    public async Task Host_LogIngest_IsExcludedFromTheLifecycle()
+    public async Task HostLogIngestIsExcludedFromTheLifecycle()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1043,7 +1041,7 @@ public sealed partial class EngineTests
 
     // Test kind: collaboration test. A second request gets a new id.
     [Fact]
-    public async Task Host_TwoRequests_GetDistinctRequestIds()
+    public async Task HostTwoRequestsGetDistinctRequestIds()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1066,7 +1064,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A rejected log_ingest batch surfaces its
     // structured error without dispatch, user-action, or rejection records.
     [Fact]
-    public async Task Host_LogIngest_FleetException_ReturnsErrorWithoutNoise()
+    public async Task HostLogIngestFleetExceptionReturnsErrorWithoutNoise()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1092,7 +1090,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. An unexpected ingress failure surfaces
     // as an engine error without logging self-noise.
     [Fact]
-    public async Task Host_LogIngest_UnexpectedException_ReturnsEngineErrorWithoutNoise()
+    public async Task HostLogIngestUnexpectedExceptionReturnsEngineErrorWithoutNoise()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1118,7 +1116,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. Each request gets its own correlation
     // context, shared by every event the host records for that request.
     [Fact]
-    public async Task Host_RequestsUseIndependentCorrelations()
+    public async Task HostRequestsUseIndependentCorrelations()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1144,7 +1142,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. The host forwards the validated request
     // context to one operation shared by every event for that request.
     [Fact]
-    public async Task Host_RequestContext_PropagatesCorrelationAndRawIdentifiers()
+    public async Task HostRequestContextPropagatesCorrelationAndRawIdentifiers()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1172,7 +1170,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. A tool wrapper unwraps the nested input
     // for the task identifier while accepting a session inside the input.
     [Fact]
-    public async Task Host_ToolRequest_UsesNestedInputTaskAndSession()
+    public async Task HostToolRequestUsesNestedInputTaskAndSession()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1200,7 +1198,7 @@ public sealed partial class EngineTests
     // parameter when the nested input does not carry one, and assumes task_id
     // names the task for fleet_assume.
     [Fact]
-    public async Task Host_ToolRequest_FallsBackToTopLevelSessionAndTaskIdName()
+    public async Task HostToolRequestFallsBackToTopLevelSessionAndTaskIdName()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1225,7 +1223,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData("\"correlation_id\":null,")]
     [InlineData("\"correlation_id\":\"   \",")]
-    public async Task Host_NullOrBlankCorrelation_UsesAFreshCorrelation(string field)
+    public async Task HostNullOrBlankCorrelationUsesAFreshCorrelation(string field)
     {
         // Arrange
         var harness = new HostHarness();
@@ -1252,7 +1250,7 @@ public sealed partial class EngineTests
     [InlineData("\"correlation_id\":7,")]
     [InlineData("\"correlation_id\":\"not-hex\",")]
     [InlineData("\"correlation_id\":\"00000000000000000000000000000000\",")]
-    public async Task Host_InvalidCorrelation_IsRejectedBeforeDispatch(string field)
+    public async Task HostInvalidCorrelationIsRejectedBeforeDispatch(string field)
     {
         // Arrange
         var harness = new HostHarness();
@@ -1275,7 +1273,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_NonWindowsDictionary_IsCaseSensitive()
+    public async Task HostNonWindowsDictionaryIsCaseSensitive()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1292,7 +1290,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_WindowsDictionary_IsCaseInsensitive()
+    public async Task HostWindowsDictionaryIsCaseInsensitive()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1309,7 +1307,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_WritesCompactSingleLineResponses()
+    public async Task HostWritesCompactSingleLineResponses()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1327,7 +1325,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_DispatchesToEngineWithMethodAndParams()
+    public async Task HostDispatchesToEngineWithMethodAndParams()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1345,7 +1343,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public async Task Host_MissingParams_UsesUndefinedElement()
+    public async Task HostMissingParamsUsesUndefinedElement()
     {
         // Arrange
         var harness = new HostHarness();
@@ -1365,7 +1363,7 @@ public sealed partial class EngineTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public void ProgramMain_Help_WritesUsageToStandardError()
+    public void ProgramMainHelpWritesUsageToStandardError()
     {
         // Arrange
         var args = new[] { "--help" };
@@ -1379,7 +1377,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void ProgramMain_NoInput_ReturnsZero()
+    public void ProgramMainNoInputReturnsZero()
     {
         // Arrange
         var args = Array.Empty<string>();
@@ -1392,7 +1390,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void ProgramMain_ExplicitRootWithoutInput_ReturnsZero()
+    public void ProgramMainExplicitRootWithoutInputReturnsZero()
     {
         // Arrange
         var args = new[] { "--root=" + Path.GetTempPath() };
@@ -1410,7 +1408,7 @@ public sealed partial class EngineTests
     // ------------------------------------------------------------------
 
     [Fact]
-    public void ConsoleAdapter_ReadLine_ReturnsNextLine()
+    public void ConsoleAdapterReadLineReturnsNextLine()
     {
         // Arrange
         lock (ConsoleGate)
@@ -1436,7 +1434,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void ConsoleAdapter_ReadLine_ReturnsNullAtEndOfInput()
+    public void ConsoleAdapterReadLineReturnsNullAtEndOfInput()
     {
         // Arrange
         lock (ConsoleGate)
@@ -1462,7 +1460,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void ConsoleAdapter_WriteErrorLine_WritesLineToStandardError()
+    public void ConsoleAdapterWriteErrorLineWritesLineToStandardError()
     {
         // Arrange
         lock (ConsoleGate)
@@ -1488,7 +1486,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void ConsoleAdapter_OpenOutput_ReturnsStandardOutput()
+    public void ConsoleAdapterOpenOutputReturnsStandardOutput()
     {
         // Arrange
         var console = new SystemEngineConsole();
@@ -1501,7 +1499,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void EnvironmentAdapter_CurrentDirectory_MatchesProcess()
+    public void EnvironmentAdapterCurrentDirectoryMatchesProcess()
     {
         // Arrange
         var environment = new SystemEngineEnvironment();
@@ -1514,7 +1512,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void EnvironmentAdapter_ProcessId_MatchesProcess()
+    public void EnvironmentAdapterProcessIdMatchesProcess()
     {
         // Arrange
         var environment = new SystemEngineEnvironment();
@@ -1527,7 +1525,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void EnvironmentAdapter_IsWindows_MatchesOperatingSystem()
+    public void EnvironmentAdapterIsWindowsMatchesOperatingSystem()
     {
         // Arrange
         var environment = new SystemEngineEnvironment();
@@ -1540,7 +1538,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PathsAdapter_Resolve_TrimsTrailingSeparatorAndMakesAbsolute()
+    public void PathsAdapterResolveTrimsTrailingSeparatorAndMakesAbsolute()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -1554,7 +1552,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PathsAdapter_HasBoard_IsFalseBeforeInitialization()
+    public void PathsAdapterHasBoardIsFalseBeforeInitialization()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -1568,7 +1566,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PathsAdapter_HasBoard_IsTrueAfterInitialization()
+    public void PathsAdapterHasBoardIsTrueAfterInitialization()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -1583,7 +1581,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PathsAdapter_BoardPath_PointsAtBoardDatabase()
+    public void PathsAdapterBoardPathPointsAtBoardDatabase()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -1597,7 +1595,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PathsAdapter_PausePath_PointsAtPausedMarker()
+    public void PathsAdapterPausePathPointsAtPausedMarker()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -1611,7 +1609,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PathsAdapter_FileExists_ReportsWrittenFile()
+    public void PathsAdapterFileExistsReportsWrittenFile()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -1629,7 +1627,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void GitAdapter_Out_ReturnsCurrentBranchInsideWorkTree()
+    public void GitAdapterOutReturnsCurrentBranchInsideWorkTree()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1643,7 +1641,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void GitAdapter_Out_ReturnsEmptyOutsideWorkTree()
+    public void GitAdapterOutReturnsEmptyOutsideWorkTree()
     {
         // Arrange
         var plain = NewTempDirectory();
@@ -1664,7 +1662,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void GitAdapter_ListPaths_ReturnsTrackedSample()
+    public void GitAdapterListPathsReturnsTrackedSample()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1679,7 +1677,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void GitAdapter_IsInsideWorkTree_IsTrueForRepository()
+    public void GitAdapterIsInsideWorkTreeIsTrueForRepository()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1693,7 +1691,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void GitAdapter_IsInsideWorkTree_IsFalseForPlainDirectory()
+    public void GitAdapterIsInsideWorkTreeIsFalseForPlainDirectory()
     {
         // Arrange
         var plain = NewTempDirectory();
@@ -1714,7 +1712,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardSource_Open_ReturnsNullWithoutBoard()
+    public void BoardSourceOpenReturnsNullWithoutBoard()
     {
         // Arrange
         using var plain = new TempRepo(initialize: false);
@@ -1728,7 +1726,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardSource_Open_ReturnsBoardAfterInitialization()
+    public void BoardSourceOpenReturnsBoardAfterInitialization()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -1743,7 +1741,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_AddTask_ReturnsCreatedTask()
+    public void BoardAdapterAddTaskReturnsCreatedTask()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1757,7 +1755,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Refine_ReturnsRefinedTask()
+    public void BoardAdapterRefineReturnsRefinedTask()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1776,7 +1774,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Refine_UnknownTaskThrows()
+    public void BoardAdapterRefineUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1792,7 +1790,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_AddDependency_ReturnsTask()
+    public void BoardAdapterAddDependencyReturnsTask()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1808,7 +1806,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_AddDependency_UnknownTaskThrows()
+    public void BoardAdapterAddDependencyUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1823,7 +1821,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_ListTasks_ReturnsAllTasks()
+    public void BoardAdapterListTasksReturnsAllTasks()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1844,7 +1842,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_ListTasks_AppliesFilters()
+    public void BoardAdapterListTasksAppliesFilters()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1865,7 +1863,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_GetTask_ReturnsTask()
+    public void BoardAdapterGetTaskReturnsTask()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1880,7 +1878,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_GetTask_UnknownTaskThrows()
+    public void BoardAdapterGetTaskUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1895,7 +1893,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_StatusSummary_ReturnsStatus()
+    public void BoardAdapterStatusSummaryReturnsStatus()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1909,7 +1907,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_BoardTasks_ReturnsTasks()
+    public void BoardAdapterBoardTasksReturnsTasks()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1924,7 +1922,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_ClaimNext_ReturnsNullWhenNoTaskIsReady()
+    public void BoardAdapterClaimNextReturnsNullWhenNoTaskIsReady()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1938,7 +1936,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_ClaimTask_UnknownTaskThrows()
+    public void BoardAdapterClaimTaskUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1954,7 +1952,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_AttachSession_UnknownTaskThrows()
+    public void BoardAdapterAttachSessionUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1969,7 +1967,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Heartbeat_UnknownTaskThrows()
+    public void BoardAdapterHeartbeatUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -1984,7 +1982,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Checkpoint_UnknownTaskThrows()
+    public void BoardAdapterCheckpointUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2000,7 +1998,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Handoff_UnknownTaskThrows()
+    public void BoardAdapterHandoffUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2015,7 +2013,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Submit_UnknownTaskThrows()
+    public void BoardAdapterSubmitUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2031,7 +2029,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_RecordReview_UnknownTaskThrows()
+    public void BoardAdapterRecordReviewUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2054,7 +2052,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_RecordVerification_UnknownTaskThrows()
+    public void BoardAdapterRecordVerificationUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2070,7 +2068,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Finish_UnknownTaskThrows()
+    public void BoardAdapterFinishUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2086,7 +2084,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Deliver_UnknownTaskThrows()
+    public void BoardAdapterDeliverUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2101,7 +2099,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_RefreshDelivery_UnknownTaskThrows()
+    public void BoardAdapterRefreshDeliveryUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2116,7 +2114,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_RecordDeliveryReview_UnknownTaskThrows()
+    public void BoardAdapterRecordDeliveryReviewUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2137,7 +2135,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_MergeDelivery_UnknownTaskThrows()
+    public void BoardAdapterMergeDeliveryUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2152,7 +2150,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Integrate_ReportsNothingToIntegrate()
+    public void BoardAdapterIntegrateReportsNothingToIntegrate()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2172,7 +2170,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_GarbageCollect_ReturnsResult()
+    public void BoardAdapterGarbageCollectReturnsResult()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2186,7 +2184,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_BlockTask_UnknownTaskThrows()
+    public void BoardAdapterBlockTaskUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2201,7 +2199,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_CancelTask_UnknownTaskThrows()
+    public void BoardAdapterCancelTaskUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2216,7 +2214,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Unblock_UnknownTaskThrows()
+    public void BoardAdapterUnblockUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2231,7 +2229,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Retry_UnknownTaskThrows()
+    public void BoardAdapterRetryUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2246,7 +2244,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Recover_ReturnsEmpty()
+    public void BoardAdapterRecoverReturnsEmpty()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2260,7 +2258,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_RecoverDeadOwners_ReturnsEmptyWithoutInProgressTasks()
+    public void BoardAdapterRecoverDeadOwnersReturnsEmptyWithoutInProgressTasks()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2274,7 +2272,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_ListAssumptions_ReturnsEmpty()
+    public void BoardAdapterListAssumptionsReturnsEmpty()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2288,7 +2286,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_RecordTdd_StoresTheRecordThroughTheTaskCommandPort()
+    public void BoardAdapterRecordTddStoresTheRecordThroughTheTaskCommandPort()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2305,7 +2303,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_AddAssumption_ReturnsRecord()
+    public void BoardAdapterAddAssumptionReturnsRecord()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2319,7 +2317,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_ArchiveTask_UnknownTaskThrows()
+    public void BoardAdapterArchiveTaskUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2334,7 +2332,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_RestoreTask_UnknownTaskThrows()
+    public void BoardAdapterRestoreTaskUnknownTaskThrows()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2349,7 +2347,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Stats_ReturnsStats()
+    public void BoardAdapterStatsReturnsStats()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2363,7 +2361,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Render_TextIsNotEmpty()
+    public void BoardAdapterRenderTextIsNotEmpty()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2377,7 +2375,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardAdapter_Render_MarkdownIsNotEmpty()
+    public void BoardAdapterRenderMarkdownIsNotEmpty()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2391,7 +2389,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void TaskCommandAdapter_AddAttachment_WritesBytesThroughTheBoard()
+    public void TaskCommandAdapterAddAttachmentWritesBytesThroughTheBoard()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2415,7 +2413,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void TaskCommandAdapter_RemoveAttachment_RemovesBytesThroughTheBoard()
+    public void TaskCommandAdapterRemoveAttachmentRemovesBytesThroughTheBoard()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2438,7 +2436,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void DetailReadAdapter_ReadAttachments_ReturnsTaskAttachments()
+    public void DetailReadAdapterReadAttachmentsReturnsTaskAttachments()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2461,7 +2459,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void DetailReadAdapter_ReadAttachment_ReturnsMetadata()
+    public void DetailReadAdapterReadAttachmentReturnsMetadata()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2485,7 +2483,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void DetailReadAdapter_ReadAttachmentContent_ReturnsStoredBytes()
+    public void DetailReadAdapterReadAttachmentContentReturnsStoredBytes()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2508,7 +2506,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void RulesAdapter_List_ReturnsEmptyForNewBoard()
+    public void RulesAdapterListReturnsEmptyForNewBoard()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2522,7 +2520,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void RulesAdapter_RenderMarkdown_RendersHeader()
+    public void RulesAdapterRenderMarkdownRendersHeader()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2536,7 +2534,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void RulesAdapter_Add_ReturnsRule()
+    public void RulesAdapterAddReturnsRule()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2560,7 +2558,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void RulesAdapter_Get_ReturnsRule()
+    public void RulesAdapterGetReturnsRule()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2585,7 +2583,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void RulesAdapter_List_AppliesTouchScope()
+    public void RulesAdapterListAppliesTouchScope()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2610,7 +2608,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void RulesAdapter_Update_ReturnsUpdatedRule()
+    public void RulesAdapterUpdateReturnsUpdatedRule()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2635,7 +2633,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void RulesAdapter_Archive_DeactivatesRule()
+    public void RulesAdapterArchiveDeactivatesRule()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2660,7 +2658,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PostmortemsAdapter_List_ReturnsEmptyForNewBoard()
+    public void PostmortemsAdapterListReturnsEmptyForNewBoard()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2674,7 +2672,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PostmortemsAdapter_Add_ReturnsPostmortem()
+    public void PostmortemsAdapterAddReturnsPostmortem()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2693,7 +2691,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PostmortemsAdapter_Get_ReturnsPostmortem()
+    public void PostmortemsAdapterGetReturnsPostmortem()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2713,7 +2711,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PostmortemsAdapter_List_IncludesClosedWhenRequested()
+    public void PostmortemsAdapterListIncludesClosedWhenRequested()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2733,7 +2731,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PostmortemsAdapter_RenderMarkdown_IncludesTitle()
+    public void PostmortemsAdapterRenderMarkdownIncludesTitle()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2753,7 +2751,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void PostmortemsAdapter_Update_ReturnsUpdatedPostmortem()
+    public void PostmortemsAdapterUpdateReturnsUpdatedPostmortem()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2773,7 +2771,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void RuleReviewsAdapter_Status_ReportsNotDue()
+    public void RuleReviewsAdapterStatusReportsNotDue()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2787,7 +2785,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void RuleReviewsAdapter_SetTask_ReturnsLinkedTask()
+    public void RuleReviewsAdapterSetTaskReturnsLinkedTask()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2801,7 +2799,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void RuleReviewsAdapter_MarkReviewed_ReturnsStatus()
+    public void RuleReviewsAdapterMarkReviewedReturnsStatus()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2816,7 +2814,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardReviewsAdapter_Status_ReportsNotDue()
+    public void BoardReviewsAdapterStatusReportsNotDue()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2830,7 +2828,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardReviewsAdapter_SetTask_ReturnsLinkedTask()
+    public void BoardReviewsAdapterSetTaskReturnsLinkedTask()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2844,7 +2842,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardReviewsAdapter_MarkReviewed_ReturnsStatus()
+    public void BoardReviewsAdapterMarkReviewedReturnsStatus()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -2859,7 +2857,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void LoopAdapter_Paused_IsFalseInitially()
+    public void LoopAdapterPausedIsFalseInitially()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2873,7 +2871,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void LoopAdapter_Pause_ReturnsTrue()
+    public void LoopAdapterPauseReturnsTrue()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2887,7 +2885,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void LoopAdapter_Status_ReturnsStatus()
+    public void LoopAdapterStatusReturnsStatus()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2901,7 +2899,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void LoopAdapter_Decide_ReturnsDecision()
+    public void LoopAdapterDecideReturnsDecision()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2915,7 +2913,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void LoopAdapter_RecordTick_ReturnsStatusInfo()
+    public void LoopAdapterRecordTickReturnsStatusInfo()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2929,7 +2927,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void LoopAdapter_StatusInfo_ReturnsStatusInfo()
+    public void LoopAdapterStatusInfoReturnsStatusInfo()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2943,7 +2941,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void LoopAdapter_Reset_ReturnsStatusInfo()
+    public void LoopAdapterResetReturnsStatusInfo()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2957,7 +2955,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void LoopAdapter_Resume_ReturnsTrue()
+    public void LoopAdapterResumeReturnsTrue()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2972,7 +2970,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void TickerAdapter_Claim_ReturnsTrue()
+    public void TickerAdapterClaimReturnsTrue()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -2986,7 +2984,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void TickerAdapter_Release_ReturnsTrue()
+    public void TickerAdapterReleaseReturnsTrue()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3001,7 +2999,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void SyncAdapter_Plan_ReturnsDisabledPlan()
+    public void SyncAdapterPlanReturnsDisabledPlan()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3015,7 +3013,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void SyncAdapter_Status_ReturnsDisabledConfig()
+    public void SyncAdapterStatusReturnsDisabledConfig()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3029,7 +3027,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void SyncAdapter_Enable_ReturnsEnabledConfig()
+    public void SyncAdapterEnableReturnsEnabledConfig()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3043,7 +3041,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void SyncAdapter_Disable_ReturnsDisabledConfig()
+    public void SyncAdapterDisableReturnsDisabledConfig()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3058,7 +3056,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void SyncAdapter_Now_ThrowsWhenDisabled()
+    public void SyncAdapterNowThrowsWhenDisabled()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3073,7 +3071,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void InitializerAdapter_Initialize_CreatesBoard()
+    public void InitializerAdapterInitializeCreatesBoard()
     {
         // Arrange
         using var repo = new TempRepo(initialize: false);
@@ -3087,7 +3085,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void CapacityAdapter_Plan_ReturnsPlan()
+    public void CapacityAdapterPlanReturnsPlan()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3101,7 +3099,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void ConfigAdapter_Load_ReturnsConfig()
+    public void ConfigAdapterLoadReturnsConfig()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3115,7 +3113,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void ClockAdapter_UtcNow_ReturnsIsoTimestamp()
+    public void ClockAdapterUtcNowReturnsIsoTimestamp()
     {
         // Arrange
         var clock = new SystemClock();
@@ -3129,7 +3127,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void QuotaAdapter_Probe_ReportsUnavailableWithoutCli()
+    public void QuotaAdapterProbeReportsUnavailableWithoutCli()
     {
         // Arrange
         var plain = NewTempDirectory();
@@ -3150,7 +3148,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void QuotaAdapter_Cached_ReportsUnavailableWithoutCli()
+    public void QuotaAdapterCachedReportsUnavailableWithoutCli()
     {
         // Arrange
         var plain = NewTempDirectory();
@@ -3171,7 +3169,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void QuotaAdapter_PickReviewers_ReturnsChoices()
+    public void QuotaAdapterPickReviewersReturnsChoices()
     {
         // Arrange
         var plain = NewTempDirectory();
@@ -3193,7 +3191,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void ProcessAdapter_Run_ExecutesProcess()
+    public void ProcessAdapterRunExecutesProcess()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3208,7 +3206,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Factory_CreatesEngineThatDispatches()
+    public void FactoryCreatesEngineThatDispatches()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3280,7 +3278,7 @@ public sealed partial class EngineTests
     // -- ping / init / status / board_tasks --
 
     [Fact]
-    public void Dispatch_Ping_ReportsUninitializedRootAndProtocol()
+    public void DispatchPingReportsUninitializedRootAndProtocol()
     {
         // Arrange
         var harness = new EngineHarness { Root = "/repo" };
@@ -3301,7 +3299,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Ping_ReportsInitializedBoard()
+    public void DispatchPingReportsInitializedBoard()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3315,7 +3313,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Init_ForwardsArguments()
+    public void DispatchInitForwardsArguments()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3332,7 +3330,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Init_UsesDefaults()
+    public void DispatchInitUsesDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3347,7 +3345,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Status_AddsQuotaAndEngineFields()
+    public void DispatchStatusAddsQuotaAndEngineFields()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3373,7 +3371,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Status_ReportsBoardCountsFromItsOwnRoot()
+    public void DispatchStatusReportsBoardCountsFromItsOwnRoot()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3389,7 +3387,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Status_PausedOverridesTickState()
+    public void DispatchStatusPausedOverridesTickState()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3406,7 +3404,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Status_QuotaFailureDegradesWithoutFailing()
+    public void DispatchStatusQuotaFailureDegradesWithoutFailing()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3426,7 +3424,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Status_QuotaOutOfMemoryPropagates()
+    public void DispatchStatusQuotaOutOfMemoryPropagates()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3440,7 +3438,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Status_RequiresInitializedBoard()
+    public void DispatchStatusRequiresInitializedBoard()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3456,7 +3454,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_BoardTasks_ReturnsBoardTasks()
+    public void DispatchBoardTasksReturnsBoardTasks()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3497,7 +3495,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardTasks_ProjectsCreatedCompletedAndEarliestStartedTimestamps()
+    public void BoardTasksProjectsCreatedCompletedAndEarliestStartedTimestamps()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3530,7 +3528,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void BoardTasks_KeepsEarliestStartedAtWhenTaskIsClaimedAgain()
+    public void BoardTasksKeepsEarliestStartedAtWhenTaskIsClaimedAgain()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3570,7 +3568,7 @@ public sealed partial class EngineTests
     // -- context --
 
     [Fact]
-    public void Dispatch_Context_UninitializedReportsUnknownFacts()
+    public void DispatchContextUninitializedReportsUnknownFacts()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3601,7 +3599,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Context_WithoutGoalFileOmitsGoal()
+    public void DispatchContextWithoutGoalFileOmitsGoal()
     {
         // Arrange
         using var repo = new TempRepo();
@@ -3637,7 +3635,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Context_InitializedCollectsFactsAndTruncates()
+    public void DispatchContextInitializedCollectsFactsAndTruncates()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3683,7 +3681,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Context_InitializedEmptyBoardUsesEmptyLine()
+    public void DispatchContextInitializedEmptyBoardUsesEmptyLine()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3699,7 +3697,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Context_StatusWithoutCapacityOmitsCapacityLine()
+    public void DispatchContextStatusWithoutCapacityOmitsCapacityLine()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3714,7 +3712,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Context_SwapsGitAndPathFailuresForEmptyFacts()
+    public void DispatchContextSwapsGitAndPathFailuresForEmptyFacts()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3739,7 +3737,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Context_DoesNotSwallowUnexpectedGitFailures()
+    public void DispatchContextDoesNotSwallowUnexpectedGitFailures()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3756,7 +3754,7 @@ public sealed partial class EngineTests
     // -- needs_tick / loop --
 
     [Fact]
-    public void Dispatch_NeedsTick_ForwardsForceAndReportsPaused()
+    public void DispatchNeedsTickForwardsForceAndReportsPaused()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3778,7 +3776,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_NeedsTick_DefaultsForceToFalse()
+    public void DispatchNeedsTickDefaultsForceToFalse()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3791,7 +3789,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopDecision_ParsesFullObservation()
+    public void DispatchLoopDecisionParsesFullObservation()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3832,7 +3830,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopDecision_DefaultsObservation()
+    public void DispatchLoopDecisionDefaultsObservation()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3855,7 +3853,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopDecision_NonObjectSessionUsesDefaults()
+    public void DispatchLoopDecisionNonObjectSessionUsesDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3870,7 +3868,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopDecision_InvalidBusyTimestampIsRejected()
+    public void DispatchLoopDecisionInvalidBusyTimestampIsRejected()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3886,7 +3884,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopTick_DefaultsFromObservation()
+    public void DispatchLoopTickDefaultsFromObservation()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3902,7 +3900,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopTick_ExplicitFlagsWinAndParseContextError()
+    public void DispatchLoopTickExplicitFlagsWinAndParseContextError()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3927,7 +3925,7 @@ public sealed partial class EngineTests
     [InlineData("compact")]
     [InlineData("overflow")]
     [InlineData("length")]
-    public void Dispatch_LoopTick_DetectsContextErrors(string error)
+    public void DispatchLoopTickDetectsContextErrors(string error)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3940,7 +3938,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopTick_TreatsBenignErrorAsNotContextRelated()
+    public void DispatchLoopTickTreatsBenignErrorAsNotContextRelated()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3953,7 +3951,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopTick_TreatsBlankErrorAsNotContextRelated()
+    public void DispatchLoopTickTreatsBlankErrorAsNotContextRelated()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3966,7 +3964,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopStatus_ForwardsObservation()
+    public void DispatchLoopStatusForwardsObservation()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3980,7 +3978,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopReset_ReturnsStatusInfo()
+    public void DispatchLoopResetReturnsStatusInfo()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -3993,7 +3991,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopPreflight_ReportsInitializationAndPause()
+    public void DispatchLoopPreflightReportsInitializationAndPause()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4009,7 +4007,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopPause_ReportsPaused()
+    public void DispatchLoopPauseReportsPaused()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4022,7 +4020,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopResume_ReportsActive()
+    public void DispatchLoopResumeReportsActive()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4035,7 +4033,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopTicker_ClaimWithoutBoardReturnsFalse()
+    public void DispatchLoopTickerClaimWithoutBoardReturnsFalse()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4049,7 +4047,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopTicker_ClaimWithoutOwnerThrows()
+    public void DispatchLoopTickerClaimWithoutOwnerThrows()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4065,7 +4063,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopTicker_ClaimUsesExplicitPid()
+    public void DispatchLoopTickerClaimUsesExplicitPid()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4084,7 +4082,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopTicker_ClaimUsesEnvironmentPid()
+    public void DispatchLoopTickerClaimUsesEnvironmentPid()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4099,7 +4097,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopTicker_ReleaseForwardsOwner()
+    public void DispatchLoopTickerReleaseForwardsOwner()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4117,7 +4115,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_LoopTicker_RejectsInvalidAction()
+    public void DispatchLoopTickerRejectsInvalidAction()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4136,7 +4134,7 @@ public sealed partial class EngineTests
     // -- sync --
 
     [Fact]
-    public void Dispatch_SyncPlan_DefaultDoesNotBuildConfig()
+    public void DispatchSyncPlanDefaultDoesNotBuildConfig()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4153,7 +4151,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData("sync_plan")]
     [InlineData("sync_now")]
-    public void Dispatch_SyncRoutes_ReceiveABoardSourceThatResolvesToTheBoundBoardLazily(string method)
+    public void DispatchSyncRoutesReceiveABoardSourceThatResolvesToTheBoundBoardLazily(string method)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4171,7 +4169,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncPlan_ExplicitFlatConfigIsNormalized()
+    public void DispatchSyncPlanExplicitFlatConfigIsNormalized()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4213,7 +4211,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncPlan_NestedMappingNormalizesKeysAndValues()
+    public void DispatchSyncPlanNestedMappingNormalizesKeysAndValues()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4231,7 +4229,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncPlan_FlatFieldsOverrideNestedConfig()
+    public void DispatchSyncPlanFlatFieldsOverrideNestedConfig()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4265,7 +4263,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncPlan_NestedConfigWithNullBoardAndMapping()
+    public void DispatchSyncPlanNestedConfigWithNullBoardAndMapping()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4285,7 +4283,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData("{\"provider\":\"\"}", "github")]
     [InlineData("{\"provider\":\"gitlab\"}", "gitlab")]
-    public void Dispatch_SyncPlan_NormalizesProviders(string parameters, string expected)
+    public void DispatchSyncPlanNormalizesProviders(string parameters, string expected)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4298,7 +4296,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncPlan_RejectsUnsupportedProvider()
+    public void DispatchSyncPlanRejectsUnsupportedProvider()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4321,7 +4319,7 @@ public sealed partial class EngineTests
     [InlineData("import", "import")]
     [InlineData("push", "export")]
     [InlineData("export", "export")]
-    public void Dispatch_SyncPlan_NormalizesModes(string mode, string expected)
+    public void DispatchSyncPlanNormalizesModes(string mode, string expected)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4334,7 +4332,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncPlan_RejectsInvalidMode()
+    public void DispatchSyncPlanRejectsInvalidMode()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4352,7 +4350,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData("{\"config\":{\"mapping\":5}}")]
     [InlineData("{\"enabled\":{\"nested\":true}}")]
-    public void Dispatch_SyncPlan_InvalidConfigurationIsRejected(string parameters)
+    public void DispatchSyncPlanInvalidConfigurationIsRejected(string parameters)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4368,7 +4366,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncEnable_DefaultsConfirmationToFalse()
+    public void DispatchSyncEnableDefaultsConfirmationToFalse()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4382,7 +4380,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncEnable_ForwardsConfigurationAndConfirmation()
+    public void DispatchSyncEnableForwardsConfigurationAndConfirmation()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4399,7 +4397,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncStatus_ReturnsStatus()
+    public void DispatchSyncStatusReturnsStatus()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4412,7 +4410,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncNow_DefaultsDryRunToFalse()
+    public void DispatchSyncNowDefaultsDryRunToFalse()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4425,7 +4423,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncNow_ForwardsDryRun()
+    public void DispatchSyncNowForwardsDryRun()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4438,7 +4436,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_SyncDisable_ReturnsStatus()
+    public void DispatchSyncDisableReturnsStatus()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4453,7 +4451,7 @@ public sealed partial class EngineTests
     // -- tool / board / list / show / add / refine / dep --
 
     [Fact]
-    public void Dispatch_Tool_BoardReturnsRenderedContentDirectly()
+    public void DispatchToolBoardReturnsRenderedContentDirectly()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4467,7 +4465,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Tool_ForwardsInputAndReturnsSerializedContent()
+    public void DispatchToolForwardsInputAndReturnsSerializedContent()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4486,7 +4484,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Tool_MergesSessionWhenInputHasNone()
+    public void DispatchToolMergesSessionWhenInputHasNone()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4501,7 +4499,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Tool_KeepsInputSessionWhenProvided()
+    public void DispatchToolKeepsInputSessionWhenProvided()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4516,7 +4514,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Tool_NonObjectInputUsesEmptyInput()
+    public void DispatchToolNonObjectInputUsesEmptyInput()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4531,7 +4529,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Tool_RejectsMissingName()
+    public void DispatchToolRejectsMissingName()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4545,7 +4543,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Tool_RejectsWrongPrefix()
+    public void DispatchToolRejectsWrongPrefix()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4561,7 +4559,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Tool_UnknownToolSurfacesUnknownMethod()
+    public void DispatchToolUnknownToolSurfacesUnknownMethod()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4576,7 +4574,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Board_DefaultsToMarkdown()
+    public void DispatchBoardDefaultsToMarkdown()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4591,7 +4589,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Board_AcceptsTextFormat()
+    public void DispatchBoardAcceptsTextFormat()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4605,7 +4603,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_List_ForwardsDefaults()
+    public void DispatchListForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4624,7 +4622,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_List_ForwardsFilters()
+    public void DispatchListForwardsFilters()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4644,7 +4642,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_List_RejectsUnknownStatus()
+    public void DispatchListRejectsUnknownStatus()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4659,7 +4657,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_List_RejectsNonNumericLimit()
+    public void DispatchListRejectsNonNumericLimit()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4674,7 +4672,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_List_ForwardsTagFilter()
+    public void DispatchListForwardsTagFilter()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4691,7 +4689,7 @@ public sealed partial class EngineTests
     [InlineData("{\"tag\":true}")]
     [InlineData("{\"tag\":5}")]
     [InlineData("{\"tag\":[\"a\"]}")]
-    public void Dispatch_List_RejectsNonStringTagBeforeAnyBoardCall(string parameters)
+    public void DispatchListRejectsNonStringTagBeforeAnyBoardCall(string parameters)
     {
         var harness = new EngineHarness();
 
@@ -4702,7 +4700,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Add_ForwardsTags()
+    public void DispatchAddForwardsTags()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4715,7 +4713,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Refine_ForwardsEmptyTagsAsClear()
+    public void DispatchRefineForwardsEmptyTagsAsClear()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4731,7 +4729,7 @@ public sealed partial class EngineTests
     [InlineData("{\"id\":\"T-0001\",\"title\":\"x\",\"tags\":null}")]
     [InlineData("{\"id\":\"T-0001\",\"title\":\"x\",\"tags\":\"web\"}")]
     [InlineData("{\"id\":\"T-0001\",\"title\":\"x\",\"tags\":[1]}")]
-    public void Dispatch_Refine_RejectsMalformedTagsBeforeAnyBoardCall(string parameters)
+    public void DispatchRefineRejectsMalformedTagsBeforeAnyBoardCall(string parameters)
     {
         var harness = new EngineHarness();
 
@@ -4743,7 +4741,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Add_RejectsNullTagsBeforeAnyBoardCall()
+    public void DispatchAddRejectsNullTagsBeforeAnyBoardCall()
     {
         var harness = new EngineHarness();
 
@@ -4756,7 +4754,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData("{\"title\":\"T\",\"tags\":\"web\"}")]
     [InlineData("{\"title\":\"T\",\"tags\":[1]}")]
-    public void Dispatch_Add_RejectsMalformedTags(string parameters)
+    public void DispatchAddRejectsMalformedTags(string parameters)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4771,7 +4769,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Show_ForwardsIdAndDefaultsReviewsToFalse()
+    public void DispatchShowForwardsIdAndDefaultsReviewsToFalse()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4785,7 +4783,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Show_ForwardsReviewsFlag()
+    public void DispatchShowForwardsReviewsFlag()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4799,7 +4797,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Show_RejectsMissingId()
+    public void DispatchShowRejectsMissingId()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4813,7 +4811,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Add_DefaultsRequestFields()
+    public void DispatchAddDefaultsRequestFields()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4840,7 +4838,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Add_ForwardsEveryField()
+    public void DispatchAddForwardsEveryField()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4885,7 +4883,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Add_ArrayTouchesAndRawJsonBody()
+    public void DispatchAddArrayTouchesAndRawJsonBody()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4904,7 +4902,7 @@ public sealed partial class EngineTests
     [InlineData("{\"title\":\"T\",\"size\":\"huge\"}")]
     [InlineData("{\"title\":\"T\",\"risk\":\"wild\"}")]
     [InlineData("{\"title\":\"T\",\"priority\":\"high\"}")]
-    public void Dispatch_Add_RejectsInvalidFields(string parameters)
+    public void DispatchAddRejectsInvalidFields(string parameters)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4919,7 +4917,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Refine_ForwardsDefaults()
+    public void DispatchRefineForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4935,7 +4933,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Refine_ForwardsChanges()
+    public void DispatchRefineForwardsChanges()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4979,7 +4977,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Refine_RejectsMissingId()
+    public void DispatchRefineRejectsMissingId()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -4993,7 +4991,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Refine_RejectsInvalidSize()
+    public void DispatchRefineRejectsInvalidSize()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5008,7 +5006,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Dependency_ForwardsIds()
+    public void DispatchDependencyForwardsIds()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5022,7 +5020,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Dependency_RejectsMissingTarget()
+    public void DispatchDependencyRejectsMissingTarget()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5040,7 +5038,7 @@ public sealed partial class EngineTests
     // -- claim / task lifecycle --
 
     [Fact]
-    public void Dispatch_ClaimNext_ReportsNoEligibleTask()
+    public void DispatchClaimNextReportsNoEligibleTask()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5057,7 +5055,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_ClaimNext_ForwardsOptionsAndReturnsTask()
+    public void DispatchClaimNextForwardsOptionsAndReturnsTask()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5077,7 +5075,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Claim_ForwardsDefaults()
+    public void DispatchClaimForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5092,7 +5090,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Claim_ForwardsExplicitValues()
+    public void DispatchClaimForwardsExplicitValues()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5110,7 +5108,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Attach_ForwardsSession()
+    public void DispatchAttachForwardsSession()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5123,7 +5121,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Attach_RejectsMissingSession()
+    public void DispatchAttachRejectsMissingSession()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5138,7 +5136,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_AttachFile_ForwardsDecodedContentAndMetadata()
+    public void DispatchAttachFileForwardsDecodedContentAndMetadata()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5166,7 +5164,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_AttachFile_WithPath_ReadsWorktreeFileAndDefaultsName()
+    public void DispatchAttachFileWithPathReadsWorktreeFileAndDefaultsName()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5194,7 +5192,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_AttachFile_WithPathAndLabel_UsesLabelAsName()
+    public void DispatchAttachFileWithPathAndLabelUsesLabelAsName()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5219,7 +5217,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_AttachFile_WithPathEscape_NeverAddsAttachment()
+    public void DispatchAttachFileWithPathEscapeNeverAddsAttachment()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5246,7 +5244,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData("""{"id":"T-0001","file_name":"a.txt","media_type":"text/plain","content":"aGk=","path":"a.txt"}""")]
     [InlineData("""{"id":"T-0001","file_name":"a.txt","media_type":"text/plain"}""")]
-    public void Dispatch_AttachFile_NeedsExactlyOneSource(string json)
+    public void DispatchAttachFileNeedsExactlyOneSource(string json)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5260,7 +5258,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_AttachFile_WithContentAndNoName_IsRejected()
+    public void DispatchAttachFileWithContentAndNoNameIsRejected()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5275,7 +5273,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_AttachFile_WithInvalidBase64_IsRejected()
+    public void DispatchAttachFileWithInvalidBase64IsRejected()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5290,7 +5288,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Attachments_ForwardsTaskIdAndReturnsMetadata()
+    public void DispatchAttachmentsForwardsTaskIdAndReturnsMetadata()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5308,7 +5306,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_OpenAttachment_ForwardsIdsAndReturnsBase64Content()
+    public void DispatchOpenAttachmentForwardsIdsAndReturnsBase64Content()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5331,7 +5329,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RemoveAttachment_ForwardsIdsAndActor()
+    public void DispatchRemoveAttachmentForwardsIdsAndActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5351,7 +5349,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_AttachFile_RejectsMalformedBase64()
+    public void DispatchAttachFileRejectsMalformedBase64()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5372,7 +5370,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Show_IncludesForwardedAttachmentMetadata()
+    public void DispatchShowIncludesForwardedAttachmentMetadata()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5395,7 +5393,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Show_ReportsZeroAttachmentsForATaskWithoutAny()
+    public void DispatchShowReportsZeroAttachmentsForATaskWithoutAny()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5414,7 +5412,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Heartbeat_DefaultsMinutesToNull()
+    public void DispatchHeartbeatDefaultsMinutesToNull()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5427,7 +5425,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Heartbeat_ForwardsMinutes()
+    public void DispatchHeartbeatForwardsMinutes()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5445,7 +5443,7 @@ public sealed partial class EngineTests
     [InlineData("tdd_map", TddKind.Map)]
     [InlineData("tdd_revert", TddKind.Revert)]
     [InlineData("tdd_skip", TddKind.Skip)]
-    public void Dispatch_TddRecords_ForwardPayloadToTheBoard(string method, TddKind kind)
+    public void DispatchTddRecordsForwardPayloadToTheBoard(string method, TddKind kind)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5465,7 +5463,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_TddRecord_DefaultsOptionalFields()
+    public void DispatchTddRecordDefaultsOptionalFields()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5481,7 +5479,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Checkpoint_ForwardsDefaults()
+    public void DispatchCheckpointForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5496,7 +5494,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Checkpoint_ForwardsOptions()
+    public void DispatchCheckpointForwardsOptions()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5513,7 +5511,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Checkpoint_RejectsMissingNote()
+    public void DispatchCheckpointRejectsMissingNote()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5528,7 +5526,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Checkpoint_RejectsInvalidArchitectDecisionWithoutBoardCalls()
+    public void DispatchCheckpointRejectsInvalidArchitectDecisionWithoutBoardCalls()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5550,7 +5548,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Checkpoint_RecordsValidArchitectDecision()
+    public void DispatchCheckpointRecordsValidArchitectDecision()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5565,7 +5563,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Checkpoint_LeavesOrdinaryNotesUnvalidated()
+    public void DispatchCheckpointLeavesOrdinaryNotesUnvalidated()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5578,7 +5576,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Handoff_ForwardsNoteAndNext()
+    public void DispatchHandoffForwardsNoteAndNext()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5594,7 +5592,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Handoff_RejectsMissingNext()
+    public void DispatchHandoffRejectsMissingNext()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5609,7 +5607,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Submit_ForwardsDefaults()
+    public void DispatchSubmitForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5625,7 +5623,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Submit_ForwardsEvidence()
+    public void DispatchSubmitForwardsEvidence()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5651,7 +5649,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Review_ForwardsDefaults()
+    public void DispatchReviewForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5669,7 +5667,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Review_ForwardsEveryField()
+    public void DispatchReviewForwardsEveryField()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5699,7 +5697,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Verify_ForwardsDefaults()
+    public void DispatchVerifyForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5714,7 +5712,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Verify_ForwardsEvidence()
+    public void DispatchVerifyForwardsEvidence()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5731,7 +5729,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Finish_ForwardsDefaults()
+    public void DispatchFinishForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5746,7 +5744,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Finish_ForwardsOptions()
+    public void DispatchFinishForwardsOptions()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5764,7 +5762,7 @@ public sealed partial class EngineTests
 
     // Test kind: collaboration through the recording command port.
     [Fact]
-    public void Dispatch_Deliver_ForwardsBaseBranch()
+    public void DispatchDeliverForwardsBaseBranch()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5777,7 +5775,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Deliver_DefaultsActor()
+    public void DispatchDeliverDefaultsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5790,7 +5788,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Delivery_DefaultsActor()
+    public void DispatchDeliveryDefaultsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5803,7 +5801,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Delivery_ForwardsActor()
+    public void DispatchDeliveryForwardsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5816,7 +5814,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_DeliveryStatus_ForwardsTaskId()
+    public void DispatchDeliveryStatusForwardsTaskId()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5832,7 +5830,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_DeliveryList_ReturnsDeliveryList()
+    public void DispatchDeliveryListReturnsDeliveryList()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5847,7 +5845,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_DeliveryReview_ForwardsFields()
+    public void DispatchDeliveryReviewForwardsFields()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5865,7 +5863,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_DeliveryReview_ForwardsActor()
+    public void DispatchDeliveryReviewForwardsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5880,7 +5878,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_MergePr_DefaultsActor()
+    public void DispatchMergePrDefaultsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5893,7 +5891,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_MergePr_ForwardsActor()
+    public void DispatchMergePrForwardsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5906,7 +5904,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Integrate_ForwardsDefaults()
+    public void DispatchIntegrateForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5924,7 +5922,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Integrate_ForwardsOptions()
+    public void DispatchIntegrateForwardsOptions()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5953,7 +5951,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Gc_ForwardsDefaults()
+    public void DispatchGcForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5968,7 +5966,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Gc_ForwardsOptions()
+    public void DispatchGcForwardsOptions()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5983,7 +5981,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Block_ForwardsReason()
+    public void DispatchBlockForwardsReason()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -5997,7 +5995,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Block_ForwardsActor()
+    public void DispatchBlockForwardsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6010,7 +6008,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Cancel_DefaultsActor()
+    public void DispatchCancelDefaultsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6024,7 +6022,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Cancel_ForwardsActor()
+    public void DispatchCancelForwardsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6037,7 +6035,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Unblock_DefaultsActor()
+    public void DispatchUnblockDefaultsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6050,7 +6048,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Retry_DefaultsActor()
+    public void DispatchRetryDefaultsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6063,7 +6061,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Recover_WithOwnerLiveness_AlsoRecoversDeadOwners()
+    public void DispatchRecoverWithOwnerLivenessAlsoRecoversDeadOwners()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6082,7 +6080,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Status_WithOwnerLiveness_AnnotatesInFlightTasks()
+    public void DispatchStatusWithOwnerLivenessAnnotatesInFlightTasks()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6100,7 +6098,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Recover_DefaultsActor()
+    public void DispatchRecoverDefaultsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6113,7 +6111,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_QuotaWait_ForwardsRoleStageAndReason()
+    public void DispatchQuotaWaitForwardsRoleStageAndReason()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6128,7 +6126,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_QuotaWait_DefaultsReasonToEmpty()
+    public void DispatchQuotaWaitDefaultsReasonToEmpty()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6141,7 +6139,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Recover_WithoutWaitingTasks_DoesNotProbeQuota()
+    public void DispatchRecoverWithoutWaitingTasksDoesNotProbeQuota()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6160,7 +6158,7 @@ public sealed partial class EngineTests
     [InlineData("list")]
     [InlineData("show")]
     [InlineData("board_tasks")]
-    public void Dispatch_ReadMethods_WithWaitingTasks_NeverProbeQuotaOrResume(string method)
+    public void DispatchReadMethodsWithWaitingTasksNeverProbeQuotaOrResume(string method)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6175,7 +6173,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Recover_WithQuotaBack_ResumesEveryWaitingTaskOnce()
+    public void DispatchRecoverWithQuotaBackResumesEveryWaitingTaskOnce()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6191,7 +6189,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Recover_WhenOnlyOneRoleHasCandidates_ResumesOnlyThatRole()
+    public void DispatchRecoverWhenOnlyOneRoleHasCandidatesResumesOnlyThatRole()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6212,7 +6210,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Recover_WithQuotaStillExhausted_KeepsTasksWaiting()
+    public void DispatchRecoverWithQuotaStillExhaustedKeepsTasksWaiting()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6227,7 +6225,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Recover_WhenProbeFails_KeepsTasksWaiting()
+    public void DispatchRecoverWhenProbeFailsKeepsTasksWaiting()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6242,7 +6240,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Recover_WhenProbeRunsOutOfMemory_Propagates()
+    public void DispatchRecoverWhenProbeRunsOutOfMemoryPropagates()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6266,7 +6264,7 @@ public sealed partial class EngineTests
     };
 
     [Fact]
-    public void Dispatch_Archive_ForwardsReasonAndActor()
+    public void DispatchArchiveForwardsReasonAndActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6280,7 +6278,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Restore_DefaultsActor()
+    public void DispatchRestoreDefaultsActor()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6293,7 +6291,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Assume_ListsAssumptions()
+    public void DispatchAssumeListsAssumptions()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6307,7 +6305,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Assume_AddsWithDefaults()
+    public void DispatchAssumeAddsWithDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6324,7 +6322,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Assume_ForwardsOptions()
+    public void DispatchAssumeForwardsOptions()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6342,7 +6340,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Assume_RejectsMissingText()
+    public void DispatchAssumeRejectsMissingText()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6356,7 +6354,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Stats_ReturnsBoardStats()
+    public void DispatchStatsReturnsBoardStats()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6379,7 +6377,7 @@ public sealed partial class EngineTests
     [InlineData("false", "false")]
     [InlineData("42", "42")]
     [InlineData("{\"a\":1}", "{\"a\":1}")]
-    public void Dispatch_ParamKinds_MapToText(string body, string expected)
+    public void DispatchParamKindsMapToText(string body, string expected)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6392,7 +6390,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_ParamKinds_MapNullToEmptyText()
+    public void DispatchParamKindsMapNullToEmptyText()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6405,7 +6403,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_ParamKinds_MapWhitespacePriorityToDefault()
+    public void DispatchParamKindsMapWhitespacePriorityToDefault()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6422,7 +6420,7 @@ public sealed partial class EngineTests
     [InlineData("\"true\"")]
     [InlineData("\"yes\"")]
     [InlineData("true")]
-    public void Dispatch_ParamBool_AcceptsTrue(string value)
+    public void DispatchParamBoolAcceptsTrue(string value)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6439,7 +6437,7 @@ public sealed partial class EngineTests
     [InlineData("\"false\"")]
     [InlineData("\"no\"")]
     [InlineData("false")]
-    public void Dispatch_ParamBool_AcceptsFalse(string value)
+    public void DispatchParamBoolAcceptsFalse(string value)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6452,7 +6450,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_ParamBool_RejectsUnknownValue()
+    public void DispatchParamBoolRejectsUnknownValue()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6469,7 +6467,7 @@ public sealed partial class EngineTests
     // -- rules --
 
     [Fact]
-    public void Dispatch_Rules_ListsAndRendersDefaults()
+    public void DispatchRulesListsAndRendersDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6488,7 +6486,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Rules_ForwardsFilters()
+    public void DispatchRulesForwardsFilters()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6504,7 +6502,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleShow_ForwardsId()
+    public void DispatchRuleShowForwardsId()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6517,7 +6515,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleShow_RejectsMissingId()
+    public void DispatchRuleShowRejectsMissingId()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6531,7 +6529,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleAdd_ForwardsDefaults()
+    public void DispatchRuleAddForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6551,7 +6549,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleAdd_ForwardsEveryField()
+    public void DispatchRuleAddForwardsEveryField()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6586,7 +6584,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleUpdate_ForwardsDefaults()
+    public void DispatchRuleUpdateForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6604,7 +6602,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleUpdate_ForwardsEveryField()
+    public void DispatchRuleUpdateForwardsEveryField()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6641,7 +6639,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleUpdate_RejectsMissingId()
+    public void DispatchRuleUpdateRejectsMissingId()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6655,7 +6653,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleArchive_ForwardsId()
+    public void DispatchRuleArchiveForwardsId()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6670,7 +6668,7 @@ public sealed partial class EngineTests
     // -- postmortems --
 
     [Fact]
-    public void Dispatch_Postmortems_ListsIncludingClosedByDefault()
+    public void DispatchPostmortemsListsIncludingClosedByDefault()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6686,7 +6684,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Postmortems_HonorsIncludeClosedFalse()
+    public void DispatchPostmortemsHonorsIncludeClosedFalse()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6699,7 +6697,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_PostmortemShow_ForwardsId()
+    public void DispatchPostmortemShowForwardsId()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6712,7 +6710,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_PostmortemShow_RejectsMissingId()
+    public void DispatchPostmortemShowRejectsMissingId()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6726,7 +6724,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_PostmortemAdd_ForwardsDefaults()
+    public void DispatchPostmortemAddForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6750,7 +6748,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_PostmortemAdd_ForwardsEveryField()
+    public void DispatchPostmortemAddForwardsEveryField()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6789,7 +6787,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_PostmortemUpdate_ForwardsDefaults()
+    public void DispatchPostmortemUpdateForwardsDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6803,7 +6801,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_PostmortemUpdate_ForwardsEveryField()
+    public void DispatchPostmortemUpdateForwardsEveryField()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6846,7 +6844,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_PostmortemClose_ForwardsClosedStatus()
+    public void DispatchPostmortemCloseForwardsClosedStatus()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6861,7 +6859,7 @@ public sealed partial class EngineTests
     // -- rule and board reviews --
 
     [Fact]
-    public void Dispatch_RuleReview_NotDueReportsStatus()
+    public void DispatchRuleReviewNotDueReportsStatus()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6877,7 +6875,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleReview_DueCreatesTaskAndLinksIt()
+    public void DispatchRuleReviewDueCreatesTaskAndLinksIt()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6897,7 +6895,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData(TaskStatus.Ready)]
     [InlineData(TaskStatus.Doing)]
-    public void Dispatch_RuleReview_ReusesActiveLinkedTask(TaskStatus status)
+    public void DispatchRuleReviewReusesActiveLinkedTask(TaskStatus status)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6915,7 +6913,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData(TaskStatus.Done)]
     [InlineData(TaskStatus.Cancelled)]
-    public void Dispatch_RuleReview_ReplacesClosedLinkedTask(TaskStatus status)
+    public void DispatchRuleReviewReplacesClosedLinkedTask(TaskStatus status)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6930,7 +6928,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleReview_MissingLinkedTaskIsRecreated()
+    public void DispatchRuleReviewMissingLinkedTaskIsRecreated()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6946,7 +6944,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleReviewStatus_ReturnsStatus()
+    public void DispatchRuleReviewStatusReturnsStatus()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6959,7 +6957,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleReviewComplete_DefaultsIntervalToNull()
+    public void DispatchRuleReviewCompleteDefaultsIntervalToNull()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6972,7 +6970,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_RuleReviewComplete_ForwardsInterval()
+    public void DispatchRuleReviewCompleteForwardsInterval()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -6985,7 +6983,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_BoardReview_NotDueReportsStatus()
+    public void DispatchBoardReviewNotDueReportsStatus()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7001,7 +6999,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_BoardReview_DueCreatesTaskAndLinksIt()
+    public void DispatchBoardReviewDueCreatesTaskAndLinksIt()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7019,7 +7017,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_BoardReview_ReusesActiveLinkedTask()
+    public void DispatchBoardReviewReusesActiveLinkedTask()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7034,7 +7032,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_BoardReview_ReplacesClosedLinkedTask()
+    public void DispatchBoardReviewReplacesClosedLinkedTask()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7049,7 +7047,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_BoardReview_MissingLinkedTaskIsRecreated()
+    public void DispatchBoardReviewMissingLinkedTaskIsRecreated()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7064,7 +7062,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_BoardReviewStatus_ReturnsStatus()
+    public void DispatchBoardReviewStatusReturnsStatus()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7077,7 +7075,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_BoardReviewComplete_DefaultsIntervalToNull()
+    public void DispatchBoardReviewCompleteDefaultsIntervalToNull()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7090,7 +7088,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_BoardReviewComplete_ForwardsInterval()
+    public void DispatchBoardReviewCompleteForwardsInterval()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7105,7 +7103,7 @@ public sealed partial class EngineTests
     // -- quota --
 
     [Fact]
-    public void Dispatch_Quota_ProbesWithDefaults()
+    public void DispatchQuotaProbesWithDefaults()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7122,7 +7120,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Quota_ReturnsRoleSelectionsFromThePort()
+    public void DispatchQuotaReturnsRoleSelectionsFromThePort()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7138,7 +7136,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Quota_ForwardsRefreshAgeAndReviewerSelection()
+    public void DispatchQuotaForwardsRefreshAgeAndReviewerSelection()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7161,7 +7159,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Quota_WithTaskAppliesEffortVariantAndLogsDecision()
+    public void DispatchQuotaWithTaskAppliesEffortVariantAndLogsDecision()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7186,7 +7184,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Quota_ArchitectRoleUsesArchitectPinWithDefaultSupportAndNoLog()
+    public void DispatchQuotaArchitectRoleUsesArchitectPinWithDefaultSupportAndNoLog()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7208,7 +7206,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Show_AttachesArchitectEffort()
+    public void DispatchShowAttachesArchitectEffort()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7223,7 +7221,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Status_ExposesEffortRangeAndPins()
+    public void DispatchStatusExposesEffortRangeAndPins()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7247,7 +7245,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Quota_RejectsInvalidForReview()
+    public void DispatchQuotaRejectsInvalidForReview()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7289,7 +7287,7 @@ public sealed partial class EngineTests
         new([new AgentModelPin(role, model, "/cfg/opencode.json")], []);
 
     [Fact]
-    public void Dispatch_Doctor_ReportsEffectiveModelAndConflictingPin()
+    public void DispatchDoctorReportsEffectiveModelAndConflictingPin()
     {
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(Pinned("worker", "other/model")) };
@@ -7312,7 +7310,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Doctor_CleanOverridesPassTheCheck()
+    public void DispatchDoctorCleanOverridesPassTheCheck()
     {
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
@@ -7331,7 +7329,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Doctor_InvalidAgentModelsFailsClosed()
+    public void DispatchDoctorInvalidAgentModelsFailsClosed()
     {
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
@@ -7352,7 +7350,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Quota_ReportsUnreadableOverrideAsConfigError()
+    public void DispatchQuotaReportsUnreadableOverrideAsConfigError()
     {
         // Arrange
         var scan = new OpenCodeOverrideScan([], [new UnreadableOverrideFile("/cfg/opencode.json", "bad json")]);
@@ -7369,7 +7367,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Quota_ReportsConflictingPinWithFleetConfigWinning()
+    public void DispatchQuotaReportsConflictingPinWithFleetConfigWinning()
     {
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(Pinned("fleet", "x/y")) };
@@ -7385,7 +7383,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Quota_CleanOverridesLeavePlanUntouched()
+    public void DispatchQuotaCleanOverridesLeavePlanUntouched()
     {
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
@@ -7398,7 +7396,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Quota_InvalidAgentModelsLeavesPlanUntouched()
+    public void DispatchQuotaInvalidAgentModelsLeavesPlanUntouched()
     {
         // Arrange
         var harness = new EngineHarness { Overrides = new FakeOverrideReader(new([], [])) };
@@ -7424,7 +7422,7 @@ public sealed partial class EngineTests
     // Test kind: collaboration test. The doctor relays the live logging probe
     // and fails overall with a loud message when events are not persisted.
     [Fact]
-    public void Dispatch_Doctor_LoggingProbeFailure_FailsWithLoudMessage()
+    public void DispatchDoctorLoggingProbeFailureFailsWithLoudMessage()
     {
         // Arrange
         var harness = new EngineHarness
@@ -7445,7 +7443,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Doctor_LoggingProbeOk_PassesTheCheck()
+    public void DispatchDoctorLoggingProbeOkPassesTheCheck()
     {
         // Arrange
         var harness = new EngineHarness
@@ -7465,7 +7463,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Doctor_HealthyBoardIncludesCapacityAndServices()
+    public void DispatchDoctorHealthyBoardIncludesCapacityAndServices()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7489,7 +7487,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Doctor_UninitializedBoardSkipsCapacity()
+    public void DispatchDoctorUninitializedBoardSkipsCapacity()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7510,7 +7508,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Doctor_HardBlockedCapacityFailsOverall()
+    public void DispatchDoctorHardBlockedCapacityFailsOverall()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7529,7 +7527,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Doctor_CountsAndTruncatesServiceLines()
+    public void DispatchDoctorCountsAndTruncatesServiceLines()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7551,7 +7549,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Doctor_TruncatesLongServiceLines()
+    public void DispatchDoctorTruncatesLongServiceLines()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7571,7 +7569,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Doctor_IgnoresNonZeroProcessExit()
+    public void DispatchDoctorIgnoresNonZeroProcessExit()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7590,7 +7588,7 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData(typeof(InvalidOperationException))]
     [InlineData(typeof(Win32Exception))]
-    public void Dispatch_Doctor_SwallowsProcessStartFailures(Type exceptionType)
+    public void DispatchDoctorSwallowsProcessStartFailures(Type exceptionType)
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7609,7 +7607,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Doctor_DoesNotSwallowUnexpectedProcessFailures()
+    public void DispatchDoctorDoesNotSwallowUnexpectedProcessFailures()
     {
         // Arrange
         var harness = new EngineHarness();
@@ -7624,7 +7622,7 @@ public sealed partial class EngineTests
     }
 
     [Fact]
-    public void Dispatch_Doctor_SkipsProcessProbeOnWindows()
+    public void DispatchDoctorSkipsProcessProbeOnWindows()
     {
         // Arrange
         var harness = new EngineHarness();

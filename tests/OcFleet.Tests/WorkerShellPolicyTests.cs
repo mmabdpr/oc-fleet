@@ -1,7 +1,5 @@
 using OcFleet.Core;
 
-#pragma warning disable CA1707 // Test names use underscores as readable separators
-
 namespace OcFleet.Tests;
 
 /// <summary>State-based unit tests for the pure worker shell permission evaluator.</summary>
@@ -10,7 +8,7 @@ public sealed class WorkerShellPolicyTests
     private static ShellRule Rule(string resource, string effect) => new(resource, effect);
 
     [Fact]
-    public void Evaluate_GlobalAskThenWorkerAllow_AllowsEveryProbe()
+    public void EvaluateGlobalAskThenWorkerAllowAllowsEveryProbe()
     {
         // Arrange
         ShellRule[] global = new[] { Rule("*", "ask") };
@@ -24,7 +22,7 @@ public sealed class WorkerShellPolicyTests
     }
 
     [Fact]
-    public void Evaluate_GlobalAskWithoutWorkerRules_AsksEveryProbe()
+    public void EvaluateGlobalAskWithoutWorkerRulesAsksEveryProbe()
     {
         // Arrange
         ShellRule[] global = new[] { Rule("*", "ask") };
@@ -41,7 +39,7 @@ public sealed class WorkerShellPolicyTests
     }
 
     [Fact]
-    public void Evaluate_NoRulesAtAll_AsksBecauseNothingMatches()
+    public void EvaluateNoRulesAtAllAsksBecauseNothingMatches()
     {
         // Arrange / Act
         IReadOnlyList<ShellProbeResult> results = WorkerShellPolicy.Evaluate([], []);
@@ -55,7 +53,7 @@ public sealed class WorkerShellPolicyTests
     }
 
     [Fact]
-    public void Evaluate_WorkerDenyLast_DeniesCommit()
+    public void EvaluateWorkerDenyLastDeniesCommit()
     {
         // Arrange
         ShellRule[] worker = new[] { Rule("*", "allow"), Rule("git commit*", "deny") };
@@ -70,7 +68,7 @@ public sealed class WorkerShellPolicyTests
     }
 
     [Fact]
-    public void EvaluateCommand_CompoundWithDeniedPart_Denies()
+    public void EvaluateCommandCompoundWithDeniedPartDenies()
     {
         // Arrange
         ShellRule[] rules = new[] { Rule("*", "allow"), Rule("git push*", "deny") };
@@ -84,7 +82,7 @@ public sealed class WorkerShellPolicyTests
     }
 
     [Fact]
-    public void EvaluateCommand_CompoundWithAskedPart_AsksUnlessDenied()
+    public void EvaluateCommandCompoundWithAskedPartAsksUnlessDenied()
     {
         // Arrange
         ShellRule[] rules = new[] { Rule("git add *", "allow") };
@@ -97,7 +95,7 @@ public sealed class WorkerShellPolicyTests
     }
 
     [Fact]
-    public void EvaluateCommand_PipeAndQuotedSeparators_SplitOnlyOutsideQuotes()
+    public void EvaluateCommandPipeAndQuotedSeparatorsSplitOnlyOutsideQuotes()
     {
         // Arrange
         ShellRule[] rules = new[] { Rule("*", "allow"), Rule("git push*", "deny") };
@@ -110,7 +108,7 @@ public sealed class WorkerShellPolicyTests
     }
 
     [Fact]
-    public void EvaluateCommand_CommitTextContainingPush_MatchesLegacyBroadDenyOnly()
+    public void EvaluateCommandCommitTextContainingPushMatchesLegacyBroadDenyOnly()
     {
         // Arrange
         ShellRule[] legacy = new[] { Rule("*", "allow"), Rule("git * push *", "deny") };
@@ -136,7 +134,7 @@ public sealed class WorkerShellPolicyTests
     [InlineData("a*b", "aXXbY", false)]
     [InlineData("*", "", true)]
     [InlineData("**", "anything", true)]
-    public void Matches_AppliesWholeValueWildcards(string pattern, string command, bool expected)
+    public void MatchesAppliesWholeValueWildcards(string pattern, string command, bool expected)
     {
         // Arrange / Act
         var matched = WorkerShellPolicy.Matches(pattern, command);
@@ -146,7 +144,7 @@ public sealed class WorkerShellPolicyTests
     }
 
     [Fact]
-    public void Split_IgnoresEmptyParts()
+    public void SplitIgnoresEmptyParts()
     {
         // Arrange / Act
         IReadOnlyList<string> parts = WorkerShellPolicy.Split(" ; a && ; b ");
