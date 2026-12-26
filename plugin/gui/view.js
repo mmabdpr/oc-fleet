@@ -607,8 +607,7 @@ function chipsRow(ui, chips) {
                 {
                     key: `fleet-detail-chip-box-${chip.id}`,
                     minW: 0,
-                    px: 6,
-                    py: 2,
+                    pad: 3,
                     border: "border-weak",
                     radius: 4,
                     align: "center",
