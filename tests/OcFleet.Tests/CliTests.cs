@@ -3,9 +3,6 @@ using OcFleet.Cli;
 using OcFleet.Core;
 using TaskStatus = OcFleet.Core.TaskStatus;
 
-#pragma warning disable CA1307 // Assert string overloads: ordinal comparison is the intent
-#pragma warning disable CA1707 // Test names use underscores as readable separators
-
 namespace OcFleet.Tests;
 
 /// <summary>
@@ -21,18 +18,18 @@ public sealed class CliTests
     private static readonly object ConsoleGate = new();
 
     [Fact]
-    public void Run_NoArguments_PrintsHelp()
+    public void RunNoArgumentsPrintsHelp()
     {
         var harness = new Harness();
 
         Assert.Equal(0, harness.Run());
 
-        Assert.Contains("usage: fleetctl", harness.Console.Output);
+        Assert.Contains("usage: fleetctl", harness.Console.Output, StringComparison.Ordinal);
         Assert.Empty(harness.Board.Calls);
     }
 
     [Fact]
-    public void Run_VersionFlag_PrintsVersion()
+    public void RunVersionFlagPrintsVersion()
     {
         var harness = new Harness();
 
@@ -42,28 +39,28 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Run_HelpFlag_PrintsHelpWithoutTouchingTheBoard()
+    public void RunHelpFlagPrintsHelpWithoutTouchingTheBoard()
     {
         var harness = new Harness();
 
         Assert.Equal(0, harness.Run("stats", "--help"));
 
-        Assert.Contains("usage: fleetctl", harness.Console.Output);
+        Assert.Contains("usage: fleetctl", harness.Console.Output, StringComparison.Ordinal);
         Assert.Empty(harness.Board.Calls);
     }
 
     [Fact]
-    public void Run_EmptyCommand_PrintsHelp()
+    public void RunEmptyCommandPrintsHelp()
     {
         var harness = new Harness();
 
         Assert.Equal(0, harness.Run(""));
 
-        Assert.Contains("usage: fleetctl", harness.Console.Output);
+        Assert.Contains("usage: fleetctl", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Run_UnknownCommand_ReportsUsageError()
+    public void RunUnknownCommandReportsUsageError()
     {
         var harness = new Harness();
 
@@ -73,19 +70,19 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Run_UnknownCommandWithJson_EmitsStructuredError()
+    public void RunUnknownCommandWithJsonEmitsStructuredError()
     {
         var harness = new Harness();
 
         Assert.Equal(1, harness.Run("--json", "nope"));
 
-        Assert.Contains("\"error\": \"unknown command nope\"", harness.Console.Output);
-        Assert.Contains("\"code\": \"unknown_command\"", harness.Console.Output);
+        Assert.Contains("\"error\": \"unknown command nope\"", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"code\": \"unknown_command\"", harness.Console.Output, StringComparison.Ordinal);
         Assert.Empty(harness.Console.Errors);
     }
 
     [Fact]
-    public void Run_ErrorWithAlsoCodesAndJson_EmitsEveryCode()
+    public void RunErrorWithAlsoCodesAndJsonEmitsEveryCode()
     {
         // Arrange
         var harness = new Harness();
@@ -96,9 +93,9 @@ public sealed class CliTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.Contains("\"code\": \"not_in_progress\"", harness.Console.Output);
-        Assert.Contains("\"codes\": [", harness.Console.Output);
-        Assert.Contains("\"task_not_in_progress\"", harness.Console.Output);
+        Assert.Contains("\"code\": \"not_in_progress\"", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"codes\": [", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"task_not_in_progress\"", harness.Console.Output, StringComparison.Ordinal);
         using var document = System.Text.Json.JsonDocument.Parse(harness.Console.Output);
         Assert.Equal(
             ["not_in_progress", "task_not_in_progress"],
@@ -106,7 +103,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Run_UnknownOption_ReportsUsageError()
+    public void RunUnknownOptionReportsUsageError()
     {
         var harness = new Harness();
 
@@ -116,7 +113,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Run_JsonSerializationFailure_ReportsInvalidJsonInput()
+    public void RunJsonSerializationFailureReportsInvalidJsonInput()
     {
         var harness = new Harness();
         harness.Console.OnWrite = _ => throw new JsonException("bad payload");
@@ -127,7 +124,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_DoubleDashStopsOptionParsing()
+    public void ParseDoubleDashStopsOptionParsing()
     {
         var harness = new Harness();
 
@@ -138,7 +135,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_ValueOptionWithoutFollowingValue_UsesTrue()
+    public void ParseValueOptionWithoutFollowingValueUsesTrue()
     {
         var harness = new Harness();
 
@@ -148,7 +145,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_ValueOptionFollowedByOption_DoesNotConsumeIt()
+    public void ParseValueOptionFollowedByOptionDoesNotConsumeIt()
     {
         var harness = new Harness();
 
@@ -159,7 +156,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_EqualsForm_ParsesNameAndValue()
+    public void ParseEqualsFormParsesNameAndValue()
     {
         var harness = new Harness();
 
@@ -169,7 +166,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_FlagWithEqualsForm_RemainsASetFlag()
+    public void ParseFlagWithEqualsFormRemainsASetFlag()
     {
         var harness = new Harness();
 
@@ -180,7 +177,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_RepeatedOption_UsesTheLastValue()
+    public void ParseRepeatedOptionUsesTheLastValue()
     {
         var harness = new Harness();
 
@@ -190,7 +187,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_RepeatedValues_AreExposedThroughGetMany()
+    public void ParseRepeatedValuesAreExposedThroughGetMany()
     {
         var harness = new Harness();
 
@@ -200,7 +197,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_BlankManyValue_IsFilteredOut()
+    public void ParseBlankManyValueIsFilteredOut()
     {
         var harness = new Harness();
 
@@ -210,7 +207,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_WhitespaceInteger_TreatedAsMissing()
+    public void ParseWhitespaceIntegerTreatedAsMissing()
     {
         var harness = new Harness();
 
@@ -220,7 +217,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_InvalidInteger_ReportsUsageError()
+    public void ParseInvalidIntegerReportsUsageError()
     {
         var harness = new Harness();
 
@@ -230,7 +227,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_MissingPositional_ReportsUsageError()
+    public void ParseMissingPositionalReportsUsageError()
     {
         var harness = new Harness();
 
@@ -240,7 +237,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Parse_MissingRequiredOption_ReportsUsageError()
+    public void ParseMissingRequiredOptionReportsUsageError()
     {
         var harness = new Harness();
 
@@ -250,7 +247,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Init_DefaultsToCurrentDirectoryAndAutoWip()
+    public void InitDefaultsToCurrentDirectoryAndAutoWip()
     {
         var harness = new Harness();
         harness.Environment.CurrentDirectory = Path.Combine(Path.GetTempPath(), "cli-init-cwd");
@@ -263,11 +260,11 @@ public sealed class CliTests
         Assert.Null(harness.Initializer.LastBaseBranch);
         Assert.Null(harness.Initializer.LastWip);
         Assert.False(harness.Initializer.LastForce);
-        Assert.Contains("(base main, WIP auto).", harness.Console.Output);
+        Assert.Contains("(base main, WIP auto).", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Init_ExplicitOptionsAreForwarded()
+    public void InitExplicitOptionsAreForwarded()
     {
         var harness = new Harness();
         var root = Path.Combine(Path.GetTempPath(), "cli-init-root");
@@ -291,12 +288,12 @@ public sealed class CliTests
         Assert.Equal("develop", harness.Initializer.LastBaseBranch);
         Assert.Equal(3, harness.Initializer.LastWip);
         Assert.True(harness.Initializer.LastForce);
-        Assert.Contains("\"base_branch\": \"develop\"", harness.Console.Output);
-        Assert.Contains("\"wip_doing\": 3", harness.Console.Output);
+        Assert.Contains("\"base_branch\": \"develop\"", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"wip_doing\": 3", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Add_Minimal_UsesDefaults()
+    public void AddMinimalUsesDefaults()
     {
         var harness = new Harness();
 
@@ -320,7 +317,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Add_AllOptions_AreForwarded()
+    public void AddAllOptionsAreForwarded()
     {
         var harness = new Harness();
 
@@ -354,11 +351,11 @@ public sealed class CliTests
         Assert.Equal(2, request.ReviewCount);
         Assert.True(request.VerifyRequired);
         Assert.True(request.Ready);
-        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output);
+        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Add_VerifyZero_IsFalse()
+    public void AddVerifyZeroIsFalse()
     {
         var harness = new Harness();
 
@@ -368,7 +365,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Refine_Minimal_UsesDefaults()
+    public void RefineMinimalUsesDefaults()
     {
         var harness = new Harness();
 
@@ -386,11 +383,11 @@ public sealed class CliTests
         Assert.Null(changes.ReviewCount);
         Assert.Null(changes.VerifyRequired);
         Assert.Null(changes.Body);
-        Assert.Contains("T-0001  Test task", harness.Console.Output);
+        Assert.Contains("T-0001  Test task", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Refine_AllOptions_AreForwarded()
+    public void RefineAllOptionsAreForwarded()
     {
         var harness = new Harness();
 
@@ -419,11 +416,11 @@ public sealed class CliTests
         Assert.Equal(1, changes.ReviewCount);
         Assert.True(changes.VerifyRequired);
         Assert.Equal("body", changes.Body);
-        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output);
+        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Refine_VerifyZero_IsFalse()
+    public void RefineVerifyZeroIsFalse()
     {
         var harness = new Harness();
 
@@ -433,7 +430,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Dependency_ForwardsBothIds()
+    public void DependencyForwardsBothIds()
     {
         var harness = new Harness();
 
@@ -445,7 +442,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void List_TextFormatsTasks()
+    public void ListTextFormatsTasks()
     {
         var harness = new Harness();
         harness.Board.Tasks =
@@ -459,12 +456,12 @@ public sealed class CliTests
         Assert.Null(harness.Board.LastStatusFilter);
         Assert.False(harness.Board.LastReadyFilter);
         Assert.Null(harness.Board.LastLimit);
-        Assert.Contains("T-0001  ready", harness.Console.Output);
-        Assert.Contains("T-0002  doing", harness.Console.Output);
+        Assert.Contains("T-0001  ready", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("T-0002  doing", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void List_JsonWithFilters_AreForwarded()
+    public void ListJsonWithFiltersAreForwarded()
     {
         var harness = new Harness();
         harness.Board.Tasks = [MakeTask(id: "T-0001", title: "First", status: TaskStatus.Ready)];
@@ -474,11 +471,11 @@ public sealed class CliTests
         Assert.Equal(TaskStatus.Ready, harness.Board.LastStatusFilter);
         Assert.True(harness.Board.LastReadyFilter);
         Assert.Equal(5, harness.Board.LastLimit);
-        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output);
+        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void List_InvalidStatus_ReportsError()
+    public void ListInvalidStatusReportsError()
     {
         var harness = new Harness();
 
@@ -488,7 +485,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Show_RendersEveryOptionalTaskField()
+    public void ShowRendersEveryOptionalTaskField()
     {
         var harness = new Harness();
         harness.Board.Task = MakeTask(
@@ -504,18 +501,18 @@ public sealed class CliTests
         Assert.Equal(0, harness.Run("show", "T-0001"));
 
         Assert.False(harness.Board.LastIncludeReviews);
-        Assert.Contains("acceptance:\nacceptance text", harness.Console.Output);
-        Assert.Contains("touches: a, b", harness.Console.Output);
-        Assert.Contains("deps: T-0000", harness.Console.Output);
-        Assert.Contains("worktree: /worktree", harness.Console.Output);
-        Assert.Contains("branch: fleet/T-0001", harness.Console.Output);
-        Assert.Contains("head: abc123", harness.Console.Output);
-        Assert.Contains("blocked: waiting", harness.Console.Output);
-        Assert.Contains("checkpoint:note", harness.Console.Output);
+        Assert.Contains("acceptance:\nacceptance text", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("touches: a, b", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("deps: T-0000", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("worktree: /worktree", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("branch: fleet/T-0001", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("head: abc123", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("blocked: waiting", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("checkpoint:note", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Show_WithReviews_RendersReviewsAndVerifications()
+    public void ShowWithReviewsRendersReviewsAndVerifications()
     {
         var harness = new Harness();
         harness.Board.Task = MakeTask(
@@ -532,35 +529,35 @@ public sealed class CliTests
         Assert.Equal(0, harness.Run("show", "T-0001", "--reviews"));
 
         Assert.True(harness.Board.LastIncludeReviews);
-        Assert.Contains("review 1: APPROVE by primary (ok)", harness.Console.Output);
-        Assert.Contains("review 2: APPROVE by primary (no summary)", harness.Console.Output);
-        Assert.Contains("verify 2: PASS (evidence)", harness.Console.Output);
+        Assert.Contains("review 1: APPROVE by primary (ok)", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("review 2: APPROVE by primary (no summary)", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("verify 2: PASS (evidence)", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Show_WithReviewsAndNoRecords_SkipsBothLists()
+    public void ShowWithReviewsAndNoRecordsSkipsBothLists()
     {
         var harness = new Harness();
         harness.Board.Task = MakeTask();
 
         Assert.Equal(0, harness.Run("show", "T-0001", "--reviews"));
 
-        Assert.DoesNotContain("review ", harness.Console.Output);
-        Assert.DoesNotContain("verify ", harness.Console.Output);
+        Assert.DoesNotContain("review ", harness.Console.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("verify ", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Show_Json_EmitsTask()
+    public void ShowJsonEmitsTask()
     {
         var harness = new Harness();
 
         Assert.Equal(0, harness.Run("show", "T-0001", "--json"));
 
-        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output);
+        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Board_TextUsesDefaultFormat()
+    public void BoardTextUsesDefaultFormat()
     {
         var harness = new Harness();
 
@@ -571,7 +568,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Board_WriteRelativePath_CreatesFileUnderBoardRoot()
+    public void BoardWriteRelativePathCreatesFileUnderBoardRoot()
     {
         var root = NewTempDirectory();
         try
@@ -594,7 +591,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Board_WriteRootedPath_WritesThere()
+    public void BoardWriteRootedPathWritesThere()
     {
         var root = NewTempDirectory();
         try
@@ -614,7 +611,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Board_Json_EmitsRenderedText()
+    public void BoardJsonEmitsRenderedText()
     {
         var harness = new Harness();
 
@@ -624,7 +621,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void ClaimNext_NoTask_ReportsReason()
+    public void ClaimNextNoTaskReportsReason()
     {
         var harness = new Harness();
 
@@ -637,7 +634,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void ClaimNext_ClaimedTask_IsForwardedAndRendered()
+    public void ClaimNextClaimedTaskIsForwardedAndRendered()
     {
         var harness = new Harness();
         harness.Board.ClaimNextResult = MakeTask(worktree: "/worktree", branch: "fleet/T-0001");
@@ -651,18 +648,18 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void ClaimNext_NoTaskJson_EmitsStructuredReason()
+    public void ClaimNextNoTaskJsonEmitsStructuredReason()
     {
         var harness = new Harness();
 
         Assert.Equal(0, harness.Run("claim-next", "--json"));
 
-        Assert.Contains("\"reason\": \"no eligible ready task\"", harness.Console.Output);
-        Assert.Contains("\"claimed\": null", harness.Console.Output);
+        Assert.Contains("\"reason\": \"no eligible ready task\"", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"claimed\": null", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Claim_DefaultsOwner()
+    public void ClaimDefaultsOwner()
     {
         var harness = new Harness();
 
@@ -670,11 +667,11 @@ public sealed class CliTests
 
         Assert.Equal("T-0001", harness.Board.LastId);
         Assert.Equal("fleet-worker", harness.Board.LastOwner);
-        Assert.Contains("claimed T-0001 ->", harness.Console.Output);
+        Assert.Contains("claimed T-0001 ->", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Claim_OptionsJson_AreForwarded()
+    public void ClaimOptionsJsonAreForwarded()
     {
         var harness = new Harness();
 
@@ -688,11 +685,11 @@ public sealed class CliTests
         Assert.Equal("me", harness.Board.LastOwner);
         Assert.Equal("ses", harness.Board.LastSession);
         Assert.Equal(3, harness.Board.LastLease);
-        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output);
+        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Attach_ForwardsSession()
+    public void AttachForwardsSession()
     {
         var harness = new Harness();
 
@@ -704,7 +701,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Heartbeat_ForwardsMinutes()
+    public void HeartbeatForwardsMinutes()
     {
         var harness = new Harness();
 
@@ -712,11 +709,11 @@ public sealed class CliTests
 
         Assert.Equal("T-0001", harness.Board.LastId);
         Assert.Equal(7, harness.Board.LastMinutes);
-        Assert.Contains("T-0001 lease until", harness.Console.Output);
+        Assert.Contains("T-0001 lease until", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Checkpoint_DefaultsToEmptyNextAndExtendsLease()
+    public void CheckpointDefaultsToEmptyNextAndExtendsLease()
     {
         var harness = new Harness();
 
@@ -730,7 +727,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Checkpoint_NextAndNoExtend_AreForwarded()
+    public void CheckpointNextAndNoExtendAreForwarded()
     {
         var harness = new Harness();
 
@@ -745,7 +742,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Handoff_ForwardsNoteAndNext()
+    public void HandoffForwardsNoteAndNext()
     {
         var harness = new Harness();
 
@@ -758,7 +755,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Submit_Minimal_UsesDefaults()
+    public void SubmitMinimalUsesDefaults()
     {
         var harness = new Harness();
 
@@ -769,11 +766,11 @@ public sealed class CliTests
         Assert.Null(harness.Board.LastHead);
         Assert.Equal(string.Empty, harness.Board.LastEvidence);
         Assert.Empty(harness.Board.LastTests!);
-        Assert.Contains("T-0001 submitted for review", harness.Console.Output);
+        Assert.Contains("T-0001 submitted for review", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Submit_FullOptions_AreForwarded()
+    public void SubmitFullOptionsAreForwarded()
     {
         var harness = new Harness();
         harness.Board.Task = MakeTask(headSha: "abc");
@@ -790,11 +787,11 @@ public sealed class CliTests
         Assert.Equal("abc", harness.Board.LastHead);
         Assert.Equal("evidence", harness.Board.LastEvidence);
         Assert.Equal(["dotnet test"], harness.Board.LastTests!);
-        Assert.Contains("\"head_sha\": \"abc\"", harness.Console.Output);
+        Assert.Contains("\"head_sha\": \"abc\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Review_Minimal_UsesDefaults()
+    public void ReviewMinimalUsesDefaults()
     {
         var harness = new Harness();
 
@@ -811,7 +808,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Review_FullOptions_AreForwarded()
+    public void ReviewFullOptionsAreForwarded()
     {
         var harness = new Harness();
 
@@ -831,21 +828,21 @@ public sealed class CliTests
         Assert.Equal("summary", harness.Board.LastSummary);
         Assert.Equal("findings", harness.Board.LastFindings);
         Assert.Equal("ses", harness.Board.LastSession);
-        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output);
+        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Review_InvalidVerdict_ReportsError()
+    public void ReviewInvalidVerdictReportsError()
     {
         var harness = new Harness();
 
         Assert.Equal(1, harness.Run("review", "T-0001", "--family", "primary", "--verdict", "maybe"));
 
-        Assert.Contains("verdict must be", harness.Console.Errors.Single());
+        Assert.Contains("verdict must be", harness.Console.Errors.Single(), StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Verify_Pass_ForwardsStatus()
+    public void VerifyPassForwardsStatus()
     {
         var harness = new Harness();
 
@@ -859,7 +856,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Verify_FailWithEvidence_IsForwarded()
+    public void VerifyFailWithEvidenceIsForwarded()
     {
         var harness = new Harness();
 
@@ -873,21 +870,21 @@ public sealed class CliTests
         Assert.Equal(VerificationStatus.Fail, harness.Board.LastVerification);
         Assert.Equal("evidence", harness.Board.LastEvidence);
         Assert.Equal("ses", harness.Board.LastSession);
-        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output);
+        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Verify_InvalidStatus_ReportsError()
+    public void VerifyInvalidStatusReportsError()
     {
         var harness = new Harness();
 
         Assert.Equal(1, harness.Run("verify", "T-0001", "--status", "maybe"));
 
-        Assert.Contains("verification status must be", harness.Console.Errors.Single());
+        Assert.Contains("verification status must be", harness.Console.Errors.Single(), StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Finish_Minimal_UsesDefaults()
+    public void FinishMinimalUsesDefaults()
     {
         var harness = new Harness();
 
@@ -901,7 +898,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Finish_FullOptions_AreForwarded()
+    public void FinishFullOptionsAreForwarded()
     {
         var harness = new Harness();
 
@@ -915,11 +912,11 @@ public sealed class CliTests
         Assert.Equal("summary", harness.Board.LastSummary);
         Assert.Equal("reason", harness.Board.LastDegradedReview);
         Assert.True(harness.Board.LastFinishForce);
-        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output);
+        Assert.Contains("\"id\": \"T-0001\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Integrate_NothingToDo_ReportsFallbackMessage()
+    public void IntegrateNothingToDoReportsFallbackMessage()
     {
         var harness = new Harness();
 
@@ -934,7 +931,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Integrate_ResultMessage_IsRendered()
+    public void IntegrateResultMessageIsRendered()
     {
         var harness = new Harness();
         harness.Board.Integration = new IntegrationResult { Message = "custom message" };
@@ -945,7 +942,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Integrate_AllResultParts_AreRendered()
+    public void IntegrateAllResultPartsAreRendered()
     {
         var harness = new Harness();
         harness.Board.Integration = new IntegrationResult
@@ -969,14 +966,14 @@ public sealed class CliTests
         Assert.Equal("dotnet test", harness.Board.LastTest);
         Assert.True(harness.Board.LastPromote);
         Assert.False(harness.Board.LastConflictTasks);
-        Assert.Contains("merged: T-0001", harness.Console.Output);
-        Assert.Contains("conflicts: T-0002", harness.Console.Output);
-        Assert.Contains("integration test exit 1", harness.Console.Output);
-        Assert.Contains("promoted", harness.Console.Output);
+        Assert.Contains("merged: T-0001", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("conflicts: T-0002", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("integration test exit 1", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("promoted", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Integrate_NoPromoteAndFailedPromotion_IsRendered()
+    public void IntegrateNoPromoteAndFailedPromotionIsRendered()
     {
         var harness = new Harness();
         harness.Board.Integration = new IntegrationResult
@@ -987,13 +984,13 @@ public sealed class CliTests
         Assert.Equal(0, harness.Run("integrate", "--no-promote"));
 
         Assert.False(harness.Board.LastPromote);
-        Assert.Contains("not promoted: dirty", harness.Console.Output);
+        Assert.Contains("not promoted: dirty", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Theory]
     [InlineData("--no-promote", "--promote")]
     [InlineData("--promote", "--no-promote")]
-    public void Integrate_BothPromotionFlags_DisablesPromotionRegardlessOfOrder(string first, string second)
+    public void IntegrateBothPromotionFlagsDisablesPromotionRegardlessOfOrder(string first, string second)
     {
         // Test kind: collaboration test for CLI flag precedence.
         // Arrange
@@ -1008,17 +1005,17 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Integrate_Json_EmitsResult()
+    public void IntegrateJsonEmitsResult()
     {
         var harness = new Harness();
 
         Assert.Equal(0, harness.Run("integrate", "--json"));
 
-        Assert.Contains("\"merged\": []", harness.Console.Output);
+        Assert.Contains("\"merged\": []", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Gc_Flags_AreForwarded()
+    public void GcFlagsAreForwarded()
     {
         var harness = new Harness();
 
@@ -1030,7 +1027,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Gc_DefaultsAreFalse()
+    public void GcDefaultsAreFalse()
     {
         var harness = new Harness();
 
@@ -1041,7 +1038,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Block_ForwardsReason()
+    public void BlockForwardsReason()
     {
         var harness = new Harness();
 
@@ -1053,7 +1050,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Unblock_ReportsReady()
+    public void UnblockReportsReady()
     {
         var harness = new Harness();
 
@@ -1064,7 +1061,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Retry_ReportsScheduled()
+    public void RetryReportsScheduled()
     {
         var harness = new Harness();
 
@@ -1075,7 +1072,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Recover_ReportsCount()
+    public void RecoverReportsCount()
     {
         var harness = new Harness();
         harness.Board.Recovered =
@@ -1090,7 +1087,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Assume_AddUsesDefaults()
+    public void AssumeAddUsesDefaults()
     {
         var harness = new Harness();
 
@@ -1104,7 +1101,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Assume_AddForwardsAllOptions()
+    public void AssumeAddForwardsAllOptions()
     {
         var harness = new Harness();
 
@@ -1122,7 +1119,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Assume_ListRendersAssumptions()
+    public void AssumeListRendersAssumptions()
     {
         var harness = new Harness();
         harness.Board.Assumptions =
@@ -1137,7 +1134,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Assume_ListEmpty_ReportsNone()
+    public void AssumeListEmptyReportsNone()
     {
         var harness = new Harness();
 
@@ -1147,7 +1144,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Assume_ListJson_EmitsAssumptions()
+    public void AssumeListJsonEmitsAssumptions()
     {
         var harness = new Harness();
 
@@ -1157,29 +1154,29 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Stats_TextEmitsSerializedStats()
+    public void StatsTextEmitsSerializedStats()
     {
         var harness = new Harness();
         harness.Board.StatsValue = MakeStats(total: 3);
 
         Assert.Equal(0, harness.Run("stats"));
 
-        Assert.Contains("\"total\": 3", harness.Console.Output);
+        Assert.Contains("\"total\": 3", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Stats_JsonEmitsSerializedStats()
+    public void StatsJsonEmitsSerializedStats()
     {
         var harness = new Harness();
         harness.Board.StatsValue = MakeStats(total: 4);
 
         Assert.Equal(0, harness.Run("stats", "--json"));
 
-        Assert.Contains("\"total\": 4", harness.Console.Output);
+        Assert.Contains("\"total\": 4", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Quota_Minimal_RendersNoneAndNoExtras()
+    public void QuotaMinimalRendersNoneAndNoExtras()
     {
         var harness = new Harness();
 
@@ -1189,15 +1186,15 @@ public sealed class CliTests
         Assert.Equal([null], harness.Roots.Calls);
         Assert.False(harness.Quota.LastRefresh);
         Assert.Null(harness.Quota.LastMaxAge);
-        Assert.Contains("degraded: False  cached: False", harness.Console.Output);
-        Assert.Contains("smart: none", harness.Console.Output);
-        Assert.Contains("fallback: ", harness.Console.Output);
-        Assert.DoesNotContain("selected:", harness.Console.Output);
-        Assert.DoesNotContain("reason:", harness.Console.Output);
+        Assert.Contains("degraded: False  cached: False", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("smart: none", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("fallback: ", harness.Console.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("selected:", harness.Console.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("reason:", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Quota_AllOptions_RendersSelectedSmartFallbackAndReason()
+    public void QuotaAllOptionsRendersSelectedSmartFallbackAndReason()
     {
         var harness = new Harness();
         harness.Roots.Root = "/resolved";
@@ -1219,36 +1216,36 @@ public sealed class CliTests
         Assert.True(harness.Quota.LastRefresh);
         Assert.Equal(5, harness.Quota.LastMaxAge);
         Assert.Equal(2, harness.Quota.LastCount);
-        Assert.Contains("smart: primary=ok", harness.Console.Output);
-        Assert.Contains("fallback: fallback-model", harness.Console.Output);
-        Assert.Contains("selected: picked-model", harness.Console.Output);
-        Assert.Contains("reason: reason", harness.Console.Output);
+        Assert.Contains("smart: primary=ok", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("fallback: fallback-model", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("selected: picked-model", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("reason: reason", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Quota_Json_EmitsPlan()
+    public void QuotaJsonEmitsPlan()
     {
         var harness = new Harness();
 
         Assert.Equal(0, harness.Run("quota", "--json"));
 
-        Assert.Contains("\"generated_at\"", harness.Console.Output);
+        Assert.Contains("\"generated_at\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Status_Minimal_UsesUnknownCapacity()
+    public void StatusMinimalUsesUnknownCapacity()
     {
         var harness = new Harness();
 
         Assert.Equal(0, harness.Run("status"));
 
-        Assert.Contains("capacity: unknown", harness.Console.Output);
-        Assert.DoesNotContain("reasons:", harness.Console.Output);
-        Assert.DoesNotContain("  doing ", harness.Console.Output);
+        Assert.Contains("capacity: unknown", harness.Console.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("reasons:", harness.Console.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("  doing ", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Status_Full_RendersReasonsAndInFlight()
+    public void StatusFullRendersReasonsAndInFlight()
     {
         var harness = new Harness();
         harness.Board.Status = MakeStatus(
@@ -1262,24 +1259,24 @@ public sealed class CliTests
 
         Assert.Equal(0, harness.Run("status"));
 
-        Assert.Contains("capacity: plenty", harness.Console.Output);
-        Assert.Contains("reasons: one; two", harness.Console.Output);
-        Assert.Contains("owner=-  lease=-", harness.Console.Output);
-        Assert.Contains("owner=owner  lease=2026-01-01T00:00:00Z", harness.Console.Output);
+        Assert.Contains("capacity: plenty", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("reasons: one; two", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("owner=-  lease=-", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("owner=owner  lease=2026-01-01T00:00:00Z", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Status_Json_EmitsStatus()
+    public void StatusJsonEmitsStatus()
     {
         var harness = new Harness();
 
         Assert.Equal(0, harness.Run("status", "--json"));
 
-        Assert.Contains("\"root\": \"/fake/root\"", harness.Console.Output);
+        Assert.Contains("\"root\": \"/fake/root\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Doctor_ExplicitRootAllOk_ReturnsZero()
+    public void DoctorExplicitRootAllOkReturnsZero()
     {
         var root = Path.Combine(Path.GetTempPath(), "cli-doctor-ok");
         var harness = new Harness();
@@ -1295,16 +1292,16 @@ public sealed class CliTests
         Assert.Equal(
             Path.Combine(harness.Environment.HomeDirectory, ".config", "opencode", "agents", "fleet.md"),
             harness.Doctor.LastFilePath);
-        Assert.Contains("ok  git:", harness.Console.Output);
-        Assert.Contains("ok  board:", harness.Console.Output);
-        Assert.Contains("ok  opencode:", harness.Console.Output);
-        Assert.Contains("ok  fleet agent:", harness.Console.Output);
-        Assert.Contains("ok  worktree dir:", harness.Console.Output);
-        Assert.Contains("ok  capacity: plenty", harness.Console.Output);
+        Assert.Contains("ok  git:", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("ok  board:", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("ok  opencode:", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("ok  fleet agent:", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("ok  worktree dir:", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("ok  capacity: plenty", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Doctor_WorkerShellAllowed_ReportsOkAndReadsConfigDirectory()
+    public void DoctorWorkerShellAllowedReportsOkAndReadsConfigDirectory()
     {
         var harness = new Harness();
         harness.Doctor.GlobalShell = new ShellRulesRead(true, [new ShellRule("*", "ask")], null);
@@ -1313,14 +1310,14 @@ public sealed class CliTests
         var code = harness.Run("doctor");
 
         Assert.Equal(0, code);
-        Assert.Contains("ok  worker shell:", harness.Console.Output);
+        Assert.Contains("ok  worker shell:", harness.Console.Output, StringComparison.Ordinal);
         Assert.Equal(
             Path.Combine(harness.Environment.HomeDirectory, ".config", "opencode"),
             harness.Doctor.LastShellConfigDirectory);
     }
 
     [Fact]
-    public void Doctor_MissingGlobalConfigWithAllowingWorker_ReportsOk()
+    public void DoctorMissingGlobalConfigWithAllowingWorkerReportsOk()
     {
         var harness = new Harness();
         harness.Doctor.WorkerShell = new ShellRulesRead(true, [new ShellRule("*", "allow")], null);
@@ -1328,11 +1325,11 @@ public sealed class CliTests
         var code = harness.Run("doctor");
 
         Assert.Equal(0, code);
-        Assert.Contains("ok  worker shell:", harness.Console.Output);
+        Assert.Contains("ok  worker shell:", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Doctor_GlobalAskWithoutWorkerAllow_WarnsNamingRuleWithoutFailingExit()
+    public void DoctorGlobalAskWithoutWorkerAllowWarnsNamingRuleWithoutFailingExit()
     {
         var harness = new Harness();
         harness.Doctor.GlobalShell = new ShellRulesRead(true, [new ShellRule("*", "ask")], null);
@@ -1340,22 +1337,22 @@ public sealed class CliTests
         var code = harness.Run("doctor");
 
         Assert.Equal(0, code);
-        Assert.Contains("FAIL worker shell: warning: workers would be asked on `git add -A` by rule `*`", harness.Console.Output);
+        Assert.Contains("FAIL worker shell: warning: workers would be asked on `git add -A` by rule `*`", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Doctor_WorkerShellNoMatchingRule_WarnsWithNoMatchingRule()
+    public void DoctorWorkerShellNoMatchingRuleWarnsWithNoMatchingRule()
     {
         var harness = new Harness();
 
         var code = harness.Run("doctor");
 
         Assert.Equal(0, code);
-        Assert.Contains("(no matching rule)", harness.Console.Output);
+        Assert.Contains("(no matching rule)", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Doctor_WorkerShellDeniedByWorkerRule_ReportsDenied()
+    public void DoctorWorkerShellDeniedByWorkerRuleReportsDenied()
     {
         var harness = new Harness();
         harness.Doctor.WorkerShell = new ShellRulesRead(true, [new ShellRule("git *", "deny")], null);
@@ -1363,11 +1360,11 @@ public sealed class CliTests
         var code = harness.Run("doctor");
 
         Assert.Equal(0, code);
-        Assert.Contains("denied on `git add -A` by rule `git *`", harness.Console.Output);
+        Assert.Contains("denied on `git add -A` by rule `git *`", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Doctor_UnreadableShellConfig_WarnsUnknownWithoutFailingExit()
+    public void DoctorUnreadableShellConfigWarnsUnknownWithoutFailingExit()
     {
         var harness = new Harness();
         harness.Doctor.GlobalShell = new ShellRulesRead(true, [], "bad json");
@@ -1375,11 +1372,11 @@ public sealed class CliTests
         var code = harness.Run("doctor");
 
         Assert.Equal(0, code);
-        Assert.Contains("effective worker access unknown (bad json)", harness.Console.Output);
+        Assert.Contains("effective worker access unknown (bad json)", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Doctor_CwdWithFleetDirectory_UsesXdgAndReportsFailures()
+    public void DoctorCwdWithFleetDirectoryUsesXdgAndReportsFailures()
     {
         var harness = new Harness();
         harness.Environment.CurrentDirectory = "/cwd";
@@ -1393,15 +1390,15 @@ public sealed class CliTests
         Assert.Equal(1, harness.Run("doctor"));
 
         Assert.Equal("/xdg/opencode/agents/fleet.md", harness.Doctor.LastFilePath);
-        Assert.Contains("FAIL git:", harness.Console.Output);
-        Assert.Contains("FAIL board:", harness.Console.Output);
-        Assert.Contains("FAIL opencode:", harness.Console.Output);
-        Assert.Contains("FAIL fleet agent:", harness.Console.Output);
-        Assert.DoesNotContain("capacity", harness.Console.Output);
+        Assert.Contains("FAIL git:", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("FAIL board:", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("FAIL opencode:", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("FAIL fleet agent:", harness.Console.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("capacity", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Doctor_RelativeCwdWithFleetDirectory_UsesAbsoluteRoot()
+    public void DoctorRelativeCwdWithFleetDirectoryUsesAbsoluteRoot()
     {
         // Test kind: collaboration test for relative root normalization.
         // Arrange
@@ -1421,7 +1418,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Doctor_CwdWithoutFleetDirectory_UsesExplicitConfigAndCapacityBlock()
+    public void DoctorCwdWithoutFleetDirectoryUsesExplicitConfigAndCapacityBlock()
     {
         var harness = new Harness();
         harness.Environment.CurrentDirectory = "/plain";
@@ -1434,11 +1431,11 @@ public sealed class CliTests
 
         Assert.Equal("/explicit/agents/fleet.md", harness.Doctor.LastFilePath);
         Assert.Equal("/plain", harness.Doctor.LastConfigRoot);
-        Assert.Contains("FAIL capacity: too much", harness.Console.Output);
+        Assert.Contains("FAIL capacity: too much", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Doctor_Json_EmitsResult()
+    public void DoctorJsonEmitsResult()
     {
         var harness = new Harness();
         harness.Doctor.BoardExists = false;
@@ -1448,12 +1445,12 @@ public sealed class CliTests
 
         Assert.Equal(1, harness.Run("doctor", "--root", "/root", "--json"));
 
-        Assert.Contains("\"ok\": false", harness.Console.Output);
-        Assert.Contains("\"checks\"", harness.Console.Output);
+        Assert.Contains("\"ok\": false", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"checks\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Run_HelpListsBackupCommandsAndOptions()
+    public void RunHelpListsBackupCommandsAndOptions()
     {
         // Test kind: contract test for CLI help output.
         // Arrange
@@ -1464,13 +1461,13 @@ public sealed class CliTests
 
         // Assert
         Assert.Equal(0, code);
-        Assert.Contains("export import", harness.Console.Output);
-        Assert.Contains("export options: [--include-config]", harness.Console.Output);
-        Assert.Contains("import options: [--replace] [--verify-only]", harness.Console.Output);
+        Assert.Contains("export import", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("export options: [--include-config]", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("import options: [--replace] [--verify-only]", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Export_IncludeConfig_RoutesToQueryPortAndShowsConfigWarning()
+    public void ExportIncludeConfigRoutesToQueryPortAndShowsConfigWarning()
     {
         // Test kind: collaboration test for CLI backup query dispatch.
         // Arrange
@@ -1492,7 +1489,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Export_Defaults_ReportsSummaryWithoutWarning()
+    public void ExportDefaultsReportsSummaryWithoutWarning()
     {
         // Test kind: state-based unit test for CLI backup option defaults.
         // Arrange
@@ -1508,7 +1505,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Export_Json_EmitsStructuredResult()
+    public void ExportJsonEmitsStructuredResult()
     {
         // Test kind: contract test for CLI JSON output.
         // Arrange
@@ -1519,13 +1516,13 @@ public sealed class CliTests
 
         // Assert
         Assert.Equal(0, code);
-        Assert.Contains("\"archive\": \"/tmp/out.zip\"", harness.Console.Output);
-        Assert.Contains("\"schema\": 1", harness.Console.Output);
-        Assert.Contains("\"format\": \"oc-fleet-backup\"", harness.Console.Output);
+        Assert.Contains("\"archive\": \"/tmp/out.zip\"", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"schema\": 1", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"format\": \"oc-fleet-backup\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Export_MissingArchive_ReportsUsageErrorWithoutCallingPorts()
+    public void ExportMissingArchiveReportsUsageErrorWithoutCallingPorts()
     {
         // Test kind: state-based unit test for CLI argument validation.
         // Arrange
@@ -1542,7 +1539,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Export_QueryFailureWithJson_EmitsStableErrorCode()
+    public void ExportQueryFailureWithJsonEmitsStableErrorCode()
     {
         // Test kind: contract test for CLI error output.
         // Arrange
@@ -1556,13 +1553,13 @@ public sealed class CliTests
 
         // Assert
         Assert.Equal(1, code);
-        Assert.Contains("\"error\": \"backup checksum mismatch for rules.json\"", harness.Console.Output);
-        Assert.Contains("\"code\": \"backup_checksum_mismatch\"", harness.Console.Output);
+        Assert.Contains("\"error\": \"backup checksum mismatch for rules.json\"", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"code\": \"backup_checksum_mismatch\"", harness.Console.Output, StringComparison.Ordinal);
         Assert.Empty(harness.Console.Errors);
     }
 
     [Fact]
-    public void Import_DefaultRoot_UsesCurrentDirectoryAndCallsImportCommand()
+    public void ImportDefaultRootUsesCurrentDirectoryAndCallsImportCommand()
     {
         // Test kind: collaboration test for CLI backup command dispatch.
         // Arrange
@@ -1584,7 +1581,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Import_ExplicitRootAndReplace_CallsReplaceCommandWithFullPath()
+    public void ImportExplicitRootAndReplaceCallsReplaceCommandWithFullPath()
     {
         // Test kind: collaboration test for CLI backup replace dispatch.
         // Arrange
@@ -1603,7 +1600,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Import_VerifyOnly_RoutesToQueryPortWithoutTouchingTargetOrCommandPort()
+    public void ImportVerifyOnlyRoutesToQueryPortWithoutTouchingTargetOrCommandPort()
     {
         // Test kind: collaboration test proving verify-only is read-only.
         // Arrange
@@ -1627,13 +1624,13 @@ public sealed class CliTests
         Assert.Empty(harness.BackupCommands.Replaces);
         Assert.Empty(harness.Roots.Calls);
         Assert.Empty(harness.Source.Calls);
-        Assert.Contains("verified /tmp/in.zip: schema 1, format oc-fleet-backup", harness.Console.Output);
-        Assert.Contains("manifest: valid  checksums: valid  attachments: valid (1)", harness.Console.Output);
-        Assert.Contains("warning: " + FleetBackupFormat.ConfigWarning, harness.Console.Output);
+        Assert.Contains("verified /tmp/in.zip: schema 1, format oc-fleet-backup", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("manifest: valid  checksums: valid  attachments: valid (1)", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("warning: " + FleetBackupFormat.ConfigWarning, harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Import_VerifyOnlyJson_EmitsStructuredVerification()
+    public void ImportVerifyOnlyJsonEmitsStructuredVerification()
     {
         // Test kind: contract test for CLI verify JSON output.
         // Arrange
@@ -1644,14 +1641,14 @@ public sealed class CliTests
 
         // Assert
         Assert.Equal(0, code);
-        Assert.Contains("\"archive\": \"/tmp/in.zip\"", harness.Console.Output);
-        Assert.Contains("\"manifest\": \"valid\"", harness.Console.Output);
-        Assert.Contains("\"checksums\": \"valid\"", harness.Console.Output);
-        Assert.Contains("\"attachments\": \"none\"", harness.Console.Output);
+        Assert.Contains("\"archive\": \"/tmp/in.zip\"", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"manifest\": \"valid\"", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"checksums\": \"valid\"", harness.Console.Output, StringComparison.Ordinal);
+        Assert.Contains("\"attachments\": \"none\"", harness.Console.Output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Import_VerifyOnlyFailure_ReportsStableErrorCode()
+    public void ImportVerifyOnlyFailureReportsStableErrorCode()
     {
         // Test kind: contract test for CLI verify error mapping.
         // Arrange
@@ -1665,13 +1662,13 @@ public sealed class CliTests
 
         // Assert
         Assert.Equal(1, code);
-        Assert.Contains("\"code\": \"unsupported_backup_schema\"", harness.Console.Output);
+        Assert.Contains("\"code\": \"unsupported_backup_schema\"", harness.Console.Output, StringComparison.Ordinal);
         Assert.Empty(harness.BackupCommands.Imports);
         Assert.Empty(harness.BackupCommands.Replaces);
     }
 
     [Fact]
-    public void Import_CommandFailure_ReportsErrorAndExitCode()
+    public void ImportCommandFailureReportsErrorAndExitCode()
     {
         // Test kind: contract test for CLI import error output.
         // Arrange
@@ -1693,7 +1690,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void Import_MissingArchive_ReportsUsageError()
+    public void ImportMissingArchiveReportsUsageError()
     {
         // Test kind: state-based unit test for CLI argument validation.
         // Arrange
@@ -1710,7 +1707,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void ProgramMain_Version_WritesToStandardOutput()
+    public void ProgramMainVersionWritesToStandardOutput()
     {
         int code;
         string output;
@@ -1721,18 +1718,18 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void ProgramMain_Help_WritesUsage()
+    public void ProgramMainHelpWritesUsage()
     {
         int code;
         string output;
         (code, output, _) = RunMain("--help");
 
         Assert.Equal(0, code);
-        Assert.Contains("usage: fleetctl", output);
+        Assert.Contains("usage: fleetctl", output, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void ProgramMain_UnknownCommand_WritesToStandardError()
+    public void ProgramMainUnknownCommandWritesToStandardError()
     {
         int code;
         string error;
@@ -1743,7 +1740,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void SystemEnvironment_ReportsProcessValues()
+    public void SystemEnvironmentReportsProcessValues()
     {
         var environment = new SystemEnvironment();
         var missing = Path.Combine(Path.GetTempPath(), "cli-missing-" + Guid.NewGuid().ToString("N"));
@@ -1759,7 +1756,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void FleetQuotaProbe_UnconfiguredBoard_ReturnsPlanAndSelectsReviewers()
+    public void FleetQuotaProbeUnconfiguredBoardReturnsPlanAndSelectsReviewers()
     {
         var root = NewTempDirectory();
         try
@@ -1785,7 +1782,7 @@ public sealed class CliTests
         new FileShellPermissionSource(TestFiles.FileSystem));
 
     [Fact]
-    public void SystemDoctorProbe_NonRepositoryDirectory_IsNotGitWorkTree()
+    public void SystemDoctorProbeNonRepositoryDirectoryIsNotGitWorkTree()
     {
         var root = NewTempDirectory();
         try
@@ -1801,7 +1798,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void SystemDoctorProbe_DirectoryWithoutBoard_HasNoBoard()
+    public void SystemDoctorProbeDirectoryWithoutBoardHasNoBoard()
     {
         var root = NewTempDirectory();
         try
@@ -1817,7 +1814,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void SystemDoctorProbe_MissingCommand_ResolvesToNull()
+    public void SystemDoctorProbeMissingCommandResolvesToNull()
     {
         var command = "oc-fleet-missing-command-" + Guid.NewGuid().ToString("N");
 
@@ -1827,7 +1824,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void SystemDoctorProbe_ExistingFile_Exists()
+    public void SystemDoctorProbeExistingFileExists()
     {
         var root = NewTempDirectory();
         try
@@ -1846,7 +1843,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void SystemDoctorProbe_MissingFile_DoesNotExist()
+    public void SystemDoctorProbeMissingFileDoesNotExist()
     {
         var root = NewTempDirectory();
         try
@@ -1862,7 +1859,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void SystemDoctorProbe_LoadConfig_ReturnsConfig()
+    public void SystemDoctorProbeLoadConfigReturnsConfig()
     {
         var root = NewTempDirectory();
         try
@@ -1878,7 +1875,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void SystemDoctorProbe_PlanCapacity_ReturnsPlan()
+    public void SystemDoctorProbePlanCapacityReturnsPlan()
     {
         var root = NewTempDirectory();
         try
@@ -1894,7 +1891,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void FleetInitializerAdapter_InitializesRealBoard()
+    public void FleetInitializerAdapterInitializesRealBoard()
     {
         using var repo = new TempRepo();
 
@@ -1909,7 +1906,7 @@ public sealed class CliTests
     }
 
     [Fact]
-    public void BoardAdapters_OpenAndForwardEveryPortMember()
+    public void BoardAdaptersOpenAndForwardEveryPortMember()
     {
         using var repo = new TempRepo();
         _ = new FleetInitializerAdapter(
