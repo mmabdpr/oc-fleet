@@ -1,21 +1,37 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using OcFleet.Core;
 using OcFleet.Core.Logging;
 using OcFleet.Diagnostics;
 using OcFleet.Diagnostics.LogStorage;
+using Xunit.Abstractions;
 
 namespace OcFleet.Tests;
 
 /// <summary>
+/// <para>
 /// True external-boundary integration test for the engine process logging
 /// path. It starts the built engine host, isolates its user-local store with
 /// temporary HOME and XDG_STATE_HOME directories, sends one JSON query and one
 /// JSON command over stdio, and reads the persisted dispatch records back with
 /// the real query composition after the process exits.
+/// </para>
+/// <para>
+/// Log admission is asynchronous and lossy by design: a producer never waits
+/// for the pump, so a record offered while the pump holds the queue gate can
+/// be dropped and counted as queue contention. The persisted-dispatch scenario
+/// therefore retries a missing expected record in a fresh isolated home and
+/// process, at most five times, only while the attempt is otherwise healthy
+/// and every present dispatch or user-action record matches an exact expected
+/// tuple at most once. Wrong fields, duplicates, or unexpected user-action
+/// records are never retried and fail the final assertions.
+/// </para>
 /// </summary>
-public sealed class EngineLoggingProcessTests
+public sealed class EngineLoggingProcessTests(ITestOutputHelper output)
 {
+    private const int MaxAttempts = 5;
+
     // Test kind: true external-boundary integration test (real process, stdio
     // JSON, filesystem store). The default engine pipeline keeps Debug enabled,
     // so query dispatch records are persisted alongside the command dispatch,
@@ -34,70 +50,33 @@ public sealed class EngineLoggingProcessTests
             Path.GetTempPath(),
             "oc-fleet-engine-logging-process-tests",
             Guid.NewGuid().ToString("n"));
-        var home = Path.Combine(baseDirectory, "home");
-        var stateHome = Path.Combine(baseDirectory, "state");
-        var workspace = Path.Combine(baseDirectory, "workspace");
-        Directory.CreateDirectory(home);
-        Directory.CreateDirectory(stateHome);
-        Directory.CreateDirectory(workspace);
-        var expectedLogRoot = LogStoreLayout.ResolveRoot(
-            home,
-            stateHome,
-            OperatingSystem.IsWindows(),
-            OperatingSystem.IsMacOS());
         const string queryCorrelation = "1234567890abcdef1234567890abcdef";
         const string commandCorrelation = "abcdef0123456789abcdef0123456789";
         const string taskCorrelation = "fedcba9876543210fedcba9876543210";
         const string rawSession = "process-session-raw";
         const string rawTask = "T-raw-process";
-        Process? process = null;
-        Task<string>? stderr = null;
         try
         {
-            (process, stderr) = StartEngine(home, stateHome);
-
             // Act
-            var ping = await Send(
-                process,
-                "query-1",
-                "ping",
-                new Dictionary<string, object?>
-                {
-                    ["root"] = workspace,
-                    ["session"] = rawSession,
-                },
-                queryCorrelation);
-            var pause = await Send(
-                process,
-                "command-1",
-                "loop_pause",
-                new Dictionary<string, object?>
-                {
-                    ["root"] = workspace,
-                    ["reason"] = "process logging gate",
-                    ["session"] = rawSession,
-                },
-                commandCorrelation);
-            var showError = await Send(
-                process,
-                "query-2",
-                "show",
-                new Dictionary<string, object?>
-                {
-                    ["root"] = workspace,
-                    ["id"] = rawTask,
-                    ["session"] = rawSession,
-                },
+            var attempts = await RunAttemptsAsync(
+                baseDirectory,
+                queryCorrelation,
+                commandCorrelation,
                 taskCorrelation,
-                expectError: true);
-            process.StandardInput.Close();
-            Assert.True(
-                process.WaitForExit(10_000),
-                "engine did not exit after stdin closed");
-            var error = await stderr;
-            var exitCode = process.ExitCode;
+                rawSession,
+                rawTask);
 
             // Assert
+            Assert.NotEmpty(attempts);
+            Assert.All(attempts, attempt => Assert.Empty(AttemptHealthFailures(attempt)));
+            var lastAttempt = attempts[^1];
+            var workspace = lastAttempt.Workspace;
+            var expectedLogRoot = lastAttempt.ExpectedLogRoot;
+            var exitCode = lastAttempt.ExitCode ?? -1;
+            var error = lastAttempt.Stderr ?? string.Empty;
+            var ping = lastAttempt.Ping.Value;
+            var pause = lastAttempt.Pause.Value;
+            var showError = lastAttempt.ShowError.Value;
             Assert.Equal(0, exitCode);
             Assert.DoesNotContain(
                 "structured logging disabled",
@@ -117,12 +96,7 @@ public sealed class EngineLoggingProcessTests
             Assert.NotNull(expectedTaskRef);
             Assert.NotNull(expectedSessionRef);
 
-            using var components = LogStoreComposition.Create(
-                expectedLogRoot,
-                new SystemClock(),
-                LogCatalog.CreateCore(),
-                new FleetRedactor());
-            var page = components.Query.ReadPage(new LogFilter(), null, 500);
+            var page = Assert.IsType<LogPage>(lastAttempt.Page);
             Assert.Equal(LogPageStatus.Available, page.Status);
             // Admission is lossy by design: a producer never waits for the
             // pump, so a request-scoped record offered while the pump holds the
@@ -236,41 +210,6 @@ public sealed class EngineLoggingProcessTests
         }
         finally
         {
-            if (process is not null)
-            {
-                if (!process.HasExited)
-                {
-                    try
-                    {
-                        process.StandardInput.Close();
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        // The child already closed its input.
-                    }
-
-                    if (!process.WaitForExit(10_000))
-                    {
-                        process.Kill(entireProcessTree: true);
-                        process.WaitForExit();
-                    }
-                }
-
-                if (stderr is not null)
-                {
-                    try
-                    {
-                        await stderr.WaitAsync(TimeSpan.FromSeconds(5));
-                    }
-                    catch (TimeoutException)
-                    {
-                        // Best effort during cleanup of a failed test.
-                    }
-                }
-
-                process.Dispose();
-            }
-
             LogStorageFixtures.DeleteQuietly(baseDirectory);
         }
     }
@@ -454,44 +393,558 @@ public sealed class EngineLoggingProcessTests
         }
         finally
         {
-            if (process is not null)
-            {
-                if (!process.HasExited)
-                {
-                    try
-                    {
-                        process.StandardInput.Close();
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        // The child already closed its input.
-                    }
-
-                    if (!process.WaitForExit(10_000))
-                    {
-                        process.Kill(entireProcessTree: true);
-                        process.WaitForExit();
-                    }
-                }
-
-                if (stderr is not null)
-                {
-                    try
-                    {
-                        await stderr.WaitAsync(TimeSpan.FromSeconds(5));
-                    }
-                    catch (TimeoutException)
-                    {
-                        // Best effort during cleanup of a failed test.
-                    }
-                }
-
-                process.Dispose();
-            }
-
+            await StopEngineAsync(process, stderr);
             LogStorageFixtures.DeleteQuietly(baseDirectory);
         }
     }
+
+    private async Task<IReadOnlyList<AttemptObservation>> RunAttemptsAsync(
+        string baseDirectory,
+        string queryCorrelation,
+        string commandCorrelation,
+        string taskCorrelation,
+        string rawSession,
+        string rawTask)
+    {
+        var attempts = new List<AttemptObservation>();
+        for (var attemptNumber = 1; attemptNumber <= MaxAttempts; attemptNumber++)
+        {
+            var attempt = await RunAttemptAsync(
+                baseDirectory,
+                attemptNumber,
+                queryCorrelation,
+                commandCorrelation,
+                taskCorrelation,
+                rawSession,
+                rawTask);
+            attempts.Add(attempt);
+            if (AttemptHealthFailures(attempt).Count > 0 || attemptNumber == MaxAttempts)
+            {
+                break;
+            }
+
+            var missing = MissingExpectedRecordsIfAttemptClean(
+                attempt,
+                queryCorrelation,
+                commandCorrelation,
+                taskCorrelation,
+                rawSession,
+                rawTask);
+            if (missing is null || missing.Count == 0)
+            {
+                break;
+            }
+
+            output.WriteLine(
+                $"engine process attempt {attemptNumber} omitted expected records " +
+                $"({string.Join(", ", missing)}); retrying with a fresh home and process.");
+        }
+
+        return attempts;
+    }
+
+    private static async Task<AttemptObservation> RunAttemptAsync(
+        string baseDirectory,
+        int attemptNumber,
+        string queryCorrelation,
+        string commandCorrelation,
+        string taskCorrelation,
+        string rawSession,
+        string rawTask)
+    {
+        var attemptDirectory = Path.Combine(baseDirectory, $"attempt-{attemptNumber}");
+        var home = Path.Combine(attemptDirectory, "home");
+        var stateHome = Path.Combine(attemptDirectory, "state");
+        var workspace = Path.Combine(attemptDirectory, "workspace");
+        Directory.CreateDirectory(home);
+        Directory.CreateDirectory(stateHome);
+        Directory.CreateDirectory(workspace);
+        var expectedLogRoot = LogStoreLayout.ResolveRoot(
+            home,
+            stateHome,
+            OperatingSystem.IsWindows(),
+            OperatingSystem.IsMacOS());
+        Process? process = null;
+        Task<string>? stderr = null;
+        try
+        {
+            var started = StartEngine(home, stateHome);
+            process = started.Process;
+            stderr = started.Stderr;
+            var ping = await SendObservedAsync(
+                process,
+                "query-1",
+                "ping",
+                new Dictionary<string, object?>
+                {
+                    ["root"] = workspace,
+                    ["session"] = rawSession,
+                },
+                queryCorrelation);
+            var pause = await SendObservedAsync(
+                process,
+                "command-1",
+                "loop_pause",
+                new Dictionary<string, object?>
+                {
+                    ["root"] = workspace,
+                    ["reason"] = "process logging gate",
+                    ["session"] = rawSession,
+                },
+                commandCorrelation);
+            var showError = await SendObservedAsync(
+                process,
+                "query-2",
+                "show",
+                new Dictionary<string, object?>
+                {
+                    ["root"] = workspace,
+                    ["id"] = rawTask,
+                    ["session"] = rawSession,
+                },
+                taskCorrelation,
+                expectError: true);
+            process.StandardInput.Close();
+            var processExited = process.WaitForExit(10_000);
+            int? exitCode = null;
+            string? error = null;
+            LogPage? page = null;
+            string? pageReadFailure = null;
+            if (processExited)
+            {
+                exitCode = process.ExitCode;
+                error = await started.Stderr;
+                (page, pageReadFailure) = ReadPageObservation(expectedLogRoot);
+            }
+
+            return new AttemptObservation(
+                workspace,
+                expectedLogRoot,
+                processExited,
+                exitCode,
+                error,
+                ping,
+                pause,
+                showError,
+                page,
+                pageReadFailure);
+        }
+        finally
+        {
+            await StopEngineAsync(process, stderr);
+        }
+    }
+
+    private static (LogPage? Page, string? Failure) ReadPageObservation(string expectedLogRoot)
+    {
+        try
+        {
+            using var components = LogStoreComposition.Create(
+                expectedLogRoot,
+                new SystemClock(),
+                LogCatalog.CreateCore(),
+                new FleetRedactor());
+            return (components.Query.ReadPage(new LogFilter(), null, 500), null);
+        }
+        catch (Exception exception) when (
+            exception is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return (null, $"{exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
+    private static List<string> AttemptHealthFailures(AttemptObservation attempt)
+    {
+        var failures = new List<string>();
+        if (!attempt.ProcessExited)
+        {
+            failures.Add("engine did not exit after stdin closed");
+        }
+
+        if (attempt.ExitCode != 0)
+        {
+            failures.Add(
+                $"engine exit code was {attempt.ExitCode?.ToString(CultureInfo.InvariantCulture) ?? "missing"}");
+        }
+
+        if (attempt.Stderr is not { } stderr)
+        {
+            failures.Add("engine stderr was not captured");
+        }
+        else if (stderr.Contains("structured logging disabled", StringComparison.Ordinal))
+        {
+            failures.Add("engine reported structured logging disabled on stderr");
+        }
+
+        if (attempt.Ping.Failure is { } pingFailure)
+        {
+            failures.Add($"ping request failed: {pingFailure}");
+        }
+        else
+        {
+            if (!HasBoolean(attempt.Ping.Value, "ok", true))
+            {
+                failures.Add("ping response did not report ok=true");
+            }
+
+            if (!HasString(attempt.Ping.Value, "root", attempt.Workspace))
+            {
+                failures.Add("ping response root did not match the workspace");
+            }
+        }
+
+        if (attempt.Pause.Failure is { } pauseFailure)
+        {
+            failures.Add($"pause request failed: {pauseFailure}");
+        }
+        else
+        {
+            if (!HasBoolean(attempt.Pause.Value, "paused", true))
+            {
+                failures.Add("pause response did not report paused=true");
+            }
+
+            if (!HasString(attempt.Pause.Value, "paused_reason", "process logging gate"))
+            {
+                failures.Add("pause response paused_reason did not match");
+            }
+        }
+
+        if (attempt.ShowError.Failure is { } showFailure)
+        {
+            failures.Add($"show request failed: {showFailure}");
+        }
+        else if (!HasString(attempt.ShowError.Value, "code", "not_initialized"))
+        {
+            failures.Add("show error code was not not_initialized");
+        }
+
+        if (attempt.PageReadFailure is { } pageFailure)
+        {
+            failures.Add($"log page read failed: {pageFailure}");
+        }
+        else if (attempt.Page is not { Status: LogPageStatus.Available })
+        {
+            failures.Add("log page was not available");
+        }
+
+        return failures;
+    }
+
+    private static bool HasBoolean(JsonElement element, string name, bool expected)
+    {
+        if (element.ValueKind != JsonValueKind.Object ||
+            !element.TryGetProperty(name, out var value))
+        {
+            return false;
+        }
+
+        return value.ValueKind ==
+            (expected ? JsonValueKind.True : JsonValueKind.False);
+    }
+
+    private static bool HasString(JsonElement element, string name, string expected)
+    {
+        if (element.ValueKind != JsonValueKind.Object ||
+            !element.TryGetProperty(name, out var value))
+        {
+            return false;
+        }
+
+        return value.ValueKind == JsonValueKind.String && value.GetString() == expected;
+    }
+
+    private static List<string>? MissingExpectedRecordsIfAttemptClean(
+        AttemptObservation attempt,
+        string queryCorrelation,
+        string commandCorrelation,
+        string taskCorrelation,
+        string rawSession,
+        string rawTask)
+    {
+        if (attempt.Page is not { } page)
+        {
+            return null;
+        }
+
+        LogRefHasher hasher;
+        try
+        {
+            hasher = LogRefHasher.OpenExisting(new LogStoreLayout(attempt.ExpectedLogRoot));
+        }
+        catch (Exception exception) when (
+            exception is IOException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        var workspaceRef = hasher.Hash(LogRefKind.Workspace, attempt.Workspace);
+        var taskRef = hasher.Hash(LogRefKind.Task, rawTask);
+        var sessionRef = hasher.Hash(LogRefKind.Session, rawSession);
+        if (workspaceRef is null || taskRef is null || sessionRef is null)
+        {
+            return null;
+        }
+
+        var expected = new ExpectedLogContext(
+            attempt.Workspace,
+            rawTask,
+            rawSession,
+            workspaceRef,
+            taskRef,
+            sessionRef,
+            queryCorrelation,
+            commandCorrelation,
+            taskCorrelation);
+
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var record in page.Records)
+        {
+            if (record.Event == "engine.user.action")
+            {
+                return null;
+            }
+
+            if (record.Event is not ("engine.query.dispatch"
+                or "engine.command.dispatch"
+                or "ui.action.invoke"))
+            {
+                continue;
+            }
+
+            var key = ExpectedRecordKey(record, expected);
+            if (key is null || !present.Add(key))
+            {
+                return null;
+            }
+        }
+
+        var missing = new List<string>();
+        if (!present.Contains("ping query"))
+        {
+            missing.Add("ping query");
+        }
+
+        if (!present.Contains("show query"))
+        {
+            missing.Add("show query");
+        }
+
+        if (!present.Contains("pause command"))
+        {
+            missing.Add("pause command");
+        }
+
+        if (!present.Contains("loop_pause user action"))
+        {
+            missing.Add("loop_pause user action");
+        }
+
+        return missing;
+    }
+
+    private static string? ExpectedRecordKey(LogRecord record, ExpectedLogContext expected)
+    {
+        if (record.Event == "engine.query.dispatch")
+        {
+            return record.Attributes.Values.TryGetValue("method", out var method) &&
+                method.Text == "ping" &&
+                record.CorrelationId == expected.QueryCorrelation &&
+                record.Level == LogLevel.Debug &&
+                record.Subsystem == LogSubsystem.Method &&
+                record.Outcome == LogOutcome.Ok &&
+                record.WorkspaceRef == expected.WorkspaceRef &&
+                record.TaskRef is null &&
+                record.SessionRef == expected.SessionRef
+                ? "ping query"
+                : QueryDispatchShowKey(record, expected);
+        }
+
+        if (record.Event == "engine.command.dispatch")
+        {
+            return record.Attributes.Values.TryGetValue("method", out var method) &&
+                method.Text == "loop_pause" &&
+                record.CorrelationId == expected.CommandCorrelation &&
+                record.Level == LogLevel.Info &&
+                record.Subsystem == LogSubsystem.Method &&
+                record.Outcome == LogOutcome.Ok &&
+                record.WorkspaceRef == expected.WorkspaceRef &&
+                record.TaskRef is null &&
+                record.SessionRef == expected.SessionRef
+                ? "pause command"
+                : null;
+        }
+
+        if (record.Event == "ui.action.invoke")
+        {
+            return record.Attributes.Values.TryGetValue("action", out var action) &&
+                action.Text == "loop_pause" &&
+                record.Attributes.Values.TryGetValue("origin", out var origin) &&
+                origin.Text == "plugin" &&
+                record.CorrelationId == expected.CommandCorrelation &&
+                record.Level == LogLevel.Info &&
+                record.WorkspaceRef == expected.WorkspaceRef &&
+                record.TaskRef is null &&
+                record.SessionRef == expected.SessionRef
+                ? "loop_pause user action"
+                : null;
+        }
+
+        return null;
+    }
+
+    private static string? QueryDispatchShowKey(LogRecord record, ExpectedLogContext expected)
+    {
+        if (!record.Attributes.Values.TryGetValue("method", out var method) ||
+            method.Text != "show" ||
+            record.CorrelationId != expected.TaskCorrelation ||
+            record.Outcome != LogOutcome.Error ||
+            record.WorkspaceRef != expected.WorkspaceRef ||
+            record.TaskRef != expected.TaskRef ||
+            record.SessionRef != expected.SessionRef)
+        {
+            return null;
+        }
+
+        var serialized = LogRecordJson.SerializeToString(record);
+        if (serialized.Contains(expected.Workspace, StringComparison.Ordinal) ||
+            serialized.Contains(expected.RawTask, StringComparison.Ordinal) ||
+            serialized.Contains(expected.RawSession, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        return "show query";
+    }
+
+    private static async Task<AttemptResponse> SendObservedAsync(
+        Process process,
+        string id,
+        string method,
+        object? parameters,
+        string? correlationId,
+        bool expectError = false)
+    {
+        var request = new Dictionary<string, object?>
+        {
+            ["id"] = id,
+            ["method"] = method,
+            ["params"] = parameters ?? new Dictionary<string, object?>(),
+        };
+        if (correlationId is not null)
+        {
+            request["correlation_id"] = correlationId;
+        }
+
+        try
+        {
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request));
+            await process.StandardInput.FlushAsync();
+            var line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return new AttemptResponse(default, "engine returned no response");
+            }
+
+            using var document = JsonDocument.Parse(line);
+            if (document.RootElement.TryGetProperty("error", out var error))
+            {
+                if (!expectError)
+                {
+                    return new AttemptResponse(default, error.GetRawText());
+                }
+
+                return new AttemptResponse(error.Clone(), null);
+            }
+
+            if (expectError)
+            {
+                return new AttemptResponse(
+                    default,
+                    "engine succeeded but an error was expected");
+            }
+
+            return new AttemptResponse(
+                document.RootElement.GetProperty("result").Clone(),
+                null);
+        }
+        catch (Exception exception) when (
+            exception is IOException
+                or InvalidOperationException
+                or JsonException
+                or KeyNotFoundException
+                or TimeoutException)
+        {
+            return new AttemptResponse(
+                default,
+                $"{exception.GetType().Name}: {exception.Message}");
+        }
+    }
+
+    private static async Task StopEngineAsync(Process? process, Task<string>? stderr)
+    {
+        if (process is null)
+        {
+            return;
+        }
+
+        if (!process.HasExited)
+        {
+            try
+            {
+                process.StandardInput.Close();
+            }
+            catch (InvalidOperationException)
+            {
+                // The child already closed its input.
+            }
+
+            if (!process.WaitForExit(10_000))
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit();
+            }
+        }
+
+        if (stderr is not null)
+        {
+            try
+            {
+                await stderr.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (TimeoutException)
+            {
+                // Best effort during cleanup of a failed test.
+            }
+        }
+
+        process.Dispose();
+    }
+
+    private sealed record AttemptObservation(
+        string Workspace,
+        string ExpectedLogRoot,
+        bool ProcessExited,
+        int? ExitCode,
+        string? Stderr,
+        AttemptResponse Ping,
+        AttemptResponse Pause,
+        AttemptResponse ShowError,
+        LogPage? Page,
+        string? PageReadFailure);
+
+    private sealed record ExpectedLogContext(
+        string Workspace,
+        string RawTask,
+        string RawSession,
+        string WorkspaceRef,
+        string TaskRef,
+        string SessionRef,
+        string QueryCorrelation,
+        string CommandCorrelation,
+        string TaskCorrelation);
+
+    private sealed record AttemptResponse(JsonElement Value, string? Failure);
 
     private static string GoldenBatchPath()
     {
