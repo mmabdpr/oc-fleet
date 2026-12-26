@@ -24,11 +24,17 @@ public static class FixtureProgram
     public static int Run(IReadOnlyList<string> args)
     {
         string? root = null;
-        for (var index = 0; index < args.Count; index++)
+        var index = 0;
+        while (index < args.Count)
         {
             if (args[index] == "--root" && index + 1 < args.Count)
             {
-                root = args[++index];
+                root = args[index + 1];
+                index += 2;
+            }
+            else
+            {
+                index++;
             }
         }
 
@@ -42,7 +48,7 @@ public static class FixtureProgram
         Directory.CreateDirectory(fullRoot);
         var store = new SqliteBoardStore(fullRoot, create: true);
         store.EnsureCreated();
-        using var database = store.Create();
+        using FleetDbContext database = store.Create();
         database.Tasks.AddRange(
             Task("example-task-01", "Stream board snapshots into the native shell", TaskStatus.Doing, TaskSize.S, TaskRisk.Standard, 10, 2, now: "2026-01-01T08:00:00Z", owner: "example-owner-01", leaseUntil: Past, attempts: 1, headSha: "example-sha-01"),
             Task("example-task-02", "Measure idle RSS and CPU on macOS", TaskStatus.Doing, TaskSize.M, TaskRisk.Standard, 20, 2, now: "2026-01-01T08:10:00Z", owner: "example-owner-02", headSha: "example-sha-02"),
