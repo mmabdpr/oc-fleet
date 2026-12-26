@@ -224,6 +224,23 @@ public sealed partial class EngineCoverageTests
         Assert.Equal(0, task.GetProperty("tags").GetArrayLength());
     }
 
+    [Theory]
+    [InlineData("{\"title\":\"tagged\",\"tags\":[\"alpha\",\"beta\"]}", new[] { "alpha", "beta" })]
+    [InlineData("{\"title\":\"plain\"}", new string[0])]
+    public void BoardTasksResponseCarriesTheTagsAddedWithATask(string added, string[] expected)
+    {
+        // Arrange
+        using var harness = new Harness();
+        _ = harness.Dispatch("add", added);
+
+        // Act
+        var result = Json(harness.Dispatch("board_tasks", "{}"));
+
+        // Assert
+        Assert.True(result[0].TryGetProperty("tags", out var tags), "board_tasks omits tags");
+        Assert.Equal(expected, tags.EnumerateArray().Select(static tag => tag.GetString()));
+    }
+
     private const string DiscoveredExportPlan =
         "{\"provider\":\"github\",\"mode\":\"export\",\"export_new\":true,\"board\":{\"owner\":\"o\",\"repo\":\"r\"}}";
 

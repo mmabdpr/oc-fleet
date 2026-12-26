@@ -932,6 +932,7 @@ public sealed partial class FleetBoard
                 task.CreatedAt,
                 task.UpdatedAt,
                 task.CompletedAt,
+                task.TagsJson,
             })
             .ToList();
         var archived = ArchivedIds();
@@ -999,7 +1000,10 @@ public sealed partial class FleetBoard
                 row.CreatedAt,
                 row.CompletedAt,
                 startedByTask.GetValueOrDefault(row.Id),
-                waitsByTask.GetValueOrDefault(row.Id));
+                waitsByTask.GetValueOrDefault(row.Id))
+            {
+                Tags = FleetMapping.ParseTags(row.TagsJson),
+            };
         }
 
         return tasks;

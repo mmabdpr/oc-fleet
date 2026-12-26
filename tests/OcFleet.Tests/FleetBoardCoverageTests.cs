@@ -709,6 +709,23 @@ public sealed class FleetBoardCoverageTests
     }
 
     [Theory]
+    [InlineData("alpha,beta")]
+    [InlineData("")]
+    public void BoardTasksProjectsTheTagsAddedWithATask(string csv)
+    {
+        // Arrange
+        var added = csv.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        using var fixture = new BoardFixture();
+        _ = fixture.Board.AddTask(new AddTaskRequest { Title = "card", Tags = added });
+
+        // Act
+        var tasks = fixture.Board.BoardTasks();
+
+        // Assert
+        Assert.Equal(added, Assert.Single(tasks).Tags);
+    }
+
+    [Theory]
     [InlineData(TaskStatus.Done, true)]
     [InlineData(TaskStatus.Cancelled, true)]
     [InlineData(TaskStatus.Backlog, false)]

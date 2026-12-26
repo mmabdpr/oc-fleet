@@ -123,14 +123,19 @@ async function saveDesktopScreenshot(host: DesktopGuiHost, scenario: string): Pr
     writeFileSync(join(dir, "after.png"), Buffer.from(image, "base64"))
 }
 
-async function applyTagFilter(host: DesktopGuiHost, controlKey: string, title: string, value: string): Promise<void> {
+async function applyTagFilter(
+    host: DesktopGuiHost,
+    controlKey: string,
+    title: string,
+    value: string,
+): Promise<{ title: string; closed: boolean }> {
     await host.clickKey(controlKey)
     await host.waitForKey("host-prompt-dialog")
-    expect(await waitForText(host, "host-prompt-title", title)).toBe(title)
+    const shown = await waitForText(host, "host-prompt-title", title)
     await host.clickKey("host-prompt-input")
     await host.typeText(value)
     await host.clickKey("host-prompt-confirm")
-    expect(await waitForMissing(host, "host-prompt-dialog")).toBe(true)
+    return { title: shown, closed: await waitForMissing(host, "host-prompt-dialog") }
 }
 
 const tagLayouts = [
@@ -666,13 +671,14 @@ describe(
             it(`filters the ${layout.name} board by one tag at narrow width`, async () => {
                 // Arrange
                 await openPanel(host, `${taggedServer.url}/${layout.query}`)
-                expect(await host.exists(layout.container)).toBe(true)
 
                 // Act
-                await applyTagFilter(host, "fleet-tag-filter", "Filter by tags", "alpha")
+                const prompt = await applyTagFilter(host, "fleet-tag-filter", "Filter by tags", "alpha")
 
                 // Assert
+                expect(prompt).toEqual({ title: "Filter by tags", closed: true })
                 expect(await waitForCards(host, "backlog", ["T-0103", "T-0101"])).toEqual(["T-0103", "T-0101"])
+                expect(await host.exists(layout.container)).toBe(true)
                 expect(await waitForCards(host, "ready", ["T-0201"])).toEqual(["T-0201"])
                 expect(await waitForMissing(host, "fleet-card-T-0102")).toBe(true)
                 expect(await waitForMissing(host, "fleet-card-T-0202")).toBe(true)
@@ -694,13 +700,14 @@ describe(
             it(`filters only the backlog column by tag in the ${layout.name} board at narrow width`, async () => {
                 // Arrange
                 await openPanel(host, `${taggedServer.url}/${layout.query}`)
-                expect(await host.exists(layout.container)).toBe(true)
 
                 // Act
-                await applyTagFilter(host, "fleet-tag-backlog", "Filter Backlog by tags", "alpha")
+                const prompt = await applyTagFilter(host, "fleet-tag-backlog", "Filter Backlog by tags", "alpha")
 
                 // Assert
+                expect(prompt).toEqual({ title: "Filter Backlog by tags", closed: true })
                 expect(await waitForCards(host, "backlog", ["T-0103", "T-0101"])).toEqual(["T-0103", "T-0101"])
+                expect(await host.exists(layout.container)).toBe(true)
                 expect(await waitForCards(host, "ready", ["T-0202", "T-0203", "T-0201"])).toEqual([
                     "T-0202",
                     "T-0203",
