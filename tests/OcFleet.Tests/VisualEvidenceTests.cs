@@ -19,7 +19,7 @@ public sealed class VisualEvidenceTests
     [InlineData("backend", false)]
     public void IsVisualDetectsOnlyTheMarkerTags(string tag, bool expected)
     {
-        var task = Task(tag);
+        FleetTask task = VisualTask(tag);
 
         var visual = VisualEvidencePolicy.IsVisual(task);
 
@@ -29,7 +29,7 @@ public sealed class VisualEvidenceTests
     [Fact]
     public void IsVisualIsFalseForUntaggedTask()
     {
-        var task = Task();
+        FleetTask task = VisualTask();
 
         var visual = VisualEvidencePolicy.IsVisual(task);
 
@@ -46,10 +46,10 @@ public sealed class VisualEvidenceTests
     [InlineData("", "before, after")]
     public void CheckReportsMissingLabelsForVisualTask(string names, string expected)
     {
-        var task = Task("visual");
-        var attachments = Attachments(names);
+        FleetTask task = VisualTask("visual");
+        FleetAttachment[] attachments = VisualAttachments(names);
 
-        var missing = VisualEvidencePolicy.Check(task, attachments);
+        IReadOnlyList<string> missing = VisualEvidencePolicy.Check(task, attachments);
 
         Assert.Equal(expected, string.Join(", ", missing));
     }
@@ -57,9 +57,9 @@ public sealed class VisualEvidenceTests
     [Fact]
     public void CheckIgnoresNonVisualTaskWithoutAttachments()
     {
-        var task = Task("backend");
+        FleetTask task = VisualTask("backend");
 
-        var missing = VisualEvidencePolicy.Check(task, []);
+        IReadOnlyList<string> missing = VisualEvidencePolicy.Check(task, []);
 
         Assert.Empty(missing);
     }
@@ -67,9 +67,9 @@ public sealed class VisualEvidenceTests
     [Fact]
     public void GateRejectsVisualTaskMissingEvidenceWithStableCode()
     {
-        var gate = new VisualEvidenceGate(new FakeSource(Task("visual"), Attachments("before.png")));
+        var gate = new VisualEvidenceGate(new FakeSource(VisualTask("visual"), VisualAttachments("before.png")));
 
-        var error = Assert.Throws<FleetException>(() => gate.Require("T-0001"));
+        FleetException error = Assert.Throws<FleetException>(() => gate.Require("T-0001"));
 
         Assert.Equal("visual_evidence_missing", error.Code);
         Assert.Contains("missing: after", error.Message);
@@ -79,9 +79,9 @@ public sealed class VisualEvidenceTests
     [Fact]
     public void GateAcceptsVisualTaskWithBothScreenshots()
     {
-        var gate = new VisualEvidenceGate(new FakeSource(Task("visual"), Attachments("before.png|after.png")));
+        var gate = new VisualEvidenceGate(new FakeSource(VisualTask("visual"), VisualAttachments("before.png|after.png")));
 
-        var exception = Record.Exception(() => gate.Require("T-0001"));
+        Exception exception = Record.Exception(() => gate.Require("T-0001"));
 
         Assert.Null(exception);
     }
@@ -89,7 +89,7 @@ public sealed class VisualEvidenceTests
     [Fact]
     public void GateDoesNotReadAttachmentsForNonVisualTask()
     {
-        var source = new FakeSource(Task(), Attachments(""));
+        var source = new FakeSource(VisualTask(), VisualAttachments(""));
         var gate = new VisualEvidenceGate(source);
 
         gate.Require("T-0001");
@@ -103,11 +103,11 @@ public sealed class VisualEvidenceTests
     public void BoardWritePortRejectsThenAcceptsAfterEvidenceIsAttached(string command)
     {
         var inner = new RecordingWritePort();
-        var source = new FakeSource(Task("visual"), Attachments("before.png"));
+        var source = new FakeSource(VisualTask("visual"), VisualAttachments("before.png"));
         var port = new VisualEvidenceBoardWritePort(inner, new VisualEvidenceGate(source));
 
-        var rejected = Assert.Throws<FleetException>(() => Run(port, command));
-        source.Attachment = Attachments("before.png|after.png");
+        FleetException rejected = Assert.Throws<FleetException>(() => Run(port, command));
+        source.Attachment = VisualAttachments("before.png|after.png");
         _ = Run(port, command);
 
         Assert.Equal("visual_evidence_missing", rejected.Code);
@@ -120,9 +120,9 @@ public sealed class VisualEvidenceTests
         var inner = new RecordingWritePort();
         var port = new VisualEvidenceBoardWritePort(
             inner,
-            new VisualEvidenceGate(new FakeSource(Task("visual"), Attachments(""))));
+            new VisualEvidenceGate(new FakeSource(VisualTask("visual"), VisualAttachments(""))));
 
-        var error = Assert.Throws<FleetException>(() => port.Finish("T-0001", "s", "degraded", force: true));
+        FleetException error = Assert.Throws<FleetException>(() => port.Finish("T-0001", "s", "degraded", force: true));
 
         Assert.Equal("visual_evidence_missing", error.Code);
         Assert.Empty(inner.Calls);
@@ -134,7 +134,7 @@ public sealed class VisualEvidenceTests
         var inner = new RecordingWritePort();
         var port = new VisualEvidenceBoardWritePort(
             inner,
-            new VisualEvidenceGate(new FakeSource(Task("visual"), Attachments(""))));
+            new VisualEvidenceGate(new FakeSource(VisualTask("visual"), VisualAttachments(""))));
         var add = new AddTaskRequest { Title = "x" };
         var update = new UpdateTaskRequest();
 
@@ -155,11 +155,11 @@ public sealed class VisualEvidenceTests
     public void DeliveryPortRejectsThenAcceptsAfterEvidenceIsAttached()
     {
         var inner = new RecordingDeliveryPort();
-        var source = new FakeSource(Task("visual"), Attachments("after.png"));
+        var source = new FakeSource(VisualTask("visual"), VisualAttachments("after.png"));
         var port = new VisualEvidenceDeliveryPort(inner, new VisualEvidenceGate(source));
 
-        var rejected = Assert.Throws<FleetException>(() => port.Deliver("T-0001", "fleet"));
-        source.Attachment = Attachments("before.png|after.png");
+        FleetException rejected = Assert.Throws<FleetException>(() => port.Deliver("T-0001", "fleet"));
+        source.Attachment = VisualAttachments("before.png|after.png");
         _ = port.Deliver("T-0001", "fleet", "body");
 
         Assert.Equal("visual_evidence_missing", rejected.Code);
@@ -172,7 +172,7 @@ public sealed class VisualEvidenceTests
     {
         // Arrange
         var inner = new RecordingDeliveryPort();
-        var source = new FakeSource(Task("visual"), Attachments("before.png|after.png"));
+        var source = new FakeSource(VisualTask("visual"), VisualAttachments("before.png|after.png"));
         var port = new VisualEvidenceDeliveryPort(inner, new VisualEvidenceGate(source));
 
         // Act
@@ -188,7 +188,7 @@ public sealed class VisualEvidenceTests
         var inner = new RecordingDeliveryPort();
         var port = new VisualEvidenceDeliveryPort(
             inner,
-            new VisualEvidenceGate(new FakeSource(Task("visual"), Attachments(""))));
+            new VisualEvidenceGate(new FakeSource(VisualTask("visual"), VisualAttachments(""))));
 
         _ = port.RefreshDelivery("T-0001", "a");
         _ = port.RecordDeliveryReview("T-0001", ReviewVerdict.Approve, "r", "s", "a");
@@ -205,8 +205,8 @@ public sealed class VisualEvidenceTests
         try
         {
             new FleetDbContextFactory(root, create: true).EnsureCreated();
-            var board = TestBoards.Open(root);
-            var created = board.AddTask(new AddTaskRequest { Title = "chip", Tags = ["visual"] });
+            FleetBoard board = TestBoards.Open(root);
+            FleetTask created = board.AddTask(new AddTaskRequest { Title = "chip", Tags = ["visual"] });
             _ = board.AddAttachment(new AddAttachmentRequest
             {
                 TaskId = created.Id,
@@ -216,7 +216,7 @@ public sealed class VisualEvidenceTests
             });
             var source = new FleetBoardVisualEvidenceSource(board);
 
-            var task = source.Task(created.Id);
+            FleetTask task = source.Task(created.Id);
             var names = source.Attachments(created.Id).Select(a => a.DisplayName).ToArray();
 
             Assert.Equal(["visual"], task.Tags);
@@ -235,7 +235,7 @@ public sealed class VisualEvidenceTests
             ? port.Submit("T-0001", "s", null, "e", [])
             : port.Finish("T-0001", "s", null, force: false);
 
-    private static FleetTask Task(params string[] tags) => new()
+    private static FleetTask VisualTask(params string[] tags) => new()
     {
         Id = "T-0001",
         Title = "Task",
@@ -253,7 +253,7 @@ public sealed class VisualEvidenceTests
         UpdatedAt = "2026-01-01T00:00:00Z",
     };
 
-    private static FleetAttachment[] Attachments(string names) =>
+    private static FleetAttachment[] VisualAttachments(string names) =>
         [
             .. names
                 .Split('|', StringSplitOptions.RemoveEmptyEntries)
@@ -288,7 +288,7 @@ public sealed class VisualEvidenceTests
 
     private sealed class RecordingWritePort : IBoardWritePort
     {
-        private readonly FleetTask _result = Task();
+        private readonly FleetTask _result = VisualTask();
 
         public List<string> Calls { get; } = [];
 
@@ -346,7 +346,7 @@ public sealed class VisualEvidenceTests
         public FleetTask MergeDelivery(string taskId, string actor)
         {
             Calls.Add("merge");
-            return Task();
+            return VisualTask();
         }
 
         private DeliveryRecord Record(string call)

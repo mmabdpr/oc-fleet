@@ -132,10 +132,10 @@ public sealed class TddRecordsTests : IDisposable
     public void NewTaskHasNoPhase()
     {
         // Arrange
-        var board = TestBoards.Open(_root);
+        FleetBoard board = TestBoards.Open(_root);
 
         // Act
-        var task = Claimed(board);
+        FleetTask task = Claimed(board);
 
         // Assert
         Assert.Equal("none", task.TddPhase);
@@ -145,24 +145,24 @@ public sealed class TddRecordsTests : IDisposable
     public void RedThenGreenAdvancesThePhaseAndRecordsTheHead()
     {
         // Arrange
-        var board = TestBoards.Open(_root);
-        var task = Claimed(board);
+        FleetBoard board = TestBoards.Open(_root);
+        FleetTask task = Claimed(board);
         var head = GitRunner.Ensure(task.Worktree!, "rev-parse", "HEAD").StdOut;
 
         // Act
-        var red = board.RecordTdd(task.Id, new TddRecordRequest
+        FleetTask red = board.RecordTdd(task.Id, new TddRecordRequest
         {
             Kind = TddKind.Red,
             Command = "dotnet test",
             Tests = ["A.B", " C.D "],
             Reason = "assertion failed",
         });
-        var green = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Green, Command = "dotnet test" });
+        FleetTask green = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Green, Command = "dotnet test" });
 
         // Assert
         Assert.Equal("red", red.TddPhase);
         Assert.Equal("green", green.TddPhase);
-        var events = board.GetTask(task.Id, includeReviews: true).Events!.Where(e => e.Kind.StartsWith("tdd_", StringComparison.Ordinal)).ToArray();
+        TaskEventRecord[] events = board.GetTask(task.Id, includeReviews: true).Events!.Where(e => e.Kind.StartsWith("tdd_", StringComparison.Ordinal)).ToArray();
         Assert.Equal(["tdd_green", "tdd_red"], events.Select(e => e.Kind));
         using var data = JsonDocument.Parse(events[1].Data.GetRawText());
         Assert.Equal(head, data.RootElement.GetProperty("head_sha").GetString());
@@ -175,11 +175,11 @@ public sealed class TddRecordsTests : IDisposable
     public void SkipRecordsAReasonAndDerivesSkipped()
     {
         // Arrange
-        var board = TestBoards.Open(_root);
-        var task = Claimed(board);
+        FleetBoard board = TestBoards.Open(_root);
+        FleetTask task = Claimed(board);
 
         // Act
-        var skipped = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs only" });
+        FleetTask skipped = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs only" });
 
         // Assert
         Assert.Equal("skipped", skipped.TddPhase);
@@ -190,11 +190,11 @@ public sealed class TddRecordsTests : IDisposable
     public void InvalidRecordIsRejectedAndNothingIsStored()
     {
         // Arrange
-        var board = TestBoards.Open(_root);
-        var task = Claimed(board);
+        FleetBoard board = TestBoards.Open(_root);
+        FleetTask task = Claimed(board);
 
         // Act
-        var error = Assert.Throws<FleetException>(() =>
+        FleetException error = Assert.Throws<FleetException>(() =>
             board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Red, Command = "x" }));
 
         // Assert
@@ -206,10 +206,10 @@ public sealed class TddRecordsTests : IDisposable
     public void RecordingOnAnUnknownTaskFails()
     {
         // Arrange
-        var board = TestBoards.Open(_root);
+        FleetBoard board = TestBoards.Open(_root);
 
         // Act
-        var error = Assert.Throws<FleetException>(() =>
+        FleetException error = Assert.Throws<FleetException>(() =>
             board.RecordTdd("T-9999", new TddRecordRequest { Kind = TddKind.Skip, Reason = "r" }));
 
         // Assert
@@ -220,11 +220,11 @@ public sealed class TddRecordsTests : IDisposable
     public void RecordingOnATaskThatIsNotInProgressFails()
     {
         // Arrange
-        var board = TestBoards.Open(_root);
-        var ready = board.AddTask(new AddTaskRequest { Title = "idle", Acceptance = "done", Ready = true });
+        FleetBoard board = TestBoards.Open(_root);
+        FleetTask ready = board.AddTask(new AddTaskRequest { Title = "idle", Acceptance = "done", Ready = true });
 
         // Act
-        var error = Assert.Throws<FleetException>(() =>
+        FleetException error = Assert.Throws<FleetException>(() =>
             board.RecordTdd(ready.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "r" }));
 
         // Assert
@@ -236,17 +236,17 @@ public sealed class TddRecordsTests : IDisposable
     {
         // Arrange
         var hook = new HeadReadHook();
-        var board = TestBoards.Open(_root, hook);
-        var task = Claimed(board);
+        FleetBoard board = TestBoards.Open(_root, hook);
+        FleetTask task = Claimed(board);
         hook.OnHeadRead = () => _ = TestBoards.Open(_root).Handoff(task.Id, "paused", "resume");
 
         // Act
-        var error = Assert.Throws<FleetException>(() =>
+        FleetException error = Assert.Throws<FleetException>(() =>
             board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" }));
 
         // Assert
         Assert.Equal("invalid_state", error.Code);
-        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        IReadOnlyList<TaskEventRecord> events = board.GetTask(task.Id, includeReviews: true).Events!;
         Assert.DoesNotContain(events, e => e.Kind.StartsWith("tdd_", StringComparison.Ordinal));
     }
 
@@ -256,11 +256,11 @@ public sealed class TddRecordsTests : IDisposable
         // Arrange
         // Pin a fixed WIP cap so the four claims never depend on host-derived capacity.
         File.WriteAllText(Path.Combine(_root, ".fleet", "config.json"), """{"wip":{"doing":4}}""");
-        var board = TestBoards.Open(_root);
-        var red = Claimed(board);
-        var green = Claimed(board);
-        var skipped = Claimed(board);
-        var untouched = Claimed(board);
+        FleetBoard board = TestBoards.Open(_root);
+        FleetTask red = Claimed(board);
+        FleetTask green = Claimed(board);
+        FleetTask skipped = Claimed(board);
+        FleetTask untouched = Claimed(board);
         _ = board.RecordTdd(red.Id, new TddRecordRequest { Kind = TddKind.Red, Command = "t", Tests = ["A.B"], Reason = "fails" });
         _ = board.RecordTdd(green.Id, new TddRecordRequest { Kind = TddKind.Red, Command = "t", Tests = ["A.B"], Reason = "fails" });
         _ = board.RecordTdd(green.Id, new TddRecordRequest { Kind = TddKind.Green, Command = "t" });
@@ -280,8 +280,8 @@ public sealed class TddRecordsTests : IDisposable
     public void StatusSerializesTheInFlightTddPhase()
     {
         // Arrange
-        var board = TestBoards.Open(_root);
-        var task = Claimed(board);
+        FleetBoard board = TestBoards.Open(_root);
+        FleetTask task = Claimed(board);
         _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
 
         // Act
@@ -295,15 +295,15 @@ public sealed class TddRecordsTests : IDisposable
     public void RecordOnATaskWithoutAWorktreeStoresNoHead()
     {
         // Arrange
-        var board = TestBoards.Open(_root);
-        var task = Claimed(board);
+        FleetBoard board = TestBoards.Open(_root);
+        FleetTask task = Claimed(board);
         Directory.Delete(task.Worktree!, recursive: true);
 
         // Act
         _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Skip, Reason = "docs" });
 
         // Assert
-        var events = board.GetTask(task.Id, includeReviews: true).Events!;
+        IReadOnlyList<TaskEventRecord> events = board.GetTask(task.Id, includeReviews: true).Events!;
         using var data = JsonDocument.Parse(events.Last(e => e.Kind == "tdd_skip").Data.GetRawText());
         Assert.Equal(JsonValueKind.Null, data.RootElement.GetProperty("head_sha").ValueKind);
     }
@@ -313,11 +313,11 @@ public sealed class TddRecordsTests : IDisposable
     {
         // Arrange
         TddGateSwitch.Off(_root);
-        var board = TestBoards.Open(_root);
-        var task = Claimed(board);
+        FleetBoard board = TestBoards.Open(_root);
+        FleetTask task = Claimed(board);
 
         // Act
-        var submitted = board.Submit(task.Id, "done", evidence: "e");
+        FleetTask submitted = board.Submit(task.Id, "done", evidence: "e");
 
         // Assert
         Assert.Equal(TaskStatus.Review, submitted.Status);
@@ -357,7 +357,7 @@ public sealed class TddRecordsTests : IDisposable
 
     private static FleetTask Claimed(FleetBoard board)
     {
-        var added = board.AddTask(new AddTaskRequest { Title = "work", Acceptance = "done", Ready = true });
+        FleetTask added = board.AddTask(new AddTaskRequest { Title = "work", Acceptance = "done", Ready = true });
         return board.ClaimTask(added.Id);
     }
 }

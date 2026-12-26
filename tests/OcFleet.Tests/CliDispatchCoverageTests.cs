@@ -30,7 +30,7 @@ public sealed class CliDispatchCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         var read = new RecordingReadPort();
         var metrics = new RecordingMetricsReadPort();
         var writes = new RecordingWritePort();
@@ -89,7 +89,7 @@ public sealed class CliDispatchCoverageTests
     {
         // Arrange
         using var repo = new TempRepo();
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         var read = new RecordingReadPort();
         var metrics = new RecordingMetricsReadPort();
         var writes = new RecordingWritePort();
@@ -126,12 +126,12 @@ public sealed class CliDispatchCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var git = new SystemGitProbe();
-        var board = new OcFleet.Cli.FleetBoardSource(
+        IBoard board = new OcFleet.Cli.FleetBoardSource(
             new FleetRootLocator(git, TestFiles.FileSystem),
             TestBoards.Source(git)).Open(repo.Root);
 
         // Act
-        var created = board.AddTask(new AddTaskRequest
+        FleetTask created = board.AddTask(new AddTaskRequest
         {
             Title = "Contract task",
             Acceptance = "done",
@@ -149,12 +149,12 @@ public sealed class CliDispatchCoverageTests
         // Arrange
         using var repo = new TempRepo();
         var git = new SystemGitProbe();
-        var board = new OcFleet.Cli.FleetBoardSource(
+        IBoard board = new OcFleet.Cli.FleetBoardSource(
             new FleetRootLocator(git, TestFiles.FileSystem),
             TestBoards.Source(git)).Open(repo.Root);
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.Equal(repo.Root, status.Root);
@@ -169,7 +169,7 @@ public sealed class CliDispatchCoverageTests
         using var repo = new TempRepo();
         var archive = Path.Combine(repo.Root, "verify.zip");
         var snapshot = new SqliteBoardSnapshotPort().Capture(repo.Root);
-        var plan = BackupArchivePlan.Create(
+        ExportFleetPlan plan = BackupArchivePlan.Create(
             [new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, snapshot)],
             includesConfig: false,
             warnings: []);
@@ -217,14 +217,14 @@ public sealed class CliDispatchCoverageTests
         using var repo = new TempRepo();
         var archive = Path.Combine(repo.Root, "import.zip");
         var snapshot = new SqliteBoardSnapshotPort().Capture(repo.Root);
-        var plan = BackupArchivePlan.Create(
+        ExportFleetPlan plan = BackupArchivePlan.Create(
             [new BackupArchiveEntry(FleetBackupFormat.BoardSnapshotPath, snapshot)],
             includesConfig: false,
             warnings: []);
         new ZipBackupArchive().Write(archive, plan);
         var target = Path.Combine(repo.Root, "imported-target");
         Directory.CreateDirectory(target);
-        var files = TestFiles.FileSystem;
+        IFleetFileSystem files = TestFiles.FileSystem;
         var reader = new ZipBackupArchiveReader(files);
         var validator = new BackupArchiveValidator();
         var staged = new SqliteBackupStagedBoardValidator(files);
@@ -299,44 +299,68 @@ public sealed class CliDispatchCoverageTests
 
     private static void RunCommand(OcFleet.Cli.FleetBoardAdapter board, string command)
     {
+        if (RunTaskCommand(board, command))
+        {
+            return;
+        }
+
+        if (RunWorkflowCommand(board, command))
+        {
+            return;
+        }
+
+        RunDeliveryCommand(board, command);
+    }
+
+    private static bool RunTaskCommand(OcFleet.Cli.FleetBoardAdapter board, string command)
+    {
         switch (command)
         {
             case "add":
                 _ = board.AddTask(new AddTaskRequest { Title = "Task" });
-                break;
+                return true;
             case "refine":
                 _ = board.Refine("T-0001", ready: true, new UpdateTaskRequest());
-                break;
+                return true;
             case "claim-next":
                 _ = board.ClaimNext("worker", "session", 10);
-                break;
+                return true;
             case "claim":
                 _ = board.ClaimTask("T-0001", "worker", "session", 10);
-                break;
+                return true;
             case "submit":
                 _ = board.Submit("T-0001", "summary", "head", "evidence", ["test => ok"]);
-                break;
+                return true;
             case "finish":
                 _ = board.Finish("T-0001", "summary", degradedReview: null, force: false);
-                break;
+                return true;
             case "block":
                 _ = board.BlockTask("T-0001", "reason");
-                break;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool RunWorkflowCommand(OcFleet.Cli.FleetBoardAdapter board, string command)
+    {
+        switch (command)
+        {
             case "dep":
                 _ = board.AddDependency("T-0001", "T-0000");
-                break;
+                return true;
             case "attach":
                 _ = board.AttachSession("T-0001", "session");
-                break;
+                return true;
             case "heartbeat":
                 _ = board.Heartbeat("T-0001", 10);
-                break;
+                return true;
             case "checkpoint":
                 _ = board.Checkpoint("T-0001", "note", "next", extendLease: true);
-                break;
+                return true;
             case "handoff":
                 _ = board.Handoff("T-0001", "note", "next");
-                break;
+                return true;
             case "review":
                 _ = board.RecordReview(
                     "T-0001",
@@ -346,28 +370,37 @@ public sealed class CliDispatchCoverageTests
                     "summary",
                     "findings",
                     "session");
-                break;
+                return true;
             case "verify":
                 _ = board.RecordVerification("T-0001", VerificationStatus.Pass, "evidence", "session");
-                break;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static void RunDeliveryCommand(OcFleet.Cli.FleetBoardAdapter board, string command)
+    {
+        switch (command)
+        {
             case "integrate":
                 _ = board.Integrate(["T-0001"], auto: false, test: null, promote: null, createConflictTasks: true);
-                break;
+                return;
             case "gc":
                 _ = board.GarbageCollect(force: false, dryRun: true);
-                break;
+                return;
             case "unblock":
                 _ = board.Unblock("T-0001");
-                break;
+                return;
             case "retry":
                 _ = board.Retry("T-0001");
-                break;
+                return;
             case "recover":
                 _ = board.Recover();
-                break;
+                return;
             case "assume":
                 _ = board.AddAssumption("text", "why", "T-0001", reversible: true);
-                break;
+                return;
             default:
                 throw new InvalidOperationException($"unknown command {command}");
         }

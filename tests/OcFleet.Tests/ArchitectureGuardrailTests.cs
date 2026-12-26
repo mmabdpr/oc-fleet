@@ -137,7 +137,7 @@ public sealed class ArchitectureGuardrailTests
         typeof(OcFleet.Engine.IEngineLogIngress),
     ];
 
-    // ILogTimeSource is an owned ambient port used only by the retry budget;
+    // ILogTimeSource is an owned ambient port used only by the retry budget.
     // the pipeline may not reach a real clock or timer through any other type.
     private static readonly Type[] LoggingProducerDependencies =
     [
@@ -231,7 +231,7 @@ public sealed class ArchitectureGuardrailTests
     public void QueryHandlersDependOnlyOnQueryPorts()
     {
         // Arrange
-        var handlers = QueryHandlers;
+        Type[] handlers = QueryHandlers;
 
         // Act
         var violations = handlers
@@ -247,7 +247,7 @@ public sealed class ArchitectureGuardrailTests
     public void CommandHandlersDependOnCommandPortsAndCoordinationPorts()
     {
         // Arrange
-        var handlers = CommandHandlers;
+        Type[] handlers = CommandHandlers;
 
         // Act
         var violations = handlers
@@ -264,7 +264,7 @@ public sealed class ArchitectureGuardrailTests
     public void CoordinationConsumersDoNotDependOnQueryOrCommandPorts()
     {
         // Arrange
-        var consumers = CoordinationConsumers;
+        Type[] consumers = CoordinationConsumers;
 
         // Act
         var violations = consumers
@@ -281,7 +281,7 @@ public sealed class ArchitectureGuardrailTests
     public void LoggingProducersDependOnlyOnOwnedLoggingPorts()
     {
         // Arrange
-        var producers = LoggingProducers;
+        Type[] producers = LoggingProducers;
 
         // Act
         var violations = producers
@@ -298,7 +298,7 @@ public sealed class ArchitectureGuardrailTests
     public void LoggingProbesDependOnlyOnTheWriteAndQueryPorts()
     {
         // Arrange
-        var probes = LoggingProbes;
+        Type[] probes = LoggingProbes;
 
         // Act
         var violations = probes
@@ -321,7 +321,7 @@ public sealed class ArchitectureGuardrailTests
     public void QueryAdaptersDependOnlyOnTheQueryAdapterAllowlist()
     {
         // Arrange
-        var adapters = QueryAdapters;
+        Type[] adapters = QueryAdapters;
 
         // Act
         var violations = adapters
@@ -340,7 +340,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsAQueryAdapterThatTakesAWritePort()
     {
         // Arrange
-        var probe = typeof(DeliberateQueryAdapterWithSink);
+        Type probe = typeof(DeliberateQueryAdapterWithSink);
 
         // Act
         var violations = QueryAdapterViolations(probe);
@@ -362,7 +362,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsAQueryHandlerThatTakesAStoragePort(Type probe, string port)
     {
         // Arrange
-        var handler = probe;
+        Type handler = probe;
 
         // Act
         var violations = QueryHandlerViolations(handler);
@@ -379,7 +379,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsACommandHandlerThatTakesLogMaintenance()
     {
         // Arrange
-        var probe = typeof(DeliberateCommandWithLogMaintenance);
+        Type probe = typeof(DeliberateCommandWithLogMaintenance);
 
         // Act
         var violations = CommandHandlerViolations(probe);
@@ -397,7 +397,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsACommandHandlerThatTakesSegmentReader()
     {
         // Arrange
-        var probe = typeof(DeliberateCommandWithSegmentReader);
+        Type probe = typeof(DeliberateCommandWithSegmentReader);
 
         // Act
         var violations = CommandHandlerViolations(probe);
@@ -415,7 +415,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsALoggingProducerThatDependsOnABoardPort()
     {
         // Arrange
-        var probe = typeof(DeliberateLoggingProducerWithBoardPort);
+        Type probe = typeof(DeliberateLoggingProducerWithBoardPort);
 
         // Act
         var violations = LoggingProducerViolations(probe);
@@ -435,7 +435,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsALoggingProducerThatDependsOnAQueryPort()
     {
         // Arrange
-        var probe = typeof(DeliberateLoggingProducerWithQueryPort);
+        Type probe = typeof(DeliberateLoggingProducerWithQueryPort);
 
         // Act
         var violations = LoggingProducerViolations(probe);
@@ -455,7 +455,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailAcceptsAnOwnedLoggingProducer()
     {
         // Arrange
-        var probe = typeof(DeliberateLoggingProducerWithWritePort);
+        Type probe = typeof(DeliberateLoggingProducerWithWritePort);
 
         // Act
         var violations = LoggingProducerViolations(probe);
@@ -470,7 +470,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsAQueryHandlerThatDependsOnALoggingWritePort()
     {
         // Arrange
-        var probe = typeof(DeliberateQueryWithLogWritePort);
+        Type probe = typeof(DeliberateQueryWithLogWritePort);
 
         // Act
         var violations = QueryHandlerViolations(probe);
@@ -487,7 +487,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsAQueryHandlerThatDependsOnTheEngineLogFacade()
     {
         // Arrange
-        var probe = typeof(DeliberateQueryWithEngineLog);
+        Type probe = typeof(DeliberateQueryWithEngineLog);
 
         // Act
         var violations = QueryHandlerViolations(probe);
@@ -504,7 +504,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsACommandHandlerThatDependsOnTheEngineLogFacade()
     {
         // Arrange
-        var probe = typeof(DeliberateCommandWithEngineLog);
+        Type probe = typeof(DeliberateCommandWithEngineLog);
 
         // Act
         var violations = CommandHandlerViolations(probe);
@@ -522,7 +522,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsAQueryHandlerThatDependsOnTheEngineIngressPort()
     {
         // Arrange
-        var probe = typeof(DeliberateQueryWithEngineLogIngress);
+        Type probe = typeof(DeliberateQueryWithEngineLogIngress);
 
         // Act
         var violations = QueryHandlerViolations(probe);
@@ -542,7 +542,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsACommandHandlerThatDependsOnTheEngineIngressPort()
     {
         // Arrange
-        var probe = typeof(DeliberateCommandWithEngineLogIngress);
+        Type probe = typeof(DeliberateCommandWithEngineLogIngress);
 
         // Act
         var violations = CommandHandlerViolations(probe);
@@ -560,7 +560,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailAcceptsTheEngineHostCompositionRoot()
     {
         // Arrange
-        var host = typeof(OcFleet.Engine.EngineHost);
+        Type host = typeof(OcFleet.Engine.EngineHost);
 
         // Act
         var violations = CompositionRootLoggingViolations(host);
@@ -576,7 +576,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsACompositionRootThatTakesATerminalLoggingPort()
     {
         // Arrange
-        var probe = typeof(DeliberateCompositionRootWithLogWrite);
+        Type probe = typeof(DeliberateCompositionRootWithLogWrite);
 
         // Act
         var violations = CompositionRootLoggingViolations(probe);
@@ -593,7 +593,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsACompositionRootThatTakesTheEngineIngressPort()
     {
         // Arrange
-        var probe = typeof(DeliberateCompositionRootWithEngineLogIngress);
+        Type probe = typeof(DeliberateCompositionRootWithEngineLogIngress);
 
         // Act
         var violations = CompositionRootLoggingViolations(probe);
@@ -611,7 +611,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsACoordinationConsumerThatDependsOnACommandPort()
     {
         // Arrange
-        var probe = typeof(DeliberateCoordinationConsumerWithCommandPort);
+        Type probe = typeof(DeliberateCoordinationConsumerWithCommandPort);
 
         // Act
         var violations = CoordinationConsumerViolations(probe);
@@ -656,8 +656,8 @@ public sealed class ArchitectureGuardrailTests
     public void EveryCatalogPortIsImplementedByConcreteProductionCode()
     {
         // Arrange
-        var ports = CatalogPorts;
-        var productionTypes = ProductionCode.Types().ToArray();
+        Type[] ports = CatalogPorts;
+        Type[] productionTypes = ProductionCode.Types().ToArray();
 
         // Act
         var unimplemented = UnimplementedPorts(ports, productionTypes);
@@ -673,7 +673,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsAQueryHandlerThatDependsOnAWritePort()
     {
         // Arrange
-        var probe = typeof(DeliberateQueryWithWritePort);
+        Type probe = typeof(DeliberateQueryWithWritePort);
 
         // Act
         var violations = QueryHandlerViolations(probe);
@@ -691,7 +691,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsACommandHandlerThatBypassesItsWritePort()
     {
         // Arrange
-        var probe = typeof(DeliberateCommandWithConcreteStore);
+        Type probe = typeof(DeliberateCommandWithConcreteStore);
 
         // Act
         var violations = CommandHandlerViolations(probe);
@@ -712,7 +712,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailAcceptsAQueryHandlerThatDependsOnAReadPort()
     {
         // Arrange
-        var probe = typeof(DeliberateQueryWithReadPort);
+        Type probe = typeof(DeliberateQueryWithReadPort);
 
         // Act
         var violations = QueryHandlerViolations(probe);
@@ -727,7 +727,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailAcceptsACommandHandlerThatDependsOnAWritePort()
     {
         // Arrange
-        var probe = typeof(DeliberateCommandWithWritePort);
+        Type probe = typeof(DeliberateCommandWithWritePort);
 
         // Act
         var violations = CommandHandlerViolations(probe);
@@ -751,7 +751,7 @@ public sealed class ArchitectureGuardrailTests
         string port)
     {
         // Arrange
-        var handler = probe;
+        Type handler = probe;
 
         // Act
         var violations = CommandHandlerViolations(handler);
@@ -775,8 +775,8 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsACatalogPortWithNoConcreteImplementer()
     {
         // Arrange
-        var port = typeof(IDeliberateUnimplementedPort);
-        var candidates = new[] { port };
+        Type port = typeof(IDeliberateUnimplementedPort);
+        Type[] candidates = new[] { port };
 
         // Act
         var unimplemented = UnimplementedPorts([port], candidates);
@@ -792,7 +792,7 @@ public sealed class ArchitectureGuardrailTests
     public void GuardrailRejectsAnUnclassifiedHandlerShape()
     {
         // Arrange
-        var probe = typeof(DeliberateUndiscoveredCommandHandler);
+        Type probe = typeof(DeliberateUndiscoveredCommandHandler);
 
         // Act
         var unclassified = UnclassifiedGuardrailTypes([probe]);
@@ -812,7 +812,7 @@ public sealed class ArchitectureGuardrailTests
 
     private static string[] CommandHandlerViolations(Type handler)
     {
-        var dependencies = ConstructorDependencies(handler);
+        Type[] dependencies = ConstructorDependencies(handler);
         var violations = dependencies
             .Where(LoggingPorts.Contains)
             .Select(dependency =>
@@ -829,7 +829,7 @@ public sealed class ArchitectureGuardrailTests
                     "which is not a command or coordination port"))
             .ToList();
 
-        if (!dependencies.Any(CommandPorts.Contains))
+        if (!Array.Exists(dependencies, CommandPorts.Contains))
         {
             violations.Insert(
                 0,
@@ -905,16 +905,16 @@ public sealed class ArchitectureGuardrailTests
             || LoggingProbes.Contains(type)
             || type.Name.EndsWith("CommandHandler", StringComparison.Ordinal)
             || type.Name.EndsWith("QueryHandler", StringComparison.Ordinal)
-            || ConstructorDependencies(type).Any(CatalogPorts.Contains);
+            || Array.Exists(ConstructorDependencies(type), CatalogPorts.Contains);
     }
 
     private static string[] UnimplementedPorts(
         IEnumerable<Type> ports,
         IEnumerable<Type> productionTypes)
     {
-        var types = productionTypes.ToArray();
+        Type[] types = productionTypes.ToArray();
         return ports
-            .Where(port => !types.Any(type =>
+            .Where(port => !Array.Exists(types, type =>
                 type != port &&
                 !type.IsInterface &&
                 !type.IsAbstract &&
@@ -934,174 +934,80 @@ public sealed class ArchitectureGuardrailTests
             .ToArray();
     }
 
-    private sealed class DeliberateQueryWithWritePort(IBoardWritePort write)
+    private class ShapeProbe
     {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+        protected ShapeProbe(params object[] dependencies) =>
+            ArgumentNullException.ThrowIfNull(dependencies);
     }
 
-    private sealed class DeliberateQueryWithReadPort(IBoardReadPort read)
-    {
-        public BoardStatusReadModel Status() => new(read.ReadStatus());
-    }
+    private sealed class DeliberateQueryWithWritePort(IBoardWritePort write) : ShapeProbe(write);
 
-    private sealed class DeliberateCommandWithWritePort(IBoardWritePort write)
-    {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
-    }
+    private sealed class DeliberateQueryWithReadPort(IBoardReadPort read) : ShapeProbe(read);
 
-    private sealed class DeliberateCommandWithConcreteStore(FleetBoard board)
-    {
-        public FleetTask Add(AddTaskRequest request) => board.AddTask(request);
-    }
+    private sealed class DeliberateCommandWithWritePort(IBoardWritePort write) : ShapeProbe(write);
+
+    private sealed class DeliberateCommandWithConcreteStore(FleetBoard board) : ShapeProbe(board);
 
     private sealed class DeliberateCoordinationConsumerWithCommandPort(
         IClock clock,
-        IBoardWritePort write)
-    {
-        public string Now() => FleetTime.Format(clock.UtcNow);
-
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
-    }
+        IBoardWritePort write) : ShapeProbe(clock, write);
 
     private sealed class DeliberateLoggingProducerWithBoardPort(ILogSink sink, IBoardWritePort write)
-    {
-        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
-            sink.AppendBatchAsync(records, token);
-
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
-    }
+        : ShapeProbe(sink, write);
 
     private sealed class DeliberateLoggingProducerWithQueryPort(ILogQueue queue, ILogQuery query)
-    {
-        public LogQueueSnapshot Snapshot() => queue.Snapshot();
+        : ShapeProbe(queue, query);
 
-        public LogPage Page() => query.ReadPage(new LogFilter(), null, 10);
-    }
+    private sealed class DeliberateLoggingProducerWithWritePort(ILogSink sink) : ShapeProbe(sink);
 
-    private sealed class DeliberateLoggingProducerWithWritePort(ILogSink sink)
-    {
-        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
-            sink.AppendBatchAsync(records, token);
-    }
+    private sealed class DeliberateQueryWithLogWritePort(ILogWrite write) : ShapeProbe(write);
 
-    private sealed class DeliberateQueryWithLogWritePort(ILogWrite write)
-    {
-        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
-            write.TryEmit(spec, context);
-    }
+    private sealed class DeliberateCommandWithLogWritePort(ILogWrite write) : ShapeProbe(write);
 
-    private sealed class DeliberateCommandWithLogWritePort(ILogWrite write)
-    {
-        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
-            write.TryEmit(spec, context);
-    }
+    private sealed class DeliberateCommandWithLogSink(ILogSink sink) : ShapeProbe(sink);
 
-    private sealed class DeliberateCommandWithLogSink(ILogSink sink)
-    {
-        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
-            sink.AppendBatchAsync(records, token);
-    }
-
-    private sealed class DeliberateCommandWithLogQueue(ILogQueue queue)
-    {
-        public LogQueueSnapshot Snapshot() => queue.Snapshot();
-    }
+    private sealed class DeliberateCommandWithLogQueue(ILogQueue queue) : ShapeProbe(queue);
 
     private sealed class DeliberateCommandWithWritePortAndLogWrite(
         IBoardWritePort write,
-        ILogWrite log)
-    {
-        public IBoardWritePort Port => write;
+        ILogWrite log) : ShapeProbe(write, log);
 
-        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
-            log.TryEmit(spec, context);
-    }
+    private interface IDeliberateUnimplementedPort;
 
-    private interface IDeliberateUnimplementedPort
-    {
-    }
-
-    private sealed class DeliberateUndiscoveredCommandHandler(FleetBoard board)
-    {
-        public FleetTask Add(AddTaskRequest request) => board.AddTask(request);
-    }
+    private sealed class DeliberateUndiscoveredCommandHandler(FleetBoard board) : ShapeProbe(board);
 
     private sealed class DeliberateQueryAdapterWithSink(ILogSegmentReader reader, ILogSink sink)
-    {
-        public Stream Open(LogSegmentInfo segment) => reader.OpenRead(segment);
+        : ShapeProbe(reader, sink);
 
-        public ValueTask AppendAsync(ReadOnlyMemory<LogRecord> records, CancellationToken token) =>
-            sink.AppendBatchAsync(records, token);
-    }
-
-    private sealed class DeliberateQueryWithSegmentReader(ILogSegmentReader reader)
-    {
-        public IReadOnlyList<LogSegmentInfo> Segments() =>
-            reader.List(new LogStoreDescriptor("root"));
-    }
+    private sealed class DeliberateQueryWithSegmentReader(ILogSegmentReader reader) : ShapeProbe(reader);
 
     private sealed class DeliberateQueryWithLogMaintenance(ILogMaintenance maintenance)
-    {
-        public ValueTask Run(CancellationToken token) => maintenance.RunOnceAsync(token);
-    }
+        : ShapeProbe(maintenance);
 
     private sealed class DeliberateCommandWithLogMaintenance(
         IBoardWritePort write,
-        ILogMaintenance maintenance)
-    {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
-
-        public ValueTask Run(CancellationToken token) => maintenance.RunOnceAsync(token);
-    }
+        ILogMaintenance maintenance) : ShapeProbe(write, maintenance);
 
     private sealed class DeliberateCommandWithSegmentReader(
         IBoardWritePort write,
-        ILogSegmentReader reader)
-    {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
-
-        public IReadOnlyList<LogSegmentInfo> Segments() =>
-            reader.List(new LogStoreDescriptor("root"));
-    }
+        ILogSegmentReader reader) : ShapeProbe(write, reader);
 
     private sealed class DeliberateQueryWithEngineLog(OcFleet.Engine.IEngineLog log)
-    {
-        public void Started() => log.HostStarted(1);
-    }
+        : ShapeProbe(log);
 
     private sealed class DeliberateCommandWithEngineLog(
         IBoardWritePort write,
-        OcFleet.Engine.IEngineLog log)
-    {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
+        OcFleet.Engine.IEngineLog log) : ShapeProbe(write, log);
 
-        public void Started() => log.HostStarted(1);
-    }
-
-    private sealed class DeliberateCompositionRootWithLogWrite(ILogWrite log)
-    {
-        public LogAdmission Emit(LogEventSpec spec, OperationContext context) =>
-            log.TryEmit(spec, context);
-    }
+    private sealed class DeliberateCompositionRootWithLogWrite(ILogWrite log) : ShapeProbe(log);
 
     private sealed class DeliberateQueryWithEngineLogIngress(
-        OcFleet.Engine.IEngineLogIngress ingress)
-    {
-        public OcFleet.Engine.IEngineLogIngress Port => ingress;
-    }
+        OcFleet.Engine.IEngineLogIngress ingress) : ShapeProbe(ingress);
 
     private sealed class DeliberateCommandWithEngineLogIngress(
         IBoardWritePort write,
-        OcFleet.Engine.IEngineLogIngress ingress)
-    {
-        public FleetTask Add(AddTaskRequest request) => write.AddTask(request);
-
-        public OcFleet.Engine.IEngineLogIngress Port => ingress;
-    }
+        OcFleet.Engine.IEngineLogIngress ingress) : ShapeProbe(write, ingress);
 
     private sealed class DeliberateCompositionRootWithEngineLogIngress(
-        OcFleet.Engine.IEngineLogIngress ingress)
-    {
-        public OcFleet.Engine.IEngineLogIngress Port => ingress;
-    }
+        OcFleet.Engine.IEngineLogIngress ingress) : ShapeProbe(ingress);
 }

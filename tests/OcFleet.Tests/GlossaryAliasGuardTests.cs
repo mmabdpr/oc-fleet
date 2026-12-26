@@ -25,7 +25,7 @@ public sealed partial class GlossaryAliasGuardTests
     {
         var root = RepositoryRoot();
         var glossaryPath = Path.Combine(root, "docs", "GLOSSARY.md");
-        var aliases = ParseAliases(File.ReadAllText(glossaryPath));
+        List<string> aliases = ParseAliases(File.ReadAllText(glossaryPath));
         var violations = new List<string>();
 
         foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "docs"), "*.md", SearchOption.AllDirectories))
@@ -36,7 +36,7 @@ public sealed partial class GlossaryAliasGuardTests
             }
 
             var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
-            foreach (var hit in FindViolations(File.ReadAllText(file), aliases))
+            foreach ((int Line, string Alias) hit in FindViolations(File.ReadAllText(file), aliases))
             {
                 if (Exemptions.Contains((relative, hit.Alias)))
                 {
@@ -55,7 +55,7 @@ public sealed partial class GlossaryAliasGuardTests
     {
         var text = File.ReadAllText(Path.Combine(RepositoryRoot(), "docs", "GLOSSARY.md"));
 
-        var aliases = ParseAliases(text);
+        List<string> aliases = ParseAliases(text);
 
         Assert.Contains("coordinator", aliases);
         Assert.Contains("PR", aliases);
@@ -67,7 +67,7 @@ public sealed partial class GlossaryAliasGuardTests
     {
         var text = $"{VocabularyHeader}\n| --- | --- | --- |\n| repository | A repo | |\n| board | Store | kanban file, task list |\n\nOther text";
 
-        var aliases = ParseAliases(text);
+        List<string> aliases = ParseAliases(text);
 
         Assert.Equal(["kanban file", "task list"], aliases);
     }
@@ -75,7 +75,7 @@ public sealed partial class GlossaryAliasGuardTests
     [Fact]
     public void ParseAliasesWithoutVocabularyTableYieldsNothing()
     {
-        var aliases = ParseAliases("# Title\n\nNo table here.");
+        List<string> aliases = ParseAliases("# Title\n\nNo table here.");
 
         Assert.Empty(aliases);
     }
@@ -83,7 +83,7 @@ public sealed partial class GlossaryAliasGuardTests
     [Fact]
     public void FindViolationsFlagsAliasInProseWithLineNumber()
     {
-        var hits = FindViolations("first line\nAsk the Coordinator now.", ["coordinator"]);
+        List<(int Line, string Alias)> hits = FindViolations("first line\nAsk the Coordinator now.", ["coordinator"]);
 
         Assert.Equal([(2, "coordinator")], hits);
     }
@@ -91,9 +91,9 @@ public sealed partial class GlossaryAliasGuardTests
     [Fact]
     public void FindViolationsIgnoresAliasInsideCodeSpanAndFence()
     {
-        var text = "Use `coordinator` here.\n```\ncoordinator\n```\nclean prose";
+        const string text = "Use `coordinator` here.\n```\ncoordinator\n```\nclean prose";
 
-        var hits = FindViolations(text, ["coordinator"]);
+        List<(int Line, string Alias)> hits = FindViolations(text, ["coordinator"]);
 
         Assert.Empty(hits);
     }
@@ -101,7 +101,7 @@ public sealed partial class GlossaryAliasGuardTests
     [Fact]
     public void FindViolationsMatchesWholeWordsOnly()
     {
-        var hits = FindViolations("The coordinators and a subprogram.", ["coordinator", "PR"]);
+        List<(int Line, string Alias)> hits = FindViolations("The coordinators and a subprogram.", ["coordinator", "PR"]);
 
         Assert.Empty(hits);
     }
@@ -109,7 +109,7 @@ public sealed partial class GlossaryAliasGuardTests
     [Fact]
     public void FindViolationsMatchesShortAliasesCaseSensitively()
     {
-        var hits = FindViolations("Open a PR. Then pr stays.", ["PR", "MR"]);
+        List<(int Line, string Alias)> hits = FindViolations("Open a PR. Then pr stays.", ["PR", "MR"]);
 
         Assert.Equal([(1, "PR")], hits);
     }
@@ -117,9 +117,9 @@ public sealed partial class GlossaryAliasGuardTests
     [Fact]
     public void FindViolationsKeepsLineNumbersAcrossFences()
     {
-        var text = "a\n```\nx\n```\nin-progress work";
+        const string text = "a\n```\nx\n```\nin-progress work";
 
-        var hits = FindViolations(text, ["in-progress"]);
+        List<(int Line, string Alias)> hits = FindViolations(text, ["in-progress"]);
 
         Assert.Equal([(5, "in-progress")], hits);
     }
@@ -180,7 +180,7 @@ public sealed partial class GlossaryAliasGuardTests
             var prose = InlineCode().Replace(line, " ");
             foreach (var alias in aliases)
             {
-                var options = alias is "PR" or "MR" ? RegexOptions.None : RegexOptions.IgnoreCase;
+                RegexOptions options = alias is "PR" or "MR" ? RegexOptions.None : RegexOptions.IgnoreCase;
                 if (Regex.IsMatch(prose, $@"(?<![\w-]){Regex.Escape(alias)}(?![\w-])", options))
                 {
                     hits.Add((lineNumber, alias));

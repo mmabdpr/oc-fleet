@@ -17,14 +17,14 @@ public sealed class GitPortTests
         // Arrange
         using var temp = new TempDirectory();
         var git = new FakeGit { OutResult = "https://example.test/repo.git" };
-        var board = OpenBoard(temp.Root, git);
+        FleetBoard board = OpenBoard(temp.Root, git);
 
         // Act
         var hasRemote = board.HasRemote;
 
         // Assert
         Assert.True(hasRemote);
-        var call = Assert.Single(git.OutCalls);
+        (string Root, string[] Arguments) call = Assert.Single(git.OutCalls);
         Assert.Equal(temp.Root, call.Root);
         Assert.Equal(["remote", "get-url", "origin"], call.Arguments);
     }
@@ -36,7 +36,7 @@ public sealed class GitPortTests
         using var temp = new TempDirectory();
         var git = new FakeGit();
         git.ExistingRefs.Add("fleet/integration");
-        var board = OpenBoard(temp.Root, git);
+        FleetBoard board = OpenBoard(temp.Root, git);
 
         // Act
         var baseRef = board.ResolveBaseRef();
@@ -53,7 +53,7 @@ public sealed class GitPortTests
         // Arrange
         using var temp = new TempDirectory();
         var git = new FakeGit();
-        var board = OpenBoard(temp.Root, git);
+        FleetBoard board = OpenBoard(temp.Root, git);
         var expectedPath = board.WorktreePath("T-1");
 
         // Act
@@ -61,7 +61,7 @@ public sealed class GitPortTests
 
         // Assert
         Assert.Equal(expectedPath, path);
-        var call = Assert.Single(git.RunCalls);
+        (string Root, string[] Arguments) call = Assert.Single(git.RunCalls);
         Assert.Equal(temp.Root, call.Root);
         Assert.Equal(
             ["worktree", "add", "-b", "fleet/T-1", expectedPath, "HEAD"],
@@ -87,7 +87,7 @@ public sealed class GitPortTests
         Assert.Equal(42, snapshot.TrackedFiles);
         Assert.Contains(git.OutCalls, call => call.Arguments.SequenceEqual(["rev-parse", "HEAD"]));
         Assert.All(git.OutCalls, call => Assert.Equal(temp.Root, call.Root));
-        var listing = Assert.Single(git.ListPathsCalls);
+        (string Root, int SampleLimit, int TimeoutMilliseconds) listing = Assert.Single(git.ListPathsCalls);
         Assert.Equal(temp.Root, listing.Root);
     }
 
@@ -98,14 +98,14 @@ public sealed class GitPortTests
         using var temp = new TempDirectory();
         new SqliteBoardStore(temp.Root, create: true).EnsureCreated();
         var git = new FakeGit { OutResult = "https://example.test/repo.git" };
-        var source = TestBoards.Source(git);
+        SqliteBoardSource source = TestBoards.Source(git);
 
         // Act
-        var board = source.Open(temp.Root);
+        FleetBoard board = source.Open(temp.Root);
 
         // Assert
         Assert.True(board.HasRemote);
-        var call = Assert.Single(git.OutCalls);
+        (string Root, string[] Arguments) call = Assert.Single(git.OutCalls);
         Assert.Equal(temp.Root, call.Root);
     }
 
@@ -118,11 +118,11 @@ public sealed class GitPortTests
         var probe = new OcFleet.Engine.FleetCapacityProbe(git, TestFiles.FileSystem, TestClocks.Real());
 
         // Act
-        var plan = probe.Plan(temp.Root, FleetConfig.Load(temp.Root, TestFiles.FileSystem));
+        CapacityPlan plan = probe.Plan(temp.Root, FleetConfig.Load(temp.Root, TestFiles.FileSystem));
 
         // Assert
         Assert.Equal(3, plan.Snapshot.TrackedFiles);
-        var call = Assert.Single(git.ListPathsCalls);
+        (string Root, int SampleLimit, int TimeoutMilliseconds) call = Assert.Single(git.ListPathsCalls);
         Assert.Equal(temp.Root, call.Root);
     }
 
@@ -136,11 +136,11 @@ public sealed class GitPortTests
             git, TestFiles.FileSystem, TestClocks.Real(), new FileShellPermissionSource(TestFiles.FileSystem));
 
         // Act
-        var plan = probe.PlanCapacity(temp.Root, FleetConfig.Load(temp.Root, TestFiles.FileSystem));
+        CapacityPlan plan = probe.PlanCapacity(temp.Root, FleetConfig.Load(temp.Root, TestFiles.FileSystem));
 
         // Assert
         Assert.Equal(5, plan.Snapshot.TrackedFiles);
-        var call = Assert.Single(git.ListPathsCalls);
+        (string Root, int SampleLimit, int TimeoutMilliseconds) call = Assert.Single(git.ListPathsCalls);
         Assert.Equal(temp.Root, call.Root);
     }
 
@@ -153,7 +153,7 @@ public sealed class GitPortTests
             new FakeGit(), TestFiles.FileSystem, TestClocks.Real(), source);
 
         // Act
-        var global = probe.ReadGlobalRules("cfg");
+        ShellRulesRead global = probe.ReadGlobalRules("cfg");
 
         // Assert
         Assert.Same(source.Global, global);
@@ -169,7 +169,7 @@ public sealed class GitPortTests
             new FakeGit(), TestFiles.FileSystem, TestClocks.Real(), source);
 
         // Act
-        var worker = probe.ReadWorkerRules("cfg");
+        ShellRulesRead worker = probe.ReadWorkerRules("cfg");
 
         // Assert
         Assert.Same(source.Worker, worker);
@@ -221,15 +221,15 @@ public sealed class GitPortTests
         using var temp = new TempDirectory();
         var git = new FakeGit();
         var factory = new SyncProviderFactory(temp.Root, git, TestProcesses.Runner(), TestClocks.Real());
-        var writer = factory.CreateWriter("gitlab");
+        ISyncRemoteWriter writer = factory.CreateWriter("gitlab");
         var config = new FleetSyncConfig { Provider = "gitlab" };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => writer.Discover(config));
+        FleetException error = Assert.Throws<FleetException>(() => writer.Discover(config));
 
         // Assert
         Assert.Equal("sync_board_missing", error.Code);
-        var call = Assert.Single(git.OutCalls);
+        (string Root, string[] Arguments) call = Assert.Single(git.OutCalls);
         Assert.Equal(temp.Root, call.Root);
         Assert.Equal(["remote", "get-url", "origin"], call.Arguments);
     }
@@ -241,15 +241,15 @@ public sealed class GitPortTests
         using var temp = new TempDirectory();
         var git = new FakeGit();
         var factory = new SyncProviderFactory(temp.Root, git, TestProcesses.Runner(), TestClocks.Real());
-        var reader = factory.CreateReader("gitlab");
+        ISyncRemoteReader reader = factory.CreateReader("gitlab");
         var config = new FleetSyncConfig { Provider = "gitlab" };
 
         // Act
-        var error = Assert.Throws<FleetException>(() => reader.Discover(config));
+        FleetException error = Assert.Throws<FleetException>(() => reader.Discover(config));
 
         // Assert
         Assert.Equal("sync_board_missing", error.Code);
-        var call = Assert.Single(git.OutCalls);
+        (string Root, string[] Arguments) call = Assert.Single(git.OutCalls);
         Assert.Equal(temp.Root, call.Root);
         Assert.Equal(["remote", "get-url", "origin"], call.Arguments);
     }
@@ -264,7 +264,7 @@ public sealed class GitPortTests
         var git = new SystemGitProbe();
 
         // Act
-        var result = git.Run(repo.Root, "rev-parse", "--is-inside-work-tree");
+        GitResult result = git.Run(repo.Root, "rev-parse", "--is-inside-work-tree");
 
         // Assert
         Assert.Equal(0, result.ExitCode);
@@ -279,7 +279,7 @@ public sealed class GitPortTests
         var git = new SystemGitProbe();
 
         // Act
-        var result = git.Run(repo.Root, "rev-parse", "--verify", "missing-ref");
+        GitResult result = git.Run(repo.Root, "rev-parse", "--verify", "missing-ref");
 
         // Assert
         Assert.NotEqual(0, result.ExitCode);
@@ -392,7 +392,7 @@ public sealed class GitPortTests
         var git = new SystemGitProbe();
 
         // Act
-        var listing = git.ListPaths(repo.Root, sampleLimit: 5);
+        PathListing listing = git.ListPaths(repo.Root, sampleLimit: 5);
 
         // Assert
         Assert.Equal(1, listing.Count);
@@ -431,9 +431,9 @@ public sealed class GitPortTests
 
         public List<string> IsInsideWorkTreeCalls { get; } = [];
 
-        public HashSet<string> ExistingBranches { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> ExistingBranches { get; } = [with(StringComparer.Ordinal)];
 
-        public HashSet<string> ExistingRefs { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> ExistingRefs { get; } = [with(StringComparer.Ordinal)];
 
         public List<(string Root, string[] Arguments)> RunCalls { get; } = [];
 

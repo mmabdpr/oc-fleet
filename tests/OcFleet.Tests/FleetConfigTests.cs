@@ -135,7 +135,7 @@ public sealed class FleetConfigTests : IDisposable
         config.Save(_root, TestFiles.FileSystem);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(_root, TestFiles.FileSystem));
+        FleetException error = Assert.Throws<FleetException>(() => FleetConfig.Load(_root, TestFiles.FileSystem));
 
         // Assert
         Assert.Equal("invalid_config", error.Code);
@@ -151,7 +151,7 @@ public sealed class FleetConfigTests : IDisposable
         new FleetConfig { OwnerIdleGraceMinutes = minutes }.Save(_root, TestFiles.FileSystem);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Load(_root, TestFiles.FileSystem));
+        FleetException error = Assert.Throws<FleetException>(() => FleetConfig.Load(_root, TestFiles.FileSystem));
 
         // Assert
         Assert.Equal("invalid_config", error.Code);
@@ -208,7 +208,7 @@ public sealed class FleetConfigTests : IDisposable
         var canonicalKey = aliasKey.Replace("integrate_", "integration_", StringComparison.Ordinal);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => FleetConfig.Parse(json, "fleet.json", TestFiles.FileSystem));
+        FleetException error = Assert.Throws<FleetException>(() => FleetConfig.Parse(json, "fleet.json", TestFiles.FileSystem));
 
         // Assert
         Assert.Equal("invalid_config", error.Code);

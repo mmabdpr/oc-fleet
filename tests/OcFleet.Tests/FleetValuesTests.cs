@@ -18,13 +18,13 @@ public sealed class FleetValuesTests
         Assert.Equal("blocked", TaskStatus.Blocked.ToDb());
         Assert.Equal("cancelled", TaskStatus.Cancelled.ToDb());
 
-        foreach (var status in Enum.GetValues<TaskStatus>())
+        foreach (TaskStatus status in Enum.GetValues<TaskStatus>())
         {
             Assert.Equal(status, FleetValues.ParseStatus(status.ToDb()));
         }
 
         Assert.Throws<ArgumentOutOfRangeException>(() => ((TaskStatus)99).ToDb());
-        var error = Assert.Throws<FleetException>(() => FleetValues.ParseStatus("unknown"));
+        FleetException error = Assert.Throws<FleetException>(() => FleetValues.ParseStatus("unknown"));
         Assert.Equal("invalid_task", error.Code);
     }
 
@@ -42,7 +42,7 @@ public sealed class FleetValuesTests
         Assert.Equal(TaskSize.L, FleetValues.ParseSize("L"));
 
         Assert.Throws<ArgumentOutOfRangeException>(() => ((TaskSize)99).ToDb());
-        var error = Assert.Throws<FleetException>(() => FleetValues.ParseSize("XL"));
+        FleetException error = Assert.Throws<FleetException>(() => FleetValues.ParseSize("XL"));
         Assert.Equal("invalid_task", error.Code);
     }
 
@@ -58,7 +58,7 @@ public sealed class FleetValuesTests
         Assert.Equal(TaskRisk.Risky, FleetValues.ParseRisk("risky"));
 
         Assert.Throws<ArgumentOutOfRangeException>(() => ((TaskRisk)99).ToDb());
-        var error = Assert.Throws<FleetException>(() => FleetValues.ParseRisk("extreme"));
+        FleetException error = Assert.Throws<FleetException>(() => FleetValues.ParseRisk("extreme"));
         Assert.Equal("invalid_task", error.Code);
     }
 
@@ -76,7 +76,7 @@ public sealed class FleetValuesTests
         Assert.Equal(ReviewVerdict.Insufficient, FleetValues.ParseVerdict("insufficient"));
 
         Assert.Throws<ArgumentOutOfRangeException>(() => ((ReviewVerdict)99).ToDb());
-        var error = Assert.Throws<FleetException>(() => FleetValues.ParseVerdict("maybe"));
+        FleetException error = Assert.Throws<FleetException>(() => FleetValues.ParseVerdict("maybe"));
         Assert.Equal("invalid_verdict", error.Code);
     }
 
@@ -90,17 +90,17 @@ public sealed class FleetValuesTests
         Assert.Equal(VerificationStatus.Fail, FleetValues.ParseVerification(" FAIL "));
 
         Assert.Throws<ArgumentOutOfRangeException>(() => ((VerificationStatus)99).ToDb());
-        var error = Assert.Throws<FleetException>(() => FleetValues.ParseVerification("unknown"));
+        FleetException error = Assert.Throws<FleetException>(() => FleetValues.ParseVerification("unknown"));
         Assert.Equal("invalid_verdict", error.Code);
     }
 
     [Fact]
     public void OnlyApproveVerdictsAreApproving()
     {
-        Assert.True(FleetValues.IsApproving(ReviewVerdict.Approve));
-        Assert.True(FleetValues.IsApproving(ReviewVerdict.ApproveWithNotes));
-        Assert.False(FleetValues.IsApproving(ReviewVerdict.Block));
-        Assert.False(FleetValues.IsApproving(ReviewVerdict.Insufficient));
+        Assert.True(ReviewVerdict.Approve.IsApproving());
+        Assert.True(ReviewVerdict.ApproveWithNotes.IsApproving());
+        Assert.False(ReviewVerdict.Block.IsApproving());
+        Assert.False(ReviewVerdict.Insufficient.IsApproving());
     }
 
     [Theory]
@@ -111,7 +111,7 @@ public sealed class FleetValuesTests
     [InlineData(".github/workflows/ci.yml,./.fleet/config.json,/.fleet/x", new[] { ".fleet/config.json", ".fleet/x", ".github/workflows/ci.yml" })]
     public void NormalizeTouchesTextKeepsLeadingDotsOfNames(string? text, string[] expected)
     {
-        var result = FleetValues.NormalizeTouches(text);
+        IReadOnlyList<string> result = FleetValues.NormalizeTouches(text);
 
         Assert.Equal(expected, result);
     }
@@ -123,7 +123,7 @@ public sealed class FleetValuesTests
     [InlineData(new[] { ".github/workflows/ci.yml", ".fleet/config.json", "./.fleet/config.json", "/.fleet/x" }, new[] { ".fleet/config.json", ".fleet/x", ".github/workflows/ci.yml" })]
     public void NormalizeTouchesSequenceKeepsLeadingDotsOfNames(string[] values, string[] expected)
     {
-        var result = FleetValues.NormalizeTouches((IEnumerable<string>)values);
+        IReadOnlyList<string> result = FleetValues.NormalizeTouches((IEnumerable<string>)values);
 
         Assert.Equal(expected, result);
     }
@@ -131,7 +131,7 @@ public sealed class FleetValuesTests
     [Fact]
     public void NormalizeTouchesNullSequenceIsEmpty()
     {
-        var result = FleetValues.NormalizeTouches((IEnumerable<string>?)null);
+        IReadOnlyList<string> result = FleetValues.NormalizeTouches((IEnumerable<string>?)null);
 
         Assert.Empty(result);
     }
@@ -296,11 +296,11 @@ public sealed class FleetValuesTests
         var local = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.FromHours(2));
         Assert.Equal("2026-01-02T01:04:05Z", FleetTime.Format(local));
 
-        var now = FleetTime.Parse(FleetTime.Format(DateTimeOffset.UtcNow));
+        DateTimeOffset? now = FleetTime.Parse(FleetTime.Format(DateTimeOffset.UtcNow));
         Assert.NotNull(now);
         Assert.Equal(TimeSpan.Zero, now.Value.Offset);
 
-        var offset = FleetTime.Parse("2026-01-02T03:04:05+02:00");
+        DateTimeOffset? offset = FleetTime.Parse("2026-01-02T03:04:05+02:00");
         Assert.NotNull(offset);
         Assert.Equal(TimeSpan.Zero, offset.Value.Offset);
         Assert.Equal(new DateTimeOffset(2026, 1, 2, 1, 4, 5, TimeSpan.Zero), offset.Value);
@@ -316,7 +316,7 @@ public sealed class FleetValuesTests
     [Fact]
     public void FleetJsonRoundTripsEnumsWithConverters()
     {
-        var options = FleetJson.Options;
+        JsonSerializerOptions options = FleetJson.Options;
         Assert.True(options.WriteIndented);
         Assert.Equal(JsonNamingPolicy.SnakeCaseLower, options.PropertyNamingPolicy);
         Assert.True(FleetJson.ConfigOptions.PropertyNameCaseInsensitive);
@@ -338,7 +338,7 @@ public sealed class FleetValuesTests
         Assert.Contains("\"verdict\": \"APPROVE_WITH_NOTES\"", json, StringComparison.Ordinal);
         Assert.Contains("\"verification\": \"PASS\"", json, StringComparison.Ordinal);
 
-        var restored = JsonSerializer.Deserialize<JsonCarrier>(json, options);
+        JsonCarrier? restored = JsonSerializer.Deserialize<JsonCarrier>(json, options);
         Assert.NotNull(restored);
         Assert.Equal(TaskStatus.Review, restored.TaskStatus);
         Assert.Equal(TaskSize.M, restored.TaskSize);
@@ -346,7 +346,7 @@ public sealed class FleetValuesTests
         Assert.Equal(ReviewVerdict.ApproveWithNotes, restored.Verdict);
         Assert.Equal(VerificationStatus.Pass, restored.Verification);
 
-        var lenient = JsonSerializer.Deserialize<JsonCarrier>(
+        JsonCarrier? lenient = JsonSerializer.Deserialize<JsonCarrier>(
             """
             {
               // comments and trailing commas are accepted
@@ -381,7 +381,7 @@ public sealed class FleetValuesTests
 
     private static void AssertConverterError<T>(string json, string code)
     {
-        var error = Assert.Throws<FleetException>(() => JsonSerializer.Deserialize<T>(json, FleetJson.Options));
+        FleetException error = Assert.Throws<FleetException>(() => JsonSerializer.Deserialize<T>(json, FleetJson.Options));
         Assert.Equal(code, error.Code);
     }
 

@@ -181,7 +181,7 @@ public sealed class DeliveryTests
         };
 
         _ = deliveries.Save(record);
-        var loaded = deliveries.Get("T-0001");
+        DeliveryRecord? loaded = deliveries.Get("T-0001");
         Assert.NotNull(loaded);
         Assert.Equal("fleet/T-0001", loaded!.Branch);
         Assert.Equal(42, loaded.PullRequestNumber);
@@ -193,7 +193,7 @@ public sealed class DeliveryTests
             MergedAt = "2026-12-08T00:00:00Z",
             MergeSha = "def456",
         });
-        var merged = deliveries.Get("T-0001")!;
+        DeliveryRecord merged = deliveries.Get("T-0001")!;
         Assert.True(merged.Merged);
         Assert.Equal("def456", merged.MergeSha);
     }
@@ -201,9 +201,9 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseDefaultsToConfiguredBaseForSingleRootTask()
     {
-        var task = DeliveryTask("T-0001");
+        FleetTask task = DeliveryTask("T-0001");
 
-        var plan = DeliveryStackPlanner.Resolve(task, new Dictionary<string, FleetTask>(), "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(task, new Dictionary<string, FleetTask>(), "dev");
 
         Assert.Equal("dev", plan.BaseBranch);
         Assert.Null(plan.StackParentId);
@@ -214,15 +214,15 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseUsesParentBranchWhenParentIsInReview()
     {
-        var parent = DeliveryTask("T-0001", TaskStatus.Review, branch: "fleet/T-0001");
-        var child = DeliveryTask("T-0002", parentId: parent.Id);
+        FleetTask parent = DeliveryTask("T-0001", TaskStatus.Review, branch: "fleet/T-0001");
+        FleetTask child = DeliveryTask("T-0002", parentId: parent.Id);
         var tasks = new Dictionary<string, FleetTask>
         {
             [parent.Id] = parent,
             [child.Id] = child,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
 
         Assert.Equal("fleet/T-0001", plan.BaseBranch);
         Assert.Equal("T-0001", plan.StackParentId);
@@ -232,15 +232,15 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseUsesInFlightDependencyBranch()
     {
-        var parent = DeliveryTask("T-0001", TaskStatus.Doing, branch: "fleet/T-0001");
-        var child = DeliveryTask("T-0002", deps: [parent.Id]);
+        FleetTask parent = DeliveryTask("T-0001", TaskStatus.Doing, branch: "fleet/T-0001");
+        FleetTask child = DeliveryTask("T-0002", deps: [parent.Id]);
         var tasks = new Dictionary<string, FleetTask>
         {
             [parent.Id] = parent,
             [child.Id] = child,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
 
         Assert.Equal("fleet/T-0001", plan.BaseBranch);
         Assert.Equal("T-0001", plan.StackParentId);
@@ -250,15 +250,15 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseIgnoresCompletedDependency()
     {
-        var done = DeliveryTask("T-0001", TaskStatus.Done, branch: "fleet/T-0001");
-        var child = DeliveryTask("T-0002", deps: [done.Id]);
+        FleetTask done = DeliveryTask("T-0001", TaskStatus.Done, branch: "fleet/T-0001");
+        FleetTask child = DeliveryTask("T-0002", deps: [done.Id]);
         var tasks = new Dictionary<string, FleetTask>
         {
             [done.Id] = done,
             [child.Id] = child,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
 
         Assert.Equal("dev", plan.BaseBranch);
         Assert.Null(plan.StackParentId);
@@ -268,15 +268,15 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseIgnoresParentWithoutBranch()
     {
-        var parent = DeliveryTask("T-0001", TaskStatus.Backlog);
-        var child = DeliveryTask("T-0002", parentId: parent.Id);
+        FleetTask parent = DeliveryTask("T-0001", TaskStatus.Backlog);
+        FleetTask child = DeliveryTask("T-0002", parentId: parent.Id);
         var tasks = new Dictionary<string, FleetTask>
         {
             [parent.Id] = parent,
             [child.Id] = child,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
 
         Assert.Equal("dev", plan.BaseBranch);
         Assert.Null(plan.StackParentId);
@@ -285,9 +285,9 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseIgnoresUnknownParentAndDependency()
     {
-        var child = DeliveryTask("T-0002", parentId: "T-9999", deps: ["T-9998"]);
+        FleetTask child = DeliveryTask("T-0002", parentId: "T-9999", deps: ["T-9998"]);
 
-        var plan = DeliveryStackPlanner.Resolve(child, new Dictionary<string, FleetTask>(), "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, new Dictionary<string, FleetTask>(), "dev");
 
         Assert.Equal("dev", plan.BaseBranch);
         Assert.Null(plan.StackParentId);
@@ -296,15 +296,15 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseOverrideWinsOverStackedBase()
     {
-        var parent = DeliveryTask("T-0001", TaskStatus.Review, branch: "fleet/T-0001");
-        var child = DeliveryTask("T-0002", parentId: parent.Id);
+        FleetTask parent = DeliveryTask("T-0001", TaskStatus.Review, branch: "fleet/T-0001");
+        FleetTask child = DeliveryTask("T-0002", parentId: parent.Id);
         var tasks = new Dictionary<string, FleetTask>
         {
             [parent.Id] = parent,
             [child.Id] = child,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev", "release");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, tasks, "dev", "release");
 
         Assert.Equal("release", plan.BaseBranch);
         Assert.Equal("T-0001", plan.StackParentId);
@@ -315,9 +315,9 @@ public sealed class DeliveryTests
     [Fact]
     public void BlankDeliveryBaseOverrideFallsBackToDerivedBase()
     {
-        var task = DeliveryTask("T-0001");
+        FleetTask task = DeliveryTask("T-0001");
 
-        var plan = DeliveryStackPlanner.Resolve(task, new Dictionary<string, FleetTask>(), "dev", "   ");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(task, new Dictionary<string, FleetTask>(), "dev", "   ");
 
         Assert.Equal("dev", plan.BaseBranch);
         Assert.Null(plan.BaseBranchOverride);
@@ -326,7 +326,7 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseIgnoresSelfParentAndSelfDependencyLinks()
     {
-        var task = DeliveryTask(
+        FleetTask task = DeliveryTask(
             "T-0002",
             TaskStatus.Review,
             parentId: "T-0002",
@@ -334,7 +334,7 @@ public sealed class DeliveryTests
             deps: ["T-0002"]);
         var tasks = new Dictionary<string, FleetTask> { [task.Id] = task };
 
-        var plan = DeliveryStackPlanner.Resolve(task, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(task, tasks, "dev");
 
         Assert.Equal("dev", plan.BaseBranch);
         Assert.Null(plan.StackParentId);
@@ -343,7 +343,7 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseUsesDoneDependencyWhoseDeliveryIsNotMerged()
     {
-        var dependency = DeliveryTask(
+        FleetTask dependency = DeliveryTask(
             "T-0001",
             TaskStatus.Done,
             branch: "fleet/T-0001",
@@ -353,14 +353,14 @@ public sealed class DeliveryTests
                 Branch = "fleet/T-0001",
                 Merged = false,
             });
-        var child = DeliveryTask("T-0002", deps: [dependency.Id]);
+        FleetTask child = DeliveryTask("T-0002", deps: [dependency.Id]);
         var tasks = new Dictionary<string, FleetTask>
         {
             [dependency.Id] = dependency,
             [child.Id] = child,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
 
         Assert.Equal("fleet/T-0001", plan.BaseBranch);
         Assert.Equal("T-0001", plan.StackParentId);
@@ -370,7 +370,7 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseIgnoresDependencyWhoseDeliveryMerged()
     {
-        var dependency = DeliveryTask(
+        FleetTask dependency = DeliveryTask(
             "T-0001",
             TaskStatus.Review,
             branch: "fleet/T-0001",
@@ -380,14 +380,14 @@ public sealed class DeliveryTests
                 Branch = "fleet/T-0001",
                 Merged = true,
             });
-        var child = DeliveryTask("T-0002", deps: [dependency.Id]);
+        FleetTask child = DeliveryTask("T-0002", deps: [dependency.Id]);
         var tasks = new Dictionary<string, FleetTask>
         {
             [dependency.Id] = dependency,
             [child.Id] = child,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
 
         Assert.Equal("dev", plan.BaseBranch);
         Assert.Null(plan.StackParentId);
@@ -396,15 +396,15 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseIgnoresCancelledStackParent()
     {
-        var parent = DeliveryTask("T-0001", TaskStatus.Cancelled, branch: "fleet/T-0001");
-        var child = DeliveryTask("T-0002", parentId: parent.Id);
+        FleetTask parent = DeliveryTask("T-0001", TaskStatus.Cancelled, branch: "fleet/T-0001");
+        FleetTask child = DeliveryTask("T-0002", parentId: parent.Id);
         var tasks = new Dictionary<string, FleetTask>
         {
             [parent.Id] = parent,
             [child.Id] = child,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
 
         Assert.Equal("dev", plan.BaseBranch);
         Assert.Null(plan.StackParentId);
@@ -413,15 +413,15 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseIgnoresIdleParentWithABranch()
     {
-        var parent = DeliveryTask("T-0001", TaskStatus.Ready, branch: "fleet/T-0001");
-        var child = DeliveryTask("T-0002", parentId: parent.Id);
+        FleetTask parent = DeliveryTask("T-0001", TaskStatus.Ready, branch: "fleet/T-0001");
+        FleetTask child = DeliveryTask("T-0002", parentId: parent.Id);
         var tasks = new Dictionary<string, FleetTask>
         {
             [parent.Id] = parent,
             [child.Id] = child,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
 
         Assert.Equal("dev", plan.BaseBranch);
         Assert.Null(plan.StackParentId);
@@ -430,9 +430,9 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBasePrefersParentLinkOverDependencies()
     {
-        var parent = DeliveryTask("T-0001", TaskStatus.Review, branch: "fleet/T-0001");
-        var dependency = DeliveryTask("T-0002", TaskStatus.Doing, branch: "fleet/T-0002");
-        var child = DeliveryTask("T-0003", parentId: parent.Id, deps: [dependency.Id]);
+        FleetTask parent = DeliveryTask("T-0001", TaskStatus.Review, branch: "fleet/T-0001");
+        FleetTask dependency = DeliveryTask("T-0002", TaskStatus.Doing, branch: "fleet/T-0002");
+        FleetTask child = DeliveryTask("T-0003", parentId: parent.Id, deps: [dependency.Id]);
         var tasks = new Dictionary<string, FleetTask>
         {
             [parent.Id] = parent,
@@ -440,7 +440,7 @@ public sealed class DeliveryTests
             [child.Id] = child,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
 
         Assert.Equal("fleet/T-0001", plan.BaseBranch);
         Assert.Equal("T-0001", plan.StackParentId);
@@ -449,9 +449,9 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryBaseUsesFirstEligibleDependencyInDeclarationOrder()
     {
-        var first = DeliveryTask("T-0001", TaskStatus.Doing, branch: "fleet/T-0001");
-        var second = DeliveryTask("T-0002", TaskStatus.Doing, branch: "fleet/T-0002");
-        var child = DeliveryTask("T-0003", deps: [second.Id, first.Id]);
+        FleetTask first = DeliveryTask("T-0001", TaskStatus.Doing, branch: "fleet/T-0001");
+        FleetTask second = DeliveryTask("T-0002", TaskStatus.Doing, branch: "fleet/T-0002");
+        FleetTask child = DeliveryTask("T-0003", deps: [second.Id, first.Id]);
         var tasks = new Dictionary<string, FleetTask>
         {
             [first.Id] = first,
@@ -459,7 +459,7 @@ public sealed class DeliveryTests
             [child.Id] = child,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(child, tasks, "dev");
 
         Assert.Equal("fleet/T-0002", plan.BaseBranch);
         Assert.Equal("T-0002", plan.StackParentId);
@@ -469,9 +469,9 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryStackOrderCountsNestedStackAncestors()
     {
-        var root = DeliveryTask("T-0001", TaskStatus.Review, branch: "fleet/T-0001");
-        var middle = DeliveryTask("T-0002", TaskStatus.Review, parentId: root.Id, branch: "fleet/T-0002");
-        var leaf = DeliveryTask("T-0003", parentId: middle.Id);
+        FleetTask root = DeliveryTask("T-0001", TaskStatus.Review, branch: "fleet/T-0001");
+        FleetTask middle = DeliveryTask("T-0002", TaskStatus.Review, parentId: root.Id, branch: "fleet/T-0002");
+        FleetTask leaf = DeliveryTask("T-0003", parentId: middle.Id);
         var tasks = new Dictionary<string, FleetTask>
         {
             [root.Id] = root,
@@ -479,7 +479,7 @@ public sealed class DeliveryTests
             [leaf.Id] = leaf,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(leaf, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(leaf, tasks, "dev");
 
         Assert.Equal("fleet/T-0002", plan.BaseBranch);
         Assert.Equal("T-0002", plan.StackParentId);
@@ -489,15 +489,15 @@ public sealed class DeliveryTests
     [Fact]
     public void DeliveryStackOrderStopsOnParentCycle()
     {
-        var first = DeliveryTask("T-0001", TaskStatus.Review, parentId: "T-0002", branch: "fleet/T-0001");
-        var second = DeliveryTask("T-0002", TaskStatus.Review, parentId: "T-0001", branch: "fleet/T-0002");
+        FleetTask first = DeliveryTask("T-0001", TaskStatus.Review, parentId: "T-0002", branch: "fleet/T-0001");
+        FleetTask second = DeliveryTask("T-0002", TaskStatus.Review, parentId: "T-0001", branch: "fleet/T-0002");
         var tasks = new Dictionary<string, FleetTask>
         {
             [first.Id] = first,
             [second.Id] = second,
         };
 
-        var plan = DeliveryStackPlanner.Resolve(first, tasks, "dev");
+        DeliveryStackPlan plan = DeliveryStackPlanner.Resolve(first, tasks, "dev");
 
         Assert.Equal("fleet/T-0002", plan.BaseBranch);
         Assert.Equal("T-0002", plan.StackParentId);
@@ -522,7 +522,7 @@ public sealed class DeliveryTests
         };
 
         _ = deliveries.Save(record);
-        var loaded = deliveries.Get("T-0002");
+        DeliveryRecord? loaded = deliveries.Get("T-0002");
 
         Assert.NotNull(loaded);
         Assert.Equal("fleet/T-0001", loaded!.BaseBranch);
@@ -553,7 +553,7 @@ public sealed class DeliveryTests
             }
             """);
 
-        var loaded = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Get("T-0001");
+        DeliveryRecord? loaded = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Get("T-0001");
 
         Assert.NotNull(loaded);
         Assert.Equal("main", loaded!.BaseBranch);
@@ -566,35 +566,20 @@ public sealed class DeliveryTests
     [Fact]
     public void RemoteFinishRequiresMergedDelivery()
     {
-        using var repo = new TestRepo();
-        GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://github.com/example/repo.git");
-        var board = TestBoards.Open(repo.Root);
-        var task = board.AddTask(new AddTaskRequest
+        // Arrange
+        using var unmergedRepo = new TestRepo();
+        using var mergedRepo = new TestRepo();
+        (FleetBoard Board, FleetTask Task, string? Head) unmerged = ArrangeReviewedRemoteTask(unmergedRepo.Root, "remote");
+        (FleetBoard Board, FleetTask Task, string? Head) merged = ArrangeReviewedRemoteTask(mergedRepo.Root, "merged");
+        _ = new FleetDeliveries(mergedRepo.Root, TestClocks.Real(), TestFiles.FileSystem).Save(new DeliveryRecord
         {
-            Title = "remote delivery",
-            Acceptance = "done",
-            Touches = ["src/remote.cs"],
-            Ready = true,
-        });
-        var claimed = board.ClaimNext()!;
-        var head = Commit(claimed.Worktree!, "remote");
-        _ = board.Submit(claimed.Id, "ready", head);
-        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
-        var reviewed = board.GetTask(claimed.Id);
-        Assert.False(reviewed.CanFinish);
-
-        var rejected = Assert.Throws<FleetException>(() => board.Finish(claimed.Id));
-        Assert.Equal("delivery_incomplete", rejected.Code);
-
-        _ = new FleetDeliveries(repo.Root, TestClocks.Real(), TestFiles.FileSystem).Save(new DeliveryRecord
-        {
-            TaskId = claimed.Id,
-            Branch = claimed.Branch!,
+            TaskId = merged.Task.Id,
+            Branch = merged.Task.Branch!,
             Provider = "github",
             BaseBranch = "main",
             PullRequestNumber = 7,
             Url = "https://github.com/example/repo/pull/7",
-            HeadSha = head,
+            HeadSha = merged.Head,
             ChecksState = "success",
             ChecksTotal = 1,
             ChecksPassing = 1,
@@ -605,8 +590,27 @@ public sealed class DeliveryTests
             MergedAt = "2026-12-08T00:00:00Z",
             MergeSha = "merge-sha",
         });
+        var unmergedCanFinish = unmerged.Task.CanFinish;
 
-        var done = board.Finish(claimed.Id);
+        // Act
+        (FleetBoard Board, string TaskId)[] cases =
+        [
+            (unmerged.Board, unmerged.Task.Id),
+            (merged.Board, merged.Task.Id),
+        ];
+        List<(FleetTask? Result, Exception? Error)> outcomes = [];
+        foreach ((FleetBoard Board, string TaskId) finishCase in cases)
+        {
+            FleetTask? result = null;
+            Exception? error = Record.Exception(() => result = finishCase.Board.Finish(finishCase.TaskId));
+            outcomes.Add((result, error));
+        }
+
+        // Assert
+        Assert.False(unmergedCanFinish);
+        FleetException rejected = Assert.IsType<FleetException>(outcomes[0].Error);
+        Assert.Equal("delivery_incomplete", rejected.Code);
+        FleetTask done = Assert.IsType<FleetTask>(outcomes[1].Result);
         Assert.Equal(TaskStatus.Done, done.Status);
         Assert.Equal("2026-12-08T00:00:00Z", done.IntegratedAt);
         Assert.Equal("merge-sha", done.IntegrationSha);
@@ -618,15 +622,15 @@ public sealed class DeliveryTests
     {
         using var repo = new TestRepo();
         GitRunner.Ensure(repo.Root, "remote", "add", "origin", "https://github.com/example/repo.git");
-        var board = TestBoards.Open(repo.Root);
-        var task = board.AddTask(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(repo.Root);
+        _ = board.AddTask(new AddTaskRequest
         {
             Title = "review delivery",
             Acceptance = "done",
             Touches = ["src/review.cs"],
             Ready = true,
         });
-        var claimed = board.ClaimNext()!;
+        FleetTask claimed = board.ClaimNext()!;
         var head = Commit(claimed.Worktree!, "review");
         _ = board.Submit(claimed.Id, "ready", head);
         _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "local ok");
@@ -645,7 +649,7 @@ public sealed class DeliveryTests
             Mergeable = "MERGEABLE",
         });
 
-        var reviewed = board.RecordDeliveryReview(
+        DeliveryRecord reviewed = board.RecordDeliveryReview(
             claimed.Id,
             ReviewVerdict.Approve,
             "primary",
@@ -655,7 +659,7 @@ public sealed class DeliveryTests
         Assert.Equal(head, reviewed.ReviewHeadSha);
         Assert.Equal(1, reviewed.Approvals);
 
-        var blocked = board.RecordDeliveryReview(
+        DeliveryRecord blocked = board.RecordDeliveryReview(
             claimed.Id,
             ReviewVerdict.Block,
             "secondary",
@@ -671,7 +675,7 @@ public sealed class DeliveryTests
         string? parentId = null,
         string? branch = null,
         DeliveryRecord? delivery = null,
-        params string[] deps) => new()
+        string[]? deps = null) => new()
         {
             Id = id,
             Title = id,
@@ -687,10 +691,28 @@ public sealed class DeliveryTests
             ParentId = parentId,
             Branch = branch,
             Delivery = delivery,
-            Deps = deps,
+            Deps = deps ?? [],
             CreatedAt = "2026-12-12T00:00:00Z",
             UpdatedAt = "2026-12-12T00:00:00Z",
         };
+
+    private static (FleetBoard Board, FleetTask Task, string? Head) ArrangeReviewedRemoteTask(string root, string name)
+    {
+        GitRunner.Ensure(root, "remote", "add", "origin", "https://github.com/example/repo.git");
+        FleetBoard board = TestBoards.Open(root);
+        _ = board.AddTask(new AddTaskRequest
+        {
+            Title = "remote delivery",
+            Acceptance = "done",
+            Touches = ["src/remote.cs"],
+            Ready = true,
+        });
+        FleetTask claimed = board.ClaimNext()!;
+        var head = Commit(claimed.Worktree!, name);
+        _ = board.Submit(claimed.Id, "ready", head);
+        _ = board.RecordReview(claimed.Id, "primary", ReviewVerdict.Approve, summary: "ok");
+        return (board, board.GetTask(claimed.Id), head);
+    }
 
     private static string? Commit(string worktree, string name)
     {

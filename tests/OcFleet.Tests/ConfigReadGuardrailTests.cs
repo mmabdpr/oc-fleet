@@ -67,8 +67,8 @@ public sealed class ConfigReadGuardrailTests
 
         // Act
         var offenders = Directory.GetFiles(src, "*.cs", SearchOption.AllDirectories)
-            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
-            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+                && !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
             .Select(path => (Name: Path.GetRelativePath(src, path).Replace('\\', '/'), Text: File.ReadAllText(path)))
             .Select(file => (file.Name, Count: CountDirectReads(file.Text)))
             .Where(file => file.Count > Allowed.GetValueOrDefault(file.Name))

@@ -40,7 +40,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
             """);
 
         // Act
-        var read = Source().ReadGlobalRules(_dir);
+        ShellRulesRead read = Source().ReadGlobalRules(_dir);
 
         // Assert
         Assert.True(read.Found);
@@ -55,7 +55,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
         Write("opencode.json", "{\"permissions\": 5}");
 
         // Act
-        var read = Source().ReadGlobalRules(_dir);
+        ShellRulesRead read = Source().ReadGlobalRules(_dir);
 
         // Assert
         Assert.True(read.Found);
@@ -69,7 +69,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
         Write("opencode.jsonc", "[]");
 
         // Act
-        var read = Source().ReadGlobalRules(_dir);
+        ShellRulesRead read = Source().ReadGlobalRules(_dir);
 
         // Assert
         Assert.True(read.Found);
@@ -80,7 +80,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     public void ReadGlobalRules_Missing_ReportsNotFound()
     {
         // Arrange / Act
-        var read = Source().ReadGlobalRules(_dir);
+        ShellRulesRead read = Source().ReadGlobalRules(_dir);
 
         // Assert
         Assert.False(read.Found);
@@ -95,7 +95,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
         Write("opencode.jsonc", "{ not json");
 
         // Act
-        var read = Source().ReadGlobalRules(_dir);
+        ShellRulesRead read = Source().ReadGlobalRules(_dir);
 
         // Assert
         Assert.True(read.Found);
@@ -107,7 +107,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     public void ReadWorkerRules_Missing_ReportsNotFound()
     {
         // Arrange / Act
-        var read = Source().ReadWorkerRules(_dir);
+        ShellRulesRead read = Source().ReadWorkerRules(_dir);
 
         // Assert
         Assert.False(read.Found);
@@ -121,7 +121,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
         var files = new RecordingFileSystem { BeforeReadAllText = _ => throw new UnauthorizedAccessException("denied") };
 
         // Act
-        var read = new FileShellPermissionSource(files).ReadWorkerRules(_dir);
+        ShellRulesRead read = new FileShellPermissionSource(files).ReadWorkerRules(_dir);
 
         // Assert
         Assert.Equal("denied", read.Error);
@@ -137,7 +137,7 @@ public sealed class FileShellPermissionSourceTests : IDisposable
             + "  - action: shell\n    effect: deny\n---\n  - action: shell\n    resource: \"body\"\n    effect: deny\n");
 
         // Act
-        var read = Source().ReadWorkerRules(_dir);
+        ShellRulesRead read = Source().ReadWorkerRules(_dir);
 
         // Assert
         Assert.Equal([new ShellRule("*", "allow"), new ShellRule("git push*", "deny")], read.Rules);
@@ -154,12 +154,12 @@ public sealed class FileShellPermissionSourceTests : IDisposable
         }
 
         Write("agents/fleet-worker.md", File.ReadAllText(Path.Combine(directory.FullName, "agents", "fleet-worker.md")));
-        var rules = Source().ReadWorkerRules(_dir).Rules;
+        IReadOnlyList<ShellRule> rules = Source().ReadWorkerRules(_dir).Rules;
 
         // Act
-        var probes = WorkerShellPolicy.Evaluate([new ShellRule("*", "ask")], rules);
-        var push = WorkerShellPolicy.EvaluateCommand(rules, "git push origin main");
-        var pushWithDirectory = WorkerShellPolicy.EvaluateCommand(rules, "git -C /w push origin main");
+        IReadOnlyList<ShellProbeResult> probes = WorkerShellPolicy.Evaluate([new ShellRule("*", "ask")], rules);
+        ShellProbeResult push = WorkerShellPolicy.EvaluateCommand(rules, "git push origin main");
+        ShellProbeResult pushWithDirectory = WorkerShellPolicy.EvaluateCommand(rules, "git -C /w push origin main");
 
         // Assert
         Assert.All(probes, probe => Assert.Equal("allow", probe.Effect));
@@ -175,10 +175,10 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     public void ShippedWorkerAgent_ResolvesPushVariants(string command, string expected)
     {
         // Arrange
-        var rules = ShippedWorkerRules();
+        ShellRule[] rules = ShippedWorkerRules();
 
         // Act
-        var result = WorkerShellPolicy.EvaluateCommand(rules, command);
+        ShellProbeResult result = WorkerShellPolicy.EvaluateCommand(rules, command);
 
         // Assert
         Assert.Equal(expected, result.Effect);
@@ -189,10 +189,10 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     {
         // Arrange
         const string command = "git -C repo commit -m \"fix: push the retry\"";
-        var rules = ShippedWorkerRules();
+        ShellRule[] rules = ShippedWorkerRules();
 
         // Act
-        var probes = WorkerShellPolicy.Evaluate([new ShellRule("*", "ask")], rules);
+        IReadOnlyList<ShellProbeResult> probes = WorkerShellPolicy.Evaluate([new ShellRule("*", "ask")], rules);
 
         // Assert
         Assert.Equal("allow", Assert.Single(probes, probe => probe.Command == command).Effect);
@@ -204,10 +204,10 @@ public sealed class FileShellPermissionSourceTests : IDisposable
     public void ShippedWorkerAgent_DoesNotMatchUnanchoredPushForms(string command)
     {
         // Arrange: characterizes a documented limit; no anchored deny rule can match these forms.
-        var rules = ShippedWorkerRules();
+        ShellRule[] rules = ShippedWorkerRules();
 
         // Act
-        var result = WorkerShellPolicy.EvaluateCommand(rules, command);
+        ShellProbeResult result = WorkerShellPolicy.EvaluateCommand(rules, command);
 
         // Assert
         Assert.Equal("allow", result.Effect);

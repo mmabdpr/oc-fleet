@@ -22,7 +22,7 @@ public sealed class GlossaryAliasCheckTests
     [InlineData(" fail ", GlossaryAliasMode.Fail)]
     public void ModeParsesWithWarnAsFallback(string? value, GlossaryAliasMode expected)
     {
-        var mode = GlossaryAliasModes.Parse(value);
+        GlossaryAliasMode mode = GlossaryAliasModes.Parse(value);
 
         Assert.Equal(expected, mode);
     }
@@ -46,9 +46,9 @@ public sealed class GlossaryAliasCheckTests
     [Fact]
     public void ScannerReportsAliasWithFileAndCanonicalTerm()
     {
-        var files = new[] { Added("a.md", "use the widgetizer here") };
+        AddedFileLines[] files = new[] { Added("a.md", "use the widgetizer here") };
 
-        var findings = GlossaryAliasScanner.Scan(files, [Term("gadget", "widgetizer")], NoTouches);
+        IReadOnlyList<GlossaryAliasFinding> findings = GlossaryAliasScanner.Scan(files, [Term("gadget", "widgetizer")], NoTouches);
 
         Assert.Equal([new GlossaryAliasFinding("a.md", "widgetizer", "gadget")], findings);
     }
@@ -56,9 +56,9 @@ public sealed class GlossaryAliasCheckTests
     [Fact]
     public void ScannerPassesCleanDiff()
     {
-        var files = new[] { Added("a.md", "nothing banned") };
+        AddedFileLines[] files = new[] { Added("a.md", "nothing banned") };
 
-        var findings = GlossaryAliasScanner.Scan(files, [Term("gadget", "widgetizer")], NoTouches);
+        IReadOnlyList<GlossaryAliasFinding> findings = GlossaryAliasScanner.Scan(files, [Term("gadget", "widgetizer")], NoTouches);
 
         Assert.Empty(findings);
     }
@@ -69,7 +69,7 @@ public sealed class GlossaryAliasCheckTests
     [InlineData("widgetizer_name")]
     public void ScannerMatchesWholeWordsOnly(string line)
     {
-        var findings = GlossaryAliasScanner.Scan([Added("a.md", line)], [Term("gadget", "widgetizer")], NoTouches);
+        IReadOnlyList<GlossaryAliasFinding> findings = GlossaryAliasScanner.Scan([Added("a.md", line)], [Term("gadget", "widgetizer")], NoTouches);
 
         Assert.Empty(findings);
     }
@@ -79,7 +79,7 @@ public sealed class GlossaryAliasCheckTests
     [InlineData("(Widgetizer).")]
     public void ScannerIgnoresCaseAndPunctuation(string line)
     {
-        var findings = GlossaryAliasScanner.Scan([Added("a.md", line)], [Term("gadget", "widgetizer")], NoTouches);
+        IReadOnlyList<GlossaryAliasFinding> findings = GlossaryAliasScanner.Scan([Added("a.md", line)], [Term("gadget", "widgetizer")], NoTouches);
 
         Assert.Single(findings);
     }
@@ -87,7 +87,7 @@ public sealed class GlossaryAliasCheckTests
     [Fact]
     public void ScannerSkipsAliasEqualToItsOwnTerm()
     {
-        var findings = GlossaryAliasScanner.Scan(
+        IReadOnlyList<GlossaryAliasFinding> findings = GlossaryAliasScanner.Scan(
             [Added("a.md", "gadget")],
             [Term("gadget", "Gadget", " ", "widgetizer")],
             NoTouches);
@@ -98,11 +98,11 @@ public sealed class GlossaryAliasCheckTests
     [Fact]
     public void ScannerIgnoresArchivedAndOutOfScopeTerms()
     {
-        var archived = Term("gadget", "widgetizer") with { Status = GlossaryStatus.Archived };
-        var scoped = Term("sprocket", "doohickey") with { Scope = ["docs/"] };
-        var files = new[] { Added("a.md", "widgetizer doohickey") };
+        GlossaryTerm archived = Term("gadget", "widgetizer") with { Status = GlossaryStatus.Archived };
+        GlossaryTerm scoped = Term("sprocket", "doohickey") with { Scope = ["docs/"] };
+        AddedFileLines[] files = new[] { Added("a.md", "widgetizer doohickey") };
 
-        var findings = GlossaryAliasScanner.Scan(files, [archived, scoped], ["src/"]);
+        IReadOnlyList<GlossaryAliasFinding> findings = GlossaryAliasScanner.Scan(files, [archived, scoped], ["src/"]);
 
         Assert.Empty(findings);
     }
@@ -110,9 +110,9 @@ public sealed class GlossaryAliasCheckTests
     [Fact]
     public void ScannerKeepsInScopeTerms()
     {
-        var scoped = Term("sprocket", "doohickey") with { Scope = ["src/"] };
+        GlossaryTerm scoped = Term("sprocket", "doohickey") with { Scope = ["src/"] };
 
-        var findings = GlossaryAliasScanner.Scan([Added("a.md", "doohickey")], [scoped], ["src/"]);
+        IReadOnlyList<GlossaryAliasFinding> findings = GlossaryAliasScanner.Scan([Added("a.md", "doohickey")], [scoped], ["src/"]);
 
         Assert.Single(findings);
     }
@@ -120,14 +120,14 @@ public sealed class GlossaryAliasCheckTests
     [Fact]
     public void ScannerOrdersFindingsDeterministicallyAndDeduplicates()
     {
-        var files = new[]
+        AddedFileLines[] files = new[]
         {
             Added("b.md", "zeta alpha alpha"),
             Added("a.md", "zeta", "alpha"),
         };
-        var terms = new[] { Term("one", "zeta"), Term("two", "alpha", "Alpha") };
+        GlossaryTerm[] terms = new[] { Term("one", "zeta"), Term("two", "alpha", "Alpha") };
 
-        var findings = GlossaryAliasScanner.Scan(files, terms, NoTouches);
+        IReadOnlyList<GlossaryAliasFinding> findings = GlossaryAliasScanner.Scan(files, terms, NoTouches);
 
         Assert.Equal(
             ["a.md: alpha -> two", "a.md: zeta -> one", "b.md: alpha -> two", "b.md: zeta -> one"],
@@ -143,7 +143,7 @@ public sealed class GlossaryAliasCheckTests
             + "diff --git a/gone.md b/gone.md\n--- a/gone.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-all gone\n"
             + "diff --git a/y.md b/y.md\r\n--- a/y.md\r\n+++ \"b/y.md\"\r\n@@ -0,0 +1 @@\r\n+crlf\r\n";
 
-        var files = GitDiffAddedLines.Parse(diff);
+        IReadOnlyList<AddedFileLines> files = GitDiffAddedLines.Parse(diff);
 
         Assert.Equal(["x.md", "y.md"], files.Select(file => file.Path));
         Assert.Equal(["added line", "++ looks like header", "second"], files[0].Lines);
@@ -155,7 +155,7 @@ public sealed class GlossaryAliasCheckTests
     {
         const string diff = "+++ plain.md\n@@ -0,0 +1 @@\n+one\ndiff --git a/plain.md b/plain.md\n+++ plain.md\n@@ -1 +2 @@\n+two\n";
 
-        var files = GitDiffAddedLines.Parse(diff);
+        IReadOnlyList<AddedFileLines> files = GitDiffAddedLines.Parse(diff);
 
         Assert.Equal(["one", "two"], Assert.Single(files).Lines);
     }
@@ -163,7 +163,7 @@ public sealed class GlossaryAliasCheckTests
     [Fact]
     public void ParserIgnoresHunkLinesBeforeAnyFileHeader()
     {
-        var files = GitDiffAddedLines.Parse("@@ -0,0 +1 @@\n+orphan\n");
+        IReadOnlyList<AddedFileLines> files = GitDiffAddedLines.Parse("@@ -0,0 +1 @@\n+orphan\n");
 
         Assert.Empty(files);
     }
@@ -174,7 +174,7 @@ public sealed class GlossaryAliasCheckTests
         var git = new FakeGit(new GitResult(0, "+++ b/a.md\n@@ -0,0 +1 @@\n+hello\n", ""));
         var source = new GitGlossaryDiffSource(git, "root", () => "origin/main");
 
-        var files = source.AddedLines("T-1", null);
+        IReadOnlyList<AddedFileLines>? files = source.AddedLines("T-1", null);
 
         Assert.Equal(["hello"], Assert.Single(files!).Lines);
         Assert.Equal(
@@ -188,7 +188,7 @@ public sealed class GlossaryAliasCheckTests
         var git = new FakeGit(new GitResult(0, "", ""));
         var source = new GitGlossaryDiffSource(git, "root", () => "main");
 
-        var files = source.AddedLines("T-1", "abc123");
+        IReadOnlyList<AddedFileLines>? files = source.AddedLines("T-1", "abc123");
 
         Assert.Empty(files!);
         Assert.Equal("main...abc123", git.Arguments[^1]);
@@ -199,7 +199,7 @@ public sealed class GlossaryAliasCheckTests
     {
         var source = new GitGlossaryDiffSource(new FakeGit(new GitResult(128, "", "bad ref")), "root", () => "main");
 
-        var files = source.AddedLines("T-1", null);
+        IReadOnlyList<AddedFileLines>? files = source.AddedLines("T-1", null);
 
         Assert.Null(files);
     }
@@ -209,7 +209,7 @@ public sealed class GlossaryAliasCheckTests
     {
         var source = new GitGlossaryDiffSource(new FakeGit(new GitResult(0, "0123456789", "")), "root", () => "main", 5);
 
-        var files = source.AddedLines("T-1", null);
+        IReadOnlyList<AddedFileLines>? files = source.AddedLines("T-1", null);
 
         Assert.Null(files);
     }
@@ -220,7 +220,7 @@ public sealed class GlossaryAliasCheckTests
         var inner = new RecordingWritePort();
         var port = new GlossaryAliasBoardWritePort(inner, Gate(GlossaryAliasMode.Fail, out _, out _));
 
-        var error = Assert.Throws<FleetException>(() => port.Submit("T-1", "s", null, "e", []));
+        FleetException error = Assert.Throws<FleetException>(() => port.Submit("T-1", "s", null, "e", []));
 
         Assert.Equal("glossary_banned_alias", error.Code);
         Assert.Contains("a.md: widgetizer -> gadget", error.Message);
@@ -233,7 +233,7 @@ public sealed class GlossaryAliasCheckTests
         var inner = new RecordingDeliveryPort();
         var port = new GlossaryAliasDeliveryPort(inner, Gate(GlossaryAliasMode.Fail, out _, out _));
 
-        var error = Assert.Throws<FleetException>(() => port.Deliver("T-1", "fleet"));
+        FleetException error = Assert.Throws<FleetException>(() => port.Deliver("T-1", "fleet"));
 
         Assert.Equal("glossary_banned_alias", error.Code);
         Assert.Empty(inner.Calls);
@@ -243,7 +243,7 @@ public sealed class GlossaryAliasCheckTests
     public void WarnModeReportsAndProceedsAtSubmit()
     {
         var inner = new RecordingWritePort();
-        var port = new GlossaryAliasBoardWritePort(inner, Gate(GlossaryAliasMode.Warn, out _, out var warnings));
+        var port = new GlossaryAliasBoardWritePort(inner, Gate(GlossaryAliasMode.Warn, out _, out FakeWarnings? warnings));
 
         _ = port.Submit("T-1", "s", "head", "e", []);
 
@@ -255,7 +255,7 @@ public sealed class GlossaryAliasCheckTests
     public void WarnModeReportsAndProceedsAtDeliver()
     {
         var inner = new RecordingDeliveryPort();
-        var port = new GlossaryAliasDeliveryPort(inner, Gate(GlossaryAliasMode.Warn, out _, out var warnings));
+        var port = new GlossaryAliasDeliveryPort(inner, Gate(GlossaryAliasMode.Warn, out _, out FakeWarnings? warnings));
 
         _ = port.Deliver("T-1", "fleet", "body", "main");
 
@@ -266,7 +266,7 @@ public sealed class GlossaryAliasCheckTests
     [Fact]
     public void OffModeNeverReadsTheDiff()
     {
-        var gate = Gate(GlossaryAliasMode.Off, out var diffs, out var warnings);
+        GlossaryAliasGate gate = Gate(GlossaryAliasMode.Off, out FakeDiffs? diffs, out FakeWarnings? warnings);
 
         gate.Check("T-1", "submit", null);
 
@@ -281,7 +281,7 @@ public sealed class GlossaryAliasCheckTests
         var warnings = new FakeWarnings();
         var gate = new GlossaryAliasGate(new FakeSource(GlossaryAliasMode.Fail), diffs, warnings);
 
-        var exception = Record.Exception(() => gate.Check("T-1", "deliver", null));
+        Exception exception = Record.Exception(() => gate.Check("T-1", "deliver", null));
 
         Assert.Null(exception);
         Assert.Contains("skipped for task T-1 at deliver", Assert.Single(warnings.SkippedLines));
@@ -298,7 +298,7 @@ public sealed class GlossaryAliasCheckTests
             new FakeDiffs([Added("a.md", "clean text")]),
             warnings);
 
-        var exception = Record.Exception(() => gate.Check("T-1", "submit", null));
+        Exception exception = Record.Exception(() => gate.Check("T-1", "submit", null));
 
         Assert.Null(exception);
         Assert.Empty(warnings.Lines);
@@ -359,16 +359,16 @@ public sealed class GlossaryAliasCheckTests
         try
         {
             new FleetDbContextFactory(root, create: true).EnsureCreated();
-            var board = TestBoards.Open(root);
+            FleetBoard board = TestBoards.Open(root);
             board.BindConfig(new FleetConfig { GlossaryAliasCheck = "fail" });
-            var created = board.AddTask(new AddTaskRequest { Title = "t", Touches = ["src/a.cs"] });
+            FleetTask created = board.AddTask(new AddTaskRequest { Title = "t", Touches = ["src/a.cs"] });
             var glossary = new FleetGlossary(root, TestClocks.Real(), TestFiles.FileSystem);
             _ = glossary.Add("gadget", "A synthetic term.", ["widgetizer"]);
             var source = new FleetBoardGlossaryAliasSource(board, glossary);
 
-            var mode = source.Mode();
-            var touches = source.Touches(created.Id);
-            var terms = source.Terms();
+            GlossaryAliasMode mode = source.Mode();
+            IReadOnlyList<string> touches = source.Touches(created.Id);
+            IReadOnlyList<GlossaryTerm> terms = source.Terms();
 
             Assert.Equal(GlossaryAliasMode.Fail, mode);
             Assert.Equal(["src/a.cs"], touches);

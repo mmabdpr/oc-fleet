@@ -124,7 +124,7 @@ public sealed class ArchitectureTests
         var entryPoints = DiscoverEntryPointProjects();
 
         // Act
-        var references = entryPoints
+        (string Project, string[] References)[] references = entryPoints
             .Select(project => (Project: project, References: ProjectReferences(ProjectPath(project))))
             .ToArray();
 
@@ -166,7 +166,7 @@ public sealed class ArchitectureTests
             "OcFleet.Engine",
             "OcFleet.VmRunner",
         };
-        var forbiddenProject = "OcFleet.Tests.csproj";
+        const string forbiddenProject = "OcFleet.Tests.csproj";
         var forbiddenPackagePrefixes = new[] { "xunit", "coverlet", "Microsoft.NET.Test", "Microsoft.Testing" };
 
         // Act
@@ -174,13 +174,13 @@ public sealed class ArchitectureTests
             .SelectMany(project =>
             {
                 var document = XDocument.Load(ProjectPath(project));
-                var projectViolations = ProjectReferences(ProjectPath(project))
+                IEnumerable<string> projectViolations = ProjectReferences(ProjectPath(project))
                     .Where(reference => reference == forbiddenProject)
                     .Select(reference => $"{project} references {reference}");
-                var packageViolations = document.Descendants("PackageReference")
+                IEnumerable<string> packageViolations = document.Descendants("PackageReference")
                     .Select(element => (string?)element.Attribute("Include"))
                     .OfType<string>()
-                    .Where(package => forbiddenPackagePrefixes.Any(
+                    .Where(package => Array.Exists(forbiddenPackagePrefixes,
                         prefix => package.StartsWith(prefix, StringComparison.Ordinal)))
                     .Select(package => $"{project} references package {package}");
                 return projectViolations.Concat(packageViolations);
@@ -209,7 +209,7 @@ public sealed class ArchitectureTests
         var violations = ProductionCode.Assemblies
             .SelectMany(assembly => assembly.GetReferencedAssemblies()
                 .Where(reference => reference.Name is not null &&
-                    forbiddenPrefixes.Any(prefix =>
+                    Array.Exists(forbiddenPrefixes, prefix =>
                         reference.Name.StartsWith(prefix, StringComparison.Ordinal)))
                 .Select(reference => $"{assembly.GetName().Name} references {reference.Name}"))
             .ToArray();
@@ -222,12 +222,12 @@ public sealed class ArchitectureTests
     public void ProductionCodeHasNoStaticMutableState()
     {
         // Arrange
-        var staticFields = ProductionCode.Types()
+        IEnumerable<string> staticFields = ProductionCode.Types()
             .SelectMany(type => type.GetFields(
                     BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
                 .Where(field => !field.IsLiteral && !field.IsInitOnly)
                 .Select(field => $"{type.FullName}.{field.Name} is a mutable static field"));
-        var staticProperties = ProductionCode.Types()
+        IEnumerable<string> staticProperties = ProductionCode.Types()
             .SelectMany(type => type.GetProperties(
                     BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
                 .Where(property => property.GetSetMethod(nonPublic: true) is not null)
@@ -270,7 +270,7 @@ public sealed class ArchitectureTests
     {
         // Arrange
         var tokens = WallClockTokens();
-        var sources = ProductionSourceFiles("OcFleet.Core")
+        (string RelativePath, string[] Lines)[] sources = ProductionSourceFiles("OcFleet.Core")
             .Select(ReadWallClockSource)
             .ToArray();
 
@@ -292,7 +292,7 @@ public sealed class ArchitectureTests
     public void ProductionMovesAndExclusiveLocksStayBehindFilesystemAdapters()
     {
         // Arrange
-        var sources = ProductionSourceFiles()
+        (string RelativePath, string[] Lines)[] sources = ProductionSourceFiles()
             .Select(path => (RelativePath: NormalizeRelativePath(RelativePath(path)), Lines: File.ReadLines(path).ToArray()))
             .ToArray();
 
@@ -350,7 +350,7 @@ public sealed class ArchitectureTests
             .Where(source => !FilesystemAdapterPaths.Contains(source.RelativePath, StringComparer.Ordinal))
             .SelectMany(source => source.Lines
                 .Select((line, index) => (Line: line, Number: index + 1))
-                .Where(entry => DirectFilesystemMutationTokens.Any(
+                .Where(entry => Array.Exists(DirectFilesystemMutationTokens,
                     token => entry.Line.Contains(token, StringComparison.Ordinal)))
                 .Select(entry => $"{source.RelativePath}:{entry.Number}"))
             .ToArray();
@@ -363,7 +363,7 @@ public sealed class ArchitectureTests
     public void WallClockGuardDoesNotExemptASecondSystemClockFile()
     {
         // Arrange
-        var sources = new[]
+        (string RelativePath, string[] Lines)[] sources = new[]
         {
             (RelativePath: WallClockAdapterPath, Lines: new[] { "var now = DateTimeOffset.UtcNow;" }),
             (RelativePath: "src/OcFleet.Core/Sync/SystemClock.cs", Lines: new[] { "var now = DateTimeOffset.UtcNow;" }),
@@ -380,7 +380,7 @@ public sealed class ArchitectureTests
     public void HandWrittenProductionClassesAreSealed()
     {
         // Arrange
-        var unsealed = ProductionCode.Types()
+        IEnumerable<Type> unsealed = ProductionCode.Types()
             .Where(type => type.IsClass && !type.IsAbstract && !type.IsSealed);
 
         // Act
@@ -401,7 +401,7 @@ public sealed class ArchitectureTests
         var violations = sourceFiles
             .SelectMany(path => File.ReadLines(path)
                 .Select((line, index) => (Line: line, Number: index + 1))
-                .Where(entry => tokens.Any(token => entry.Line.Contains(token, StringComparison.Ordinal)))
+                .Where(entry => Array.Exists(tokens, token => entry.Line.Contains(token, StringComparison.Ordinal)))
                 .Select(entry => $"{RelativePath(path)}:{entry.Number}"))
             .ToArray();
 
@@ -467,7 +467,7 @@ public sealed class ArchitectureTests
 
     private static string ProjectPath(string project)
     {
-        var root = RepositoryRoot();
+        DirectoryInfo root = RepositoryRoot();
         return Path.Combine(root.FullName, "src", project, $"{project}.csproj");
     }
 
@@ -494,7 +494,7 @@ public sealed class ArchitectureTests
 
     private static IEnumerable<string> ProductionSourceFiles(string project = "src")
     {
-        var root = RepositoryRoot();
+        DirectoryInfo root = RepositoryRoot();
         var directory = project == "src"
             ? Path.Combine(root.FullName, "src")
             : Path.Combine(root.FullName, "src", project);
@@ -538,7 +538,7 @@ public sealed class ArchitectureTests
                 StringComparison.Ordinal))
             .SelectMany(source => source.Lines
                 .Select((line, index) => (Line: line, Number: index + 1))
-                .Where(entry => tokens.Any(token => entry.Line.Contains(token, StringComparison.Ordinal)))
+                .Where(entry => Array.Exists(tokens, token => entry.Line.Contains(token, StringComparison.Ordinal)))
                 .Select(entry => $"{NormalizeRelativePath(source.RelativePath)}:{entry.Number}"))
             .ToArray();
     }

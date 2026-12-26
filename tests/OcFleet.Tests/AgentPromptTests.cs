@@ -13,7 +13,7 @@ namespace OcFleet.Tests;
 /// The install-script test is a thin external-boundary integration test: it runs
 /// the real install.sh against a temporary home to verify the rollout path.
 /// </summary>
-public sealed class AgentPromptTests
+public sealed partial class AgentPromptTests
 {
     private const string BoundaryStart = "<!-- root-agent-boundary:start -->";
     private const string BoundaryEnd = "<!-- root-agent-boundary:end -->";
@@ -436,7 +436,7 @@ public sealed class AgentPromptTests
         using var harness = new InstallHarness();
 
         // Act
-        var result = harness.RunInstall(repositoryRoot);
+        ProcessResult result = harness.RunInstall(repositoryRoot);
 
         // Assert
         Assert.True(result.ExitCode == 0, result.StdErr);
@@ -471,7 +471,7 @@ public sealed class AgentPromptTests
         using var harness = new InstallHarness();
 
         // Act
-        var result = harness.RunInstall(repositoryRoot, buildStamp: "abc1234-dirty");
+        ProcessResult result = harness.RunInstall(repositoryRoot, buildStamp: "abc1234-dirty");
 
         // Assert
         Assert.True(result.ExitCode == 0, result.StdErr);
@@ -498,7 +498,7 @@ public sealed class AgentPromptTests
         using var harness = new InstallHarness();
 
         // Act
-        var result = harness.RunInstall(repositoryRoot);
+        ProcessResult result = harness.RunInstall(repositoryRoot);
 
         // Assert
         Assert.True(result.ExitCode == 0, result.StdErr);
@@ -525,7 +525,7 @@ public sealed class AgentPromptTests
             using var harness = new InstallHarness();
 
             // Act
-            var result = harness.RunInstall(checkout);
+            ProcessResult result = harness.RunInstall(checkout);
 
             // Assert
             Assert.True(result.ExitCode == 0, result.StdErr);
@@ -561,7 +561,7 @@ public sealed class AgentPromptTests
         File.WriteAllText(previousMarker, "previous-version");
 
         // Act
-        var result = harness.RunInstall(repositoryRoot);
+        ProcessResult result = harness.RunInstall(repositoryRoot);
 
         // Assert
         Assert.True(result.ExitCode == 0, result.StdErr);
@@ -589,7 +589,7 @@ public sealed class AgentPromptTests
         File.WriteAllText(previousMarker, "previous-version");
 
         // Act
-        var result = harness.RunInstall(repositoryRoot);
+        ProcessResult result = harness.RunInstall(repositoryRoot);
 
         // Assert
         Assert.NotEqual(0, result.ExitCode);
@@ -615,7 +615,7 @@ public sealed class AgentPromptTests
         File.WriteAllText(previousMarker, "previous-version");
 
         // Act
-        var result = harness.RunInstall(repositoryRoot);
+        ProcessResult result = harness.RunInstall(repositoryRoot);
 
         // Assert
         Assert.NotEqual(0, result.ExitCode);
@@ -652,7 +652,7 @@ public sealed class AgentPromptTests
         }
 
         // Act
-        var result = harness.RunInstall(repositoryRoot);
+        ProcessResult result = harness.RunInstall(repositoryRoot);
 
         // Assert
         Assert.True(result.ExitCode == 0, result.StdErr);
@@ -870,11 +870,11 @@ public sealed class AgentPromptTests
     {
         // Arrange
         var root = RepositoryRoot();
-        var bounds = ArchitectBoundPromptPaths
+        ArchitectBound[] bounds = ArchitectBoundPromptPaths
             .Select(relativePath => ParseArchitectBound(
                 NormalizeWhitespace(File.ReadAllText(Path.Combine(root, relativePath)))))
             .ToArray();
-        var fullDecision = """
+        const string fullDecision = """
             DECISION: DESIGN
             WHY: Add one behavior without changing the existing boundary.
             BOUNDARIES/PORTS:
@@ -915,10 +915,10 @@ public sealed class AgentPromptTests
     {
         // Arrange
         var prompt = File.ReadAllText(Path.Combine(RepositoryRoot(), "agents/fleet-architect.md"));
-        var match = Regex.Match(prompt, "```text\\r?\\n(DECISION: DESIGN.*?STATUS: DONE)\\r?\\n```", RegexOptions.Singleline);
+        Match match = ArchitectDecisionBlock().Match(prompt);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate("ARCHITECT DECIDED t\n" + match.Groups[1].Value);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate("ARCHITECT DECIDED t\n" + match.Groups[1].Value);
 
         // Assert
         Assert.True(match.Success);
@@ -1094,7 +1094,7 @@ public sealed class AgentPromptTests
         var prompt = NormalizeWhitespace(File.ReadAllText(path));
 
         // Assert
-        Assert.Matches(@"[Mm]issing red evidence is S1", prompt);
+        Assert.Matches("[Mm]issing red evidence is S1", prompt);
         Assert.Contains("only asserts internals or a mock call", prompt, StringComparison.Ordinal);
     }
 
@@ -1253,8 +1253,8 @@ public sealed class AgentPromptTests
         // Arrange
         var path = Path.Combine(RepositoryRoot(), "config/fleet.example.json");
         using var document = JsonDocument.Parse(File.ReadAllText(path));
-        var root = document.RootElement;
-        var reviewModels = root.GetProperty("review_models");
+        JsonElement root = document.RootElement;
+        JsonElement reviewModels = root.GetProperty("review_models");
 
         // Act
         var rolePlaceholders = new[]
@@ -1289,7 +1289,7 @@ public sealed class AgentPromptTests
         // Arrange
         var path = Path.Combine(RepositoryRoot(), "config/fleet.example.json");
         using var document = JsonDocument.Parse(File.ReadAllText(path));
-        var root = document.RootElement;
+        JsonElement root = document.RootElement;
 
         // Act
         var placeholders = root.GetProperty("review_models").EnumerateObject()
@@ -1341,7 +1341,7 @@ public sealed class AgentPromptTests
         using var harness = new InstallHarness();
 
         // Act
-        var result = harness.RunInstall(repositoryRoot);
+        ProcessResult result = harness.RunInstall(repositoryRoot);
 
         // Assert
         Assert.True(result.ExitCode == 0, result.StdErr);
@@ -1368,7 +1368,7 @@ public sealed class AgentPromptTests
             repositoryRoot = CreateInstallCheckout("fleet-architect.md");
 
             // Act
-            var result = harness.RunInstall(repositoryRoot);
+            ProcessResult result = harness.RunInstall(repositoryRoot);
 
             // Assert
             Assert.NotEqual(0, result.ExitCode);
@@ -1415,9 +1415,18 @@ public sealed class AgentPromptTests
         Assert.Contains("a review `BLOCK` that changes the scope, or new evidence that changes the scope makes it stale", docs, StringComparison.Ordinal);
     }
 
+    [GeneratedRegex(@"```text\r?\n(DECISION: DESIGN.*?STATUS: DONE)\r?\n```", RegexOptions.Singleline)]
+    private static partial Regex ArchitectDecisionBlock();
+
+    [GeneratedRegex(@"at most (\d+) lines and (\d+) characters")]
+    private static partial Regex ArchitectBoundPattern();
+
+    [GeneratedRegex("`[^`]*`")]
+    private static partial Regex CodeSpanPattern();
+
     private static ArchitectBound ParseArchitectBound(string prompt)
     {
-        var match = Regex.Match(prompt, @"at most (\d+) lines and (\d+) characters");
+        Match match = ArchitectBoundPattern().Match(prompt);
         if (!match.Success)
         {
             throw new InvalidOperationException("architect output bound is missing");
@@ -1497,7 +1506,7 @@ public sealed class AgentPromptTests
     {
         // Arrange
         var root = RepositoryRoot();
-        var aliases = GlossaryAliases(File.ReadAllText(Path.Combine(root, "docs", "GLOSSARY.md")));
+        List<string> aliases = GlossaryAliases(File.ReadAllText(Path.Combine(root, "docs", "GLOSSARY.md")));
 
         // Act
         var violations = Directory
@@ -1516,10 +1525,10 @@ public sealed class AgentPromptTests
     public void AliasCheckFlagsProseButNotCodeSpansFencesOrLongerWords()
     {
         // Arrange
-        var text = "ok\nAsk the Coordinator.\nUse `coordinator` and a PR.\n```\nPR\n```\nThe coordinators subagent.";
+        const string text = "ok\nAsk the Coordinator.\nUse `coordinator` and a PR.\n```\nPR\n```\nThe coordinators subagent.";
 
         // Act
-        var hits = FindAliasViolations(text, ["coordinator", "PR"]);
+        List<(int Line, string Alias)> hits = FindAliasViolations(text, ["coordinator", "PR"]);
 
         // Assert
         Assert.Equal([(2, "coordinator"), (3, "PR")], hits);
@@ -1529,7 +1538,7 @@ public sealed class AgentPromptTests
     public void ShippedPromptsKeepMachineFacingStatusTokens()
     {
         // Arrange
-        var prompts = Directory
+        IEnumerable<string> prompts = Directory
             .EnumerateFiles(Path.Combine(RepositoryRoot(), "agents"), "*.md")
             .Select(File.ReadAllText);
 
@@ -1580,10 +1589,10 @@ public sealed class AgentPromptTests
                 continue;
             }
 
-            var prose = Regex.Replace(line, "`[^`]*`", " ");
+            var prose = CodeSpanPattern().Replace(line, " ");
             foreach (var alias in aliases)
             {
-                var options = alias is "PR" or "MR" ? RegexOptions.None : RegexOptions.IgnoreCase;
+                RegexOptions options = alias is "PR" or "MR" ? RegexOptions.None : RegexOptions.IgnoreCase;
                 if (Regex.IsMatch(prose, $@"(?<![\w-]){Regex.Escape(alias)}(?![\w-])", options))
                 {
                     hits.Add((lineNumber, alias));

@@ -227,7 +227,7 @@ public sealed class FileSystemPortTests
         files.WriteAllText(destination, "existing");
 
         // Act
-        var error = Assert.Throws<IOException>(() => files.MoveWithoutOverwrite(source, destination));
+        IOException error = Assert.Throws<IOException>(() => files.MoveWithoutOverwrite(source, destination));
 
         // Assert
         Assert.NotNull(error.Message);
@@ -249,7 +249,7 @@ public sealed class FileSystemPortTests
         Directory.CreateDirectory(Path.Combine(destination, "existing"));
 
         // Act
-        var error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
+        IOException error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
 
         // Assert
         Assert.NotNull(error.Message);
@@ -319,7 +319,7 @@ public sealed class FileSystemPortTests
         File.WriteAllText(destination, "existing");
 
         // Act
-        var error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
+        IOException error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
 
         // Assert
         Assert.NotNull(error.Message);
@@ -343,7 +343,7 @@ public sealed class FileSystemPortTests
         File.WriteAllText(blocker, "not a directory");
 
         // Act
-        var error = Assert.ThrowsAny<IOException>(() => files.MoveDirectory(source, destination));
+        IOException error = Assert.ThrowsAny<IOException>(() => files.MoveDirectory(source, destination));
 
         // Assert
         Assert.NotNull(error.Message);
@@ -367,7 +367,7 @@ public sealed class FileSystemPortTests
         File.WriteAllText(Path.Combine(source, "A-1"), "attachment");
 
         // Act
-        var error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
+        IOException error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
 
         // Assert
         Assert.Equal("injected copy failure", error.Message);
@@ -394,7 +394,7 @@ public sealed class FileSystemPortTests
         File.WriteAllText(Path.Combine(source, "A-1"), "attachment");
 
         // Act
-        var error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
+        IOException error = Assert.Throws<IOException>(() => files.MoveDirectory(source, destination));
 
         // Assert
         Assert.Equal("injected copy failure", error.Message);
@@ -431,7 +431,7 @@ public sealed class FileSystemPortTests
         var files = new SystemFleetFileSystem();
 
         // Act
-        var entries = files.GetFileSystemEntries(directory);
+        IReadOnlyList<string> entries = files.GetFileSystemEntries(directory);
 
         // Assert
         Assert.Equal(2, entries.Count);
@@ -450,7 +450,7 @@ public sealed class FileSystemPortTests
         var path = Path.Combine(temp.Root, "state.lock");
 
         // Act
-        using var first = files.OpenExclusive(path);
+        using Stream first = files.OpenExclusive(path);
         _ = Assert.Throws<IOException>(() => files.OpenExclusive(path));
 
         // Assert
@@ -559,7 +559,7 @@ public sealed class FileSystemPortTests
         // Arrange
         using var temp = new TempRepo();
         var files = new RecordingFileSystem();
-        var processes = TestProcesses.Runner();
+        IProcessRunner processes = TestProcesses.Runner();
         var git = new SystemGitProbe();
         var deliveries = new FleetDeliveries(temp.Root, TestClocks.Real(), TestFiles.FileSystem);
         var board = new FleetBoard(
@@ -574,7 +574,7 @@ public sealed class FileSystemPortTests
             new DeliveryStateCommandHandler(deliveries),
             git,
             files);
-        var task = board.AddTask(new AddTaskRequest { Title = "port wiring" });
+        FleetTask task = board.AddTask(new AddTaskRequest { Title = "port wiring" });
 
         // Act
         _ = board.GetTask(task.Id);
@@ -593,8 +593,8 @@ public sealed class FileSystemPortTests
         // Arrange
         using var temp = new TempRepo();
         var files = new RecordingFileSystem();
-        var board = TestBoards.Open(temp.Root, files);
-        var task = board.AddTask(new AddTaskRequest
+        FleetBoard board = TestBoards.Open(temp.Root, files);
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = "integration port",
             Acceptance = "merged",
@@ -675,7 +675,7 @@ public sealed class FileSystemPortTests
         var cachePath = Path.Combine(root, FleetRoot.FleetDir, "cache", "quota.json");
 
         // Act
-        var plan = FleetQuota.Probe(
+        QuotaPlan plan = FleetQuota.Probe(
             root,
             TestClocks.Real(),
             TestProcesses.Runner(),

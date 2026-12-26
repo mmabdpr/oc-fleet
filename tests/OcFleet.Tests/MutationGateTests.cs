@@ -27,7 +27,7 @@ public sealed class MutationGateTests
     public void ModeParsesOnlyFailAsFail(string? value, MutationGateMode expected)
     {
         // Act
-        var mode = MutationGateModes.Parse(value);
+        MutationGateMode mode = MutationGateModes.Parse(value);
 
         // Assert
         Assert.Equal(expected, mode);
@@ -88,10 +88,10 @@ public sealed class MutationGateTests
             + "@@ -10 +20 @@\n+added twenty\n\\ No newline at end of file\n";
 
         // Act
-        var files = GitMutationDiffLines.Parse(diff);
+        IReadOnlyList<MutationFileLines> files = GitMutationDiffLines.Parse(diff);
 
         // Assert
-        var file = Assert.Single(files);
+        MutationFileLines file = Assert.Single(files);
         Assert.Equal("src/A.cs", file.Path);
         Assert.Equal(
             [(2, "added two"), (4, "added four"), (5, "added five"), (6, "added six"), (20, "added twenty")],
@@ -110,7 +110,7 @@ public sealed class MutationGateTests
             + "diff --git a/src/A.cs b/src/A.cs\n+++ b/src/A.cs\n@@ -2 +3 @@\n+merged\n";
 
         // Act
-        var files = GitMutationDiffLines.Parse(diff);
+        IReadOnlyList<MutationFileLines> files = GitMutationDiffLines.Parse(diff);
 
         // Assert
         Assert.Equal(["src/A.cs", "src/Plain.cs"], files.Select(file => file.Path));
@@ -133,7 +133,7 @@ public sealed class MutationGateTests
             + "+++ b/src/After.cs\n@@ -0,0 +1 @@\n+after\n";
 
         // Act
-        var files = GitMutationDiffLines.Parse(diff);
+        IReadOnlyList<MutationFileLines> files = GitMutationDiffLines.Parse(diff);
 
         // Assert
         Assert.Equal(["src/A.cs", "src/After.cs"], files.Select(file => file.Path));
@@ -160,13 +160,13 @@ public sealed class MutationGateTests
     public void SelectorMutatesEachFixedOperator(string original, string mutated, string change)
     {
         // Arrange
-        var files = new[] { DiffFile("src/A.cs", (7, original)) };
+        MutationFileLines[] files = new[] { DiffFile("src/A.cs", (7, original)) };
 
         // Act
-        var selection = MutationSelector.Select(files);
+        MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
-        var mutant = Assert.Single(selection.Mutants);
+        MutationMutant mutant = Assert.Single(selection.Mutants);
         Assert.Equal("src/A.cs", mutant.File);
         Assert.Equal(7, mutant.LineNumber);
         Assert.Equal(original, mutant.OriginalLine);
@@ -208,14 +208,13 @@ public sealed class MutationGateTests
     public void SelectorIgnoresOperatorsOutsideCode(string line)
     {
         // Arrange
-        var files = new[] { DiffFile("src/A.cs", (1, line)) };
+        MutationFileLines[] files = [DiffFile("src/A.cs", (1, line))];
 
         // Act
-        var selection = MutationSelector.Select(files);
+        MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
-        Assert.Empty(selection.Mutants);
-        Assert.Empty(selection.Files);
+        AssertNoMutations(selection);
     }
 
     // Test kind: state-based unit test.
@@ -229,14 +228,16 @@ public sealed class MutationGateTests
     public void SelectorIgnoresBareAngleBracketsWithoutWhitespaceOnBothSides(string line)
     {
         // Arrange
-        var files = new[] { DiffFile("src/A.cs", (1, line)) };
+        MutationFileLines[] files =
+        [
+            DiffFile("src/A.cs", (1, "var before = 1;"), (2, line), (3, "var after = 2;")),
+        ];
 
         // Act
-        var selection = MutationSelector.Select(files);
+        MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
-        Assert.Empty(selection.Mutants);
-        Assert.Empty(selection.Files);
+        AssertNoMutations(selection);
     }
 
     // Test kind: state-based unit test.
@@ -246,13 +247,13 @@ public sealed class MutationGateTests
     public void SelectorMutatesBareAnglesAtLineEdges(string line, string mutated)
     {
         // Arrange
-        var files = new[] { DiffFile("src/A.cs", (1, line)) };
+        MutationFileLines[] files = new[] { DiffFile("src/A.cs", (1, line)) };
 
         // Act
-        var selection = MutationSelector.Select(files);
+        MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
-        var mutant = Assert.Single(selection.Mutants);
+        MutationMutant mutant = Assert.Single(selection.Mutants);
         Assert.Equal(mutated, mutant.MutatedLine);
     }
 
@@ -261,16 +262,16 @@ public sealed class MutationGateTests
     public void SelectorFindsOperatorAfterStringsAndComments()
     {
         // Arrange
-        var files = new[]
+        MutationFileLines[] files = new[]
         {
             DiffFile("src/A.cs", (1, "var x = \"a < b\"; /* < */ var ok = a < b;")),
         };
 
         // Act
-        var selection = MutationSelector.Select(files);
+        MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
-        var mutant = Assert.Single(selection.Mutants);
+        MutationMutant mutant = Assert.Single(selection.Mutants);
         Assert.Equal("var x = \"a < b\"; /* < */ var ok = a <= b;", mutant.MutatedLine);
     }
 
@@ -279,7 +280,7 @@ public sealed class MutationGateTests
     public void SelectorSkipsUnsupportedAndGeneratedPaths()
     {
         // Arrange
-        var files = new[]
+        MutationFileLines[] files = new[]
         {
             DiffFile("tests/A.cs", (1, "var x = a < b;")),
             DiffFile("src/A.txt", (1, "var x = a < b;")),
@@ -292,7 +293,7 @@ public sealed class MutationGateTests
         };
 
         // Act
-        var selection = MutationSelector.Select(files);
+        MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
         Assert.Empty(selection.Mutants);
@@ -304,7 +305,7 @@ public sealed class MutationGateTests
     public void SelectorSkipsBlankCommentsDirectivesAttributesAndStructuralLines()
     {
         // Arrange
-        var files = new[]
+        MutationFileLines[] files = new[]
         {
             DiffFile(
                 "src/A.cs",
@@ -328,10 +329,10 @@ public sealed class MutationGateTests
         };
 
         // Act
-        var selection = MutationSelector.Select(files);
+        MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
-        var mutant = Assert.Single(selection.Mutants);
+        MutationMutant mutant = Assert.Single(selection.Mutants);
         Assert.Equal(17, mutant.LineNumber);
         Assert.Equal("var ok = a <= b;", mutant.MutatedLine);
     }
@@ -341,7 +342,7 @@ public sealed class MutationGateTests
     public void SelectorKeepsUsingStatementsAndNonDirectiveLines()
     {
         // Arrange
-        var files = new[]
+        MutationFileLines[] files = new[]
         {
             DiffFile(
                 "src/A.cs",
@@ -351,7 +352,7 @@ public sealed class MutationGateTests
         };
 
         // Act
-        var selection = MutationSelector.Select(files);
+        MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
         Assert.Equal(3, selection.Mutants.Count);
@@ -363,13 +364,13 @@ public sealed class MutationGateTests
     public void SelectorUsesFirstOccurrencePerOperatorInFixedRuleOrder()
     {
         // Arrange
-        var files = new[]
+        MutationFileLines[] files = new[]
         {
             DiffFile("src/A.cs", (1, "var ok = a < b && c < d;")),
         };
 
         // Act
-        var selection = MutationSelector.Select(files);
+        MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
         Assert.Equal(2, selection.Mutants.Count);
@@ -383,10 +384,10 @@ public sealed class MutationGateTests
     public void SelectorReturnsOperatorsInFixedRuleOrderBeforeAttemptCap()
     {
         // Arrange
-        var files = new[] { DiffFile("src/A.cs", (5, "var ok = a < b && c == d;")) };
+        MutationFileLines[] files = new[] { DiffFile("src/A.cs", (5, "var ok = a < b && c == d;")) };
 
         // Act
-        var selection = MutationSelector.Select(files);
+        MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
         Assert.Equal(3, selection.Mutants.Count);
@@ -399,7 +400,7 @@ public sealed class MutationGateTests
     public void SelectorCapsAttemptsAtSixPerFileAndEighteenPerTask()
     {
         // Arrange
-        var files = new[]
+        MutationFileLines[] files = new[]
         {
             DiffFile(
                 "src/A.cs",
@@ -436,7 +437,7 @@ public sealed class MutationGateTests
         };
 
         // Act
-        var selection = MutationSelector.Select(files);
+        MutationSelection selection = MutationSelector.Select(files);
 
         // Assert
         Assert.Equal(18, selection.Mutants.Count);
@@ -522,7 +523,7 @@ public sealed class MutationGateTests
             + "public sealed class OtherTests { }\n";
 
         // Act
-        var names = MutationTestMapRule.Match("src/OcFleet.Core/Gate.cs", testSource);
+        IReadOnlyList<string> names = MutationTestMapRule.Match("src/OcFleet.Core/Gate.cs", testSource);
 
         // Assert
         Assert.Equal(
@@ -548,7 +549,7 @@ public sealed class MutationGateTests
             + "public sealed class FooIntegrationTests { }\n";
 
         // Act
-        var names = MutationTestMapRule.Match("src/Foo.Bar.cs", testSource);
+        IReadOnlyList<string> names = MutationTestMapRule.Match("src/Foo.Bar.cs", testSource);
 
         // Assert
         Assert.Equal(
@@ -574,7 +575,7 @@ public sealed class MutationGateTests
             + "public sealed class GateTests { }\n";
 
         // Act
-        var names = MutationTestMapRule.Match("src/Gate.cs", testSource);
+        IReadOnlyList<string> names = MutationTestMapRule.Match("src/Gate.cs", testSource);
 
         // Assert
         Assert.Equal(["GateTests."], names);
@@ -590,7 +591,7 @@ public sealed class MutationGateTests
         var harness = new Harness(MutationGateMode.Off, [DiffFile("src/A.cs", (1, "var x = a < b;"))]);
 
         // Act
-        var report = harness.Gate.Check("T-1", "head");
+        MutationGateReport? report = harness.Gate.Check("T-1", "head");
 
         // Assert
         Assert.Null(report);
@@ -612,7 +613,7 @@ public sealed class MutationGateTests
         var harness = new Harness(MutationGateMode.Fail, null);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -630,7 +631,7 @@ public sealed class MutationGateTests
         var harness = new Harness(MutationGateMode.Fail, [DiffFile("src/A.cs", (1, "var x = 1;"))]);
 
         // Act
-        var report = harness.Gate.Check("T-1", null);
+        MutationGateReport? report = harness.Gate.Check("T-1", null);
 
         // Assert
         Assert.NotNull(report);
@@ -658,7 +659,7 @@ public sealed class MutationGateTests
         harness.Map.Results["src/A.cs"] = testName.Length == 0 ? [] : [testName];
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -679,7 +680,7 @@ public sealed class MutationGateTests
         harness.Map.Results["src/A.cs"] = null;
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -699,7 +700,7 @@ public sealed class MutationGateTests
         harness.Diffs.ResolvedHead = null;
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "supplied"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "supplied"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -721,7 +722,7 @@ public sealed class MutationGateTests
         harness.Process.BuildResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -740,7 +741,7 @@ public sealed class MutationGateTests
         harness.Process.AdvancePerCall = TimeSpan.FromSeconds(400);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -760,7 +761,7 @@ public sealed class MutationGateTests
         harness.Process.AvailableResult = false;
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -778,7 +779,7 @@ public sealed class MutationGateTests
         harness.Fixtures.CreateException = new InvalidOperationException("no worktree");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -798,7 +799,7 @@ public sealed class MutationGateTests
         harness.Process.BuildResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -817,7 +818,7 @@ public sealed class MutationGateTests
         harness.Process.BuildResults.Enqueue(new MutationProcessResult(-1, true));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -835,7 +836,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -853,7 +854,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(-1, true));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -872,7 +873,7 @@ public sealed class MutationGateTests
             [DiffFile("src/AttemptBudget.cs", (4, "    public static bool CanRetry(int attempt) => attempt < 3;"))]);
 
         // Act
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => harness.Gate.Check("T-1", "head"));
 
         // Assert
@@ -882,8 +883,8 @@ public sealed class MutationGateTests
         Assert.Contains("line 4", error.Message, StringComparison.Ordinal);
         Assert.Contains("< to <=", error.Message, StringComparison.Ordinal);
         Assert.Contains("Tests.AttemptBudgetTests.", error.Message, StringComparison.Ordinal);
-        var fixture = harness.Fixtures.Fixture;
-        var applied = Assert.Single(fixture.Applied);
+        FakeFixture fixture = harness.Fixtures.Fixture;
+        (string File, int Line, string Text) applied = Assert.Single(fixture.Applied);
         Assert.Equal(("src/AttemptBudget.cs", 4, "    public static bool CanRetry(int attempt) => attempt <= 3;"), applied);
         Assert.Equal(1, fixture.Restores);
         Assert.Equal(1, fixture.Disposes);
@@ -906,7 +907,7 @@ public sealed class MutationGateTests
         harness.Process.BuildResults.Enqueue(new MutationProcessResult(2, false));
 
         // Act
-        var report = harness.Gate.Check("T-1", "head");
+        MutationGateReport? report = harness.Gate.Check("T-1", "head");
 
         // Assert
         Assert.NotNull(report);
@@ -927,11 +928,11 @@ public sealed class MutationGateTests
             ["FullyQualifiedName~Tests.ATests.", "FullyQualifiedName~Tests.ATests."],
             harness.Process.Calls.Where(call => call.Kind == "test").Select(call => call.Filter));
         Assert.All(harness.Process.Calls, call => Assert.Equal("fixture-root", call.Root));
-        var fixture = harness.Fixtures.Fixture;
+        FakeFixture fixture = harness.Fixtures.Fixture;
         Assert.Equal(2, fixture.Applied.Count);
         Assert.Equal(2, fixture.Restores);
         Assert.Equal(1, fixture.Disposes);
-        var reported = Assert.Single(harness.Reporter.Calls);
+        (string TaskId, MutationGateReport Report) reported = Assert.Single(harness.Reporter.Calls);
         Assert.Equal("T-1", reported.TaskId);
         Assert.Equal(report, reported.Report);
     }
@@ -958,7 +959,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var report = harness.Gate.Check("T-1", "head");
+        MutationGateReport? report = harness.Gate.Check("T-1", "head");
 
         // Assert
         Assert.NotNull(report);
@@ -984,7 +985,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var report = harness.Gate.Check("T-1", "head");
+        MutationGateReport? report = harness.Gate.Check("T-1", "head");
 
         // Assert
         Assert.NotNull(report);
@@ -1020,7 +1021,7 @@ public sealed class MutationGateTests
         }
 
         // Act
-        var report = harness.Gate.Check("T-1", "head");
+        MutationGateReport? report = harness.Gate.Check("T-1", "head");
 
         // Assert
         Assert.NotNull(report);
@@ -1056,7 +1057,7 @@ public sealed class MutationGateTests
         }
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -1085,7 +1086,7 @@ public sealed class MutationGateTests
         }
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -1107,7 +1108,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var report = harness.Gate.Check("T-1", "head");
+        MutationGateReport? report = harness.Gate.Check("T-1", "head");
 
         // Assert
         Assert.NotNull(report);
@@ -1140,7 +1141,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var report = harness.Gate.Check("T-1", "head");
+        MutationGateReport? report = harness.Gate.Check("T-1", "head");
 
         // Assert
         Assert.NotNull(report);
@@ -1167,7 +1168,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var report = harness.Gate.Check("T-1", "supplied");
+        MutationGateReport? report = harness.Gate.Check("T-1", "supplied");
 
         // Assert
         Assert.NotNull(report);
@@ -1188,7 +1189,7 @@ public sealed class MutationGateTests
         harness.Process.BuildResults.Enqueue(new MutationProcessResult(-1, true));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -1208,7 +1209,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(-1, true));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -1227,7 +1228,7 @@ public sealed class MutationGateTests
         harness.Fixtures.Fixture.ApplyException = new InvalidOperationException("write failed");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -1247,7 +1248,7 @@ public sealed class MutationGateTests
         harness.Fixtures.Fixture.RestoreException = new InvalidOperationException("restore failed");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -1260,20 +1261,48 @@ public sealed class MutationGateTests
     public void CleanupFailureFailsUnavailable()
     {
         // Arrange
-        var harness = new Harness(MutationGateMode.Fail, [DiffFile("src/A.cs", (2, "var a = x < y;"))]);
+        var git = new FakeGit(
+            new GitResult(0, string.Empty, string.Empty),
+            new GitResult(1, string.Empty, "remove failed"));
+        var files = new RecordingFileSystem();
+        var fixturePort = new GitWorktreeMutationFixture(git, files, "repo");
+        var root = string.Empty;
+        git.OnRun = arguments =>
+        {
+            if (arguments.Length == 5
+                && arguments[0] == "worktree"
+                && arguments[1] == "add")
+            {
+                root = arguments[3];
+                WriteFixtureFile(root, "src/A.cs", "line one\nvar a = x < y;\nline three\n");
+            }
+        };
+        var harness = new Harness(
+            MutationGateMode.Fail,
+            [DiffFile("src/A.cs", (2, "var a = x < y;"))],
+            fixturePort);
         harness.Process.TestResults.Enqueue(new MutationProcessResult(0, false));
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
-        harness.Fixtures.Fixture.DisposeException = new InvalidOperationException("remove failed");
+        try
+        {
+            // Act
+            FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
-        // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
-
-        // Assert
-        Assert.Equal(MutationGateModes.Unavailable, error.Code);
-        Assert.Contains("clean up", error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("remove failed", error.Message, StringComparison.Ordinal);
-        Assert.Equal(1, harness.Fixtures.Fixture.Disposes);
-        Assert.Empty(harness.Reporter.Calls);
+            // Assert
+            Assert.Equal(MutationGateModes.Unavailable, error.Code);
+            Assert.Contains("clean up", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("remove failed", error.Message, StringComparison.Ordinal);
+            Assert.Equal(["build", "test", "build", "test"], harness.Process.Calls.Select(call => call.Kind));
+            Assert.Equal(3, git.Calls.Count);
+            Assert.Equal(["worktree", "add", "--detach", root, "abc123"], git.Calls[0].Arguments);
+            Assert.Equal(["worktree", "remove", "--force", root], git.Calls[1].Arguments);
+            Assert.Equal(["worktree", "prune"], git.Calls[2].Arguments);
+            Assert.Empty(harness.Reporter.Calls);
+        }
+        finally
+        {
+            DeleteFixtureRoot(root);
+        }
     }
 
     // Test kind: collaboration test.
@@ -1289,7 +1318,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -1314,7 +1343,7 @@ public sealed class MutationGateTests
         harness.Process.TestResults.Enqueue(new MutationProcessResult(1, false));
 
         // Act
-        var error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => harness.Gate.Check("T-1", "head"));
 
         // Assert
         Assert.Equal(MutationGateModes.Unavailable, error.Code);
@@ -1377,7 +1406,7 @@ public sealed class MutationGateTests
         _ = port.Submit("T-1", "summary", "head", "evidence", tests);
 
         // Assert
-        var call = Assert.Single(gate.Calls);
+        (string TaskId, string? Head) call = Assert.Single(gate.Calls);
         Assert.Equal("T-1", call.TaskId);
         Assert.Equal("head", call.Head);
         Assert.Equal(["submit"], inner.Calls);
@@ -1402,7 +1431,7 @@ public sealed class MutationGateTests
         var port = new MutationBoardWritePort(inner, gate);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Submit("T-1", "s", "h", "e", ["Tests.A"]));
+        FleetException error = Assert.Throws<FleetException>(() => port.Submit("T-1", "s", "h", "e", ["Tests.A"]));
 
         // Assert
         Assert.Equal(code, error.Code);
@@ -1560,10 +1589,10 @@ public sealed class MutationGateTests
         var source = new GitMutationDiffSource(git, "root", () => "origin/main");
 
         // Act
-        var files = source.AddedLines("T-1", "abc123");
+        IReadOnlyList<MutationFileLines>? files = source.AddedLines("T-1", "abc123");
 
         // Assert
-        var line = Assert.Single(Assert.Single(files!).Lines);
+        MutationLine line = Assert.Single(Assert.Single(files!).Lines);
         Assert.Equal(4, line.Number);
         Assert.Equal("var x = a < b;", line.Text);
         Assert.Equal(
@@ -1662,7 +1691,7 @@ public sealed class MutationGateTests
             () => "main");
 
         // Act
-        var files = source.AddedLines("T-1", "abc123");
+        IReadOnlyList<MutationFileLines>? files = source.AddedLines("T-1", "abc123");
 
         // Assert
         Assert.Null(files);
@@ -1680,7 +1709,7 @@ public sealed class MutationGateTests
             5);
 
         // Act
-        var files = source.AddedLines("T-1", "abc123");
+        IReadOnlyList<MutationFileLines>? files = source.AddedLines("T-1", "abc123");
 
         // Assert
         Assert.Null(files);
@@ -1709,7 +1738,7 @@ public sealed class MutationGateTests
         var map = new GitMutationTestMap(git, "root");
 
         // Act
-        var names = map.MappedTests("abc123", "src/AttemptBudget.cs");
+        IReadOnlyList<string>? names = map.MappedTests("abc123", "src/AttemptBudget.cs");
 
         // Assert
         Assert.Equal(
@@ -1737,7 +1766,7 @@ public sealed class MutationGateTests
             "root");
 
         // Act
-        var names = map.MappedTests("abc123", "src/A.cs");
+        IReadOnlyList<string>? names = map.MappedTests("abc123", "src/A.cs");
 
         // Assert
         Assert.Null(names);
@@ -1754,7 +1783,7 @@ public sealed class MutationGateTests
         var map = new GitMutationTestMap(git, "root");
 
         // Act
-        var names = map.MappedTests("abc123", "src/A.cs");
+        IReadOnlyList<string>? names = map.MappedTests("abc123", "src/A.cs");
 
         // Assert
         Assert.Null(names);
@@ -1774,7 +1803,7 @@ public sealed class MutationGateTests
         var map = new GitMutationTestMap(git, "root");
 
         // Act
-        var names = map.MappedTests("abc123", "src/Gate.cs");
+        IReadOnlyList<string>? names = map.MappedTests("abc123", "src/Gate.cs");
 
         // Assert
         Assert.Equal(["OcFleet.Tests.GateTests."], names);
@@ -1792,10 +1821,10 @@ public sealed class MutationGateTests
         var port = new GitWorktreeMutationFixture(git, files, "repo");
 
         // Act
-        using var fixture = port.Create("T-1", "abc123");
+        using IMutationFixture fixture = port.Create("T-1", "abc123");
 
         // Assert
-        var call = Assert.Single(git.Calls);
+        (string Root, string[] Arguments) call = Assert.Single(git.Calls);
         Assert.Equal("repo", call.Root);
         Assert.Equal(["worktree", "add", "--detach", fixture.Root, "abc123"], call.Arguments);
     }
@@ -1809,7 +1838,7 @@ public sealed class MutationGateTests
         var port = new GitWorktreeMutationFixture(git, new RecordingFileSystem(), "repo");
 
         // Act
-        var error = Assert.Throws<FleetException>(() => port.Create("T-1", "head"));
+        FleetException error = Assert.Throws<FleetException>(() => port.Create("T-1", "head"));
 
         // Assert
         Assert.Equal(GitWorktreeMutationFixture.FailureCode, error.Code);
@@ -1825,7 +1854,7 @@ public sealed class MutationGateTests
         var git = new FakeGit();
         var files = new RecordingFileSystem();
         var port = new GitWorktreeMutationFixture(git, files, "repo");
-        using var fixture = port.Create("T-1", "head");
+        using IMutationFixture fixture = port.Create("T-1", "head");
         var path = WriteFixtureFile(fixture.Root, "src/A.cs", "line one\nline two\nline three\n");
         try
         {
@@ -1851,12 +1880,12 @@ public sealed class MutationGateTests
         var git = new FakeGit();
         var files = new RecordingFileSystem();
         var port = new GitWorktreeMutationFixture(git, files, "repo");
-        using var fixture = port.Create("T-1", "head");
+        using IMutationFixture fixture = port.Create("T-1", "head");
         var path = WriteFixtureFile(fixture.Root, "src/A.cs", "line one\nline two");
         try
         {
             // Act
-            var error = Assert.Throws<FleetException>(() => fixture.Apply("src/A.cs", lineNumber, "changed"));
+            FleetException error = Assert.Throws<FleetException>(() => fixture.Apply("src/A.cs", lineNumber, "changed"));
 
             // Assert
             Assert.Equal(GitWorktreeMutationFixture.FailureCode, error.Code);
@@ -1876,7 +1905,7 @@ public sealed class MutationGateTests
         var git = new FakeGit();
         var files = new RecordingFileSystem();
         var port = new GitWorktreeMutationFixture(git, files, "repo");
-        using var fixture = port.Create("T-1", "head");
+        using IMutationFixture fixture = port.Create("T-1", "head");
         var path = WriteFixtureFile(fixture.Root, "src/A.cs", "line one\nline two\n");
         try
         {
@@ -1902,10 +1931,10 @@ public sealed class MutationGateTests
         var git = new FakeGit();
         var files = new RecordingFileSystem();
         var port = new GitWorktreeMutationFixture(git, files, "repo");
-        using var fixture = port.Create("T-1", "head");
+        using IMutationFixture fixture = port.Create("T-1", "head");
 
         // Act
-        var exception = Record.Exception(fixture.Restore);
+        Exception exception = Record.Exception(fixture.Restore);
 
         // Assert
         Assert.Null(exception);
@@ -1919,7 +1948,7 @@ public sealed class MutationGateTests
         var git = new FakeGit();
         var files = new RecordingFileSystem();
         var port = new GitWorktreeMutationFixture(git, files, "repo");
-        var fixture = port.Create("T-1", "head");
+        IMutationFixture fixture = port.Create("T-1", "head");
 
         // Act
         fixture.Dispose();
@@ -1941,14 +1970,14 @@ public sealed class MutationGateTests
             new GitResult(1, string.Empty, "remove failed"));
         var files = new RecordingFileSystem();
         var port = new GitWorktreeMutationFixture(git, files, "repo");
-        var fixture = port.Create("T-1", "head");
+        IMutationFixture fixture = port.Create("T-1", "head");
         if (directoryExists)
         {
             Directory.CreateDirectory(fixture.Root);
         }
 
         // Act
-        var error = Assert.Throws<FleetException>(fixture.Dispose);
+        FleetException error = Assert.Throws<FleetException>(fixture.Dispose);
 
         // Assert
         Assert.Equal(GitWorktreeMutationFixture.FailureCode, error.Code);
@@ -1971,7 +2000,7 @@ public sealed class MutationGateTests
             new GitResult(1, string.Empty, "remove failed"));
         var files = new RecordingFileSystem();
         var port = new GitWorktreeMutationFixture(git, files, "repo");
-        var fixture = port.Create("T-1", "head");
+        IMutationFixture fixture = port.Create("T-1", "head");
         Directory.CreateDirectory(fixture.Root);
         var deletedBeforePrune = false;
         git.OnRun = arguments =>
@@ -2023,11 +2052,11 @@ public sealed class MutationGateTests
         var process = new DotnetMutationTestProcess(runner);
 
         // Act
-        var result = process.Build("fixture-root", 180_000);
+        MutationProcessResult result = process.Build("fixture-root", 180_000);
 
         // Assert
         Assert.Equal(new MutationProcessResult(0, false), result);
-        var call = Assert.Single(runner.RunCalls);
+        ProcessRunCall call = Assert.Single(runner.RunCalls);
         Assert.Equal("dotnet", call.FileName);
         Assert.Equal(["build", "tests/OcFleet.Tests/OcFleet.Tests.csproj", "-c", "Release"], call.Arguments);
         Assert.Equal("fixture-root", call.WorkingDirectory);
@@ -2044,11 +2073,11 @@ public sealed class MutationGateTests
         var process = new DotnetMutationTestProcess(runner);
 
         // Act
-        var result = process.Test("fixture-root", "FullyQualifiedName~Tests.A", 60_000);
+        MutationProcessResult result = process.Test("fixture-root", "FullyQualifiedName~Tests.A", 60_000);
 
         // Assert
         Assert.Equal(new MutationProcessResult(-1, true), result);
-        var call = Assert.Single(runner.RunCalls);
+        ProcessRunCall call = Assert.Single(runner.RunCalls);
         Assert.Equal("dotnet", call.FileName);
         Assert.Equal(
             ["test", "tests/OcFleet.Tests/OcFleet.Tests.csproj", "-c", "Release", "--no-build",
@@ -2063,6 +2092,12 @@ public sealed class MutationGateTests
 
     private static MutationFileLines DiffFile(string path, params (int Number, string Text)[] lines) =>
         new(path, [.. lines.Select(line => new MutationLine(line.Number, line.Text))]);
+
+    private static void AssertNoMutations(MutationSelection selection)
+    {
+        Assert.Empty(selection.Mutants);
+        Assert.Empty(selection.Files);
+    }
 
     private static string WriteFixtureFile(string root, string relativePath, string content)
     {
@@ -2093,7 +2128,10 @@ public sealed class MutationGateTests
 
     private sealed class Harness
     {
-        public Harness(MutationGateMode mode, IReadOnlyList<MutationFileLines>? files)
+        public Harness(
+            MutationGateMode mode,
+            IReadOnlyList<MutationFileLines>? files,
+            IMutationFixturePort? fixturePort = null)
         {
             Clock = TestClocks.Fixed("2026-01-01T00:00:00Z");
             Source = new FakeSource(mode);
@@ -2102,7 +2140,7 @@ public sealed class MutationGateTests
             Fixtures = new FakeFixturePort();
             Process = new FakeTestProcess(Clock);
             Reporter = new FakeReporter();
-            Gate = new MutationGate(Source, Diffs, Map, Fixtures, Process, Reporter, Clock);
+            Gate = new MutationGate(Source, Diffs, Map, fixturePort ?? Fixtures, Process, Reporter, Clock);
         }
 
         public TestClock Clock { get; }
@@ -2162,14 +2200,14 @@ public sealed class MutationGateTests
 
     private sealed class FakeTestMap : IMutationTestMap
     {
-        public Dictionary<string, IReadOnlyList<string>?> Results { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, IReadOnlyList<string>?> Results { get; } = [with(StringComparer.Ordinal)];
 
         public List<(string Sha, string File)> Calls { get; } = [];
 
         public IReadOnlyList<string>? MappedTests(string sha, string file)
         {
             Calls.Add((sha, file));
-            if (Results.TryGetValue(file, out var names))
+            if (Results.TryGetValue(file, out IReadOnlyList<string>? names))
             {
                 return names;
             }
@@ -2213,8 +2251,6 @@ public sealed class MutationGateTests
 
         public Exception? RestoreException { get; set; }
 
-        public Exception? DisposeException { get; set; }
-
         public List<(string File, int Line, string Text)> Applied { get; } = [];
 
         public int Restores { get; private set; }
@@ -2243,10 +2279,6 @@ public sealed class MutationGateTests
         public void Dispose()
         {
             Disposes++;
-            if (DisposeException is not null)
-            {
-                throw DisposeException;
-            }
         }
     }
 
@@ -2308,8 +2340,6 @@ public sealed class MutationGateTests
 
     private sealed class RecordingMutationGate : IMutationGate
     {
-        public MutationGateReport? Result { get; set; }
-
         public Exception? Error { get; set; }
 
         public List<(string TaskId, string? Head)> Calls { get; } = [];
@@ -2322,7 +2352,7 @@ public sealed class MutationGateTests
                 throw Error;
             }
 
-            return Result;
+            return null;
         }
     }
 

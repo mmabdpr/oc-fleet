@@ -23,10 +23,10 @@ public sealed class ArchitectReplyValidatorTests
     public void ValidDesignHasNoErrors()
     {
         // Arrange
-        var note = Header + ValidDesign;
+        const string note = Header + ValidDesign;
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Empty(errors);
@@ -36,10 +36,10 @@ public sealed class ArchitectReplyValidatorTests
     public void ValidNoDesignDecisionHasNoErrors()
     {
         // Arrange
-        var note = Header + "DECISION: NO_DESIGN_NEEDED\nWHY: A one-line doc fix.\nSTATUS: DONE\n\n";
+        const string note = Header + "DECISION: NO_DESIGN_NEEDED\nWHY: A one-line doc fix.\nSTATUS: DONE\n\n";
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Empty(errors);
@@ -52,7 +52,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = (Header + ValidDesign).Replace("\n", "\r\n", StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Empty(errors);
@@ -62,7 +62,7 @@ public sealed class ArchitectReplyValidatorTests
     public void LimitTextStatesTheConstants()
     {
         // Arrange
-        var expected = "at most 40 lines and 3600 characters";
+        const string expected = "at most 40 lines and 3600 characters";
 
         // Act
         var actual = ArchitectReplyValidator.LimitText;
@@ -88,10 +88,10 @@ public sealed class ArchitectReplyValidatorTests
     public void HeaderOnlyNoteReportsMissingDecisionLine()
     {
         // Arrange
-        var note = "ARCHITECT DECIDED tok";
+        const string note = "ARCHITECT DECIDED tok";
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Contains("the first line must be 'DECISION: <token>' with one token of DESIGN, NO_DESIGN_NEEDED, SPLIT, NEEDS_DECISION", errors);
@@ -106,7 +106,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + ValidDesign.Replace("DECISION: DESIGN", "DECISION: MAYBE", StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Equal(
@@ -124,7 +124,7 @@ public sealed class ArchitectReplyValidatorTests
             StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Contains(errors, error => error.StartsWith("DECISION must be exactly one of", StringComparison.Ordinal));
@@ -141,7 +141,7 @@ public sealed class ArchitectReplyValidatorTests
             StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Equal(["WHY: is required and must hold one concrete sentence"], errors);
@@ -151,10 +151,10 @@ public sealed class ArchitectReplyValidatorTests
     public void NotApplicableWhyIsRejectedForNoDesign()
     {
         // Arrange
-        var note = Header + "DECISION: NO_DESIGN_NEEDED\nWHY: Not applicable.\nSTATUS: DONE";
+        const string note = Header + "DECISION: NO_DESIGN_NEEDED\nWHY: Not applicable.\nSTATUS: DONE";
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Equal(
@@ -172,7 +172,7 @@ public sealed class ArchitectReplyValidatorTests
             StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Equal(
@@ -189,7 +189,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + ValidDesign.Replace(removed, string.Empty, StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Equal(
@@ -201,10 +201,10 @@ public sealed class ArchitectReplyValidatorTests
     public void DesignWithoutCqrsSectionReportsBothLines()
     {
         // Arrange
-        var note = Header + "DECISION: DESIGN\nWHY: ok\nBOUNDARIES/PORTS: port\nSTATUS: DONE";
+        const string note = Header + "DECISION: DESIGN\nWHY: ok\nBOUNDARIES/PORTS: port\nSTATUS: DONE";
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Equal(2, errors.Count);
@@ -214,10 +214,10 @@ public sealed class ArchitectReplyValidatorTests
     public void SplitDoesNotNeedDesignSections()
     {
         // Arrange
-        var note = Header + "DECISION: SPLIT\nWHY: Two independent slices.\nSTATUS: DONE";
+        const string note = Header + "DECISION: SPLIT\nWHY: Two independent slices.\nSTATUS: DONE";
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Empty(errors);
@@ -230,7 +230,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + ValidDesign.Replace("queries unchanged", "<query path>", StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Equal(["line 6 still contains an unresolved <...> placeholder"], errors);
@@ -243,7 +243,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + ValidDesign.Replace("queries unchanged", "returns List<string>", StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Empty(errors);
@@ -256,7 +256,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + ValidDesign.Replace("STATUS: DONE", "TESTS: more", StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Equal(["the last line must be exactly 'STATUS: DONE'"], errors);
@@ -270,7 +270,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + ValidDesign.Replace("STATUS: DONE", filler + "STATUS: DONE", StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Equal(["decision has 45 lines; the limit is 40; remove 5 line(s)"], errors);
@@ -284,7 +284,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + ValidDesign.Replace("STATUS: DONE", filler + "STATUS: DONE", StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Empty(errors);
@@ -298,7 +298,7 @@ public sealed class ArchitectReplyValidatorTests
         var length = note[Header.Length..].Length;
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Equal(
@@ -315,7 +315,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + ValidDesign.Replace("STATUS: DONE", padding + "\nSTATUS: DONE", StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Empty(errors);
@@ -330,7 +330,7 @@ public sealed class ArchitectReplyValidatorTests
             + ValidDesign.Replace("STATUS: DONE", filler, StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Equal(["the last line must be exactly 'STATUS: DONE'"], errors);
@@ -349,7 +349,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + ValidDesign.Replace("STATUS: DONE", "TOUCHES: " + touches + "\nSTATUS: DONE", StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         var error = Assert.Single(errors);
@@ -372,7 +372,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + ValidDesign.Replace("STATUS: DONE", "TOUCHES: " + touches + "\nSTATUS: DONE", StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Empty(errors);
@@ -388,7 +388,7 @@ public sealed class ArchitectReplyValidatorTests
         string[] entries = ["src/a.cs", entry];
 
         // Act
-        var found = ArchitectReplyValidator.BareDirectoryTouches(entries);
+        IReadOnlyList<string> found = ArchitectReplyValidator.BareDirectoryTouches(entries);
 
         // Assert
         Assert.Equal([offender], found);
@@ -401,7 +401,7 @@ public sealed class ArchitectReplyValidatorTests
         string[] entries = ["a.cs", "Makefile", "src/Dockerfile", "src/*.cs", "", "  ", "two words", "n/a"];
 
         // Act
-        var found = ArchitectReplyValidator.BareDirectoryTouches(entries);
+        IReadOnlyList<string> found = ArchitectReplyValidator.BareDirectoryTouches(entries);
 
         // Assert
         Assert.Empty(found);
@@ -425,7 +425,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + ValidDesign.Replace("STATUS: DONE", "TOUCHES:\n- src/a.cs\n- tests\nSTATUS: DONE", StringComparison.Ordinal);
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Contains("'tests'", Assert.Single(errors), StringComparison.Ordinal);
@@ -435,10 +435,10 @@ public sealed class ArchitectReplyValidatorTests
     public void NoDesignNeededAlsoRejectsBareDirectoryTouch()
     {
         // Arrange
-        var note = Header + "DECISION: NO_DESIGN_NEEDED\nWHY: A one-line doc fix.\nTOUCHES: docs/\nSTATUS: DONE";
+        const string note = Header + "DECISION: NO_DESIGN_NEEDED\nWHY: A one-line doc fix.\nTOUCHES: docs/\nSTATUS: DONE";
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Single(errors);
@@ -453,7 +453,7 @@ public sealed class ArchitectReplyValidatorTests
         var note = Header + $"DECISION: {token}\nWHY: Too big.\nTOUCHES: src/OcFleet.Core\nSTATUS: DONE";
 
         // Act
-        var errors = ArchitectReplyValidator.Validate(note);
+        IReadOnlyList<string> errors = ArchitectReplyValidator.Validate(note);
 
         // Assert
         Assert.Empty(errors);

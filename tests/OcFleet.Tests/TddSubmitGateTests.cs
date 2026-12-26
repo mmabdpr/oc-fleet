@@ -61,15 +61,15 @@ public sealed class TddSubmitGateTests : IDisposable
     public void SubmitFailsClosedWithAStableCodeAndLeavesStateUnchanged(string scenario, string code)
     {
         // Arrange
-        var (_, board, task) = Doing(scenario);
-        var before = board.GetTask(task.Id, includeReviews: true);
+        (GateGit _, FleetBoard? board, FleetTask? task) = Doing(scenario);
+        FleetTask before = board.GetTask(task.Id, includeReviews: true);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Submit(task.Id, "done", head: Tip, evidence: "e"));
+        FleetException error = Assert.Throws<FleetException>(() => board.Submit(task.Id, "done", head: Tip, evidence: "e"));
 
         // Assert
         Assert.Equal(code, error.Code);
-        var after = board.GetTask(task.Id, includeReviews: true);
+        FleetTask after = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Doing, after.Status);
         Assert.Null(after.HeadSha);
         Assert.Equal(before.Owner, after.Owner);
@@ -88,10 +88,10 @@ public sealed class TddSubmitGateTests : IDisposable
     public void SubmitPassesWhenARedPrecedingTheHeadPairsWithAGreenOrASkipIsAttested(string scenario)
     {
         // Arrange
-        var (_, board, task) = Doing(scenario);
+        (GateGit _, FleetBoard? board, FleetTask? task) = Doing(scenario);
 
         // Act
-        var submitted = board.Submit(task.Id, "done", head: Tip, evidence: "e");
+        FleetTask submitted = board.Submit(task.Id, "done", head: Tip, evidence: "e");
 
         // Assert
         Assert.Equal(TaskStatus.Review, submitted.Status);
@@ -104,7 +104,7 @@ public sealed class TddSubmitGateTests : IDisposable
     public void SubmitAsksGitAboutTheRedAncestryThenTheRevertAncestryAndNothingElse()
     {
         // Arrange
-        var (git, board, task) = Doing("command-match");
+        (GateGit? git, FleetBoard? board, FleetTask? task) = Doing("command-match");
         var worktree = board.WorktreePath(task.Id);
         git.RunCalls.Clear();
 
@@ -127,7 +127,7 @@ public sealed class TddSubmitGateTests : IDisposable
     public void EvaluateMergesOneCriterionMappedAcrossSeveralMapEvents()
     {
         // Arrange
-        var events = new[]
+        TddEvidence[] events = new[]
         {
             new TddEvidence("tdd_red", "run tests", ["A.B"], "fails", RedSha),
             new TddEvidence("tdd_green", "run tests", [], string.Empty, Tip),
@@ -156,16 +156,16 @@ public sealed class TddSubmitGateTests : IDisposable
     public void SubmitRejectsMissingMappingOrRevertEvidenceWithAnActionableMessage(string scenario, string code, string named)
     {
         // Arrange
-        var (_, board, task) = Doing(scenario, "first criterion\n- second criterion");
-        var before = board.GetTask(task.Id, includeReviews: true);
+        (GateGit _, FleetBoard? board, FleetTask? task) = Doing(scenario, "first criterion\n- second criterion");
+        FleetTask before = board.GetTask(task.Id, includeReviews: true);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Submit(task.Id, "done", head: Tip, evidence: "e"));
+        FleetException error = Assert.Throws<FleetException>(() => board.Submit(task.Id, "done", head: Tip, evidence: "e"));
 
         // Assert
         Assert.Equal(code, error.Code);
         Assert.Contains(named, error.Message, StringComparison.Ordinal);
-        var after = board.GetTask(task.Id, includeReviews: true);
+        FleetTask after = board.GetTask(task.Id, includeReviews: true);
         Assert.Equal(TaskStatus.Doing, after.Status);
         Assert.Equal(before.Events!.Count, after.Events!.Count);
     }
@@ -179,10 +179,10 @@ public sealed class TddSubmitGateTests : IDisposable
     public void SubmitAcceptsFullMappingAndRevertEvidenceOrASkip(string scenario)
     {
         // Arrange
-        var (_, board, task) = Doing(scenario, "first criterion\n- second criterion");
+        (GateGit _, FleetBoard? board, FleetTask? task) = Doing(scenario, "first criterion\n- second criterion");
 
         // Act
-        var submitted = board.Submit(task.Id, "done", head: Tip, evidence: "e");
+        FleetTask submitted = board.Submit(task.Id, "done", head: Tip, evidence: "e");
 
         // Assert
         Assert.Equal(TaskStatus.Review, submitted.Status);
@@ -193,7 +193,7 @@ public sealed class TddSubmitGateTests : IDisposable
     public void EvaluateSkipsTheMappingChecksWhenThereAreNoAcceptanceCriteria()
     {
         // Arrange
-        var redGreen = new[]
+        TddEvidence[] redGreen = new[]
         {
             new TddEvidence("tdd_red", "run tests", ["A.B"], "fails", RedSha),
             new TddEvidence("tdd_green", "run tests", [], string.Empty, Tip),
@@ -228,7 +228,7 @@ public sealed class TddSubmitGateTests : IDisposable
     public void EvaluateRequiresMappingAndRevertAfterAMatchedRedAndGreen()
     {
         // Arrange
-        var redGreen = new[]
+        TddEvidence[] redGreen = new[]
         {
             new TddEvidence("tdd_red", "run tests", ["A.B"], "fails", RedSha),
             new TddEvidence("tdd_green", "run tests", [], string.Empty, Tip),
@@ -247,7 +247,7 @@ public sealed class TddSubmitGateTests : IDisposable
     public void FirstUnmappedCriterionIsNullWhenEveryCriterionHasTests()
     {
         // Arrange
-        var events = new[] { new TddEvidence("tdd_map", string.Empty, ["A"], "only", null) };
+        TddEvidence[] events = new[] { new TddEvidence("tdd_map", string.Empty, ["A"], "only", null) };
 
         // Act
         var missing = TddSubmitGate.FirstUnmappedCriterion(events, ["only"]);
@@ -263,10 +263,10 @@ public sealed class TddSubmitGateTests : IDisposable
         var config = FleetConfig.Load(_root, TestFiles.FileSystem);
         config.TddEnabled = false;
         config.Save(_root, TestFiles.FileSystem);
-        var (git, board, task) = Doing("no-evidence");
+        (GateGit? git, FleetBoard? board, FleetTask? task) = Doing("no-evidence");
 
         // Act
-        var submitted = board.Submit(task.Id, "done", head: Tip, evidence: "e");
+        FleetTask submitted = board.Submit(task.Id, "done", head: Tip, evidence: "e");
 
         // Assert
         Assert.Equal(TaskStatus.Review, submitted.Status);
@@ -277,11 +277,11 @@ public sealed class TddSubmitGateTests : IDisposable
     public void DefaultConfigurationGatesSubmitInAFreshWorkspace()
     {
         // Arrange
-        var board = TestBoards.Open(_root);
-        var task = board.ClaimTask(board.AddTask(new AddTaskRequest { Title = "neutral", Acceptance = "done", Ready = true }).Id);
+        FleetBoard board = TestBoards.Open(_root);
+        FleetTask task = board.ClaimTask(board.AddTask(new AddTaskRequest { Title = "neutral", Acceptance = "done", Ready = true }).Id);
 
         // Act
-        var error = Assert.Throws<FleetException>(() => board.Submit(task.Id, "done", evidence: "e"));
+        FleetException error = Assert.Throws<FleetException>(() => board.Submit(task.Id, "done", evidence: "e"));
 
         // Assert
         Assert.Equal("tdd_red_required", error.Code);
@@ -292,8 +292,8 @@ public sealed class TddSubmitGateTests : IDisposable
     public void RealGitAcceptsAnImplementationCommitAfterTheRecordedRed()
     {
         // Arrange
-        var board = TestBoards.Open(_root);
-        var task = board.ClaimTask(board.AddTask(new AddTaskRequest { Title = "neutral", Acceptance = "done", Ready = true }).Id);
+        FleetBoard board = TestBoards.Open(_root);
+        FleetTask task = board.ClaimTask(board.AddTask(new AddTaskRequest { Title = "neutral", Acceptance = "done", Ready = true }).Id);
         _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Red, Command = "run tests", Tests = ["A.B"], Reason = "fails" });
         _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Map, Tests = ["A.B"], Reason = "done" });
         _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Revert, Command = "run tests", Tests = ["A.B"] });
@@ -303,7 +303,7 @@ public sealed class TddSubmitGateTests : IDisposable
         _ = board.RecordTdd(task.Id, new TddRecordRequest { Kind = TddKind.Green, Command = "run tests" });
 
         // Act
-        var submitted = board.Submit(task.Id, "done", evidence: "e");
+        FleetTask submitted = board.Submit(task.Id, "done", evidence: "e");
 
         // Assert
         Assert.Equal(TaskStatus.Review, submitted.Status);
@@ -316,10 +316,10 @@ public sealed class TddSubmitGateTests : IDisposable
     public void ParseTreatsMalformedDataAsEmptyEvidence(string json)
     {
         // Arrange
-        var kind = "tdd_red";
+        const string kind = "tdd_red";
 
         // Act
-        var evidence = TddSubmitGate.Parse(kind, json);
+        TddEvidence evidence = TddSubmitGate.Parse(kind, json);
 
         // Assert
         Assert.Equal(new TddEvidence(kind, string.Empty, [], string.Empty, null).Head, evidence.Head);
@@ -332,10 +332,10 @@ public sealed class TddSubmitGateTests : IDisposable
     public void ParseKeepsOnlyStringTestNames()
     {
         // Arrange
-        var json = "{\"tests\":[\"A\",1,\"B\"]}";
+        const string json = "{\"tests\":[\"A\",1,\"B\"]}";
 
         // Act
-        var evidence = TddSubmitGate.Parse("tdd_red", json);
+        TddEvidence evidence = TddSubmitGate.Parse("tdd_red", json);
 
         // Assert
         Assert.Equal(["A", "B"], evidence.Tests);
@@ -345,7 +345,7 @@ public sealed class TddSubmitGateTests : IDisposable
     public void EvaluateRequiresAGreenWhenOnlyNonGreenEventsFollowAnEligibleRed()
     {
         // Arrange
-        var events = new[]
+        TddEvidence[] events = new[]
         {
             new TddEvidence("tdd_red", "run tests", ["A.B"], "fails", RedSha),
             new TddEvidence("tdd_red", "run tests", ["A.B"], "fails", OtherRedSha),
@@ -375,27 +375,28 @@ public sealed class TddSubmitGateTests : IDisposable
     private (GateGit Git, FleetBoard Board, FleetTask Task) Doing(string scenario, string acceptance = "done")
     {
         var git = new GateGit(Tip);
-        var board = TestBoards.Open(_root, git);
-        var added = board.AddTask(new AddTaskRequest { Title = "gate", Acceptance = acceptance, Ready = true });
+        FleetBoard board = TestBoards.Open(_root, git);
+        FleetTask added = board.AddTask(new AddTaskRequest { Title = "gate", Acceptance = acceptance, Ready = true });
         var worktree = board.WorktreePath(added.Id);
         Directory.CreateDirectory(worktree);
-        using (var database = new FleetDbContextFactory(_root).Create())
+        using (FleetDbContext database = new FleetDbContextFactory(_root).Create())
         {
-            var entity = database.Tasks.Single(item => item.Id == added.Id);
+            TaskEntity entity = database.Tasks.Single(item => item.Id == added.Id);
             entity.Status = TaskStatus.Doing;
             entity.Worktree = worktree;
             entity.Owner = "worker";
             entity.OwnerSession = "session";
             entity.LeaseUntil = "2026-12-31T00:00:00Z";
-            foreach (var (kind, json) in Seed(scenario, git, TddSubmitGate.Criteria(acceptance)))
+            List<(string Kind, string Json)> seeds = Seed(scenario, git, TddSubmitGate.Criteria(acceptance));
+            for (var index = 0; index < seeds.Count; index++)
             {
                 database.Events.Add(new EventEntity
                 {
                     TaskId = added.Id,
                     At = FleetTime.Format(DateTimeOffset.UtcNow),
-                    Kind = kind,
+                    Kind = seeds[index].Kind,
                     Actor = "worker",
-                    DataJson = json,
+                    DataJson = seeds[index].Json,
                 });
             }
 
@@ -410,10 +411,24 @@ public sealed class TddSubmitGateTests : IDisposable
         git.Ancestors[RedSha] = 0;
         git.Ancestors[RevertSha] = 0;
         git.Ancestors[OtherRedSha] = 0;
-        var red = Record("tdd_red", "run tests", ["A.B"], "fails", RedSha);
-        var green = Record("tdd_green", "run tests", [], string.Empty, Tip);
+        (string Kind, string Json) red = Record("tdd_red", "run tests", ["A.B"], "fails", RedSha);
+        (string Kind, string Json) green = Record("tdd_green", "run tests", [], string.Empty, Tip);
         var maps = criteria.Select(item => Record("tdd_map", string.Empty, ["A.B"], item, null)).ToList();
-        var revert = Record("tdd_revert", "run tests", ["A.B"], string.Empty, RevertSha);
+        (string Kind, string Json) revert = Record("tdd_revert", "run tests", ["A.B"], string.Empty, RevertSha);
+        List<(string Kind, string Json)>? seeded =
+            SeedEarly(scenario, git, red, green)
+            ?? SeedMiddle(scenario, red, green, maps, revert)
+            ?? SeedMapping(scenario, git, red, green, maps, revert)
+            ?? SeedRevert(scenario, git, red, green, maps, revert);
+        return seeded ?? throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "unknown scenario");
+    }
+
+    private static List<(string Kind, string Json)>? SeedEarly(
+        string scenario,
+        GateGit git,
+        (string Kind, string Json) red,
+        (string Kind, string Json) green)
+    {
         switch (scenario)
         {
             case "no-evidence":
@@ -432,6 +447,20 @@ public sealed class TddSubmitGateTests : IDisposable
                 return [("tdd_red", "[]"), green];
             case "green-missing":
                 return [red];
+            default:
+                return null;
+        }
+    }
+
+    private static List<(string Kind, string Json)>? SeedMiddle(
+        string scenario,
+        (string Kind, string Json) red,
+        (string Kind, string Json) green,
+        List<(string Kind, string Json)> maps,
+        (string Kind, string Json) revert)
+    {
+        switch (scenario)
+        {
             case "green-before-red":
                 return [green, red];
             case "green-mismatch":
@@ -446,6 +475,21 @@ public sealed class TddSubmitGateTests : IDisposable
                 return [Record("tdd_red", " run tests ", ["A.B"], "fails", RedSha), Record("tdd_green", "run tests", ["Z"], string.Empty, Tip), .. maps, revert];
             case "tests-match":
                 return [Record("tdd_red", "one", ["B", " A", "A"], "fails", RedSha), Record("tdd_green", "two", ["A", "B"], string.Empty, Tip), Record("tdd_map", string.Empty, ["A"], "done", null), Record("tdd_revert", "x", ["A"], string.Empty, RevertSha)];
+            default:
+                return null;
+        }
+    }
+
+    private static List<(string Kind, string Json)>? SeedMapping(
+        string scenario,
+        GateGit git,
+        (string Kind, string Json) red,
+        (string Kind, string Json) green,
+        List<(string Kind, string Json)> maps,
+        (string Kind, string Json) revert)
+    {
+        switch (scenario)
+        {
             case "skip-reason":
                 return [Record("tdd_skip", string.Empty, [], "docs only", null)];
             case "skip-after-red":
@@ -461,6 +505,21 @@ public sealed class TddSubmitGateTests : IDisposable
                 return [red, green, .. maps];
             case "revert-unmapped-test":
                 return [red, green, .. maps, Record("tdd_revert", "run tests", ["Z"], string.Empty, RevertSha)];
+            default:
+                return null;
+        }
+    }
+
+    private static List<(string Kind, string Json)>? SeedRevert(
+        string scenario,
+        GateGit git,
+        (string Kind, string Json) red,
+        (string Kind, string Json) green,
+        List<(string Kind, string Json)> maps,
+        (string Kind, string Json) revert)
+    {
+        switch (scenario)
+        {
             case "revert-not-ancestor":
                 return [red, green, .. maps, Record("tdd_revert", "run tests", ["A.B"], string.Empty, "rev0002")];
             case "revert-without-head":
@@ -477,7 +536,7 @@ public sealed class TddSubmitGateTests : IDisposable
             case "skip-satisfies-mapping":
                 return [red, green, Record("tdd_skip", string.Empty, [], "docs only", null)];
             default:
-                throw new ArgumentOutOfRangeException(nameof(scenario), scenario, "unknown scenario");
+                return null;
         }
     }
 

@@ -18,7 +18,7 @@ public sealed class IntegrationCoverageTests
     {
         using var harness = new BoardHarness();
 
-        var result = harness.Board.Integrate();
+        IntegrationResult result = harness.Board.Integrate();
 
         Assert.Equal("nothing to integrate", result.Message);
         Assert.Empty(result.Merged);
@@ -31,7 +31,7 @@ public sealed class IntegrationCoverageTests
     {
         using var harness = new BoardHarness();
 
-        var result = harness.Board.Integrate([]);
+        IntegrationResult result = harness.Board.Integrate([]);
 
         Assert.Equal("nothing to integrate", result.Message);
     }
@@ -43,10 +43,10 @@ public sealed class IntegrationCoverageTests
         harness.CreateExistingIntegrationWorktree();
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
         harness.SeedTask("T-0002", status: TaskStatus.Ready, branch: "fleet/T-0002");
-        harness.SeedTask("T-0003", integratedAt: "2026-01-01T00:00:00Z", branch: "fleet/T-0003");
+        harness.SeedTask("T-0003", branch: "fleet/T-0003", integratedAt: "2026-01-01T00:00:00Z");
         harness.Git.RunHandler = MergeSuccess;
 
-        var result = harness.Board.Integrate(auto: true);
+        IntegrationResult result = harness.Board.Integrate(auto: true);
 
         Assert.Equal("T-0001", Assert.Single(result.Merged).Id);
         Assert.Empty(result.Conflicts);
@@ -58,11 +58,11 @@ public sealed class IntegrationCoverageTests
         using var harness = new BoardHarness();
         harness.CreateExistingIntegrationWorktree();
         harness.SeedTask("T-0001", status: TaskStatus.Ready, branch: "fleet/T-0001");
-        harness.SeedTask("T-0002", integratedAt: "2026-01-01T00:00:00Z", branch: "fleet/T-0002");
+        harness.SeedTask("T-0002", branch: "fleet/T-0002", integratedAt: "2026-01-01T00:00:00Z");
         harness.SeedTask("T-0003", branch: "fleet/T-0003");
         harness.Git.RunHandler = MergeSuccess;
 
-        var result = harness.Board.Integrate(["T-0001", "T-0002", "T-0003"]);
+        IntegrationResult result = harness.Board.Integrate(["T-0001", "T-0002", "T-0003"]);
 
         Assert.Equal("T-0003", Assert.Single(result.Merged).Id);
         Assert.Empty(result.Conflicts);
@@ -79,7 +79,7 @@ public sealed class IntegrationCoverageTests
                 ? new GitResult(0, " M README.md", string.Empty)
                 : new GitResult(0, string.Empty, string.Empty);
 
-        var exception = Assert.Throws<FleetException>(() => harness.Board.Integrate(["T-0001"]));
+        FleetException exception = Assert.Throws<FleetException>(() => harness.Board.Integrate(["T-0001"]));
 
         Assert.Equal("integration_error", exception.Code);
         Assert.Contains("is dirty", exception.Message, StringComparison.Ordinal);
@@ -98,15 +98,15 @@ public sealed class IntegrationCoverageTests
         harness.Git.RunHandler = ConflictGit;
 
         // Act
-        var result = harness.Board.Integrate(["T-0001"], promote: true);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], promote: true);
 
         // Assert
-        var conflict = Assert.Single(result.Conflicts);
+        IntegrationConflict conflict = Assert.Single(result.Conflicts);
         Assert.Equal("T-0001", conflict.Id);
         Assert.Equal(["src/a.cs", "src/b.cs"], conflict.Files);
         Assert.Null(result.Test);
         Assert.Null(result.Promoted);
-        var task = harness.Board.GetTask("T-0001");
+        FleetTask task = harness.Board.GetTask("T-0001");
         Assert.Equal(TaskStatus.Blocked, task.Status);
         Assert.Contains("merge conflict: src/a.cs, src/b.cs", task.BlockedReason, StringComparison.Ordinal);
     }
@@ -124,12 +124,12 @@ public sealed class IntegrationCoverageTests
         harness.Git.RunHandler = ConflictGit;
 
         // Act
-        var result = harness.Board.Integrate(["T-0001"], promote: true, actor: "tester");
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], promote: true, actor: "tester");
 
         // Assert
-        var conflict = Assert.Single(result.Conflicts);
+        IntegrationConflict conflict = Assert.Single(result.Conflicts);
         Assert.NotNull(conflict.Resolver);
-        var resolver = harness.Board.GetTask(conflict.Resolver!);
+        FleetTask resolver = harness.Board.GetTask(conflict.Resolver!);
         Assert.Equal("Resolve integration conflict for T-0001: conflicting task", resolver.Title);
         Assert.Equal(TaskStatus.Ready, resolver.Status);
         Assert.Equal("T-0001", resolver.ParentId);
@@ -155,10 +155,10 @@ public sealed class IntegrationCoverageTests
         harness.Git.RunHandler = UnknownConflictGit;
 
         // Act
-        var result = harness.Board.Integrate(["T-0001"], createConflictTasks: false);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], createConflictTasks: false);
 
         // Assert
-        var conflict = Assert.Single(result.Conflicts);
+        IntegrationConflict conflict = Assert.Single(result.Conflicts);
         Assert.Null(conflict.Resolver);
         Assert.Empty(conflict.Files!);
         Assert.Contains("merge conflict: unknown files", harness.Board.GetTask("T-0001").BlockedReason, StringComparison.Ordinal);
@@ -177,10 +177,10 @@ public sealed class IntegrationCoverageTests
         harness.Git.RunHandler = UnknownConflictGit;
 
         // Act
-        var withResolver = harness.Board.Integrate(["T-0001"], createConflictTasks: true);
+        IntegrationResult withResolver = harness.Board.Integrate(["T-0001"], createConflictTasks: true);
 
         // Assert
-        var resolved = Assert.Single(withResolver.Conflicts);
+        IntegrationConflict resolved = Assert.Single(withResolver.Conflicts);
         Assert.NotNull(resolved.Resolver);
         Assert.Empty(resolved.Files!);
         Assert.Contains("Conflicted files: unknown", harness.Board.GetTask(resolved.Resolver!).Body, StringComparison.Ordinal);
@@ -194,9 +194,9 @@ public sealed class IntegrationCoverageTests
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
         harness.Git.RefExistsHandler = static (_, _) => false;
 
-        var result = harness.Board.Integrate(["T-0001"]);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"]);
 
-        var conflict = Assert.Single(result.Conflicts);
+        IntegrationConflict conflict = Assert.Single(result.Conflicts);
         Assert.Equal("T-0001", conflict.Id);
         Assert.Equal("integration branch fleet/T-0001 is missing", conflict.Reason);
         Assert.Null(conflict.Files);
@@ -217,7 +217,7 @@ public sealed class IntegrationCoverageTests
         };
         harness.Git.RunHandler = MergeSuccess;
 
-        var result = harness.Board.Integrate(["T-0001"]);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"]);
 
         Assert.Single(result.Merged);
         Assert.Equal("fleet/T-0001", reference);
@@ -231,7 +231,7 @@ public sealed class IntegrationCoverageTests
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
         harness.Git.RunHandler = MergeSuccess;
 
-        var result = harness.Board.Integrate(["T-0001"]);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"]);
 
         Assert.Equal(harness.IntegrationPath, result.IntegrationWorktree);
         Assert.Single(result.Merged);
@@ -245,7 +245,7 @@ public sealed class IntegrationCoverageTests
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
         harness.Git.BranchExistsHandler = static (_, _) => false;
 
-        var exception = Assert.Throws<FleetException>(() => harness.Board.Integrate(["T-0001"]));
+        FleetException exception = Assert.Throws<FleetException>(() => harness.Board.Integrate(["T-0001"]));
 
         Assert.Equal("integration_error", exception.Code);
         Assert.Contains("branch fleet/integration is missing", exception.Message, StringComparison.Ordinal);
@@ -258,7 +258,7 @@ public sealed class IntegrationCoverageTests
         Directory.CreateDirectory(directoryHarness.IntegrationPath);
         directoryHarness.SeedTask("T-0001", branch: "fleet/T-0001");
 
-        var directoryException = Assert.Throws<FleetException>(
+        FleetException directoryException = Assert.Throws<FleetException>(
             () => directoryHarness.Board.Integrate(["T-0001"]));
         Assert.Contains("is not a worktree", directoryException.Message, StringComparison.Ordinal);
 
@@ -267,7 +267,7 @@ public sealed class IntegrationCoverageTests
         File.WriteAllText(fileHarness.IntegrationPath, "not a worktree");
         fileHarness.SeedTask("T-0001", branch: "fleet/T-0001");
 
-        var fileException = Assert.Throws<FleetException>(
+        FleetException fileException = Assert.Throws<FleetException>(
             () => fileHarness.Board.Integrate(["T-0001"]));
         Assert.Contains("is not a worktree", fileException.Message, StringComparison.Ordinal);
     }
@@ -282,7 +282,7 @@ public sealed class IntegrationCoverageTests
             ? new GitResult(0, string.Empty, string.Empty)
             : MergeSuccess(root, arguments);
 
-        var result = harness.Board.Integrate(["T-0001"]);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"]);
 
         Assert.Single(result.Merged);
         Assert.Contains(
@@ -359,7 +359,7 @@ public sealed class IntegrationCoverageTests
             ? new GitResult(1, string.Empty, "add failed")
             : MergeSuccess(root, arguments);
 
-        var exception = Assert.Throws<FleetException>(() => harness.Board.Integrate(["T-0001"]));
+        FleetException exception = Assert.Throws<FleetException>(() => harness.Board.Integrate(["T-0001"]));
 
         Assert.Equal("integration_error", exception.Code);
         Assert.Contains("cannot create integration worktree: add failed", exception.Message, StringComparison.Ordinal);
@@ -374,11 +374,11 @@ public sealed class IntegrationCoverageTests
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
         harness.Git.RunHandler = MergeSuccess;
 
-        var result = harness.Board.Integrate(["T-0001"], runTest: "dotnet test");
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], runTest: "dotnet test");
 
         Assert.NotNull(result.Test);
         Assert.Equal(7, result.Test!.ExitCode);
-        var call = Assert.Single(process.ShellCalls);
+        ShellRunCall call = Assert.Single(process.ShellCalls);
         Assert.Equal("dotnet test", call.Command);
         Assert.Equal(harness.IntegrationPath, call.WorkingDirectory);
         Assert.Equal(120_000, call.TimeoutMilliseconds);
@@ -392,7 +392,7 @@ public sealed class IntegrationCoverageTests
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
         harness.Git.RunHandler = MergeSuccess;
 
-        var result = harness.Board.Integrate(["T-0001"], runTest: "printf abcdefghij");
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], runTest: "printf abcdefghij");
 
         Assert.NotNull(result.Test);
         Assert.Equal(0, result.Test!.ExitCode);
@@ -407,7 +407,7 @@ public sealed class IntegrationCoverageTests
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
         harness.Git.RunHandler = MergeSuccess;
 
-        var result = harness.Board.Integrate(["T-0001"]);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"]);
 
         Assert.NotNull(result.Test);
         Assert.Equal("printf ok", result.Test!.Command);
@@ -423,7 +423,7 @@ public sealed class IntegrationCoverageTests
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
         harness.Git.RunHandler = MergeSuccess;
 
-        var result = harness.Board.Integrate(["T-0001"]);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"]);
 
         Assert.Single(result.Merged);
         Assert.Null(result.Test);
@@ -437,7 +437,7 @@ public sealed class IntegrationCoverageTests
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
         harness.Git.RunHandler = MergeSuccess;
 
-        var result = harness.Board.Integrate(["T-0001"], runTest: "exit 7", promote: true);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], runTest: "exit 7", promote: true);
 
         Assert.NotNull(result.Test);
         Assert.Equal(7, result.Test!.ExitCode);
@@ -453,7 +453,7 @@ public sealed class IntegrationCoverageTests
         harness.Git.RunHandler = PromotionSuccess("promoted-sha");
         harness.Git.CurrentBranchHandler = static _ => "main";
 
-        var result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
 
         Assert.NotNull(result.Promoted);
         Assert.True(result.Promoted!.Ok);
@@ -471,7 +471,7 @@ public sealed class IntegrationCoverageTests
         harness.Git.RunHandler = PromotionSuccess("develop-sha");
         harness.Git.CurrentBranchHandler = static _ => "develop";
 
-        var result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
 
         Assert.NotNull(result.Promoted);
         Assert.True(result.Promoted!.Ok);
@@ -490,7 +490,7 @@ public sealed class IntegrationCoverageTests
         harness.Git.RunHandler = PromotionSuccess("main-sha");
         harness.Git.CurrentBranchHandler = static _ => "main";
 
-        var result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
 
         Assert.NotNull(result.Promoted);
         Assert.True(result.Promoted!.Ok);
@@ -505,7 +505,7 @@ public sealed class IntegrationCoverageTests
         harness.Git.RunHandler = MergeSuccess;
         harness.Git.CurrentBranchHandler = static _ => "feature";
 
-        var result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
 
         Assert.NotNull(result.Promoted);
         Assert.False(result.Promoted!.Ok);
@@ -521,7 +521,7 @@ public sealed class IntegrationCoverageTests
         harness.Git.RunHandler = MergeSuccess;
         harness.Git.CurrentBranchHandler = static _ => null;
 
-        var result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
 
         Assert.NotNull(result.Promoted);
         Assert.False(result.Promoted!.Ok);
@@ -539,7 +539,7 @@ public sealed class IntegrationCoverageTests
             : MergeSuccess(root, arguments);
         harness.Git.CurrentBranchHandler = static _ => "main";
 
-        var result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
 
         Assert.NotNull(result.Promoted);
         Assert.False(result.Promoted!.Ok);
@@ -552,7 +552,7 @@ public sealed class IntegrationCoverageTests
         using var harness = new BoardHarness(config => config.AutoPromoteLocal = true);
         harness.CreateExistingIntegrationWorktree();
         harness.SeedTask("T-0001", branch: "fleet/T-0001");
-        harness.Git.RunHandler = (root, arguments) => arguments[0] switch
+        harness.Git.RunHandler = (_, arguments) => arguments[0] switch
         {
             "merge" when arguments[1] == "--no-ff" => new GitResult(0, string.Empty, string.Empty),
             "merge" when arguments[1] == "--ff-only" => new GitResult(1, string.Empty, "would overwrite local changes"),
@@ -562,7 +562,7 @@ public sealed class IntegrationCoverageTests
         };
         harness.Git.CurrentBranchHandler = static _ => "main";
 
-        var result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
+        IntegrationResult result = harness.Board.Integrate(["T-0001"], runTest: "exit 0");
 
         Assert.NotNull(result.Promoted);
         Assert.False(result.Promoted!.Ok);
@@ -585,7 +585,7 @@ public sealed class IntegrationCoverageTests
             branch: "fleet/T-0000",
             blockedReason: "merge conflict: README.md");
         harness.SeedTask("T-0001", branch: "fleet/T-0001", parentId: "T-0000");
-        harness.Git.RunHandler = (root, arguments) => arguments[0] switch
+        harness.Git.RunHandler = (_, arguments) => arguments[0] switch
         {
             "merge-base" => new GitResult(0, string.Empty, string.Empty),
             "rev-parse" => new GitResult(0, "resolver-sha", string.Empty),
@@ -593,11 +593,11 @@ public sealed class IntegrationCoverageTests
         };
 
         // Act
-        var result = harness.Board.Integrate(["T-0001"]);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"]);
 
         // Assert
         Assert.Equal("resolver-sha", Assert.Single(result.Merged).Sha);
-        var parent = harness.ReadTask("T-0000")!;
+        TaskEntity parent = harness.ReadTask("T-0000")!;
         Assert.Equal(TaskStatus.Done, parent.Status);
         Assert.Equal("resolver-sha", parent.IntegrationSha);
         Assert.Null(parent.BlockedReason);
@@ -653,11 +653,11 @@ public sealed class IntegrationCoverageTests
             : MergeSuccess(root, arguments);
 
         // Act
-        var result = harness.Board.Integrate(["T-0001"]);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"]);
 
         // Assert
         Assert.Single(result.Merged);
-        var parent = harness.ReadTask("T-0000")!;
+        TaskEntity parent = harness.ReadTask("T-0000")!;
         Assert.Equal(TaskStatus.Blocked, parent.Status);
         Assert.Equal("merge conflict: README.md", parent.BlockedReason);
         Assert.Null(parent.IntegrationSha);
@@ -681,7 +681,7 @@ public sealed class IntegrationCoverageTests
         harness.Git.RunHandler = MergeSuccess;
 
         // Act
-        var result = harness.Board.Integrate(["T-0001", "T-0003", "T-0005"]);
+        IntegrationResult result = harness.Board.Integrate(["T-0001", "T-0003", "T-0005"]);
 
         // Assert
         Assert.Equal(3, result.Merged.Count);
@@ -705,7 +705,7 @@ public sealed class IntegrationCoverageTests
             : MergeSuccess(root, arguments);
 
         // Act
-        var result = harness.Board.Integrate(["T-0001"]);
+        IntegrationResult result = harness.Board.Integrate(["T-0001"]);
 
         // Assert
         Assert.Equal(string.Empty, Assert.Single(result.Merged).Sha);
@@ -720,7 +720,7 @@ public sealed class IntegrationCoverageTests
         var worktree = Path.Combine("worktrees", "T-0001");
 
         // Act
-        var step = GcPlanner.Decide(
+        GcStep step = GcPlanner.Decide(
             "T-0001",
             worktree,
             "fleet/T-0001",
@@ -745,7 +745,7 @@ public sealed class IntegrationCoverageTests
         var worktree = Path.Combine("worktrees", "T-0001");
 
         // Act
-        var step = GcPlanner.Decide(
+        GcStep step = GcPlanner.Decide(
             "T-0001",
             worktree,
             "fleet/T-0001",
@@ -769,7 +769,7 @@ public sealed class IntegrationCoverageTests
         var worktree = Path.Combine("worktrees", "T-0001");
 
         // Act
-        var step = GcPlanner.Decide(
+        GcStep step = GcPlanner.Decide(
             "T-0001",
             worktree,
             "fleet/T-0001",
@@ -792,7 +792,7 @@ public sealed class IntegrationCoverageTests
         var worktree = Path.Combine("worktrees", "T-0001");
 
         // Act
-        var step = GcPlanner.Decide(
+        GcStep step = GcPlanner.Decide(
             "T-0001",
             worktree,
             "fleet/T-0001",
@@ -816,7 +816,7 @@ public sealed class IntegrationCoverageTests
         var worktree = Path.Combine("worktrees", "T-0001");
 
         // Act
-        var step = GcPlanner.Decide(
+        GcStep step = GcPlanner.Decide(
             "T-0001",
             worktree,
             "fleet/T-0001",
@@ -838,7 +838,7 @@ public sealed class IntegrationCoverageTests
     {
         // Arrange
         var worktree = Path.Combine("worktrees", "T-0001");
-        var step = GcPlanner.Decide(
+        GcStep step = GcPlanner.Decide(
             "T-0001",
             worktree,
             "fleet/T-0001",
@@ -848,7 +848,7 @@ public sealed class IntegrationCoverageTests
             dryRun: false);
 
         // Act
-        var outcome = GcPlanner.AfterRemoval(step, new GitResult(1, string.Empty, "cannot remove"));
+        GcStep outcome = GcPlanner.AfterRemoval(step, new GitResult(1, string.Empty, "cannot remove"));
 
         // Assert
         Assert.Equal(GcStepKind.Skip, outcome.Kind);
@@ -865,7 +865,7 @@ public sealed class IntegrationCoverageTests
         const bool log = true;
 
         // Act
-        var decision = GcPlanner.Clear(taskExists, log);
+        GcClearDecision decision = GcPlanner.Clear(taskExists, log);
 
         // Assert
         Assert.False(decision.PersistWorktree);
@@ -880,7 +880,7 @@ public sealed class IntegrationCoverageTests
         var worktree = Path.Combine("worktrees", "T-0001");
 
         // Act
-        var step = GcPlanner.Decide(
+        GcStep step = GcPlanner.Decide(
             "T-0001",
             worktree,
             branch: null,
@@ -912,20 +912,20 @@ public sealed class IntegrationCoverageTests
         harness.SeedTask("T-0001", worktree: missing, integratedAt: "2026-01-01T00:00:00Z");
         harness.SeedTask(
             "T-0002",
+            branch: "fleet/T-0002",
             worktree: dirty,
-            integratedAt: "2026-01-01T00:00:00Z",
-            branch: "fleet/T-0002");
+            integratedAt: "2026-01-01T00:00:00Z");
         harness.SeedTask("T-0003", worktree: clean, integratedAt: "2026-01-01T00:00:00Z");
         harness.SeedTask(
             "T-0004",
+            branch: "fleet/T-0004",
             worktree: failing,
-            integratedAt: "2026-01-01T00:00:00Z",
-            branch: "fleet/T-0004");
+            integratedAt: "2026-01-01T00:00:00Z");
         harness.SeedTask(
             "T-0005",
+            branch: "fleet/custom",
             worktree: deleted,
-            integratedAt: "2026-01-01T00:00:00Z",
-            branch: "fleet/custom");
+            integratedAt: "2026-01-01T00:00:00Z");
         harness.Git.RunHandler = (root, arguments) =>
         {
             if (arguments[0] == "status")
@@ -953,7 +953,7 @@ public sealed class IntegrationCoverageTests
         harness.Git.Calls.Clear();
 
         // Act
-        var result = harness.Board.GarbageCollect(actor: "tester");
+        GcResult result = harness.Board.GarbageCollect(actor: "tester");
 
         // Assert
         Assert.False(result.DryRun);
@@ -1019,7 +1019,7 @@ public sealed class IntegrationCoverageTests
         var worktree = repo.CreateWorktree(branch);
         var git = new SystemGitProbe();
         var adapter = new GcGitAdapter(git, repo.Root);
-        var step = GcPlanner.Decide(
+        GcStep step = GcPlanner.Decide(
             "T-0001",
             worktree,
             branch,
@@ -1029,7 +1029,7 @@ public sealed class IntegrationCoverageTests
             dryRun: false);
 
         // Act
-        var result = adapter.RemoveWorktreeAndBranch(step);
+        GitResult result = adapter.RemoveWorktreeAndBranch(step);
 
         // Assert
         Assert.Equal(0, result.ExitCode);
@@ -1060,7 +1060,7 @@ public sealed class IntegrationCoverageTests
     };
 
     private static Func<string, IReadOnlyList<string>, GitResult> PromotionSuccess(string sha) =>
-        (root, arguments) => arguments[0] switch
+        (_, arguments) => arguments[0] switch
         {
             "merge" when arguments[1] == "--no-ff" => new GitResult(0, string.Empty, string.Empty),
             "merge" when arguments[1] == "--ff-only" => new GitResult(0, string.Empty, string.Empty),
@@ -1091,7 +1091,7 @@ public sealed class IntegrationCoverageTests
             configure?.Invoke(Config);
             _factory = new FleetDbContextFactory(Root, create: true);
             _factory.EnsureCreated();
-            using (var database = _factory.Create())
+            using (FleetDbContext database = _factory.Create())
             {
                 database.SetMeta("next_task", "9000");
                 database.SetMeta("current_iteration", "1");
@@ -1136,7 +1136,7 @@ public sealed class IntegrationCoverageTests
             string? blockedReason = null,
             string title = "task")
         {
-            using var database = _factory.Create();
+            using FleetDbContext database = _factory.Create();
             database.Tasks.Add(new TaskEntity
             {
                 Id = id,
@@ -1163,13 +1163,13 @@ public sealed class IntegrationCoverageTests
 
         public TaskEntity? ReadTask(string id)
         {
-            using var database = _factory.Create();
+            using FleetDbContext database = _factory.Create();
             return database.Tasks.AsNoTracking().SingleOrDefault(task => task.Id == id);
         }
 
         public string[] ReadEventLog(string taskId)
         {
-            using var database = _factory.Create();
+            using FleetDbContext database = _factory.Create();
             return database.Events
                 .AsNoTracking()
                 .Where(item => item.TaskId == taskId)
@@ -1180,8 +1180,8 @@ public sealed class IntegrationCoverageTests
 
         public void DeleteTask(string id)
         {
-            using var database = _factory.Create();
-            var entity = database.Tasks.SingleOrDefault(task => task.Id == id);
+            using FleetDbContext database = _factory.Create();
+            TaskEntity? entity = database.Tasks.SingleOrDefault(task => task.Id == id);
             if (entity is null)
             {
                 return;
@@ -1193,7 +1193,7 @@ public sealed class IntegrationCoverageTests
 
         public void SetMeta(string key, string value)
         {
-            using var database = _factory.Create();
+            using FleetDbContext database = _factory.Create();
             database.SetMeta(key, value);
             database.SaveChanges();
         }
@@ -1258,7 +1258,7 @@ public sealed class IntegrationCoverageTests
 
         public string? Out(string root, IReadOnlyList<string> arguments, string? fallback = null)
         {
-            var result = Run(root, [.. arguments]);
+            GitResult result = Run(root, [.. arguments]);
             return result.ExitCode == 0 ? result.StdOut : fallback;
         }
 
@@ -1355,7 +1355,7 @@ public sealed class ConflictResolverFactoryTests
         string expectedFiles)
     {
         // Arrange
-        var task = NewTask("T-0001", title: "conflicting task", branch: branch, priority: 70);
+        FleetTask task = NewTask("T-0001", title: "conflicting task", branch: branch, priority: 70);
         var expectedBody = $"""
             Integration of `{expectedBranch}` into `fleet/integration` conflicted.
 
@@ -1366,7 +1366,7 @@ public sealed class ConflictResolverFactoryTests
             """;
 
         // Act
-        var request = ConflictResolverFactory.CreateTask(
+        AddTaskRequest request = ConflictResolverFactory.CreateTask(
             task,
             integrationBranch: "fleet/integration",
             integrationPath: "integration-wt",
@@ -1400,7 +1400,7 @@ public sealed class ConflictResolverFactoryTests
     public void TaskBranchUsesTaskBranchOrConventionalFallback(string? branch, string expected)
     {
         // Arrange
-        var task = NewTask("T-0001", branch: branch);
+        FleetTask task = NewTask("T-0001", branch: branch);
 
         // Act
         var actual = ConflictResolverFactory.TaskBranch(task);
@@ -1437,7 +1437,7 @@ public sealed class ConflictResolverFactoryTests
         string? expected)
     {
         // Arrange
-        var parent = hasParent ? NewTask("T-0000", branch: branch) : null;
+        FleetTask? parent = hasParent ? NewTask("T-0000", branch: branch) : null;
 
         // Act
         var actual = ConflictResolverFactory.ParentBranch(parent);
@@ -1461,7 +1461,7 @@ public sealed class ConflictResolverFactoryTests
         bool expected)
     {
         // Arrange
-        var parent = hasParent
+        FleetTask? parent = hasParent
             ? NewTask("T-0000", status: status, blockedReason: blockedReason)
             : null;
 
@@ -1487,7 +1487,7 @@ public sealed class ConflictResolverFactoryTests
         bool expected)
     {
         // Arrange
-        var parent = hasParent
+        FleetTask? parent = hasParent
             ? NewTask("T-0000", status: status, blockedReason: blockedReason)
             : null;
 
