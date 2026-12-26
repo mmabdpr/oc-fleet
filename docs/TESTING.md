@@ -446,20 +446,13 @@ via the VM runner.
   return actions or the TUI help dialog. Label-source unit tests now assert the
   canonical visible text and reject deprecated aliases, the GUI layout analyzer
   rejects wrapped column header controls (`column-header-wrap`), and the
-  real-host visual suite covers the orchestrator open and return actions in both
-  the GUI and TUI, the TUI help dialog, and every changed baseline. The browser
-  fixture enables the orchestrator actions only through the explicit
+  real-host visual suite covers the GUI Fleet actions menu, the absence of loop
+  and orchestrator toolbar buttons, the TUI orchestrator open and return
+  actions, the TUI help dialog, and every changed baseline. The browser fixture
+  enables the loop session and orchestrator parent only through the explicit
   `loop=orchestrator-open` and `loop=orchestrator-return` parameters while the
   default loop reply stays idle; the TUI fixture uses the matching
   `TUI_HOST_SCENARIO` values.
-- **Selected-VM suite status.** On the current integration branch the
-  selected-VM visual suite passes 139 tests, the end-to-end suite passes 685
-  tests, and the full coverage suite passes all 3608 tests with 100 percent
-  statement, branch, function, and line coverage. The earlier six GUI
-  presentation regression cases for board-row scrolling and column-height
-  behavior are fixed on the integration branch, so the end-to-end and coverage
-  suites no longer carry a known failure exception. The host headless gates
-  also remain at 100 percent coverage.
 
 ## Before and after screenshots for visual bugs
 

@@ -68,8 +68,10 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   the shell a definite viewport-bounded height so the sidebar and board dialog
   flex into the space below the command bar; taller windows keep their existing
   sizing. The loop parameters
-  return a running loop session with an orchestrator parent for the open and
-  return actions; the default loop reply stays idle. It emulates CSS box
+  return a running loop session with an orchestrator parent so the GUI
+  scenarios prove the toolbar has no loop or orchestrator buttons while the
+  Fleet actions menu still offers the orchestrator entry; the default loop
+  reply stays idle. It emulates CSS box
   layout but does not measure host fonts, so font metrics and text height are
   excluded from baseline geometry. It exposes `dismissDialog()` for host
   dismissal tests and never calls the task dialog callback from `Dialog.Close()`.
@@ -108,8 +110,8 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
   aliases.
 - GUI actions and menus: captured evidence scenarios cover Fleet actions, the
   rules menu, the rule kind picker, the workspace context dialog, and the
-  orchestrator open and return actions, each asserting no layout violations and
-  canonical labels.
+  loop-parent scenarios asserting the toolbar keeps no loop or orchestrator
+  buttons, each asserting no layout violations and canonical labels.
 - TUI: 150x45 populated panel, empty, loading, error, blocked, open sort dialog,
   orchestrator open and return actions, and the TUI help dialog; narrow 80x50
   panel and 150x45 popup populated only.

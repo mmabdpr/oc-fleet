@@ -385,8 +385,6 @@ const controls: readonly ControlCase[] = [
         model: boardModelFor({ tagFilters: { board: [], lanes: { ready: ["core"] } } }),
         derivedArgs: ["ready"],
     },
-    { key: "fleet-open-loop", handler: "openLoop" },
-    { key: "fleet-open-orchestrator", handler: "openOrchestrator" },
     { key: "fleet-sort-link", handler: "toggleSync" },
     { key: "fleet-clear-filter", handler: "clearFilter", model: boardModelFor({ filter: "worker" }) },
     { key: "fleet-sort-ready", handler: "chooseSort", derivedArgs: ["ready"] },
@@ -1167,7 +1165,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
                 assert.equal(node?.props.pad, 2)
                 assert.equal(findUiNode(rendered.node, `fleet-column-header-${column.id}`)?.props.wrap, true)
                 assert.equal(findUiNode(rendered.node, `fleet-column-header-${column.id}`)?.props.minW, 0)
-                assert.equal(findUiNode(rendered.node, `fleet-column-header-${column.id}`)?.props.gap, 0)
+                assert.equal(findUiNode(rendered.node, `fleet-column-header-${column.id}`)?.props.gap, 2)
             }
             assert.equal(findUiNode(rendered.node, "fleet-card-T-0001")?.props.w, "full")
             assert.equal(findUiNode(rendered.node, "fleet-card-T-0001")?.props.minW, 0)
@@ -1639,7 +1637,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-directory")?.props.size, 12)
             assert.equal(findUiNode(rendered.node, "fleet-counts")?.props.size, 12)
             assert.equal(findUiNode(rendered.node, "fleet-counts")?.props.color, "text-base")
-            assert.equal(findUiNode(rendered.node, "fleet-column-title-ready")?.props.size, 11)
+            assert.equal(findUiNode(rendered.node, "fleet-column-title-ready")?.props.size, 10)
             assert.equal(findUiNode(rendered.node, "fleet-column-title-ready")?.props.weight, 600)
             assert.equal(findUiNode(rendered.node, "fleet-column-count-ready")?.props.size, 12)
             assert.equal(findUiNode(rendered.node, "fleet-card-id-T-0001")?.props.size, 12)
@@ -1657,7 +1655,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const { handlers } = createRecorder()
 
             // Act
-            const rendered = subject.render(boardModelFor({ loop: null }), handlers)
+            const rendered = subject.render(boardModel, handlers)
 
             // Assert
             const actions = findUiNode(rendered.node, "fleet-actions")
@@ -1757,7 +1755,7 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
-        name: "renders the open orchestrator action for a loop parent outside the current session",
+        name: "keeps loop and orchestrator actions out of the toolbar for a loop parent outside the current session",
         run(_t, subject) {
             // Arrange
             const { handlers } = createRecorder()
@@ -1770,12 +1768,26 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const rendered = subject.render(model, handlers)
 
             // Assert
-            assert.equal(findUiNode(rendered.node, "fleet-open-loop")?.props.text, "Open loop")
-            assert.equal(findUiNode(rendered.node, "fleet-open-orchestrator")?.props.text, "Open orchestrator")
+            const actions = findUiNode(rendered.node, "fleet-actions")
+            const buttons = actions ? buttonNodes(actions) : []
+            assert.deepEqual(
+                buttons.map((button) => button.props.key),
+                [
+                    "fleet-refresh",
+                    "fleet-switch-view",
+                    "fleet-run",
+                    "fleet-pause",
+                    "fleet-add",
+                    "fleet-fleet-actions",
+                    "fleet-search",
+                ],
+            )
+            assert.equal(findUiNode(rendered.node, "fleet-open-loop"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-open-orchestrator"), undefined)
         },
     },
     {
-        name: "renders the return to orchestrator action inside the loop session",
+        name: "keeps loop and orchestrator actions out of the toolbar inside the Fleet loop",
         run(_t, subject) {
             // Arrange
             const { handlers } = createRecorder()
@@ -1788,7 +1800,22 @@ const cases: ContractCase<BoardUiSubject>[] = [
             const rendered = subject.render(model, handlers)
 
             // Assert
-            assert.equal(findUiNode(rendered.node, "fleet-open-orchestrator")?.props.text, "Return to orchestrator")
+            const actions = findUiNode(rendered.node, "fleet-actions")
+            const buttons = actions ? buttonNodes(actions) : []
+            assert.deepEqual(
+                buttons.map((button) => button.props.key),
+                [
+                    "fleet-refresh",
+                    "fleet-switch-view",
+                    "fleet-run",
+                    "fleet-pause",
+                    "fleet-add",
+                    "fleet-fleet-actions",
+                    "fleet-search",
+                ],
+            )
+            assert.equal(findUiNode(rendered.node, "fleet-open-loop"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-open-orchestrator"), undefined)
         },
     },
 ]

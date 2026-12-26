@@ -727,6 +727,7 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(analyzeGuiLayout(capture.geometry)).toEqual([])
             expect(await wideHost.text("host-select-title")).toBe("Fleet actions")
             expect(await wideHost.text("host-select-option-0")).toBe("Workspace context")
+            expect(await wideHost.text("host-select-option-1")).toBe("Open loop")
             expect(await wideHost.text("host-select-option-2")).toBe("Orchestrator")
         },
         TEST_TIMEOUT_MS,
@@ -841,44 +842,39 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
-        "renders the Open orchestrator action for a loop parent outside the current session without layout violations",
+        "keeps loop and orchestrator actions out of the toolbar for a loop parent outside the current session",
         async () => {
             // Arrange
             const url = `${populatedServer.url}/?mode=side&loop=orchestrator-open`
 
             // Act
-            const capture = await captureGui(wideHost, url, [
-                "fleet-title",
-                "fleet-card-T-0101",
-                "fleet-open-orchestrator",
-            ])
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"])
             await recordGuiEvidence("gui-orchestrator-open", capture)
 
             // Assert
             expect(analyzeGuiLayout(capture.geometry)).toEqual([])
-            expect(await wideHost.text("fleet-open-loop")).toBe("Open loop")
-            expect(await wideHost.text("fleet-open-orchestrator")).toBe("Open orchestrator")
+            expect(await wideHost.exists("fleet-open-loop")).toBe(false)
+            expect(await wideHost.exists("fleet-open-orchestrator")).toBe(false)
+            expect(await wideHost.text("fleet-tick-line")).toContain("loop running")
         },
         TEST_TIMEOUT_MS,
     )
 
     it(
-        "renders the Return to orchestrator action inside the Fleet loop session without layout violations",
+        "keeps loop and orchestrator actions out of the toolbar inside the Fleet loop",
         async () => {
             // Arrange
             const url = `${populatedServer.url}/?mode=side&loop=orchestrator-return`
 
             // Act
-            const capture = await captureGui(wideHost, url, [
-                "fleet-title",
-                "fleet-card-T-0101",
-                "fleet-open-orchestrator",
-            ])
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"])
             await recordGuiEvidence("gui-orchestrator-return", capture)
 
             // Assert
             expect(analyzeGuiLayout(capture.geometry)).toEqual([])
-            expect(await wideHost.text("fleet-open-orchestrator")).toBe("Return to orchestrator")
+            expect(await wideHost.exists("fleet-open-loop")).toBe(false)
+            expect(await wideHost.exists("fleet-open-orchestrator")).toBe(false)
+            expect(await wideHost.text("fleet-tick-line")).toContain("loop running")
         },
         TEST_TIMEOUT_MS,
     )
@@ -1129,7 +1125,7 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
     )
 
     it(
-        "captures the Return to orchestrator action inside the Fleet loop session without layout violations",
+        "captures the Return to orchestrator action inside the Fleet loop without layout violations",
         async () => {
             // Arrange
             const options: TuiCaptureOptions = {
