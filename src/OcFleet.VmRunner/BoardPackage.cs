@@ -346,16 +346,15 @@ internal sealed partial class BoardPackage(
         {
             var path = files[index].Path;
             var relative = files[index].Relative;
-            var entry = new UstarTarEntry(TarEntryType.RegularFile, $"{stem}/{relative}")
-            {
-                DataStream = new MemoryStream(File.ReadAllBytes(path)),
-                Mode = NormalizedMode(relative),
-                ModificationTime = DateTimeOffset.FromUnixTimeSeconds(epoch),
-                Uid = 0,
-                Gid = 0,
-                UserName = string.Empty,
-                GroupName = string.Empty,
-            };
+            var entry = new UstarTarEntry(TarEntryType.RegularFile, $"{stem}/{relative}");
+            using var data = new MemoryStream(File.ReadAllBytes(path));
+            entry.DataStream = data;
+            entry.Mode = NormalizedMode(relative);
+            entry.ModificationTime = DateTimeOffset.FromUnixTimeSeconds(epoch);
+            entry.Uid = 0;
+            entry.Gid = 0;
+            entry.UserName = string.Empty;
+            entry.GroupName = string.Empty;
             writer.WriteEntry(entry);
         }
     }

@@ -77,16 +77,15 @@ internal sealed class WorkspaceTar
             foreach (var path in EnumerateFiles(root, excludeRelativePrefix))
             {
                 var relative = Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/');
-                var entry = new UstarTarEntry(TarEntryType.RegularFile, relative)
-                {
-                    DataStream = new MemoryStream(ReadFile(path)),
-                    Mode = (UnixFileMode)Convert.ToInt32(GetMode(path, isWindows), 8),
-                    ModificationTime = DateTimeOffset.UnixEpoch,
-                    Uid = 0,
-                    Gid = 0,
-                    UserName = string.Empty,
-                    GroupName = string.Empty,
-                };
+                var entry = new UstarTarEntry(TarEntryType.RegularFile, relative);
+                using var data = new MemoryStream(ReadFile(path));
+                entry.DataStream = data;
+                entry.Mode = (UnixFileMode)Convert.ToInt32(GetMode(path, isWindows), 8);
+                entry.ModificationTime = DateTimeOffset.UnixEpoch;
+                entry.Uid = 0;
+                entry.Gid = 0;
+                entry.UserName = string.Empty;
+                entry.GroupName = string.Empty;
                 writer.WriteEntry(entry);
             }
         }
