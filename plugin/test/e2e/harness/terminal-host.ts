@@ -41,6 +41,8 @@ export type TuiTerminalHostOptions = {
     forceKillMs?: number
     statePath?: string
     action?: string
+    command?: string
+    view?: "panel" | "popup"
 }
 
 export type TuiTerminalHostAdapters = {
@@ -85,6 +87,8 @@ function childEnvironment(
     statePath?: string,
     action?: string,
     scenario?: TuiHostScenario,
+    command?: string,
+    view?: "panel" | "popup",
 ): Record<string, string | undefined> {
     const env: Record<string, string | undefined> = {
         ...process.env,
@@ -99,6 +103,8 @@ function childEnvironment(
     else delete env.TUI_HOST_ACTION
     if (scenario) env.TUI_HOST_SCENARIO = scenario
     else delete env.TUI_HOST_SCENARIO
+    if (command) env.TUI_HOST_COMMAND = command
+    if (view) env.TUI_HOST_VIEW = view
     return env
 }
 
@@ -142,7 +148,16 @@ export async function launchTuiHost(
             command: bunBinary,
             args: ["--preload", "@opentui/solid/preload", fixture],
             cwd: root,
-            env: childEnvironment(cols, rows, state, options.statePath, options.action, options.scenario),
+            env: childEnvironment(
+                cols,
+                rows,
+                state,
+                options.statePath,
+                options.action,
+                options.scenario,
+                options.command,
+                options.view,
+            ),
             cols,
             rows,
         })

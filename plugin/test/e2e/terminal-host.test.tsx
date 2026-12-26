@@ -239,6 +239,37 @@ describe("terminal host orchestration (collaboration tests)", () => {
         }
     })
 
+    it("passes an initial plugin command and view to the terminal host", async () => {
+        // Arrange
+        const fakeProcess = createFakeProcess()
+        const fakeScreen = createFakeScreen()
+        let spawnOptions: TerminalSpawnOptions | undefined
+
+        // Act
+        const host = await launchTuiHost(
+            { command: "settings", view: "popup" },
+            {
+                spawnProcess: async (options) => {
+                    spawnOptions = options
+                    return fakeProcess.process
+                },
+                createScreen: (_size, writeResponse) => {
+                    fakeScreen.setResponseWriter(writeResponse)
+                    return fakeScreen.screen
+                },
+                uiExecutionGuard: permitUiExecutionGuard,
+            },
+        )
+
+        // Assert
+        try {
+            expect(spawnOptions?.env.TUI_HOST_COMMAND).toBe("settings")
+            expect(spawnOptions?.env.TUI_HOST_VIEW).toBe("popup")
+        } finally {
+            await host.dispose()
+        }
+    })
+
     it("passes the requested board fixture state to the terminal host", async () => {
         // Arrange
         const fakeProcess = createFakeProcess()

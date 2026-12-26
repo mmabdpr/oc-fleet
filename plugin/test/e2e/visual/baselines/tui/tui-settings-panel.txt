@@ -1,0 +1,43 @@
+                                                                                                                                [ host panel: panel ]
+ Fleet board  [ view: panel ]  [ close ]  /repo
+
+
+ [ tick ]  [ pause ]  [ restart loop ]
+
+ distribution ██▁▁▁▁▁   ready 3 · review 0 · blocked 0
+   Ready     ██████░░░░░░ 3
+   Review    ░░░░░░░░░░░░ 0
+   Blocked   ░░░░░░░░░░░░ 0
+   Cancelled ░░░░░░░░░░░░ 0
+ quota healthy
+ capacity unknown                                Fleet settings                                   esc
+ needs tick: no                                  Global override for architect (p/x-model) in
+                                                 global/opencode.jsonc is ignored; the fleet
+ [ refresh ] [ actions ] [ filter ] [ tags ]     config wins.
+
+ ┌────────────────────────────────┐ ┌────────    Search                                                   ┌────────────────────────────────┐ ┌───────
+ │ Backlog  Desc ↓ Last changed 3 │ │ Ready                                                               │ Review   Desc ↓ Last changed 0 │ │ Blocke
+ │┌──────────────────────────────┐│ │┌───────┃   fleet: p/a-model                                         │ —                              │ │ —
+ ││ T-0102  Backlog beta         ││ ││ T-0202    fleet-loop: p/a-model                                    │                                │ │
+ ││ P30 · S · standard           ││ ││ P30 ·     architect: p/b-model · effort high · overridden glob     │                                │ │
+ ││ backlog                      ││ ││ ready     worker: p/a-model                                        │                                │ │
+ │└──────────────────────────────┘│ │└───────    reviewer: p/b-model                                      │                                │ │
+ │┌──────────────────────────────┐│ │┌───────    verifier: p/c-model                                      │                                │ │
+ ││ T-0103  Backlog gamma with … ││ ││ T-0203    scout: p/a-model                                         │                                │ │
+ ││ P20 · S · standard · @coord… ││ ││ P20 ·     primary: p/b-model · effort medium                       │                                │ │
+ ││ #42-with-a-very-long-sync-r… ││ ││ ready     secondary: p/b-model · effort low                        │                                │ │
+ ││ owner coordinator-with-a-lo… ││ │└───────    fallback: p/c-model · effort low                         │                                │ │
+ │└──────────────────────────────┘│ │┌───────    Recover loop the live Fleet loop uses p/old-model bu     │                                │ │
+ │┌──────────────────────────────┐│ ││ T-0201    Restart Fleet loop                                       │                                │ │
+ ││ T-0101  Backlog alpha        ││ ││ P10 ·                                                              │                                │ │
+ ││ P10 · S · standard           ││ ││ ready                        ││ │                                │ │                                │ │
+ ││ backlog                      ││ │└──────────────────────────────┘│ │                                │ │                                │ │
+ │└──────────────────────────────┘│ │                                │ │                                │ │                                │ │
+ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └────────────────────────────────┘ └───────
+
+
+
+
+ ██████████████████████████████████████████████████████████████████████████████▌
+
+ ↑↓ task · ←→ lane · enter open · a actions  r refresh/check again · / filter · v view · esc close  /fleet maintenance · /fleet sync

@@ -133,22 +133,38 @@ async function waitForFocused(host: TuiTerminalHost, label: string, timeoutMs = 
     }
 }
 
-async function runTuiScenario(scenario: string, run: (context: TuiScenarioContext) => Promise<void>): Promise<void> {
+async function runTuiScenario(
+    scenario: string,
+    run: (context: TuiScenarioContext) => Promise<void>,
+    options: { command?: string; view?: "panel" | "popup" } = {},
+): Promise<void> {
     const artifacts = createArtifacts("tui-workflow", scenario)
     const tempDirectory = mkdtempSync(join(tmpdir(), "oc-fleet-tui-workflow-"))
     const statePath = join(tempDirectory, "state.json")
     let host: TuiTerminalHost | undefined
     let failed = true
     try {
-        host = await launchTuiHost({ timeoutMs: 15000, statePath, rows: 100 })
-        await host.waitForText("Fleet board")
-        await host.waitForText("T-0102")
-        await host.waitForText("[ host panel: panel ]")
-        // Wait for the status-driven header block before locating cards so a
-        // click never uses coordinates from the pre-status loading frame.
-        await host.waitForText("needs tick: no")
-        artifacts.write("board-open.txt", host.text())
-        artifacts.log("board-open", "Fleet board opened in the real terminal host")
+        host = await launchTuiHost({
+            timeoutMs: 15000,
+            statePath,
+            rows: 100,
+            command: options.command,
+            view: options.view,
+        })
+        if (options.command) {
+            await host.waitForText("Fleet settings")
+            artifacts.write("settings-open.txt", host.text())
+            artifacts.log("settings-open", "Settings opened through the registered /fleet command")
+        } else {
+            await host.waitForText("Fleet board")
+            await host.waitForText("T-0102")
+            await host.waitForText("[ host panel: panel ]")
+            // Wait for the status-driven header block before locating cards so a
+            // click never uses coordinates from the pre-status loading frame.
+            await host.waitForText("needs tick: no")
+            artifacts.write("board-open.txt", host.text())
+            artifacts.log("board-open", "Fleet board opened in the real terminal host")
+        }
         await run({ host, statePath, artifacts })
         failed = false
     } catch (error) {
@@ -356,6 +372,136 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))(
                     artifacts.write("popup-view.txt", host.text())
                     artifacts.log("popup-view", "Fleet board switched to popup view")
                 })
+            },
+            TEST_TIMEOUT_MS,
+        )
+
+        async function runTuiSettingsJourney(scenario: string, view: "panel" | "popup", restart: boolean) {
+            await runTuiScenario(
+                scenario,
+                async ({ host, statePath, artifacts }) => {
+                    // Arrange: the registered /fleet settings command opens the menu over the board.
+                    const initial = await waitForState(statePath, (snapshot) => snapshot.tasks.length === 6)
+                    await host.waitForText("Fleet settings")
+                    await host.waitForText(view === "panel" ? "[ host panel: panel ]" : "[ host panel: fullscreen ]")
+                    expect(host.text()).toContain("fleet: p/a-model")
+                    expect(host.text()).toContain("architect: p/b-model · effort high · overridden glob")
+                    expect(host.text()).toContain("primary: p/b-model · effort medium")
+                    expect(host.text()).toContain("Recover loop")
+                    expect(host.text()).toContain("Restart Fleet loop")
+                    expect(initial.modelSelections.needs_recovery).toBe(true)
+
+                    // Act: try an invalid typed model, then save a valid effort and recover the loop.
+                    await clickText(host, "primary: p/b-model · effort medium")
+                    await host.waitForText("Change")
+                    await clickText(host, "Model")
+                    await host.waitForText("Model for primary")
+                    expect(host.text()).toContain("p/a-model")
+                    expect(host.text()).toContain("p/b-model")
+                    expect(host.text()).toContain("p/c-model")
+                    expect(host.text()).toContain("Other model…")
+                    await clickText(host, "Other model…")
+                    await host.waitForText("Model for primary")
+                    host.write("x")
+                    await host.sync()
+                    host.key("enter")
+                    await host.sync()
+
+                    // Assert: the rejection reason is shown and the saved state is unchanged.
+                    const rejected = await waitForState(
+                        statePath,
+                        (snapshot) =>
+                            snapshot.calls.filter((call) => call.method === "set_model_selections").length === 1,
+                    )
+                    expect(rejected.modelSelections.roles.find((role) => role.role === "primary")).toMatchObject({
+                        model: "p/b-model",
+                        effort: "medium",
+                    })
+                    expect(rejected.calls.find((call) => call.method === "set_model_selections")?.params).toEqual({
+                        models: { primary: "p/b-modelx" },
+                    })
+                    await host.waitForText("Fleet settings")
+                    expect(host.text()).toContain("Settings not saved")
+                    expect(host.text()).toContain("not in the model catalog")
+                    artifacts.write("settings-invalid.txt", host.text())
+                    artifacts.log("settings-invalid", "Invalid model rejected with the engine reason")
+
+                    await clickText(host, "primary: p/b-model · effort medium")
+                    await host.waitForText("Change")
+                    await clickText(host, "Effort")
+                    await host.waitForText("Effort for primary")
+                    expect(host.text()).toContain("low")
+                    expect(host.text()).toContain("medium")
+                    expect(host.text()).toContain("high")
+                    expect(host.text()).toContain("Default")
+                    await clickText(host, "high")
+                    await host.waitForText("Loop recovery needed")
+                    expect(host.text()).toContain("Apply the configured models now?")
+                    await clickText(host, "Recover")
+                    const recovered = await waitForState(statePath, (snapshot) =>
+                        snapshot.calls.some((call) => call.method === "model_recover"),
+                    )
+                    expect(recovered.modelSelections.needs_recovery).toBe(false)
+                    expect(recovered.modelSelections.roles.find((role) => role.role === "primary")).toMatchObject({
+                        model: "p/b-model",
+                        effort: "high",
+                    })
+                    await host.waitForText("Fleet settings")
+                    await host.waitForTextGone("Recover loop")
+                    expect(host.text()).not.toContain("Loop recovery needed")
+                    artifacts.write("settings-recovered.txt", host.text())
+                    artifacts.log("settings-recovered", "Loop recovery applied from the settings flow")
+
+                    if (restart) {
+                        await clickText(host, "Restart Fleet loop")
+                        await host.waitForText("Restart loop")
+                        expect(host.text()).toContain("Replace the live Fleet loop with a fresh one?")
+                        await clickText(host, "Confirm")
+                        await waitForState(statePath, (snapshot) =>
+                            snapshot.calls.some((call) => call.method === "loop_restart"),
+                        )
+                        await host.waitForText("Fleet settings")
+                    }
+
+                    await clickText(host, "worker: p/a-model")
+                    await host.waitForText("Model for worker")
+                    await clickText(host, "p/c-model")
+                    const saved = await waitForState(
+                        statePath,
+                        (snapshot) =>
+                            snapshot.modelSelections.roles.find((role) => role.role === "worker")?.model ===
+                            "p/c-model",
+                    )
+                    expect(
+                        saved.calls.filter((call) => call.method === "set_model_selections").map((call) => call.params),
+                    ).toEqual([
+                        { models: { primary: "p/b-modelx" } },
+                        { efforts: { primary: "high" } },
+                        { models: { worker: "p/c-model" } },
+                    ])
+                    expect(saved.calls.filter((call) => call.method === "model_recover")).toHaveLength(1)
+                    expect(saved.calls.filter((call) => call.method === "loop_restart")).toHaveLength(restart ? 1 : 0)
+                    await host.waitForText("Fleet settings")
+                    await host.waitForText("worker: p/c-model")
+                    artifacts.write("settings-updated.txt", host.text())
+                    artifacts.log("settings-updated", "Valid worker model saved through the engine operation")
+                },
+                { command: "settings", view },
+            )
+        }
+
+        it(
+            "opens settings in the panel layout, shows effective values, rejects an invalid model, and recovers the loop",
+            async () => {
+                await runTuiSettingsJourney("settings-panel", "panel", false)
+            },
+            TEST_TIMEOUT_MS,
+        )
+
+        it(
+            "opens settings in the popup layout, shows effective values, rejects an invalid model, recovers and restarts the loop",
+            async () => {
+                await runTuiSettingsJourney("settings-popup", "popup", true)
             },
             TEST_TIMEOUT_MS,
         )

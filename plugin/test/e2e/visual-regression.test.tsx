@@ -175,8 +175,9 @@ async function waitForGuiText(host: DesktopGuiHost, key: string, expected: strin
 async function openGlossaryFromFleetActions(host: DesktopGuiHost, server: PluginHostServer): Promise<void> {
     await host.clickKey("fleet-fleet-actions")
     await host.waitForKey("host-select-dialog")
+    await waitForGuiText(host, "host-select-option-9", "Open glossary")
     server.clearRpcCalls()
-    await host.clickKey("host-select-option-8")
+    await host.clickKey("host-select-option-9")
     await host.waitForKey("fleet-glossary-panel")
     await host.waitForKey("fleet-glossary-term-0")
     await waitForGuiText(host, "fleet-glossary-term-0-term", "agent")
@@ -184,6 +185,26 @@ async function openGlossaryFromFleetActions(host: DesktopGuiHost, server: Plugin
 
 function expectOnlyGlossaryRpc(server: PluginHostServer): void {
     expect(server.rpcCalls()).toEqual([{ method: "call", inner: "glossary", directory: "/workspace" }])
+}
+
+async function waitForGuiTextPrefix(host: DesktopGuiHost, key: string, prefix: string): Promise<void> {
+    const deadline = Date.now() + 5000
+    let last = ""
+    while (Date.now() < deadline) {
+        last = (await host.exists(key)) ? await host.text(key) : ""
+        if (last.startsWith(prefix)) return
+        await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    throw new Error(`browser text mismatch for ${key}: expected prefix ${prefix}, got ${last}`)
+}
+
+async function openGuiSettings(host: DesktopGuiHost): Promise<void> {
+    await host.clickKey("fleet-fleet-actions")
+    await host.waitForKey("host-select-dialog")
+    await waitForGuiText(host, "host-select-title", "Fleet actions")
+    await waitForGuiText(host, "host-select-option-8", "Settings")
+    await host.clickKey("host-select-option-8")
+    await waitForGuiTextPrefix(host, "host-select-title", "Fleet settings")
 }
 
 type TuiCaptureOptions = {
@@ -194,6 +215,8 @@ type TuiCaptureOptions = {
     overlay?: boolean
     action?: string
     scenario?: TuiHostScenario
+    command?: string
+    view?: "panel" | "popup"
 }
 
 function tuiAnalysisOptions(options: TuiCaptureOptions): TuiLayoutOptions {
@@ -219,9 +242,11 @@ async function captureTui(
         scenario: options.scenario,
         timeoutMs: 15000,
         action: options.action,
+        command: options.command,
+        view: options.view,
     })
     try {
-        await host.waitForText("Fleet board")
+        if (!options.command) await host.waitForText("Fleet board")
         for (const needle of waitFor) await host.waitForText(needle)
         if (afterOpen) await afterOpen(host)
         await host.sync()
@@ -560,6 +585,26 @@ describe("Desktop Fleet GUI visual layout regression", () => {
     )
 
     it(
+        "captures the settings menu in the side layout without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], openGuiSettings)
+
+            // Assert
+            expect(await wideHost.text("host-select-title")).toContain("Fleet settings")
+            expect(await wideHost.text("host-select-option-2")).toBe(
+                "architect: p/b-model · effort high · overridden globally",
+            )
+            expect(await wideHost.text("host-select-option-10")).toBe("Recover loop")
+            await expectGuiBaseline("gui-settings-side", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
         "captures the read-only glossary dialog in the popup layout through the glossary query only",
         async () => {
             // Arrange
@@ -582,6 +627,28 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(await wideHost.text("fleet-glossary-term-0-term")).toBe("agent")
             expectOnlyGlossaryRpc(populatedServer)
             await expectGuiBaseline("gui-glossary-popup", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the settings menu in the popup layout without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=popup&width=623`
+
+            // Act
+            const capture = await captureGui(
+                wideHost,
+                url,
+                ["host-dialog-board", "fleet-title", "fleet-card-T-0101"],
+                openGuiSettings,
+            )
+
+            // Assert
+            expect(await wideHost.text("host-select-title")).toContain("Fleet settings")
+            expect(await wideHost.text("host-select-option-7")).toBe("primary: p/b-model · effort medium")
+            await expectGuiBaseline("gui-settings-popup", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -611,6 +678,28 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             )
             expectOnlyGlossaryRpc(populatedServer)
             await expectGuiBaseline("gui-glossary-inbox", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the settings menu in the Inbox layout without layout violations",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=inbox&width=360`
+
+            // Act
+            const capture = await captureGui(
+                narrowHost,
+                url,
+                ["host-dialog-board", "fleet-title", "fleet-card-T-0101"],
+                openGuiSettings,
+            )
+
+            // Assert
+            expect(await narrowHost.text("host-select-title")).toContain("Fleet settings")
+            expect(await narrowHost.text("host-select-option-10")).toBe("Recover loop")
+            await expectGuiBaseline("gui-settings-inbox", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -1081,6 +1170,49 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
 
             // Assert
             await expectTuiBaseline("tui-blocked", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the settings menu in the panel layout without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "panel",
+                overlay: true,
+                command: "settings",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["Fleet settings", "Recover loop"])
+
+            // Assert
+            await expectTuiBaseline("tui-settings-panel", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the settings menu in the popup layout without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                viewMode: "popup",
+                overlay: true,
+                command: "settings",
+                view: "popup",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["Fleet settings", "Restart Fleet loop"])
+
+            // Assert
+            await expectTuiBaseline("tui-settings-popup", frame, options)
         },
         TEST_TIMEOUT_MS,
     )

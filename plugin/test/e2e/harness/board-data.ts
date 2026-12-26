@@ -220,6 +220,132 @@ export const glossaryResponse: { terms: GlossaryFixtureTerm[] } = {
     ],
 }
 
+const MODEL_SELECTION_CATALOG = ["p/a-model", "p/b-model", "p/c-model"]
+const MODEL_EFFORT_LEVELS = ["low", "medium", "high"]
+const MODEL_EFFORT_ROLES = ["primary", "secondary", "fallback", "architect"]
+
+export type ModelSelectionConflict = { role?: string; model?: string; source_path?: string }
+
+export type ModelSelectionRole = {
+    role: string
+    model: string | null
+    effort: string | null
+    source: string
+    conflicts: ModelSelectionConflict[]
+}
+
+export type ModelSelectionView = {
+    roles: ModelSelectionRole[]
+    conflicts: ModelSelectionConflict[]
+    effort_levels: string[]
+    needs_recovery: boolean
+    recovery_hint: string | null
+}
+
+type ModelSelectionState = ModelSelectionView
+
+const initialConflict: ModelSelectionConflict = {
+    role: "architect",
+    model: "p/x-model",
+    source_path: "global/opencode.jsonc",
+}
+
+function initialModelSelections(): ModelSelectionState {
+    return {
+        roles: [
+            { role: "fleet", model: "p/a-model", effort: null, source: "fleet config", conflicts: [] },
+            { role: "fleet-loop", model: "p/a-model", effort: null, source: "fleet config", conflicts: [] },
+            {
+                role: "architect",
+                model: "p/b-model",
+                effort: "high",
+                source: "fleet config",
+                conflicts: [{ ...initialConflict }],
+            },
+            { role: "worker", model: "p/a-model", effort: null, source: "fleet config", conflicts: [] },
+            { role: "reviewer", model: "p/b-model", effort: null, source: "fleet config", conflicts: [] },
+            { role: "verifier", model: "p/c-model", effort: null, source: "fleet config", conflicts: [] },
+            { role: "scout", model: "p/a-model", effort: null, source: "fleet config", conflicts: [] },
+            { role: "primary", model: "p/b-model", effort: "medium", source: "fleet config", conflicts: [] },
+            { role: "secondary", model: "p/b-model", effort: "low", source: "fleet config", conflicts: [] },
+            { role: "fallback", model: "p/c-model", effort: "low", source: "fleet config", conflicts: [] },
+        ],
+        conflicts: [{ ...initialConflict }],
+        effort_levels: [...MODEL_EFFORT_LEVELS],
+        needs_recovery: true,
+        recovery_hint:
+            "the live Fleet loop uses p/old-model but fleet-loop resolves to p/a-model; recover the Fleet loop to retarget it",
+    }
+}
+
+function modelSelectionsView(state: ModelSelectionState): ModelSelectionView {
+    return {
+        roles: state.roles.map((item) => ({
+            ...item,
+            conflicts: item.conflicts.map((conflict) => ({ ...conflict })),
+        })),
+        conflicts: state.conflicts.map((conflict) => ({ ...conflict })),
+        effort_levels: [...state.effort_levels],
+        needs_recovery: state.needs_recovery,
+        recovery_hint: state.recovery_hint,
+    }
+}
+
+function modelSelectionRecord(value: unknown, label: string): Record<string, unknown> {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error(`${label} must be an object`)
+    }
+    return value as Record<string, unknown>
+}
+
+function isModelReference(value: unknown): value is string {
+    return typeof value === "string" && /^[^/\s#]+\/[^/\s#]+(?:#[^/\s#]+)?$/.test(value)
+}
+
+function setModelSelections(state: ModelSelectionState, params?: Record<string, unknown>): ModelSelectionView {
+    const models = params?.models
+    const efforts = params?.efforts
+    const pendingModels: Array<{ index: number; model: string }> = []
+    const pendingEfforts: Array<{ index: number; effort: string | null }> = []
+    if (models !== undefined) {
+        const entries = modelSelectionRecord(models, "models")
+        for (const [role, model] of Object.entries(entries)) {
+            const index = state.roles.findIndex((item) => item.role === role)
+            if (index < 0) throw new Error(`${role}: unknown role`)
+            if (!isModelReference(model)) {
+                throw new Error(`${role}: model ${String(model)} must be a provider/model reference`)
+            }
+            if (!MODEL_SELECTION_CATALOG.includes(model)) {
+                throw new Error(`${role}: model ${model} is not in the model catalog`)
+            }
+            pendingModels.push({ index, model })
+        }
+    }
+    if (efforts !== undefined) {
+        const entries = modelSelectionRecord(efforts, "efforts")
+        for (const [role, effort] of Object.entries(entries)) {
+            const index = state.roles.findIndex((item) => item.role === role)
+            if (index < 0) throw new Error(`${role}: unknown role`)
+            if (!MODEL_EFFORT_ROLES.includes(role)) {
+                throw new Error(`${role}: role does not accept an effort level`)
+            }
+            if (typeof effort !== "string" || (effort !== "" && !MODEL_EFFORT_LEVELS.includes(effort))) {
+                throw new Error(`${role}: effort ${String(effort)} is not a valid effort level`)
+            }
+            pendingEfforts.push({ index, effort: effort === "" ? null : effort })
+        }
+    }
+    for (const update of pendingModels) state.roles[update.index].model = update.model
+    for (const update of pendingEfforts) state.roles[update.index].effort = update.effort
+    return modelSelectionsView(state)
+}
+
+function recoverModelSelections(state: ModelSelectionState): { recovered: boolean } {
+    state.needs_recovery = false
+    state.recovery_hint = null
+    return { recovered: true }
+}
+
 const blockedTask: BoardTask = makeTask({
     id: "T-0301",
     title: "Blocked by missing approval",
@@ -436,6 +562,7 @@ export type WorkflowBoardSnapshot = {
     quota: QuotaPlan
     sync: SyncStatus
     controls: WorkflowBoardControls
+    modelSelections: ModelSelectionView
     calls: Array<{ method: string; params?: Record<string, unknown> }>
 }
 
@@ -552,6 +679,7 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
         [...initialAttachments].map(([taskId, items]) => [taskId, items.map((item) => ({ ...item }))]),
     )
     let addedAttachment = 0
+    const selections = initialModelSelections()
     const attachmentList = (taskId: string): AttachmentMetadata[] => attachments.get(taskId) ?? []
     const detail = (task: BoardTask): BoardTask & AttachmentTask => {
         const items = attachmentList(task.id).map((item) => ({ ...item }))
@@ -599,6 +727,14 @@ export function createBoardDataPort(options: BoardDataPortOptions = {}): BoardDa
                     return removeAttachment(params)
                 case "open_attachment":
                     return { content_base64: "" }
+                case "model_selections":
+                    return modelSelectionsView(selections)
+                case "set_model_selections":
+                    return setModelSelections(selections, params)
+                case "model_recover":
+                    return recoverModelSelections(selections)
+                case "loop_restart":
+                    return { action: "restarted" }
                 default:
                     return rpcResult(data, method)
             }
@@ -646,11 +782,13 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
     const state: {
         tasks: BoardTask[]
         controls: WorkflowBoardControls
+        modelSelections: ModelSelectionState
         calls: Array<{ method: string; params?: Record<string, unknown> }>
         nextTask: number
     } = {
         tasks: initialTasks,
         controls: { ticks: 0, paused: false, tickCalls: 0, pauseCalls: 0, resumeCalls: 0 },
+        modelSelections: initialModelSelections(),
         calls: [],
         nextTask: 300,
     }
@@ -665,6 +803,7 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
         quota: structuredClone(quota),
         sync: structuredClone(sync),
         controls: { ...state.controls },
+        modelSelections: modelSelectionsView(state.modelSelections),
         calls: structuredClone(state.calls),
     })
     const notify = () => {
@@ -768,6 +907,14 @@ export function createWorkflowBoardPort(onChange?: (snapshot: WorkflowBoardSnaps
                 return addTask(params ?? {})
             case "claim":
                 return claimTask(params ?? {})
+            case "model_selections":
+                return modelSelectionsView(state.modelSelections)
+            case "set_model_selections":
+                return setModelSelections(state.modelSelections, params)
+            case "model_recover":
+                return recoverModelSelections(state.modelSelections)
+            case "loop_restart":
+                return { action: "restarted" }
             default:
                 return undefined
         }
@@ -875,12 +1022,20 @@ export function createBoardFetch(port: BoardDataPort): BoardFetch {
             input?: BoardRpcInput
         }
         const payload = body.input ?? {}
-        const output = boardRpcOutput(port, method, payload)
-        if (output === undefined) return new Response(null, { status: 404 })
-        return new Response(JSON.stringify({ output }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-        })
+        try {
+            const output = boardRpcOutput(port, method, payload)
+            if (output === undefined) return new Response(null, { status: 404 })
+            return new Response(JSON.stringify({ output }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+            })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            return new Response(JSON.stringify({ error: { message }, message }), {
+                status: 500,
+                headers: { "content-type": "application/json" },
+            })
+        }
     }
 }
 

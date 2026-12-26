@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { createMemo, createSignal, getOwner, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, getOwner, onCleanup, onMount, Show } from "solid-js"
 import { createStore, produce, unwrap, type Store } from "solid-js/store"
 import { CliRenderEvents, createCliRenderer, type CliRenderer, type CliRendererFrameEvent } from "@opentui/core"
 import { render } from "@opentui/solid"
@@ -136,6 +136,8 @@ function HarnessApp(props: {
     rows: number
     initialSessionID: string
     fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+    command?: string
+    view?: string
 }) {
     const dialog = useDialog()
     const toast = useToast()
@@ -301,6 +303,13 @@ function HarnessApp(props: {
         }, 10)
         onCleanup(() => clearInterval(timer))
     }
+    onMount(() => {
+        const timer = setTimeout(() => {
+            if (props.view === "popup") keymap.dispatch("oc-fleet.view")
+            if (props.command) keymap.dispatch("oc-fleet.open", props.command)
+        }, 0)
+        owned.push(async () => clearTimeout(timer))
+    })
     const pluginValue: HostPluginContextValue = { slots: { register: registerSlot, resolved } }
     return (
         <PluginSlotProvider value={pluginValue}>
@@ -411,6 +420,8 @@ async function main() {
                                             rows={rows}
                                             initialSessionID={initialSessionID}
                                             fetchImpl={fetchImpl}
+                                            command={process.env.TUI_HOST_COMMAND}
+                                            view={process.env.TUI_HOST_VIEW}
                                         />
                                     </PanelProvider>
                                 </DialogProvider>

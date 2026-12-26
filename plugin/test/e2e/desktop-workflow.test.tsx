@@ -91,6 +91,45 @@ async function waitForCards(host: DesktopGuiHost, columnId: string, expected: st
     )
 }
 
+async function waitForSelectTitle(
+    host: DesktopGuiHost,
+    predicate: (title: string) => boolean,
+    timeoutMs = 5000,
+): Promise<string> {
+    return waitUntil(
+        async () => ((await host.exists("host-select-title")) ? host.text("host-select-title") : ""),
+        predicate,
+        timeoutMs,
+    )
+}
+
+async function waitForToast(
+    host: DesktopGuiHost,
+    predicate: (text: string) => boolean,
+    timeoutMs = 5000,
+): Promise<string> {
+    return waitUntil(
+        async () => ((await host.exists("host-toast")) ? host.text("host-toast") : ""),
+        predicate,
+        timeoutMs,
+    )
+}
+
+async function expectSettingsDialogInsideViewport(host: DesktopGuiHost): Promise<void> {
+    const viewport = await host.evaluate<{ width: number; height: number }>(
+        "({ width: window.innerWidth, height: window.innerHeight })",
+    )
+    const dialog = await host.rect("host-select-dialog")
+    const firstOption = await host.rect("host-select-option-0")
+    const lastOption = await host.rect("host-select-option-11")
+    expect(dialog.x).toBeGreaterThanOrEqual(0)
+    expect(dialog.y).toBeGreaterThanOrEqual(0)
+    expect(dialog.x + dialog.width).toBeLessThanOrEqual(viewport.width + 1)
+    expect(dialog.y + dialog.height).toBeLessThanOrEqual(viewport.height + 1)
+    expect(firstOption.x).toBeGreaterThanOrEqual(dialog.x)
+    expect(lastOption.y + lastOption.height).toBeLessThanOrEqual(dialog.y + dialog.height + 1)
+}
+
 async function openBoard(host: DesktopGuiHost, server: PluginHostServer): Promise<void> {
     await host.navigate(`${server.url}/`)
     await host.waitForKey("host-command-open")
@@ -1038,6 +1077,176 @@ describe("OpenCode Desktop Fleet GUI click-through workflows", () => {
                     await captureStage(host, artifacts, "after-esc", "board popup restored after Esc")
                     expect(keys).toEqual({ board: true, task: false, panel: false })
                 })
+            },
+            TEST_TIMEOUT_MS,
+        )
+    })
+
+    describe("settings across layouts", () => {
+        async function runSettingsScenario(scenario: string, mode: "side" | "popup" | "inbox", restart: boolean) {
+            const artifacts = createArtifacts("desktop-workflow", scenario)
+            const boardPort = createWorkflowBoardPort()
+            const server = await startPluginHostServer({ boardPort })
+            let failed = true
+            try {
+                // Arrange: open the board in the requested layout.
+                await host.navigate(mode === "side" ? `${server.url}/` : `${server.url}/?mode=${mode}`)
+                await host.waitForKey("host-command-open")
+                await host.clickKey("host-command-open")
+                await host.waitForKey("fleet-title")
+                await host.waitForKey("fleet-card-T-0101")
+
+                // Act: open Settings from the Fleet actions menu and walk through invalid and valid edits.
+                await host.clickKey("fleet-fleet-actions")
+                await host.waitForKey("host-select-dialog")
+                await waitForSelectTitle(host, (title) => title === "Fleet actions")
+                await host.clickKey("host-select-option-8")
+
+                // Assert: the settings menu shows effective values, conflict and recovery flags in view.
+                await waitForSelectTitle(host, (title) => title.startsWith("Fleet settings"))
+                const settingsTitle = await host.text("host-select-title")
+                expect(settingsTitle).toContain(
+                    "Global override for architect (p/x-model) in global/opencode.jsonc is ignored; the fleet config wins.",
+                )
+                expect(settingsTitle).toContain(
+                    "Loop recovery needed: the live Fleet loop uses p/old-model but fleet-loop resolves to p/a-model; recover the Fleet loop to retarget it",
+                )
+                expect(await host.text("host-select-option-0")).toBe("fleet: p/a-model")
+                expect(await host.text("host-select-option-2")).toBe(
+                    "architect: p/b-model · effort high · overridden globally",
+                )
+                expect(await host.text("host-select-option-7")).toBe("primary: p/b-model · effort medium")
+                expect(await host.text("host-select-option-10")).toBe("Recover loop")
+                expect(await host.text("host-select-option-11")).toBe("Restart Fleet loop")
+                expect(await host.exists("host-select-option-12")).toBe(false)
+                await expectSettingsDialogInsideViewport(host)
+                await captureStage(host, artifacts, "settings-open", `Settings menu opened in ${mode} layout`)
+
+                // Invalid model entry: the engine rejection is shown and the menu reloads unchanged.
+                await host.clickKey("host-select-option-7")
+                await waitForSelectTitle(host, (title) => title === "Change")
+                expect(await host.text("host-select-option-0")).toBe("Model")
+                expect(await host.text("host-select-option-1")).toBe("Effort")
+                await host.clickKey("host-select-option-0")
+                await waitForSelectTitle(host, (title) => title === "Model for primary")
+                expect(await host.text("host-select-option-0")).toBe("p/a-model")
+                expect(await host.text("host-select-option-1")).toBe("p/b-model")
+                expect(await host.text("host-select-option-2")).toBe("p/c-model")
+                expect(await host.text("host-select-option-3")).toBe("Other model…")
+                await host.clickKey("host-select-option-3")
+                await host.waitForKey("host-prompt-dialog")
+                expect(await host.text("host-prompt-title")).toBe("Model for primary")
+                await host.clickKey("host-prompt-input")
+                await host.typeText("x")
+                await host.clickKey("host-prompt-confirm")
+                const invalidToast = await waitForToast(host, (text) =>
+                    text.includes("Settings not saved: primary: model p/b-modelx is not in the model catalog"),
+                )
+                expect(invalidToast).toBe("Settings not saved: primary: model p/b-modelx is not in the model catalog")
+                expect(await host.attribute("host-toast", "data-variant")).toBe("error")
+                await waitForSelectTitle(host, (title) => title.startsWith("Fleet settings"))
+                const afterInvalid = boardPort.snapshot()
+                expect(afterInvalid.modelSelections.roles.find((role) => role.role === "primary")).toMatchObject({
+                    model: "p/b-model",
+                    effort: "medium",
+                })
+                expect(
+                    afterInvalid.calls
+                        .filter((call) => call.method === "set_model_selections")
+                        .map((call) => call.params),
+                ).toEqual([{ models: { primary: "p/b-modelx" } }])
+                await captureStage(host, artifacts, "invalid-save", "Invalid model rejected with engine reason")
+
+                // Effort dropdown: save a valid effort, then confirm the recovery prompt.
+                await host.clickKey("host-select-option-7")
+                await waitForSelectTitle(host, (title) => title === "Change")
+                await host.clickKey("host-select-option-1")
+                await waitForSelectTitle(host, (title) => title === "Effort for primary")
+                expect(await host.text("host-select-option-0")).toBe("low")
+                expect(await host.text("host-select-option-1")).toBe("medium")
+                expect(await host.text("host-select-option-2")).toBe("high")
+                expect(await host.text("host-select-option-3")).toBe("Default")
+                await host.clickKey("host-select-option-2")
+                await host.waitForKey("host-confirm-dialog")
+                expect(await host.text("host-confirm-title")).toBe("Loop recovery needed")
+                expect(await host.text("host-confirm-body")).toContain(
+                    "the live Fleet loop uses p/old-model but fleet-loop resolves to p/a-model; recover the Fleet loop to retarget it",
+                )
+                expect(await host.text("host-confirm-body")).toContain("Apply the configured models now?")
+                expect(await host.text("host-confirm-confirm")).toBe("Recover")
+                expect(await host.text("host-toast")).toBe("Settings saved")
+                await captureStage(host, artifacts, "recovery-prompt", "Recovery prompt after saving an effort")
+                await host.clickKey("host-confirm-confirm")
+                expect(await waitForToast(host, (text) => text === "Loop recovered")).toBe("Loop recovered")
+                await waitForSelectTitle(host, (title) => title.startsWith("Fleet settings"))
+                expect(await host.text("host-select-title")).not.toContain("Loop recovery needed")
+                expect(await host.text("host-select-option-10")).toBe("Restart Fleet loop")
+                expect(await host.exists("host-select-option-11")).toBe(false)
+                const afterRecovery = boardPort.snapshot()
+                expect(afterRecovery.modelSelections.needs_recovery).toBe(false)
+                expect(afterRecovery.modelSelections.roles.find((role) => role.role === "primary")).toMatchObject({
+                    model: "p/b-model",
+                    effort: "high",
+                })
+                expect(afterRecovery.calls.filter((call) => call.method === "model_recover")).toHaveLength(1)
+
+                if (restart) {
+                    await host.clickKey("host-select-option-10")
+                    await host.waitForKey("host-confirm-dialog")
+                    expect(await host.text("host-confirm-title")).toBe("Restart loop")
+                    expect(await host.text("host-confirm-body")).toBe("Replace the live Fleet loop with a fresh one?")
+                    await host.clickKey("host-confirm-confirm")
+                    expect(await waitForToast(host, (text) => text === "Loop restarted")).toBe("Loop restarted")
+                    await waitForSelectTitle(host, (title) => title.startsWith("Fleet settings"))
+                    expect(boardPort.snapshot().calls.filter((call) => call.method === "loop_restart")).toHaveLength(1)
+                }
+
+                // Valid model save for a role without effort support.
+                await host.clickKey("host-select-option-3")
+                await waitForSelectTitle(host, (title) => title === "Model for worker")
+                await host.clickKey("host-select-option-2")
+                expect(await waitForToast(host, (text) => text === "Settings saved")).toBe("Settings saved")
+                await waitForSelectTitle(host, (title) => title.startsWith("Fleet settings"))
+                const afterSave = boardPort.snapshot()
+                expect(afterSave.modelSelections.roles.find((role) => role.role === "worker")?.model).toBe("p/c-model")
+                expect(
+                    afterSave.calls.filter((call) => call.method === "set_model_selections").map((call) => call.params),
+                ).toEqual([
+                    { models: { primary: "p/b-modelx" } },
+                    { efforts: { primary: "high" } },
+                    { models: { worker: "p/c-model" } },
+                ])
+                await captureStage(host, artifacts, "settings-updated", "Settings menu after valid save")
+                failed = false
+            } finally {
+                try {
+                    await server.close()
+                } finally {
+                    await finishDesktopScenario(host, artifacts, failed)
+                }
+            }
+        }
+
+        it(
+            "opens settings in the side layout, shows effective role values, rejects an invalid model, and recovers the loop",
+            async () => {
+                await runSettingsScenario("settings-side", "side", true)
+            },
+            TEST_TIMEOUT_MS,
+        )
+
+        it(
+            "opens settings in the popup layout, shows effective role values, rejects an invalid model, and recovers the loop",
+            async () => {
+                await runSettingsScenario("settings-popup", "popup", false)
+            },
+            TEST_TIMEOUT_MS,
+        )
+
+        it(
+            "opens settings in the Inbox layout, shows effective role values, rejects an invalid model, and recovers the loop",
+            async () => {
+                await runSettingsScenario("settings-inbox", "inbox", false)
             },
             TEST_TIMEOUT_MS,
         )
