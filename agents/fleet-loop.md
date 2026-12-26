@@ -815,11 +815,14 @@ applicable glossary terms,
 worktree, the task's `CQRS:` and `Boundary:` declarations when it has them, the
 guardrail command they name (or the documented manual guardrail the reviewer
 accepted because no automated check is practical), and the declared boundary
-test commands. For a declared read path, write path, or persistence, the
-verifier runs the named guardrail command and confirms the guardrail check is
-present and passes; a missing, skipped, or failing guardrail is FAIL. It does
-not fail solely for the absence of a command when a documented manual guardrail
-and the reviewer's acceptance are recorded. For a declared boundary, confirm
+test commands. For a declared read path, write path, or persistence, and for a
+boundary guardrail, the verifier runs the named guardrail command and confirms
+the guardrail check is present and passes; a missing, skipped, or failing
+guardrail is FAIL. For either guardrail type, it does not fail solely for the
+absence of a command when a documented manual guardrail and the reviewer's
+acceptance are recorded; it confirms both are recorded and treats the
+guardrail as missing (FAIL) if either is not recorded or the reviewer did not
+accept it. For a declared boundary, the required tests stay mandatory: confirm
 the named tests are present and green; a missing, skipped, failing, or excluded
 boundary test is FAIL. The reviewer owns the read/write split and design
 judgment. It only runs checks and reports PASS/FAIL with command output. Record
@@ -1180,19 +1183,21 @@ EXPECTED: <what success looks like>
 Call fleet_rules({ "touches": [...] }) before running checks. Also check
 the GLOSSARY: a banned alias or an undefined domain term is an S2 finding. Apply every
 applicable must rule as an additional check. When the task declares a read
-path, write path, or persistence, run the named CQRS guardrail command and
-confirm the guardrail check is present and passes; a missing, skipped, or
-failing guardrail is FAIL. If the task records a documented manual guardrail
-that the reviewer accepted because no automated check is practical, do not fail
-solely because no command is named; confirm the manual guardrail and the
-reviewer's acceptance are recorded. When the task declares a boundary, run
-the declared test kinds and the named guardrail, confirm the contract suite and
-crash double are present and green, and check that no changed test is excluded
-or skipped; a missing, skipped, failing, or excluded boundary test is FAIL, and
-a documented manual guardrail the reviewer accepted is not a missing guardrail.
-Do not re-review the read/write split or design; the reviewer owns that. Report
-PASS or FAIL with the exact commands, exit codes, and concise output. If a must
-rule is violated, FAIL and cite the rule ID.
+path, write path, or persistence, or a boundary guardrail, run the named
+guardrail command and confirm the guardrail check is present and passes; a
+missing, skipped, or failing guardrail is FAIL. For either guardrail type, the
+only exception is a documented manual guardrail that the reviewer accepted
+because no automated check is practical; do not fail solely because no command
+is named for it, but confirm that both the manual guardrail and the reviewer's
+acceptance are recorded, and treat the guardrail as missing (FAIL) if either is
+not recorded or the reviewer did not accept it. When the task declares a
+boundary, the required tests stay mandatory: run the declared test kinds,
+confirm the contract suite and crash double are present and green, and check
+that no changed test is excluded or skipped; a missing, skipped, failing, or
+excluded boundary test is FAIL. Do not re-review the read/write split or
+design; the reviewer owns that. Report PASS or FAIL with the exact commands,
+exit codes, and concise output. If a must rule is violated, FAIL and cite the
+rule ID.
 Use fleet_verify({ "id": "<id>", "status": "PASS|FAIL", "evidence": "..." }).
 If the worktree is dirty or HEAD moved, FAIL and report the exact discrepancy.
 ```

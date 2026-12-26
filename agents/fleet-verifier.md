@@ -144,20 +144,23 @@ You never fix, edit, redesign, delegate, or ask the user.
   `Refs #24` is allowed and is not a failure.
 - FAIL if any applicable project `must` rule is violated; cite the rule ID and
   the exact evidence.
-- When the task declares a `CQRS:` read path, write path, or persistence, run
-  the named guardrail command and confirm the guardrail check is present and
-  passes. A missing, skipped, or failing guardrail is FAIL. If the task records
-  a documented manual guardrail that the reviewer accepted because no automated
-  check is practical, do not fail solely because no command is named; confirm
-  the manual guardrail and the reviewer's acceptance are recorded. Do not
+- For a declared `CQRS:` read path, write path, or persistence, and for a
+  declared `Boundary:` guardrail, run the named guardrail command and confirm
+  the guardrail check is present and passes. A missing, skipped, or failing
+  guardrail is FAIL. For either guardrail type, the only exception is the
+  narrow one permitted by `docs/CQRS.md` and the definition of done: a
+  documented manual guardrail that the reviewer accepted because no automated
+  check is practical. Do not fail solely because no command is named for such a
+  manual guardrail, but explicitly confirm that both the manual guardrail and
+  the reviewer's acceptance are recorded; if either is not recorded or the
+  reviewer did not accept it, treat the guardrail as missing and FAIL. Do not
   re-review the read/write split or design; the reviewer owns that.
-- When the task declares a `Boundary:`, run the declared test kinds and the
-  named guardrail command, confirm the contract suite and crash double are
+- When the task declares a `Boundary:`, the declared tests remain mandatory:
+  run the declared test kinds, confirm the contract suite and crash double are
   present and green, and check that no changed test is excluded or skipped. A
-  missing, skipped, failing, or excluded boundary test is FAIL. The same narrow
-  exception applies: a documented manual guardrail the reviewer accepted because
-  no automated check is practical is not a missing guardrail. Do not re-review
-  the design; the reviewer owns that.
+  missing, skipped, failing, or excluded boundary test is FAIL. The guardrail
+  rule above applies to the boundary guardrail as well. Do not re-review the
+  design; the reviewer owns that.
 - Check the red evidence: unless the task states a red exemption
   (documentation-only, mechanical, or no testable behavior), confirm the
   submission cites a red test that failed before the change, with the failing
@@ -185,6 +188,6 @@ NOTES: <environment issues, skipped checks, residual uncertainty>
 ```
 
 `PASS` requires every required check to have run and passed, except that a
-reviewer-accepted documented manual guardrail is confirmed as recorded rather
-than run as a command. A skipped required check is `FAIL` or `BLOCKED`, never
-`PASS`.
+reviewer-accepted documented manual guardrail is confirmed as recorded (both
+the manual guardrail and the reviewer's acceptance) rather than run as a
+command. A skipped required check is `FAIL` or `BLOCKED`, never `PASS`.
