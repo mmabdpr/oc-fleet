@@ -70,13 +70,13 @@ public sealed class VisualEvidenceGate(IVisualEvidenceSource source) : IVisualEv
 {
     public void Require(string taskId)
     {
-        var task = source.Task(taskId);
+        FleetTask task = source.Task(taskId);
         if (!VisualEvidencePolicy.IsVisual(task))
         {
             return;
         }
 
-        var missing = VisualEvidencePolicy.Check(task, source.Attachments(taskId));
+        IReadOnlyList<string> missing = VisualEvidencePolicy.Check(task, source.Attachments(taskId));
         if (missing.Count == 0)
         {
             return;

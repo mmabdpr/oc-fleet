@@ -133,7 +133,7 @@ public sealed class FleetDbContext(DbContextOptions<FleetDbContext> options) : D
 
     public void SetMeta(string key, string value)
     {
-        var entry = Meta.Find(key);
+        MetaEntity? entry = Meta.Find(key);
         if (entry is null)
         {
             Meta.Add(new MetaEntity { Key = key, Value = value });
@@ -377,13 +377,13 @@ public sealed class FleetDbContextFactory : IBoardStore
             return;
         }
 
-        using var context = Create();
+        using FleetDbContext context = Create();
         UpgradeSchema(context);
     }
 
     public void EnsureCreated()
     {
-        using (var context = Create())
+        using (FleetDbContext context = Create())
         {
             context.Database.EnsureCreated();
         }
@@ -401,7 +401,7 @@ public sealed class FleetDbContextFactory : IBoardStore
         // An immediate transaction takes the write lock before the column
         // check, so two processes opening the same legacy board cannot both
         // decide the column is missing.
-        using var transaction = connection.BeginTransaction(deferred: false);
+        using SqliteTransaction transaction = connection.BeginTransaction(deferred: false);
         TaskTagsColumn.Ensure(connection, transaction);
         transaction.Commit();
     }
@@ -421,11 +421,11 @@ internal static class TaskTagsColumn
     {
         var hasTasksTable = false;
         var hasColumn = false;
-        using (var command = connection.CreateCommand())
+        using (SqliteCommand command = connection.CreateCommand())
         {
             command.Transaction = transaction;
             command.CommandText = """SELECT "name" FROM pragma_table_info('tasks')""";
-            using var reader = command.ExecuteReader();
+            using SqliteDataReader reader = command.ExecuteReader();
             while (reader.Read())
             {
                 hasTasksTable = true;
@@ -438,7 +438,7 @@ internal static class TaskTagsColumn
             return;
         }
 
-        using var alter = connection.CreateCommand();
+        using SqliteCommand alter = connection.CreateCommand();
         alter.Transaction = transaction;
         alter.CommandText = AddColumnSql;
         _ = alter.ExecuteNonQuery();

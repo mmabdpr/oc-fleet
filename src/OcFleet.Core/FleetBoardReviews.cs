@@ -91,7 +91,7 @@ public sealed class FleetBoardReviews
     /// </summary>
     public BoardReviewStatus Status(bool hasTasks)
     {
-        var state = Load();
+        BoardReviewState state = Load();
         var interval = state.IntervalDays <= 0 ? 7 : state.IntervalDays;
         if (!hasTasks)
         {
@@ -104,13 +104,13 @@ public sealed class FleetBoardReviews
                 state.LastReviewedAt,
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                out var parsed))
+                out DateTimeOffset parsed))
         {
             last = parsed;
         }
 
-        var now = _clock.UtcNow;
-        var next = last?.AddDays(interval) ?? now;
+        DateTimeOffset now = _clock.UtcNow;
+        DateTimeOffset next = last?.AddDays(interval) ?? now;
         var due = now >= next;
         return new BoardReviewStatus
         {
@@ -152,8 +152,8 @@ public sealed class FleetBoardReviews
         Func<BoardReviewStatus> status)
     {
         _files.CreateDirectory(Path.GetDirectoryName(_path)!);
-        using var guard = Acquire();
-        var next = change(Load());
+        using Stream guard = Acquire();
+        BoardReviewState next = change(Load());
         var temp = $"{_path}.{_files.ProcessId}.tmp";
         _files.WriteAllText(temp, JsonSerializer.Serialize(next, FleetJson.Options));
         _files.Move(temp, _path);
@@ -162,7 +162,7 @@ public sealed class FleetBoardReviews
 
     private Stream Acquire()
     {
-        var deadline = _clock.UtcNow.AddSeconds(3);
+        DateTimeOffset deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try

@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace OcFleet.Core;
 
@@ -23,10 +24,10 @@ public sealed partial class FleetBoard
         }
 
         var stamp = FleetTime.Format(_clock.UtcNow);
-        var assumption = WriteWithRetry(_clock, () =>
+        AssumptionEntity assumption = WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             var entity = new AssumptionEntity
             {
                 TaskId = taskId,
@@ -56,7 +57,7 @@ public sealed partial class FleetBoard
 
     public IReadOnlyList<AssumptionRecord> ListAssumptions()
     {
-        using var database = _store.Create();
+        using FleetDbContext database = _store.Create();
         return database.Assumptions
             .AsNoTracking()
             .Where(assumption => assumption.Status == "active")
@@ -76,24 +77,24 @@ public sealed partial class FleetBoard
 
     public StatsResult Stats()
     {
-        var tasks = ListTasks();
-        var done = tasks.Where(static task => task.Status == TaskStatus.Done && task.CompletedAt is not null).ToArray();
+        IReadOnlyList<FleetTask> tasks = ListTasks();
+        FleetTask[] done = tasks.Where(static task => task.Status == TaskStatus.Done && task.CompletedAt is not null).ToArray();
         var cycleSeconds = new List<double>();
-        foreach (var task in done)
+        foreach (FleetTask? task in done)
         {
-            var start = FleetTime.Parse(task.CreatedAt);
-            var end = FleetTime.Parse(task.CompletedAt);
+            DateTimeOffset? start = FleetTime.Parse(task.CreatedAt);
+            DateTimeOffset? end = FleetTime.Parse(task.CompletedAt);
             if (start is not null && end is not null)
             {
                 cycleSeconds.Add((end.Value - start.Value).TotalSeconds);
             }
         }
 
-        var weekAgo = _clock.UtcNow.AddDays(-7);
+        DateTimeOffset weekAgo = _clock.UtcNow.AddDays(-7);
         var throughput = done.Count(task => CompletedSince(task, weekAgo));
 
         List<ReviewVerdict> reviewVerdicts;
-        using (var database = _store.Create())
+        using (FleetDbContext database = _store.Create())
         {
             var activeIds = tasks.Select(static task => task.Id).ToArray();
             reviewVerdicts = activeIds.Length == 0
@@ -136,7 +137,7 @@ public sealed partial class FleetBoard
 
     private static bool CompletedSince(FleetTask task, DateTimeOffset since)
     {
-        var completed = FleetTime.Parse(task.CompletedAt);
+        DateTimeOffset? completed = FleetTime.Parse(task.CompletedAt);
         if (completed is null)
         {
             return false;

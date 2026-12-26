@@ -91,7 +91,7 @@ public sealed class LoopLeaseTracker(IClock clock, TimeSpan ttl)
     {
         lock (_gate)
         {
-            var decision = LoopLeaseArbiter.Acquire(_lease, requester, clock.UtcNow, ttl);
+            LoopLeaseDecision decision = LoopLeaseArbiter.Acquire(_lease, requester, clock.UtcNow, ttl);
             _lease = decision.Lease;
             return decision;
         }
@@ -102,7 +102,7 @@ public sealed class LoopLeaseTracker(IClock clock, TimeSpan ttl)
     {
         lock (_gate)
         {
-            var decision = LoopLeaseArbiter.Release(_lease, requester);
+            LoopLeaseDecision decision = LoopLeaseArbiter.Release(_lease, requester);
             _lease = decision.Lease;
             return decision;
         }

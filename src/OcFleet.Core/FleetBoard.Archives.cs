@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace OcFleet.Core;
 
@@ -9,7 +10,7 @@ public sealed partial class FleetBoard
 
     public FleetTask ArchiveTask(string taskId, string reason, string actor = "fleet")
     {
-        var task = GetTask(taskId);
+        FleetTask task = GetTask(taskId);
         if (task.ArchivedAt is not null)
         {
             return task;
@@ -29,11 +30,11 @@ public sealed partial class FleetBoard
                 "invalid_archive");
         }
 
-        var record = new FleetArchives(Root, _clock, _fileSystem).Archive(taskId, task.Status, reason, actor);
+        ArchiveRecord record = new FleetArchives(Root, _clock, _fileSystem).Archive(taskId, task.Status, reason, actor);
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             database.LogEvent(_clock,
                 taskId,
                 "archived",
@@ -53,8 +54,8 @@ public sealed partial class FleetBoard
         {
             WriteWithRetry(_clock, () =>
             {
-                using var database = _store.Create();
-                using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+                using FleetDbContext database = _store.Create();
+                using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
                 database.LogEvent(_clock, taskId, "restored", actor);
                 database.SaveChanges();
                 transaction.Commit();

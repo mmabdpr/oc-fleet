@@ -57,7 +57,7 @@ public sealed class FleetRuleReviews
 
     public RuleReviewStatus Status()
     {
-        var state = Load();
+        RuleReviewState state = Load();
         var interval = state.IntervalDays <= 0 ? 30 : state.IntervalDays;
         var hasRules = new FleetRules(_root, _clock, _files).List(includeInactive: true).Count > 0;
         if (!hasRules)
@@ -71,13 +71,13 @@ public sealed class FleetRuleReviews
                 state.LastReviewedAt,
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                out var parsed))
+                out DateTimeOffset parsed))
         {
             last = parsed;
         }
 
-        var now = _clock.UtcNow;
-        var next = last?.AddDays(interval) ?? now;
+        DateTimeOffset now = _clock.UtcNow;
+        DateTimeOffset next = last?.AddDays(interval) ?? now;
         var due = now >= next;
         return new RuleReviewStatus
         {
@@ -107,8 +107,8 @@ public sealed class FleetRuleReviews
     private RuleReviewStatus Update(Func<RuleReviewState, RuleReviewState> change)
     {
         _files.CreateDirectory(Path.GetDirectoryName(_path)!);
-        using var guard = Acquire();
-        var next = change(Load());
+        using Stream guard = Acquire();
+        RuleReviewState next = change(Load());
         var temp = $"{_path}.{_files.ProcessId}.tmp";
         _files.WriteAllText(temp, JsonSerializer.Serialize(next, FleetJson.Options));
         _files.Move(temp, _path);
@@ -117,7 +117,7 @@ public sealed class FleetRuleReviews
 
     private Stream Acquire()
     {
-        var deadline = _clock.UtcNow.AddSeconds(3);
+        DateTimeOffset deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try

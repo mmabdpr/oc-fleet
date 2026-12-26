@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace OcFleet.Core;
 
@@ -21,7 +22,7 @@ public sealed partial class FleetBoard
             SvgAttachmentContent.Validate(content);
         }
 
-        using (var database = _store.Create())
+        using (FleetDbContext database = _store.Create())
         {
             _ = RequireTask(database, taskId);
         }
@@ -38,8 +39,8 @@ public sealed partial class FleetBoard
         // the attachment silently.
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
             database.Attachments.Add(new AttachmentEntity
             {
                 Id = attachmentId,
@@ -77,9 +78,9 @@ public sealed partial class FleetBoard
         {
             WriteWithRetry(_clock, () =>
             {
-                using var database = _store.Create();
-                using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-                var attachment = RequireAttachment(database, taskId, attachmentId);
+                using FleetDbContext database = _store.Create();
+                using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+                AttachmentEntity attachment = RequireAttachment(database, taskId, attachmentId);
                 database.Attachments.Remove(attachment);
                 database.LogEvent(_clock, taskId, "attachment_write_failed", request.Actor, new { attachment_id = attachmentId });
                 database.SaveChanges();
@@ -95,7 +96,7 @@ public sealed partial class FleetBoard
     public IReadOnlyList<FleetAttachment> ListAttachments(string taskId)
     {
         var id = AttachmentRules.ValidateSegment(taskId, "task id");
-        using var database = _store.Create();
+        using FleetDbContext database = _store.Create();
         _ = RequireTask(database, id);
         return database.Attachments
             .AsNoTracking()
@@ -121,16 +122,16 @@ public sealed partial class FleetBoard
     {
         var task = AttachmentRules.ValidateSegment(taskId, "task id");
         var id = AttachmentRules.ValidateSegment(attachmentId, "attachment id");
-        using var database = _store.Create();
+        using FleetDbContext database = _store.Create();
         _ = RequireTask(database, task);
-        var attachment = RequireAttachment(database, task, id);
+        AttachmentEntity attachment = RequireAttachment(database, task, id);
         EnsureStoredPath(attachment);
         return ReadVerifiedAttachment(_attachmentReader, attachment, task, id);
     }
 
     public IReadOnlyList<BackupArchiveEntry> ReadAllAttachmentEntries()
     {
-        using var database = _store.Create();
+        using FleetDbContext database = _store.Create();
         return ReadAllAttachmentEntries(database, _attachmentReader);
     }
 
@@ -144,7 +145,7 @@ public sealed partial class FleetBoard
             .ThenBy(attachment => attachment.Id)
             .ToList();
         var entries = new List<BackupArchiveEntry>(records.Count);
-        foreach (var attachment in records)
+        foreach (AttachmentEntity? attachment in records)
         {
             var task = AttachmentRules.ValidateSegment(attachment.TaskId, "task id");
             var id = AttachmentRules.ValidateSegment(attachment.Id, "attachment id");
@@ -163,10 +164,10 @@ public sealed partial class FleetBoard
         var task = AttachmentRules.ValidateSegment(taskId, "task id");
         var id = AttachmentRules.ValidateSegment(attachmentId, "attachment id");
         bool storedPathIsExpected;
-        using (var database = _store.Create())
+        using (FleetDbContext database = _store.Create())
         {
             _ = RequireTask(database, task);
-            var attachment = RequireAttachment(database, task, id);
+            AttachmentEntity attachment = RequireAttachment(database, task, id);
             storedPathIsExpected = string.Equals(
                 attachment.StoragePath,
                 AttachmentRules.StoragePath(task, id),
@@ -178,9 +179,9 @@ public sealed partial class FleetBoard
         // bytes are gone and whose later removal is rejected.
         WriteWithRetry(_clock, () =>
         {
-            using var database = _store.Create();
-            using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
-            var attachment = RequireAttachment(database, task, id);
+            using FleetDbContext database = _store.Create();
+            using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+            AttachmentEntity attachment = RequireAttachment(database, task, id);
             database.Attachments.Remove(attachment);
             database.LogEvent(_clock, task, "attachment_removed", actor, new { attachment_id = id });
             database.SaveChanges();
@@ -211,7 +212,7 @@ public sealed partial class FleetBoard
     {
         List<AttachmentKey> records;
         HashSet<string> taskIds;
-        using (var database = _store.Create())
+        using (FleetDbContext database = _store.Create())
         {
             taskIds = database.Tasks
                 .AsNoTracking()
@@ -223,8 +224,8 @@ public sealed partial class FleetBoard
                 .ToList();
         }
 
-        var active = records.Where(record => taskIds.Contains(record.TaskId)).ToArray();
-        var orphanRecords = records.Where(record => !taskIds.Contains(record.TaskId)).ToArray();
+        AttachmentKey[] active = records.Where(record => taskIds.Contains(record.TaskId)).ToArray();
+        AttachmentKey[] orphanRecords = records.Where(record => !taskIds.Contains(record.TaskId)).ToArray();
         var activeKeys = active
             .Select(static record => (record.TaskId, record.AttachmentId))
             .ToHashSet();
@@ -232,8 +233,8 @@ public sealed partial class FleetBoard
             ? 0
             : WriteWithRetry(_clock, () =>
             {
-                using var database = _store.Create();
-                using var transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
+                using FleetDbContext database = _store.Create();
+                using IDbContextTransaction transaction = database.Database.BeginTransaction(IsolationLevel.Serializable);
                 var ids = orphanRecords.Select(static record => record.AttachmentId).ToArray();
                 var rows = database.Attachments
                     .Where(attachment => ids.Contains(attachment.Id))
@@ -245,7 +246,7 @@ public sealed partial class FleetBoard
             });
 
         var removedFiles = 0;
-        foreach (var file in _attachmentWriter.ListFiles())
+        foreach (AttachmentFileEntry file in _attachmentWriter.ListFiles())
         {
             if (activeKeys.Contains((file.TaskId, file.AttachmentId))
                 || HasAttachmentRecord(file.TaskId, file.AttachmentId))
@@ -269,7 +270,7 @@ public sealed partial class FleetBoard
             _clock.UtcNow - StaleTemporaryFileAge);
 
         var missingFiles = new List<string>();
-        foreach (var record in active)
+        foreach (AttachmentKey? record in active)
         {
             bool exists;
             try
@@ -308,14 +309,14 @@ public sealed partial class FleetBoard
     {
         var task = AttachmentRules.ValidateSegment(taskId, "task id");
         var id = AttachmentRules.ValidateSegment(attachmentId, "attachment id");
-        using var database = _store.Create();
+        using FleetDbContext database = _store.Create();
         _ = RequireTask(database, task);
         return AttachmentMapping.ToDomain(RequireAttachment(database, task, id));
     }
 
     private bool HasAttachmentRecord(string taskId, string attachmentId)
     {
-        using var database = _store.Create();
+        using FleetDbContext database = _store.Create();
         return database.Attachments.AsNoTracking().Any(
             attachment => attachment.Id == attachmentId && attachment.TaskId == taskId);
     }

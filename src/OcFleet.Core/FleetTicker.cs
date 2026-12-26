@@ -39,8 +39,8 @@ public sealed class FleetTicker
             throw new FleetException("ticker owner is required", "invalid_params");
         }
 
-        using var guard = Acquire();
-        var current = Load();
+        using Stream guard = Acquire();
+        TickerLease? current = Load();
         // A plugin hot reload can leave a fresh lease owned by the same server
         // process. Let the new plugin instance take it over; a different live
         // process still wins.
@@ -69,8 +69,8 @@ public sealed class FleetTicker
 
     public bool Release(string owner)
     {
-        using var guard = Acquire();
-        var current = Load();
+        using Stream guard = Acquire();
+        TickerLease? current = Load();
         if (current is not null
             && !string.Equals(current.Owner, owner, StringComparison.Ordinal))
         {
@@ -87,7 +87,7 @@ public sealed class FleetTicker
                    heartbeat,
                    CultureInfo.InvariantCulture,
                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                   out var at)
+                   out DateTimeOffset at)
                && _clock.UtcNow - at < TimeSpan.FromMilliseconds(LeaseMs);
     }
 
@@ -100,7 +100,7 @@ public sealed class FleetTicker
 
         try
         {
-            var lease = JsonSerializer.Deserialize<TickerLease>(
+            TickerLease? lease = JsonSerializer.Deserialize<TickerLease>(
                 _files.ReadAllText(_path),
                 FleetJson.Options);
             return lease is not null
@@ -118,7 +118,7 @@ public sealed class FleetTicker
     private Stream Acquire()
     {
         _files.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
-        var deadline = _clock.UtcNow.AddSeconds(3);
+        DateTimeOffset deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try

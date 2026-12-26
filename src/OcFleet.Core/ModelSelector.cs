@@ -61,14 +61,14 @@ public static class ModelSelector
     {
         if (plan.Smart.Count > 0)
         {
-            var smart = plan.Smart[0];
+            ReviewerChoice smart = plan.Smart[0];
             var reason = smart.Rank == 0
                 ? $"{smart.Family} model is usable (status {smart.Status})"
                 : $"{smart.Family} model status {smart.Status} is unproven; preferred over fallback";
             return new RoleSelection(role, smart.Family, smart.Model, reason);
         }
 
-        var unproven = plan.ExcludedModels.FirstOrDefault(item =>
+        ExcludedModel? unproven = plan.ExcludedModels.FirstOrDefault(item =>
             ExclusionReasons.IsUnproven(item.Reason) || (stale && item.Reason == ExclusionReasons.Exhausted));
         if (unproven is not null)
         {
