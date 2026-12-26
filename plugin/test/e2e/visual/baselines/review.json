@@ -1,7 +1,7 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Add terminal baselines for tag chips, +N overflow, board-wide and lane tag filters",
+  "note": "Footer reads c orchestrator in popup, loading, and error views; tag chip and tag filter baselines unchanged",
   "entries": [
     {
       "path": "gui/design-tokens.json",
@@ -153,7 +153,7 @@
     },
     {
       "path": "screenshots/tui/tui-error.svg",
-      "sha256": "d1842cf0bb672db16576aafb1075065e3a1783ba91ad91bd953b99d38506ae65"
+      "sha256": "64ce777ddb0429caebf00b54410a2b31329a78088f3f4b439f97c4f467f0939a"
     },
     {
       "path": "screenshots/tui/tui-glossary.svg",
@@ -161,7 +161,7 @@
     },
     {
       "path": "screenshots/tui/tui-loading.svg",
-      "sha256": "efda1936e2c902a833f0c9bf5e53f565d4038f6ae4ba2f3a91fe787f1e423e39"
+      "sha256": "07b481de2421ed1dec61472978103c726198c221ba3e83db6ec2facb1efe3402"
     },
     {
       "path": "screenshots/tui/tui-panel-narrow.svg",
@@ -173,7 +173,7 @@
     },
     {
       "path": "screenshots/tui/tui-popup.svg",
-      "sha256": "9d0085b2482cb2939613bda1f3cd7dcd97f9d6bc9c659eebd0b3eb4e67fab7c7"
+      "sha256": "2b07058705b21b6d1f21f4c37872d6484f4508dfdbec0236cdd740d397168d6e"
     },
     {
       "path": "screenshots/tui/tui-sort-dialog.svg",
@@ -201,7 +201,7 @@
     },
     {
       "path": "tui/tui-error.txt",
-      "sha256": "2265b7dec8d0ef92732fadccacf6e09ac69d6401adb75558e14c6d4550fc7c0e"
+      "sha256": "95fcf2de0434d89efafa0b0532ab5058f3693005403cb7cd717a12a4f89a7d97"
     },
     {
       "path": "tui/tui-glossary.txt",
@@ -209,7 +209,7 @@
     },
     {
       "path": "tui/tui-loading.txt",
-      "sha256": "d0b9be5254b37efc29b8f4da64865f3cc472eac9d74746cbd147fd85107deb94"
+      "sha256": "6fa349afdd5897106c65b4e4626ad2473bb027bfde0b92cf7c09e262c757a586"
     },
     {
       "path": "tui/tui-panel-narrow.txt",
@@ -221,7 +221,7 @@
     },
     {
       "path": "tui/tui-popup.txt",
-      "sha256": "4fd17234893523ad212fa84c2b9313562ff43a3fc2980529a66dd269bd43b731"
+      "sha256": "336aae74678c3c3643f0ed20d8da8a78899fc49e4b8fb91a5a0426ce6b9eb076"
     },
     {
       "path": "tui/tui-sort-dialog.txt",
