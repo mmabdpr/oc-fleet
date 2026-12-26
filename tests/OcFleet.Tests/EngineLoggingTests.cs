@@ -348,6 +348,68 @@ public sealed class EngineLoggingTests
         Assert.Same(operation, write.LastContext);
     }
 
+    // Test kind: collaboration test. With the real pipeline serialized so
+    // admission cannot drop, a command dispatch and its user action are both
+    // admitted with one operation's correlation and hashed references. The
+    // process test allows request-path records to be absent only when the
+    // non-blocking queue reports contention; this test pins the emission
+    // sequence itself without that timing race.
+    [Fact]
+    public async Task CommandDispatchAndUserActionAreAdmittedThroughTheShippedPipeline()
+    {
+        // Arrange
+        var sink = new TestLogSink();
+        var options = new LogPipelineOptions
+        {
+            Instance = LogPipelineOptions.NewInstanceId(),
+            Build = "0.8.1",
+            Process = LogProcess.Engine,
+            MinimumLevel = LogLevel.Debug,
+        };
+        await using var pipeline = new LogPipeline(
+            sink,
+            new BoundedLogQueue(LogQueueLimits.Producer, new SerializedLogQueueGate()),
+            LogCatalog.CreateCore(),
+            new FleetRedactor(),
+            TestClocks.Fixed(LoggingFixtures.Timestamp),
+            new SystemLogTimeSource(),
+            options);
+        var log = new EngineLog(pipeline, new RecordingLogRefHasher());
+        var operation = log.NewOperation(
+            correlationId: "0123456789abcdef0123456789abcdef",
+            workspace: "/repo/root",
+            taskId: "task-raw",
+            sessionId: "session-raw");
+
+        // Act
+        log.Dispatch(operation, EngineDispatchKind.Command, "loop_pause", LogOutcome.Ok, 12, null);
+        log.UserAction(operation, "loop_pause", LogOutcome.Ok);
+        await pipeline.FlushAsync();
+
+        // Assert
+        var records = sink.Snapshot();
+        var dispatch = Assert.Single(records, record => record.Event == "engine.command.dispatch");
+        Assert.Equal(LogLevel.Info, dispatch.Level);
+        Assert.Equal(LogSubsystem.Method, dispatch.Subsystem);
+        Assert.Equal(LogOutcome.Ok, dispatch.Outcome);
+        Assert.Equal("loop_pause", dispatch.Attributes.Values["method"].Text);
+        Assert.Equal("0123456789abcdef0123456789abcdef", dispatch.CorrelationId);
+        Assert.Equal("11111111111111111111111111111111", dispatch.WorkspaceRef);
+        Assert.Equal("22222222222222222222222222222222", dispatch.TaskRef);
+        Assert.Equal("33333333333333333333333333333333", dispatch.SessionRef);
+        var action = Assert.Single(records, record => record.Event == "ui.action.invoke");
+        Assert.Equal(LogLevel.Info, action.Level);
+        Assert.Equal(LogSubsystem.Ui, action.Subsystem);
+        Assert.Equal(LogOutcome.Ok, action.Outcome);
+        Assert.Equal("plugin", action.Attributes.Values["origin"].Text);
+        Assert.Equal("loop_pause", action.Attributes.Values["action"].Text);
+        Assert.Equal("0123456789abcdef0123456789abcdef", action.CorrelationId);
+        Assert.Equal("11111111111111111111111111111111", action.WorkspaceRef);
+        Assert.Equal("22222222222222222222222222222222", action.TaskRef);
+        Assert.Equal("33333333333333333333333333333333", action.SessionRef);
+        Assert.Equal(0, pipeline.Stats().Drops.Dropped(LogDropReason.QueueContention));
+    }
+
     // Test kind: state-based unit test.
     [Fact]
     public void LoggingFallbackEmitsTheFallbackReason()
