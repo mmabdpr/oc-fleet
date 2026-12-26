@@ -14,15 +14,17 @@ public static class SvgAttachmentContent
 
     private const string SvgNamespace = "http://www.w3.org/2000/svg";
 
-    private static readonly HashSet<string> Elements = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> Elements =
+    [
+        with(StringComparer.Ordinal),
         "svg", "g", "rect", "text", "tspan", "title", "desc",
-    };
+    ];
 
-    private static readonly HashSet<string> Attributes = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> Attributes =
+    [
+        with(StringComparer.Ordinal),
         "width", "height", "viewBox", "x", "y", "fill", "font-family", "font-size", "font-weight",
-    };
+    ];
 
     public static void Validate(byte[] content)
     {

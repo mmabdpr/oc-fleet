@@ -91,18 +91,18 @@ public static class ProcessRunner
         int maxOutputChars,
         IProcessStarter starter)
     {
-        var startInfo = CreateStartInfo(fileName, arguments, workingDirectory, environment);
+        ProcessStartInfo startInfo = CreateStartInfo(fileName, arguments, workingDirectory, environment);
 
         try
         {
-            using var process = starter.Create(startInfo);
+            using IProcessSession process = starter.Create(startInfo);
             if (!process.Start())
             {
                 throw new FleetException($"cannot start {fileName}", "process_failed");
             }
 
-            var stdout = ReadCappedAsync(process.Output, maxOutputChars);
-            var stderr = ReadCappedAsync(process.Error, maxOutputChars);
+            Task<string> stdout = ReadCappedAsync(process.Output, maxOutputChars);
+            Task<string> stderr = ReadCappedAsync(process.Error, maxOutputChars);
             var exited = process.WaitForExit(timeoutMilliseconds);
             if (!exited)
             {
@@ -150,7 +150,7 @@ public static class ProcessRunner
 
         if (environment is not null)
         {
-            foreach (var pair in environment)
+            foreach (KeyValuePair<string, string?> pair in environment)
             {
                 startInfo.Environment[pair.Key] = pair.Value;
             }
@@ -270,13 +270,13 @@ public static class GitRunner
 
     public static GitResult Run(string root, IEnumerable<string> arguments, int timeoutMilliseconds = 120_000)
     {
-        var process = ProcessRunner.Run("git", ["-C", root, .. arguments], root, timeoutMilliseconds);
+        ProcessResult process = ProcessRunner.Run("git", ["-C", root, .. arguments], root, timeoutMilliseconds);
         return new GitResult(process.ExitCode, process.StdOut.Trim(), process.StdErr.Trim());
     }
 
     public static string? Out(string root, IEnumerable<string> arguments, string? fallback = null)
     {
-        var result = Run(root, arguments);
+        GitResult result = Run(root, arguments);
         return result.ExitCode == 0 ? result.StdOut : fallback;
     }
 
@@ -285,7 +285,7 @@ public static class GitRunner
 
     public static GitResult Ensure(string root, params string[] arguments)
     {
-        var result = Run(root, arguments);
+        GitResult result = Run(root, arguments);
         if (result.ExitCode != 0)
         {
             throw new FleetException(
@@ -335,15 +335,15 @@ public static class GitRunner
         startInfo.ArgumentList.Add("ls-files");
         startInfo.ArgumentList.Add("-z");
 
-        using var process = starter.Create(startInfo);
+        using IProcessSession process = starter.Create(startInfo);
         if (!process.Start())
         {
             throw new FleetException("cannot start git ls-files", "process_failed");
         }
 
-        var stderr = process.Error.ReadToEndAsync();
+        Task<string> stderr = process.Error.ReadToEndAsync();
         var count = 0;
-        var sample = sampleLimit > 0 ? new List<string>(Math.Min(sampleLimit, 256)) : null;
+        List<string>? sample = sampleLimit > 0 ? [with(Math.Min(sampleLimit, 256))] : null;
         var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
         var path = ArrayPool<byte>.Shared.Rent(16 * 1024);
         var pathLength = 0;
@@ -357,26 +357,8 @@ public static class GitRunner
                     break;
                 }
 
-                var remaining = buffer.AsSpan(0, read);
-                while (!remaining.IsEmpty)
-                {
-                    var delimiter = remaining.IndexOf((byte)0);
-                    if (delimiter < 0)
-                    {
-                        AppendPath(path, ref pathLength, remaining);
-                        break;
-                    }
-
-                    AppendPath(path, ref pathLength, remaining[..delimiter]);
-                    count++;
-                    if (sample is not null && sample.Count < sampleLimit)
-                    {
-                        sample.Add(Encoding.UTF8.GetString(path, 0, pathLength));
-                    }
-
-                    pathLength = 0;
-                    remaining = remaining[(delimiter + 1)..];
-                }
+                Span<byte> remaining = buffer.AsSpan(0, read);
+                ConsumeListing(remaining, path, ref pathLength, ref count, sample, sampleLimit);
             }
 
             if (pathLength > 0)
@@ -410,6 +392,35 @@ public static class GitRunner
         }
 
         return new PathListing(count, sample is null ? [] : [.. sample]);
+    }
+
+    private static void ConsumeListing(
+        ReadOnlySpan<byte> remaining,
+        byte[] path,
+        ref int pathLength,
+        ref int count,
+        List<string>? sample,
+        int sampleLimit)
+    {
+        while (!remaining.IsEmpty)
+        {
+            var delimiter = remaining.IndexOf((byte)0);
+            if (delimiter < 0)
+            {
+                AppendPath(path, ref pathLength, remaining);
+                return;
+            }
+
+            AppendPath(path, ref pathLength, remaining[..delimiter]);
+            count++;
+            if (sample is not null && sample.Count < sampleLimit)
+            {
+                sample.Add(Encoding.UTF8.GetString(path, 0, pathLength));
+            }
+
+            pathLength = 0;
+            remaining = remaining[(delimiter + 1)..];
+        }
     }
 
     private static void AppendPath(byte[] destination, ref int length, ReadOnlySpan<byte> value)
@@ -477,23 +488,24 @@ internal interface IProcessStarter
 
 internal sealed class SystemProcessStarter : IProcessStarter
 {
-    public IProcessSession Create(ProcessStartInfo startInfo) =>
-        new SystemProcessSession(new Process { StartInfo = startInfo });
+    public IProcessSession Create(ProcessStartInfo startInfo) => new SystemProcessSession(startInfo);
 }
 
-internal sealed class SystemProcessSession(Process process) : IProcessSession
+internal sealed class SystemProcessSession(ProcessStartInfo startInfo) : IProcessSession
 {
-    public bool Start() => process.Start();
+    private readonly Process _process = new() { StartInfo = startInfo };
 
-    public StreamReader Output => process.StandardOutput;
+    public bool Start() => _process.Start();
 
-    public StreamReader Error => process.StandardError;
+    public StreamReader Output => _process.StandardOutput;
 
-    public bool WaitForExit(int milliseconds) => process.WaitForExit(milliseconds);
+    public StreamReader Error => _process.StandardError;
 
-    public int ExitCode => process.ExitCode;
+    public bool WaitForExit(int milliseconds) => _process.WaitForExit(milliseconds);
 
-    public void Kill() => process.Kill(entireProcessTree: true);
+    public int ExitCode => _process.ExitCode;
 
-    public void Dispose() => process.Dispose();
+    public void Kill() => _process.Kill(entireProcessTree: true);
+
+    public void Dispose() => _process.Dispose();
 }

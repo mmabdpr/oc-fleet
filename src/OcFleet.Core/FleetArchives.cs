@@ -41,7 +41,7 @@ public sealed class FleetArchives
         Load().Tasks.Select(static task => task.Id).ToHashSet(StringComparer.Ordinal);
 
     public ArchiveRecord? Find(string taskId) =>
-        Load().Tasks.FirstOrDefault(task => string.Equals(task.Id, taskId, StringComparison.Ordinal));
+        Load().Tasks.Find(task => string.Equals(task.Id, taskId, StringComparison.Ordinal));
 
     public ArchiveRecord Archive(
         string taskId,
@@ -54,9 +54,9 @@ public sealed class FleetArchives
             throw new FleetException("archive reason is required", "invalid_archive");
         }
 
-        using var guard = Acquire();
-        var book = Load();
-        var existing = book.Tasks.FirstOrDefault(
+        using Stream guard = Acquire();
+        ArchiveBook book = Load();
+        ArchiveRecord? existing = book.Tasks.Find(
             task => string.Equals(task.Id, taskId, StringComparison.Ordinal));
         if (existing is not null)
         {
@@ -78,8 +78,8 @@ public sealed class FleetArchives
 
     public bool Restore(string taskId)
     {
-        using var guard = Acquire();
-        var book = Load();
+        using Stream guard = Acquire();
+        ArchiveBook book = Load();
         var removed = book.Tasks.RemoveAll(
             task => string.Equals(task.Id, taskId, StringComparison.Ordinal));
         if (removed == 0)
@@ -120,7 +120,7 @@ public sealed class FleetArchives
     private Stream Acquire()
     {
         _files.CreateDirectory(Path.GetDirectoryName(_lockPath)!);
-        var deadline = _clock.UtcNow.AddSeconds(3);
+        DateTimeOffset deadline = _clock.UtcNow.AddSeconds(3);
         while (true)
         {
             try

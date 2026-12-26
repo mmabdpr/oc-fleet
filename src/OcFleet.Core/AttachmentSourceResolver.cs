@@ -91,8 +91,8 @@ public sealed class AttachmentSourceResolver(IAttachmentSourceFileSystem files)
 
         try
         {
-            using var anchor = files.Acquire(worktreeRoot);
-            using var file = anchor.OpenFile(path);
+            using IAttachmentRootAnchor anchor = files.Acquire(worktreeRoot);
+            using IAttachmentSourceFile file = anchor.OpenFile(path);
             return new AttachmentSource(file.FileName, ReadBounded(file));
         }
         catch (AttachmentOpenException failure)
@@ -103,7 +103,7 @@ public sealed class AttachmentSourceResolver(IAttachmentSourceFileSystem files)
 
     private static byte[] ReadBounded(IAttachmentSourceFile file)
     {
-        var limit = AttachmentRules.MaxByteSize + 1L;
+        const long limit = AttachmentRules.MaxByteSize + 1L;
         using var content = new MemoryStream();
         var buffer = new byte[ChunkBytes];
         while (content.Length < limit)
@@ -230,7 +230,7 @@ internal sealed class AnchoredAttachmentFileSystem(IAnchorOps ops, int maxHops =
                     }
 
                     var last = pending.Count == 0;
-                    var opened = ops.OpenChild(held[^1], name, wantDirectory: !last);
+                    ChildOpen opened = ops.OpenChild(held[^1], name, wantDirectory: !last);
                     switch (opened.Outcome)
                     {
                         case ChildOutcome.Opened when !last:
@@ -239,12 +239,7 @@ internal sealed class AnchoredAttachmentFileSystem(IAnchorOps ops, int maxHops =
                         case ChildOutcome.Opened:
                             return Verified(held[^1], opened.Node!, name);
                         case ChildOutcome.Link:
-                            if (++hops > maxHops)
-                            {
-                                throw new AttachmentOpenException(AttachmentOpenFailure.TooManyLinks);
-                            }
-
-                            Follow(held, pending, name, ref changes);
+                            FollowLink(held, pending, name, ref hops, ref changes);
                             break;
                         default:
                             throw new AttachmentOpenException(Failure(opened.Outcome));
@@ -288,6 +283,21 @@ internal sealed class AnchoredAttachmentFileSystem(IAnchorOps ops, int maxHops =
         }
 
         private static string[] Split(string path) => path.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
+
+        private void FollowLink(
+            List<IAnchorNode> held,
+            LinkedList<string> pending,
+            string name,
+            ref int hops,
+            ref int changes)
+        {
+            if (++hops > maxHops)
+            {
+                throw new AttachmentOpenException(AttachmentOpenFailure.TooManyLinks);
+            }
+
+            Follow(held, pending, name, ref changes);
+        }
 
         private void Follow(List<IAnchorNode> held, LinkedList<string> pending, string name, ref int changes)
         {
@@ -341,7 +351,7 @@ internal sealed class AnchoredAttachmentFileSystem(IAnchorOps ops, int maxHops =
 
         private bool IsBeneath(string location, string ancestor, bool allowEqual) =>
             ancestor.Length > 0
-            && (allowEqual && string.Equals(location, ancestor, ops.PathComparison)
+            && ((allowEqual && string.Equals(location, ancestor, ops.PathComparison))
                 || location.StartsWith(Path.TrimEndingDirectorySeparator(ancestor) + Path.DirectorySeparatorChar, ops.PathComparison));
 
         private HeldFile Verified(IAnchorNode parent, IAnchorNode file, string name)
@@ -377,7 +387,7 @@ public interface IHandleLocator
 public sealed class ProcFdHandleLocator(string descriptorDirectory) : IHandleLocator
 {
     public string Locate(SafeFileHandle handle) =>
-        string.Concat(new FileInfo(Path.Combine(descriptorDirectory, handle.DangerousGetHandle().ToString(System.Globalization.CultureInfo.InvariantCulture))).LinkTarget);
+        new FileInfo(Path.Combine(descriptorDirectory, handle.DangerousGetHandle().ToString(System.Globalization.CultureInfo.InvariantCulture))).LinkTarget ?? string.Empty;
 }
 
 /// <summary>Native call shape of <c>proc_pidfdinfo</c>: pid, descriptor, flavor, buffer, size; returns the bytes written or a negative value.</summary>
@@ -408,7 +418,7 @@ public sealed class VnodePathHandleLocator(ProcPidFdInfo query) : IHandleLocator
             return string.Empty;
         }
 
-        var field = buffer.AsSpan(PathOffset, Math.Max(0, Math.Min(returned, buffer.Length) - PathOffset));
+        Span<byte> field = buffer.AsSpan(PathOffset, Math.Max(0, Math.Min(returned, buffer.Length) - PathOffset));
         var end = field.IndexOf((byte)0);
         return end < 0 ? string.Empty : Encoding.UTF8.GetString(field[..end]);
     }
@@ -434,9 +444,14 @@ public sealed class FinalPathHandleLocator(FinalPathQuery query) : IHandleLocato
         }
 
         var path = length is > 0 && length < buffer.Length ? new string(buffer, 0, length) : string.Empty;
-        return path.StartsWith(ExtendedUncPrefix, StringComparison.Ordinal)
-            ? @"\\" + path[ExtendedUncPrefix.Length..]
-            : path.StartsWith(ExtendedPrefix, StringComparison.Ordinal) ? path[ExtendedPrefix.Length..] : path;
+        if (path.StartsWith(ExtendedUncPrefix, StringComparison.Ordinal))
+        {
+            return @"\\" + path[ExtendedUncPrefix.Length..];
+        }
+
+        return path.StartsWith(ExtendedPrefix, StringComparison.Ordinal)
+            ? path[ExtendedPrefix.Length..]
+            : path;
     }
 }
 
@@ -479,13 +494,26 @@ internal static class NativeCalls
 }
 
 /// <summary>An open handle with its live location, read sequentially at its own offset.</summary>
-internal sealed class HandleNode(SafeFileHandle handle, IHandleLocator locator) : IAnchorNode
+internal sealed class HandleNode : IAnchorNode
 {
+    private readonly IHandleLocator _locator;
     private long _offset;
 
-    public SafeFileHandle Handle { get; } = handle;
+    public HandleNode(SafeFileHandle handle, IHandleLocator locator)
+    {
+        Handle = handle;
+        _locator = locator;
+    }
 
-    public string Location => locator.Locate(Handle);
+    public HandleNode(int descriptor, IHandleLocator locator)
+    {
+        Handle = new SafeFileHandle(descriptor, ownsHandle: true);
+        _locator = locator;
+    }
+
+    public SafeFileHandle Handle { get; }
+
+    public string Location => _locator.Locate(Handle);
 
     public int Read(Span<byte> buffer)
     {
@@ -499,15 +527,7 @@ internal sealed class HandleNode(SafeFileHandle handle, IHandleLocator locator) 
     /// <summary>Decides what an opened child is without reading it; disposes the node when it is not what was wanted.</summary>
     internal ChildOpen Classify(bool wantDirectory, Func<SafeFileHandle, long> lengthOf)
     {
-        var isDirectory = Directory.Exists(Location);
-        var outcome = (wantDirectory, isDirectory, IsSeekable(lengthOf)) switch
-        {
-            (true, true, _) => ChildOutcome.Opened,
-            (true, false, _) => ChildOutcome.NotDirectory,
-            (false, true, _) => ChildOutcome.IsDirectory,
-            (false, false, false) => ChildOutcome.NotRegular,
-            _ => ChildOutcome.Opened,
-        };
+        ChildOutcome outcome = ClassifyOutcome(wantDirectory, lengthOf);
         if (outcome == ChildOutcome.Opened)
         {
             return new ChildOpen(outcome, this);
@@ -515,6 +535,41 @@ internal sealed class HandleNode(SafeFileHandle handle, IHandleLocator locator) 
 
         Dispose();
         return new ChildOpen(outcome, null);
+    }
+
+    internal static ChildOpen ClassifyOwned(Func<HandleNode> create, Func<HandleNode, ChildOutcome> classify)
+    {
+        HandleNode? node = null;
+        try
+        {
+            node = create();
+            ChildOutcome outcome = classify(node);
+            if (outcome != ChildOutcome.Opened)
+            {
+                return new ChildOpen(outcome, null);
+            }
+
+            var result = new ChildOpen(outcome, node);
+            node = null;
+            return result;
+        }
+        finally
+        {
+            node?.Dispose();
+        }
+    }
+
+    internal ChildOutcome ClassifyOutcome(bool wantDirectory, Func<SafeFileHandle, long> lengthOf)
+    {
+        var isDirectory = Directory.Exists(Location);
+        return (wantDirectory, isDirectory, IsSeekable(lengthOf)) switch
+        {
+            (true, true, _) => ChildOutcome.Opened,
+            (true, false, _) => ChildOutcome.NotDirectory,
+            (false, true, _) => ChildOutcome.IsDirectory,
+            (false, false, false) => ChildOutcome.NotRegular,
+            _ => ChildOutcome.Opened,
+        };
     }
 
     private bool IsSeekable(Func<SafeFileHandle, long> lengthOf)
@@ -603,7 +658,7 @@ internal sealed class UnixAnchorOps(
         var descriptor = open(path, flags.Root);
         if (descriptor >= 0)
         {
-            return new HandleNode(new SafeFileHandle(descriptor, ownsHandle: true), locator);
+            return new HandleNode(descriptor, locator);
         }
 
         var errno = Marshal.GetLastPInvokeError();
@@ -620,7 +675,9 @@ internal sealed class UnixAnchorOps(
         var descriptor = openAt((int)((HandleNode)directory).Handle.DangerousGetHandle(), name, flags.Child);
         if (descriptor >= 0)
         {
-            return new HandleNode(new SafeFileHandle(descriptor, ownsHandle: true), locator).Classify(wantDirectory, lengthOf);
+            return HandleNode.ClassifyOwned(
+                () => new HandleNode(descriptor, locator),
+                node => node.ClassifyOutcome(wantDirectory, lengthOf));
         }
 
         var errno = Marshal.GetLastPInvokeError();
@@ -658,10 +715,10 @@ internal sealed class WindowsAnchorOps(
 
     public IAnchorNode OpenRoot(string path)
     {
-        var node = OpenDirectory(path);
+        HandleNode node = OpenDirectory(path);
         return Directory.Exists(node.Location)
             ? node
-            : throw Dispose(node, new AttachmentOpenException(AttachmentOpenFailure.Missing));
+            : throw ReleaseNode(node, new AttachmentOpenException(AttachmentOpenFailure.Missing));
     }
 
     public ChildOpen OpenChild(IAnchorNode directory, string name, bool wantDirectory)
@@ -687,22 +744,27 @@ internal sealed class WindowsAnchorOps(
         {
             (true, false) => new ChildOpen(ChildOutcome.NotDirectory, null),
             (false, true) => new ChildOpen(ChildOutcome.IsDirectory, null),
-            (true, true) => new ChildOpen(ChildOutcome.Opened, OpenDirectory(entry)),
+            (true, true) => OpenDirectoryChild(entry),
             _ => OpenFile(entry),
         };
     }
 
     public string? ReadLink(IAnchorNode directory, string name) => links.Read(directory, name);
 
-    private static AttachmentOpenException Dispose(HandleNode node, AttachmentOpenException failure)
+    private static AttachmentOpenException ReleaseNode(HandleNode node, AttachmentOpenException failure)
     {
         node.Dispose();
         return failure;
     }
 
+    private ChildOpen OpenDirectoryChild(string entry) =>
+        HandleNode.ClassifyOwned(
+            () => OpenDirectory(entry),
+            static _ => ChildOutcome.Opened);
+
     private HandleNode OpenDirectory(string path)
     {
-        var handle = createFile(path, ReadAccess, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+        SafeFileHandle handle = createFile(path, ReadAccess, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
         if (!handle.IsInvalid)
         {
             return new HandleNode(handle, locator);
@@ -733,7 +795,9 @@ internal sealed class WindowsAnchorOps(
             throw new AttachmentOpenException(AttachmentOpenFailure.LinkLoop);
         }
 
-        return new HandleNode(handle, locator).Classify(wantDirectory: false, lengthOf);
+        return HandleNode.ClassifyOwned(
+            () => new HandleNode(handle, locator),
+            node => node.ClassifyOutcome(wantDirectory: false, lengthOf));
     }
 }
 
@@ -748,13 +812,6 @@ public static class HostAttachmentFileSystem
     internal static IAnchorOps CreateOps() => CreateOps(
         Detect(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS()),
         RuntimeInformation.ProcessArchitecture);
-
-    internal static AttachmentPlatform Detect(bool windows, bool macOs) => (windows, macOs) switch
-    {
-        (true, _) => AttachmentPlatform.Windows,
-        (_, true) => AttachmentPlatform.MacOs,
-        _ => AttachmentPlatform.Linux,
-    };
 
     internal static IAnchorOps CreateOps(AttachmentPlatform platform, Architecture architecture)
     {
@@ -786,4 +843,11 @@ public static class HostAttachmentFileSystem
                 LinkLookup.Host(platform)),
         };
     }
+
+    internal static AttachmentPlatform Detect(bool windows, bool macOs) => (windows, macOs) switch
+    {
+        (true, _) => AttachmentPlatform.Windows,
+        (_, true) => AttachmentPlatform.MacOs,
+        _ => AttachmentPlatform.Linux,
+    };
 }
