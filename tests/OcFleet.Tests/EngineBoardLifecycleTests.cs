@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using OcFleet.Core;
 using OcFleet.Core.Engine;
 using OcFleet.Engine;
@@ -66,7 +67,7 @@ public sealed partial class EngineTests
         var source = File.ReadAllText(Path.Combine(directory.FullName, "src", "OcFleet.Engine", "Program.cs"));
 
         // Act
-        var opens = System.Text.RegularExpressions.Regex.Count(source, @"ports\.Boards\.Open\(");
+        var opens = BoardOpenCallRegex().Count(source);
 
         // Assert
         Assert.Equal(1, opens);
@@ -190,7 +191,7 @@ public sealed partial class EngineTests
             directory = directory.Parent ?? throw new InvalidOperationException("repository root not found");
         }
 
-        var pattern = new System.Text.RegularExpressions.Regex(@"\b_?boards\.Open\(|\bports\.Boards\.Open\(");
+        Regex pattern = BoardOpenReferenceRegex();
         IEnumerable<string> sources = ProductionProjects
             .SelectMany(project => Directory.EnumerateFiles(
                 Path.Combine(directory.FullName, "src", project),
@@ -501,4 +502,10 @@ public sealed partial class EngineTests
 
     private static JsonElement CandidateParams(long generation) =>
         JsonElement.Parse($$"""{"generation":{{generation}}}""");
+
+    [GeneratedRegex(@"ports\.Boards\.Open\(")]
+    private static partial Regex BoardOpenCallRegex();
+
+    [GeneratedRegex(@"\b_?boards\.Open\(|\bports\.Boards\.Open\(")]
+    private static partial Regex BoardOpenReferenceRegex();
 }
