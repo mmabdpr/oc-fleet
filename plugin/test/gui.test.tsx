@@ -2440,12 +2440,12 @@ describe("gui board interactions (collaboration tests)", () => {
             await flush()
 
             // Act
-            columnButtons(mounted.container, "Doing")[0].click()
+            columnButtons(mounted.container, "In progress")[0].click()
             await flush()
 
             // Assert
             expect(columnButtons(mounted.container, "Ready")[0].textContent).toBe("#1")
-            expect(columnButtons(mounted.container, "Doing")[0].textContent).toBe("#1")
+            expect(columnButtons(mounted.container, "In progress")[0].textContent).toBe("#1")
             expect(mounted.container.textContent).not.toContain("Beta")
             expect(mounted.container.textContent).not.toContain("Gamma")
             expect(mounted.container.textContent).toContain("Alpha")
