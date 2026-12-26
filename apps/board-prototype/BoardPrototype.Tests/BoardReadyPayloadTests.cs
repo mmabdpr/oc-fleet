@@ -133,7 +133,7 @@ public sealed class BoardReadyPayloadTests
                 "doing",
                 "DOING",
                 1,
-                "Sort Doing",
+                "Sort In progress",
                 "Last changed",
                 "Desc ↓",
                 [new BoardSortOptionView("default", "Default order", false)],

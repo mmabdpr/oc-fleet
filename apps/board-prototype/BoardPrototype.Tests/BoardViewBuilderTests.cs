@@ -54,7 +54,7 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("doing", doing.AccentKey);
         Assert.Equal("DOING", doing.Heading);
         Assert.Equal(1, doing.Count);
-        Assert.Equal("Sort Doing", doing.SortDialogTitle);
+        Assert.Equal("Sort In progress", doing.SortDialogTitle);
         Assert.Equal("Last changed", doing.SortLabel);
         Assert.Equal("Desc ↓", doing.SortDirectionHint);
         Assert.Equal(7, doing.SortOptions.Count);
@@ -184,7 +184,7 @@ public sealed class BoardViewBuilderTests
 
         // Assert
         Assert.Equal("Sort: Default order", view.SortSummary);
-        Assert.Equal("Sort Doing", view.Columns[0].SortDialogTitle);
+        Assert.Equal("Sort In progress", view.Columns[0].SortDialogTitle);
         Assert.Equal("Sort", view.Columns[0].SortLabel);
         Assert.Equal(string.Empty, view.Columns[0].SortDirectionHint);
         Assert.Equal("default", Assert.Single(view.Columns[0].SortOptions, option => option.Selected).Key);
@@ -215,7 +215,7 @@ public sealed class BoardViewBuilderTests
         Assert.Equal("Sort: Last changed Asc ↑", view.SortSummary);
         Assert.Equal("Link sorts: off", view.SyncLabel);
         Assert.False(view.SyncEnabled);
-        Assert.Equal("Sort Doing", view.Columns[0].SortDialogTitle);
+        Assert.Equal("Sort In progress", view.Columns[0].SortDialogTitle);
         Assert.Equal("Last changed", view.Columns[0].SortLabel);
         Assert.Equal("Asc ↑", view.Columns[0].SortDirectionHint);
         Assert.Equal("updated", Assert.Single(view.Columns[0].SortOptions, option => option.Selected).Key);
