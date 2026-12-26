@@ -12,17 +12,21 @@ public sealed class UnownedTypeDouble : ICloneable
 /// <summary>A deliberate singleton: a static property with a setter.</summary>
 public sealed class SingletonProbe
 {
+    private SingletonProbe()
+    {
+    }
+
     public static SingletonProbe Instance { get; set; } = new();
 }
 
 /// <summary>Exercises every static-member branch of the guard.</summary>
-public sealed class StaticStateProbe
+public static class StaticStateProbe
 {
     public const int Constant = 1;
 
     public static readonly int ReadOnly = 2;
 
-    public static int Mutable = 3;
+    internal static int Mutable = 3;
 
     public static int GetOnly { get; } = 4;
 }

@@ -23,9 +23,9 @@ internal static class ArchitectureGuardrail
     {
         List<string> violations = [];
 
-        foreach (var type in doubles)
+        foreach (Type type in doubles)
         {
-            foreach (var implemented in type.GetInterfaces())
+            foreach (Type implemented in type.GetInterfaces())
             {
                 if (!OwnedPorts.Contains(implemented))
                 {
@@ -42,7 +42,7 @@ internal static class ArchitectureGuardrail
     {
         List<string> violations = [];
 
-        foreach (var type in types)
+        foreach (Type type in types)
         {
             if (IsCoverageInstrumentationType(type))
             {
@@ -58,7 +58,7 @@ internal static class ArchitectureGuardrail
 
     private static IEnumerable<string> MutableStaticFields(Type type)
     {
-        foreach (var field in type.GetFields(StaticDeclared))
+        foreach (FieldInfo field in type.GetFields(StaticDeclared))
         {
             if (field.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
             {
@@ -74,7 +74,7 @@ internal static class ArchitectureGuardrail
 
     private static IEnumerable<string> MutableStaticProperties(Type type)
     {
-        foreach (var property in type.GetProperties(StaticDeclared))
+        foreach (PropertyInfo property in type.GetProperties(StaticDeclared))
         {
             if (property.GetSetMethod(nonPublic: true) is not null)
             {
