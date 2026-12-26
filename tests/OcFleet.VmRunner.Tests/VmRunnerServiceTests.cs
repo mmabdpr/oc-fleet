@@ -112,7 +112,7 @@ public sealed class VmRunnerServiceTests
     {
         // Arrange
         var fixture = new ServiceFixture();
-        var service = fixture.Build();
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Check(fixture.Root);
@@ -132,7 +132,7 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         fixture.Driver.ExecuteHandler = _ => new ProcessResult(3, Encoding.UTF8.GetBytes("out"), Encoding.UTF8.GetBytes("err"));
-        var service = fixture.Build();
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Exec(new VmExecRequest(fixture.Root, "/repo", "/work", ["echo", "hi"], true));
@@ -156,8 +156,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var request = fixture.Request() with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request() with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -177,7 +177,7 @@ public sealed class VmRunnerServiceTests
         Assert.Contains("npm run test:e2e", fixture.Executes.Keys);
         Assert.Equal("/", fixture.Driver.Executes[0].WorkingDirectory);
         Assert.Equal(30_000, fixture.Driver.Executes[0].TimeoutMilliseconds);
-        var guestCommands = fixture.Driver.Executes
+        ExecCommand[] guestCommands = fixture.Driver.Executes
             .Where(command => command.Arguments.Count > 0 && command.Arguments[0] == "npm")
             .ToArray();
         Assert.NotEmpty(guestCommands);
@@ -194,8 +194,8 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
         fixture.Driver.PathExistsHandler = () => true;
-        var request = fixture.Request(suite: "board", keep: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(suite: "board", keep: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -219,8 +219,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var service = fixture.Build();
-        var request = fixture.Request(suite: "all", skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(suite: "all", skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         var exit = service.Run(request);
@@ -241,8 +241,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var service = fixture.Build();
-        var request = fixture.Request(suite: "visual", skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(suite: "visual", skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         var exit = service.Run(request);
@@ -259,8 +259,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var service = fixture.Build();
-        var request = fixture.Request(suite: "coverage", skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(suite: "coverage", skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         var exit = service.Run(request);
@@ -277,8 +277,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var service = fixture.Build();
-        var request = fixture.Request(
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(
             suite: "visual",
             updateBaselines: true,
             skipSetup: true) with
@@ -312,8 +312,8 @@ public sealed class VmRunnerServiceTests
             command.Arguments.Count > 0 && command.Arguments[0] == "npm"
                 ? new ProcessResult(4, [], [])
                 : DefaultExecute(command);
-        var service = fixture.Build();
-        var request = fixture.Request(suite: "visual", updateBaselines: true, skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(suite: "visual", updateBaselines: true, skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         var exit = service.Run(request);
@@ -332,8 +332,8 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
         fixture.Driver.CheckError = new DriverUnavailableException("prlctl missing");
-        var request = fixture.Request() with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request() with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -353,8 +353,8 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
         fixture.Driver.VerifyIsolationError = new DriverUnavailableException("sharing enabled");
-        var request = fixture.Request() with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request() with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -374,8 +374,8 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
         fixture.Driver.StartError = new AuditFailedException("start result audit failed", dispatched: true);
-        var service = fixture.Build();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         var exit = service.Run(request);
@@ -399,8 +399,8 @@ public sealed class VmRunnerServiceTests
         fixture.Audit.AppendError = new AuditFailedException("transient audit failure");
         fixture.Audit.FailAfter = 5;
         fixture.Audit.FailOnce = true;
-        var service = fixture.Build();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         var exit = service.Run(request);
@@ -429,8 +429,8 @@ public sealed class VmRunnerServiceTests
         fixture.Driver.StartCallback = () => recoveryCountAtStart = fixture.RecoveryAudit.Records.Count;
         fixture.Audit.AppendError = new AuditFailedException("audit disk full");
         fixture.Audit.FailAfter = 5;
-        var service = fixture.Build();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         var exit = service.Run(request);
@@ -465,8 +465,8 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
         fixture.RecoveryAudit.AppendError = new AuditFailedException("recovery reservation failed");
-        var service = fixture.Build();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         var exit = service.Run(request);
@@ -489,8 +489,8 @@ public sealed class VmRunnerServiceTests
         using var workspace = new TestWorkspace();
         fixture.Audit.AppendError = new AuditFailedException("audit unavailable");
         fixture.Audit.FailAfter = 4;
-        var service = fixture.Build();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         var exit = service.Run(request);
@@ -525,8 +525,8 @@ public sealed class VmRunnerServiceTests
 
             return DefaultExecute(command);
         };
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -550,8 +550,8 @@ public sealed class VmRunnerServiceTests
         fixture.Driver.PathExistsError = failure == "io"
             ? new IOException("collect disk")
             : new UnauthorizedAccessException("collect denied");
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -574,8 +574,8 @@ public sealed class VmRunnerServiceTests
         fixture.Driver.StopError = failure == "io"
             ? new IOException("stop disk")
             : new UnauthorizedAccessException("stop denied");
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -601,8 +601,8 @@ public sealed class VmRunnerServiceTests
 
             return DefaultExecute(command);
         };
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -631,8 +631,8 @@ public sealed class VmRunnerServiceTests
 
             return DefaultExecute(command);
         };
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -661,8 +661,8 @@ public sealed class VmRunnerServiceTests
 
             return true;
         };
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -681,8 +681,8 @@ public sealed class VmRunnerServiceTests
         using var workspace = new TestWorkspace();
         fixture.Driver.PathExistsError = new CommandPolicyException("probe broke");
         fixture.Driver.StopError = new DriverUnavailableException("stop broke");
-        var request = fixture.Request(skipSetup: true, keep: false) with { Workspace = workspace.Root, ArtifactsRoot = Path.Combine(workspace.Root, "a1") };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(keep: false, skipSetup: true) with { Workspace = workspace.Root, ArtifactsRoot = Path.Combine(workspace.Root, "a1") };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -703,8 +703,8 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
         fixture.Driver.PathExistsError = new CommandPolicyException("probe broke");
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -722,8 +722,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var service = fixture.Build();
-        var request = fixture.Request(skipSetup: true, updateBaselines: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(updateBaselines: true, skipSetup: true) with { Workspace = workspace.Root };
         // Replace handler so baseline copy is the only CopyOut call and fails.
         fixture.Driver.CopyOutError = new CommandPolicyException("baseline copy failed");
         fixture.Driver.PathExistsHandler = () => false;
@@ -746,11 +746,11 @@ public sealed class VmRunnerServiceTests
         using var workspace = new TestWorkspace();
         var artifacts = Path.Combine(workspace.Root, "artifacts");
         Directory.CreateDirectory(Path.Combine(artifacts, fixture.RunIds.Value));
-        var request = fixture.Request() with { Workspace = workspace.Root, ArtifactsRoot = artifacts };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request() with { Workspace = workspace.Root, ArtifactsRoot = artifacts };
+        VmRunnerService service = fixture.Build();
 
         // Act
-        var error = Assert.Throws<EvidenceException>(() => service.Run(request));
+        EvidenceException error = Assert.Throws<EvidenceException>(() => service.Run(request));
 
         // Assert
         Assert.Equal("evidence_reused", error.Code);
@@ -772,16 +772,16 @@ public sealed class VmRunnerServiceTests
         using var workspace = new TestWorkspace();
         fixture.Driver.ExecuteHandler = command => failure switch
         {
-            "root" when command.Arguments[0] == "id" && command.AsRoot => new ProcessResult(0, Encoding.UTF8.GetBytes("1000\n"), []),
-            "user" when command.Arguments[0] == "id" && !command.AsRoot => new ProcessResult(0, Encoding.UTF8.GetBytes("0\n"), []),
-            "node" when command.Arguments.Count >= 3 && command.Arguments[2] == "command -v node" => new ProcessResult(1, [], []),
-            "launch" when command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal) => new ProcessResult(1, [], []),
-            "ready" when command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal) => new ProcessResult(1, [], []),
-            "proof" when command.Arguments[0] == "dotnet" => new ProcessResult(1, [], Encoding.UTF8.GetBytes("invalid channel")),
+            "root" when IsRootChannelFailure(command) => new ProcessResult(0, Encoding.UTF8.GetBytes("1000\n"), []),
+            "user" when IsUserChannelFailure(command) => new ProcessResult(0, Encoding.UTF8.GetBytes("0\n"), []),
+            "node" when IsNodeChannelFailure(command) => new ProcessResult(1, [], []),
+            "launch" when IsLaunchChannelFailure(command) => new ProcessResult(1, [], []),
+            "ready" when IsReadyChannelFailure(command) => new ProcessResult(1, [], []),
+            "proof" when IsProofChannelFailure(command) => new ProcessResult(1, [], Encoding.UTF8.GetBytes("invalid channel")),
             _ => DefaultExecute(command),
         };
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
 
         // Act
         var exit = service.Run(request);
@@ -789,8 +789,35 @@ public sealed class VmRunnerServiceTests
         // Assert
         Assert.Equal(1, exit);
         Assert.Equal("stop", fixture.Driver.Operations[^1]);
-        Assert.Contains(failure == "root" ? "requires root access" : failure == "user" ? "must be non-root" : failure == "node" ? "node executable" : failure == "launch" ? "cannot start the guest isolation channel" : failure == "ready" ? "did not become ready" : "proof failed", fixture.Error.ToString(), StringComparison.Ordinal);
+        var expectedError = failure switch
+        {
+            "root" => "requires root access",
+            "user" => "must be non-root",
+            "node" => "node executable",
+            "launch" => "cannot start the guest isolation channel",
+            "ready" => "did not become ready",
+            _ => "proof failed",
+        };
+        Assert.Contains(expectedError, fixture.Error.ToString(), StringComparison.Ordinal);
     }
+
+    private static bool IsRootChannelFailure(ExecCommand command) =>
+        command.Arguments[0] == "id" && command.AsRoot;
+
+    private static bool IsUserChannelFailure(ExecCommand command) =>
+        command.Arguments[0] == "id" && !command.AsRoot;
+
+    private static bool IsNodeChannelFailure(ExecCommand command) =>
+        command.Arguments.Count >= 3 && command.Arguments[2] == "command -v node";
+
+    private static bool IsLaunchChannelFailure(ExecCommand command) =>
+        command.Arguments.Count >= 3 && command.Arguments[2].Contains("nohup", StringComparison.Ordinal);
+
+    private static bool IsReadyChannelFailure(ExecCommand command) =>
+        command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal);
+
+    private static bool IsProofChannelFailure(ExecCommand command) =>
+        command.Arguments[0] == "dotnet";
 
     private static bool IsRootProbe(ExecCommand command) =>
         command.AsRoot && command.Arguments is ["id", "-u"];
@@ -809,11 +836,16 @@ public sealed class VmRunnerServiceTests
         using var workspace = new TestWorkspace();
         var attempts = 0;
         fixture.Driver.ExecuteHandler = command =>
-            IsRootProbe(command) && ++attempts < 3
-                ? new ProcessResult(timedOut ? 1 : 255, [], Encoding.UTF8.GetBytes("PrlJob_GetResult: Invalid argument"), timedOut)
-                : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        {
+            if (IsRootProbe(command) && ++attempts < 3)
+            {
+                return new ProcessResult(timedOut ? 1 : 255, [], Encoding.UTF8.GetBytes("PrlJob_GetResult: Invalid argument"), timedOut);
+            }
+
+            return DefaultExecute(command);
+        };
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -836,8 +868,8 @@ public sealed class VmRunnerServiceTests
             IsRootProbe(command)
                 ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("transport down"))
                 : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -862,8 +894,8 @@ public sealed class VmRunnerServiceTests
             IsRootProbe(command)
                 ? new ProcessResult(1, [], Encoding.UTF8.GetBytes("sudo: a password is required"))
                 : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -883,15 +915,15 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
 
         // Assert
         Assert.Equal(0, exit);
-        var cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
+        ExecCommand cleanup = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.RunCleanup);
         Assert.True(cleanup.AsRoot);
         Assert.True(cleanup.RetryTransient);
         Assert.Contains("/tmp/guest/run-001", cleanup.Arguments[2], StringComparison.Ordinal);
@@ -921,8 +953,8 @@ public sealed class VmRunnerServiceTests
             command.Arguments is ["/usr/bin/node", "--version"]
                 ? new ProcessResult(0, Encoding.UTF8.GetBytes(version + "\n"), [])
                 : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -947,8 +979,8 @@ public sealed class VmRunnerServiceTests
             command.Arguments.Count == 1 && command.Arguments[0] == "true"
                 ? new ProcessResult(1, [], [])
                 : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 2);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 2);
 
         // Act
         var exit = service.Run(request);
@@ -970,14 +1002,14 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var authFailure = "Unable to authenticate the user. Make sure that the specified credentials are correct and try again.";
+        const string authFailure = "Unable to authenticate the user. Make sure that the specified credentials are correct and try again.";
         fixture.Driver.State = VmPowerState.Running;
         fixture.Driver.ExecuteHandler = command =>
             command.Arguments is ["true"]
                 ? new ProcessResult(255, [], Encoding.UTF8.GetBytes(authFailure))
                 : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 2);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 2);
 
         // Act
         var exit = service.Run(request);
@@ -989,7 +1021,7 @@ public sealed class VmRunnerServiceTests
             fixture.Error.ToString(),
             StringComparison.Ordinal);
         Assert.Equal(2, fixture.Driver.Executes.Count(command => command.Arguments is ["true"]));
-        var rootProbe = Assert.Single(fixture.Driver.RootExecutes);
+        ExecCommand rootProbe = Assert.Single(fixture.Driver.RootExecutes);
         Assert.Equal(["true"], rootProbe.Arguments);
         Assert.True(rootProbe.ReadOnlyProbe);
         Assert.Equal(ProcessTimeouts.ProbeMilliseconds, rootProbe.TimeoutMilliseconds);
@@ -1009,15 +1041,15 @@ public sealed class VmRunnerServiceTests
             command.Arguments is ["true"]
                 ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to authenticate the user."))
                 : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 1);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 1);
 
         // Act
         var exit = service.Run(request);
 
         // Assert
         Assert.Equal(1, exit);
-        var rootProbe = Assert.Single(fixture.Driver.RootExecutes);
+        ExecCommand rootProbe = Assert.Single(fixture.Driver.RootExecutes);
         Assert.Equal(["true"], rootProbe.Arguments);
         Assert.True(rootProbe.ReadOnlyProbe);
         Assert.Equal(ProcessTimeouts.ProbeMilliseconds, rootProbe.TimeoutMilliseconds);
@@ -1048,8 +1080,8 @@ public sealed class VmRunnerServiceTests
                 ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to authenticate the user."))
                 : DefaultExecute(command);
         fixture.Driver.RootHandler = _ => new ProcessResult(exitCode, [], Encoding.UTF8.GetBytes(stderr), timedOut);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 1);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 1);
 
         // Act
         var exit = service.Run(request);
@@ -1076,8 +1108,8 @@ public sealed class VmRunnerServiceTests
                 ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to authenticate the user."))
                 : DefaultExecute(command);
         fixture.Driver.RootHandler = _ => new ProcessResult(1, [], Encoding.UTF8.GetBytes(new string('x', 700) + "\nroot-end-marker"));
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 1);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 1);
 
         // Act
         var exit = service.Run(request);
@@ -1105,8 +1137,8 @@ public sealed class VmRunnerServiceTests
             command.Arguments is ["true"]
                 ? new ProcessResult(exitCode, [], Encoding.UTF8.GetBytes(stderr), timedOut)
                 : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 1);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 1);
 
         // Act
         var exit = service.Run(request);
@@ -1129,8 +1161,8 @@ public sealed class VmRunnerServiceTests
             command.Arguments is ["true"]
                 ? new ProcessResult(255, [], Encoding.UTF8.GetBytes(new string('x', 700) + "\nprobe-end-marker"))
                 : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 1);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 1);
 
         // Act
         var exit = service.Run(request);
@@ -1157,8 +1189,8 @@ public sealed class VmRunnerServiceTests
                 ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to authenticate the user."))
                 : DefaultExecute(command);
         fixture.Driver.RootHandler = _ => throw new DriverUnavailableException("root transport failed\npassword=hunter2");
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 1);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 1);
 
         // Act
         var exit = service.Run(request);
@@ -1185,8 +1217,8 @@ public sealed class VmRunnerServiceTests
             command.Arguments is ["true"] && ++attempts < 3
                 ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to authenticate the user."))
                 : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 5);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 5);
 
         // Act
         var exit = service.Run(request);
@@ -1206,8 +1238,8 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
         fixture.Driver.State = VmPowerState.Running;
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 0);
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 0);
 
         // Act
         var exit = service.Run(request);
@@ -1230,8 +1262,8 @@ public sealed class VmRunnerServiceTests
             command.Arguments.Count == 1 && command.Arguments[0] == "true"
                 ? new ProcessResult(1, [], [])
                 : DefaultExecute(command);
-        var service = fixture.BuildWithDefaults();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.BuildWithDefaults();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         var exit = service.Run(request);
@@ -1240,7 +1272,7 @@ public sealed class VmRunnerServiceTests
         Assert.Equal(1, exit);
         Assert.Contains("did not become ready", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.Equal(300, fixture.Waiter.Sleeps.Count);
-        var probes = fixture.Driver.Executes
+        ExecCommand[] probes = fixture.Driver.Executes
             .Where(command => command.Arguments.Count == 1 && command.Arguments[0] == "true")
             .ToArray();
         Assert.Equal(300, probes.Length);
@@ -1254,8 +1286,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var request = fixture.Request(suite: "unknown", skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(suite: "unknown", skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -1273,11 +1305,11 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Running;
-        var inner = fixture.Driver.ExecuteHandler;
+        Func<ExecCommand, ProcessResult> inner = fixture.Driver.ExecuteHandler;
         fixture.Driver.ExecuteHandler = command =>
             command.Arguments[0] == "npm" ? new ProcessResult(1, [], []) : inner(command);
         using var workspace = new TestWorkspace();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         fixture.Build().Run(request);
@@ -1297,13 +1329,13 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Running;
         using var workspace = new TestWorkspace();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         fixture.Build().Run(request);
 
         // Assert
-        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        ExecCommand teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
         Assert.True(teardown.RetryTransient);
     }
 
@@ -1316,13 +1348,13 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         fixture.Driver.State = VmPowerState.Running;
         using var workspace = new TestWorkspace();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         fixture.Build().Run(request);
 
         // Assert
-        var teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
+        ExecCommand teardown = Assert.Single(fixture.Driver.Executes, command => command.AuditAction == RecoveryActions.AgentStop);
         Assert.DoesNotContain("launch outcome is unknown", teardown.Arguments[2], StringComparison.Ordinal);
     }
 
@@ -1362,7 +1394,7 @@ public sealed class VmRunnerServiceTests
         var locator = new MainRootLocator(process);
 
         // Act
-        var error = Assert.Throws<PolicyDeniedException>(() => locator.Find("/worktree"));
+        PolicyDeniedException error = Assert.Throws<PolicyDeniedException>(() => locator.Find("/worktree"));
 
         // Assert
         Assert.Contains("cannot determine the main project root", error.Message, StringComparison.Ordinal);
@@ -1375,8 +1407,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var request = fixture.Request(skipSetup: true, guestRoot: "") with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true, guestRoot: "") with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -1403,7 +1435,7 @@ public sealed class VmRunnerServiceTests
         var producer = new ServiceFixture { Root = "/checkout-a", Lock = gate };
         producer.RunIds.Value = staleRunId;
         producer.Driver.State = VmPowerState.Running;
-        var defaults = producer.Driver.ExecuteHandler;
+        Func<ExecCommand, ProcessResult> defaults = producer.Driver.ExecuteHandler;
         producer.Driver.ExecuteHandler = command => command.AuditAction == RecoveryActions.AgentStop
             ? new ProcessResult(5, [], [])
             : defaults(command);
@@ -1412,8 +1444,8 @@ public sealed class VmRunnerServiceTests
         var next = new ServiceFixture { Root = "/checkout-b", Lock = gate };
         next.RunIds.Value = nextRunId;
         next.Driver.State = VmPowerState.Running;
-        var request = next.Request(skipSetup: true) with { Workspace = nextWorkspace.Root };
-        var service = next.Build();
+        VmRunRequest request = next.Request(skipSetup: true) with { Workspace = nextWorkspace.Root };
+        VmRunnerService service = next.Build();
 
         // Act
         var exit = service.Run(request);
@@ -1421,7 +1453,7 @@ public sealed class VmRunnerServiceTests
         // Assert
         Assert.Equal(1, producerExit);
         Assert.Equal(0, exit);
-        var cleanup = Assert.Single(
+        ExecCommand cleanup = Assert.Single(
             next.Driver.Executes,
             command => command.AuditAction == RecoveryActions.RunCleanup
                 && command.Arguments[2].Contains(staleRunId, StringComparison.Ordinal));
@@ -1449,8 +1481,8 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture { Lock = new FileRunLock(locks.Root) };
         fixture.Driver.State = VmPowerState.Running;
         fixture.RunIds.Value = "run-next";
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -1487,11 +1519,11 @@ public sealed class VmRunnerServiceTests
         var gate = new FileRunLock(locks.Root);
         var fixture = new ServiceFixture { Lock = gate };
         fixture.Driver.State = VmPowerState.Running;
-        var request = fixture.Request(skipSetup: true, guestRoot: guestRoot) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true, guestRoot: guestRoot) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
-        var error = Assert.Throws<PolicyDeniedException>(() => service.Run(request));
+        PolicyDeniedException error = Assert.Throws<PolicyDeniedException>(() => service.Run(request));
 
         // Assert
         Assert.Contains("guest root", error.Message, StringComparison.Ordinal);
@@ -1509,8 +1541,8 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var request = fixture.Request(skipSetup: true, guestRoot: guestRoot) with { Workspace = workspace.Root };
-        var service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true, guestRoot: guestRoot) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -1543,7 +1575,7 @@ public sealed class VmRunnerServiceTests
             fixture.Error);
 
         // Act
-        var error = Assert.Throws<PolicyDeniedException>(() => service.Check(fixture.Root));
+        PolicyDeniedException error = Assert.Throws<PolicyDeniedException>(() => service.Check(fixture.Root));
 
         // Assert
         Assert.Contains("policy missing", error.Message, StringComparison.Ordinal);
@@ -1587,7 +1619,7 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
         var runDirectory = Path.Combine(request.ArtifactsRoot, fixture.RunIds.Value);
         var failed = false;
         fixture.Driver.ExecuteHandler = command =>
@@ -1600,7 +1632,7 @@ public sealed class VmRunnerServiceTests
 
             return DefaultExecute(command);
         };
-        var service = fixture.Build();
+        VmRunnerService service = fixture.Build();
 
         // Act
         var exit = service.Run(request);
@@ -1618,14 +1650,23 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var trace = "SyntaxError: Unexpected token\n    at parse (agent.ts:1)\ntoken=hunter2";
-        fixture.Driver.ExecuteHandler = command => command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal)
-            ? new ProcessResult(1, [], [])
-            : command.Arguments.Count >= 3 && command.Arguments[2].Contains("tail -c", StringComparison.Ordinal)
-                ? new ProcessResult(0, Encoding.UTF8.GetBytes(trace), [])
-                : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
+        const string trace = "SyntaxError: Unexpected token\n    at parse (agent.ts:1)\ntoken=hunter2";
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal))
+            {
+                return new ProcessResult(1, [], []);
+            }
+
+            if (command.Arguments.Count >= 3 && command.Arguments[2].Contains("tail -c", StringComparison.Ordinal))
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes(trace), []);
+            }
+
+            return DefaultExecute(command);
+        };
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
 
         // Act
         var exit = service.Run(request);
@@ -1652,13 +1693,22 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        fixture.Driver.ExecuteHandler = command => command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal)
-            ? new ProcessResult(1, [], [])
-            : command.Arguments.Count >= 3 && command.Arguments[2].Contains("tail -c", StringComparison.Ordinal)
-                ? new ProcessResult(tailExit, Encoding.UTF8.GetBytes(tailText), [])
-                : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal))
+            {
+                return new ProcessResult(1, [], []);
+            }
+
+            if (command.Arguments.Count >= 3 && command.Arguments[2].Contains("tail -c", StringComparison.Ordinal))
+            {
+                return new ProcessResult(tailExit, Encoding.UTF8.GetBytes(tailText), []);
+            }
+
+            return DefaultExecute(command);
+        };
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
 
         // Act
         var exit = service.Run(request);
@@ -1678,13 +1728,22 @@ public sealed class VmRunnerServiceTests
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
         var longLog = new string('x', 2000) + "END-MARK";
-        fixture.Driver.ExecuteHandler = command => command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal)
-            ? new ProcessResult(1, [], [])
-            : command.Arguments.Count >= 3 && command.Arguments[2].Contains("tail -c", StringComparison.Ordinal)
-                ? new ProcessResult(0, Encoding.UTF8.GetBytes(longLog), [])
-                : DefaultExecute(command);
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.Arguments.Count >= 3 && command.Arguments[2].StartsWith("test -S ", StringComparison.Ordinal))
+            {
+                return new ProcessResult(1, [], []);
+            }
+
+            if (command.Arguments.Count >= 3 && command.Arguments[2].Contains("tail -c", StringComparison.Ordinal))
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes(longLog), []);
+            }
+
+            return DefaultExecute(command);
+        };
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService service = fixture.Build(readyAttempts: 1, channelAttempts: 1);
 
         // Act
         var exit = service.Run(request);
@@ -1725,7 +1784,7 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var request = fixture.Request(suite: "all") with { Workspace = workspace.Root };
+        VmRunRequest request = fixture.Request(suite: "all") with { Workspace = workspace.Root };
 
         // Act
         fixture.Build().Run(request);
@@ -1754,12 +1813,12 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var defaults = fixture.Driver.ExecuteHandler;
+        Func<ExecCommand, ProcessResult> defaults = fixture.Driver.ExecuteHandler;
         fixture.Driver.ExecuteHandler = command =>
             command.Arguments is ["npm", "ci"]
                 ? new ProcessResult(255, [], Encoding.UTF8.GetBytes("PrlJob_GetRetCode: Invalid argument.\n"))
                 : defaults(command);
-        var request = fixture.Request(suite: "visual") with { Workspace = workspace.Root };
+        VmRunRequest request = fixture.Request(suite: "visual") with { Workspace = workspace.Root };
 
         // Act
         var exit = fixture.Build().Run(request);
@@ -1780,13 +1839,13 @@ public sealed class VmRunnerServiceTests
         // Arrange
         var fixture = new ServiceFixture();
         using var workspace = new TestWorkspace();
-        var defaults = fixture.Driver.ExecuteHandler;
+        Func<ExecCommand, ProcessResult> defaults = fixture.Driver.ExecuteHandler;
         var stderr = new string('x', 700) + "\nlast";
         fixture.Driver.ExecuteHandler = command =>
             command.Arguments is ["npm", "ci"]
                 ? new ProcessResult(1, [], Encoding.UTF8.GetBytes(stderr))
                 : defaults(command);
-        var request = fixture.Request(suite: "visual") with { Workspace = workspace.Root };
+        VmRunRequest request = fixture.Request(suite: "visual") with { Workspace = workspace.Root };
 
         // Act
         fixture.Build().Run(request);

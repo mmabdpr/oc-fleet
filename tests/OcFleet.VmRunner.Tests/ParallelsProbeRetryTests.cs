@@ -33,7 +33,7 @@ public sealed class ParallelsProbeRetryTests
 
         public void Script(params ProcessResult[] results)
         {
-            foreach (var result in results)
+            foreach (ProcessResult result in results)
             {
                 _guestResults.Enqueue(result);
             }
@@ -58,7 +58,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(Transient(), Ok());
 
         // Act
-        var result = fixture.Driver.Execute(Probe());
+        ProcessResult result = fixture.Driver.Execute(Probe());
 
         // Assert
         Assert.True(result.Succeeded);
@@ -76,7 +76,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(Transient(), Transient(), Transient());
 
         // Act
-        var result = fixture.Driver.Execute(Probe());
+        ProcessResult result = fixture.Driver.Execute(Probe());
 
         // Assert
         Assert.Equal(255, result.ExitCode);
@@ -94,7 +94,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(Transient(), Ok());
 
         // Act
-        var result = fixture.Driver.ExecuteAsRoot(Probe(asRoot: true));
+        ProcessResult result = fixture.Driver.ExecuteAsRoot(Probe(asRoot: true));
 
         // Assert
         Assert.True(result.Succeeded);
@@ -111,7 +111,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(Transient(), Ok());
 
         // Act
-        var result = fixture.Driver.Execute(Probe());
+        ProcessResult result = fixture.Driver.Execute(Probe());
 
         // Assert
         Assert.True(result.Succeeded);
@@ -128,7 +128,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(Transient());
 
         // Act
-        var result = fixture.Driver.Execute(new ExecCommand(["sh", "-c", "make"], string.Empty));
+        ProcessResult result = fixture.Driver.Execute(new ExecCommand(["sh", "-c", "make"], string.Empty));
 
         // Assert
         Assert.Equal(255, result.ExitCode);
@@ -145,7 +145,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(Transient());
 
         // Act
-        var result = fixture.Driver.ExecuteAsRoot(new ExecCommand(["sh", "-c", "apt-get install"], string.Empty, AsRoot: true));
+        ProcessResult result = fixture.Driver.ExecuteAsRoot(new ExecCommand(["sh", "-c", "apt-get install"], string.Empty, AsRoot: true));
 
         // Assert
         Assert.Equal(255, result.ExitCode);
@@ -161,7 +161,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(Transient());
 
         // Act
-        var error = Assert.Throws<CommandPolicyException>(() =>
+        CommandPolicyException error = Assert.Throws<CommandPolicyException>(() =>
             fixture.Driver.CopyOut("/guest", Path.GetTempPath(), Path.GetTempPath()));
 
         // Assert
@@ -178,7 +178,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(new ProcessResult(255, [], Encoding.UTF8.GetBytes("permission denied")));
 
         // Act
-        var result = fixture.Driver.Execute(Probe());
+        ProcessResult result = fixture.Driver.Execute(Probe());
 
         // Assert
         Assert.Equal(255, result.ExitCode);
@@ -194,7 +194,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(new ProcessResult(1, [], Encoding.UTF8.GetBytes(TransientMessage)));
 
         // Act
-        var result = fixture.Driver.Execute(Probe());
+        ProcessResult result = fixture.Driver.Execute(Probe());
 
         // Assert
         Assert.Equal(1, result.ExitCode);
@@ -210,7 +210,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(new ProcessResult(255, [], Encoding.UTF8.GetBytes(TransientMessage), TimedOut: true));
 
         // Act
-        var result = fixture.Driver.Execute(Probe());
+        ProcessResult result = fixture.Driver.Execute(Probe());
 
         // Assert
         Assert.True(result.TimedOut);
@@ -222,7 +222,7 @@ public sealed class ParallelsProbeRetryTests
     public void ProvisionProbesAreReadOnlyAndActionsAreNot()
     {
         // Arrange
-        var steps = ProvisionCatalog.Steps;
+        IReadOnlyList<ProvisionStep> steps = ProvisionCatalog.Steps;
 
         // Act
         var probeFlags = steps.Select(step => step.Probe.ReadOnlyProbe).ToList();
@@ -258,7 +258,7 @@ public sealed class ParallelsProbeRetryTests
         // Arrange
         var fixture = new VmRunnerServiceTests.ServiceFixture();
         using var workspace = new TestWorkspace();
-        var request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunRequest request = fixture.Request(skipSetup: true) with { Workspace = workspace.Root };
 
         // Act
         fixture.Build().Run(request);
@@ -282,7 +282,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(new ProcessResult(255, [], Encoding.UTF8.GetBytes(message)), Ok());
 
         // Act
-        var result = fixture.Driver.Execute(new ExecCommand(["npm", "ci"], string.Empty, RetryTransient: true));
+        ProcessResult result = fixture.Driver.Execute(new ExecCommand(["npm", "ci"], string.Empty, RetryTransient: true));
 
         // Assert
         Assert.True(result.Succeeded);
@@ -299,7 +299,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(Transient(), Transient(), Transient());
 
         // Act
-        var result = fixture.Driver.Execute(new ExecCommand(["npm", "ci"], string.Empty, RetryTransient: true));
+        ProcessResult result = fixture.Driver.Execute(new ExecCommand(["npm", "ci"], string.Empty, RetryTransient: true));
 
         // Assert
         Assert.Equal(255, result.ExitCode);
@@ -315,7 +315,7 @@ public sealed class ParallelsProbeRetryTests
         fixture.Script(Transient(), Ok());
 
         // Act
-        var result = fixture.Driver.ExecuteAsRoot(new ExecCommand(["npm", "ci"], string.Empty, AsRoot: true, RetryTransient: true));
+        ProcessResult result = fixture.Driver.ExecuteAsRoot(new ExecCommand(["npm", "ci"], string.Empty, AsRoot: true, RetryTransient: true));
 
         // Assert
         Assert.True(result.Succeeded);
@@ -357,7 +357,7 @@ public sealed class ParallelsProbeRetryTests
         driver.VerifyIsolation();
 
         // Act
-        var result = driver.Execute(new ExecCommand(["npm", "ci"], string.Empty, RetryTransient: true));
+        ProcessResult result = driver.Execute(new ExecCommand(["npm", "ci"], string.Empty, RetryTransient: true));
 
         // Assert
         Assert.True(result.Succeeded);

@@ -16,7 +16,7 @@ public sealed class VmPolicyAuditTests
         // Arrange
 
         // Act
-        var result = VmPolicyParser.Parse(ValidPolicy);
+        PolicyResult result = VmPolicyParser.Parse(ValidPolicy);
 
         // Assert
         Assert.True(result.Ok);
@@ -51,7 +51,7 @@ public sealed class VmPolicyAuditTests
     {
         // Arrange
         // Act
-        var result = VmPolicyParser.Parse(json);
+        PolicyResult result = VmPolicyParser.Parse(json);
 
         // Assert
         Assert.False(result.Ok);
@@ -70,7 +70,7 @@ public sealed class VmPolicyAuditTests
         var store = new FileVmPolicyStore();
 
         // Act
-        var result = store.Load(workspace.Root);
+        PolicyResult result = store.Load(workspace.Root);
 
         // Assert
         Assert.True(result.Ok);
@@ -86,7 +86,7 @@ public sealed class VmPolicyAuditTests
         var store = new FileVmPolicyStore();
 
         // Act
-        var result = store.Load(workspace.Root);
+        PolicyResult result = store.Load(workspace.Root);
 
         // Assert
         Assert.False(result.Ok);
@@ -103,7 +103,7 @@ public sealed class VmPolicyAuditTests
         var store = new FileVmPolicyStore();
 
         // Act
-        var result = store.Load(workspace.Root);
+        PolicyResult result = store.Load(workspace.Root);
 
         // Assert
         Assert.False(result.Ok);
@@ -119,7 +119,7 @@ public sealed class VmPolicyAuditTests
         var guard = new PolicyGuard(new FakePolicyStore(PolicyResult.Success(policy)));
 
         // Act
-        var result = guard.Require("/repo");
+        VmPolicy result = guard.Require("/repo");
 
         // Assert
         Assert.Same(policy, result);
@@ -135,7 +135,7 @@ public sealed class VmPolicyAuditTests
         var guard = new PolicyGuard(new FakePolicyStore(new PolicyResult(null, problem)));
 
         // Act
-        var error = Assert.Throws<PolicyDeniedException>(() => guard.Require("/repo"));
+        PolicyDeniedException error = Assert.Throws<PolicyDeniedException>(() => guard.Require("/repo"));
 
         // Assert
         Assert.Equal(expected, error.Message);
@@ -251,7 +251,7 @@ public sealed class VmPolicyAuditTests
         var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "exec", "x", null, null, null, null);
 
         // Act
-        var error = Assert.Throws<AuditFailedException>(() => log.Append(record));
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => log.Append(record));
 
         // Assert
         Assert.Contains("cannot append the local VM audit record", error.Message, StringComparison.Ordinal);
@@ -269,7 +269,7 @@ public sealed class VmPolicyAuditTests
         var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "exec", "x", null, null, null, null);
 
         // Act
-        var error = Assert.Throws<AuditFailedException>(() => log.Append(record));
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => log.Append(record));
 
         // Assert
         Assert.Contains("cannot append the local VM audit record", error.Message, StringComparison.Ordinal);
@@ -294,7 +294,7 @@ public sealed class VmPolicyAuditTests
             AuditAction: "exec");
 
         // Act
-        var result = port.Run(request);
+        ProcessResult result = port.Run(request);
 
         // Assert
         Assert.Equal(0, result.ExitCode);
@@ -322,7 +322,7 @@ public sealed class VmPolicyAuditTests
         var request = new ProcessRequest("prlctl", ["start", "vm-id"], "/repo", AuditAction: "start");
 
         // Act
-        var error = Assert.Throws<AuditFailedException>(() => port.Run(request));
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => port.Run(request));
 
         // Assert
         Assert.Equal("disk full", error.Message);
@@ -380,7 +380,7 @@ public sealed class VmPolicyAuditTests
             AuditAction: "exec");
 
         // Act
-        var error = Assert.Throws<ProcessUnavailableException>(() => port.Run(request));
+        ProcessUnavailableException error = Assert.Throws<ProcessUnavailableException>(() => port.Run(request));
 
         // Assert
         Assert.Equal("Authorization: Bearer abc def\naccess denied", error.Message);
@@ -400,7 +400,7 @@ public sealed class VmPolicyAuditTests
         var request = new ProcessRequest("prlctl", ["start", "vm-id"], "/repo", AuditAction: "start");
 
         // Act
-        var error = Assert.Throws<AuditFailedException>(() => port.Run(request));
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => port.Run(request));
 
         // Assert
         Assert.Equal("full", error.Message);
@@ -420,7 +420,7 @@ public sealed class VmPolicyAuditTests
         var request = new ProcessRequest("service", ["start"], "/repo");
 
         // Act
-        var error = Assert.Throws<AuditFailedException>(() => port.Start(request));
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => port.Start(request));
 
         // Assert
         Assert.Equal("full", error.Message);
@@ -443,7 +443,7 @@ public sealed class VmPolicyAuditTests
         var request = new ProcessRequest("prlctl", ["exec", "vm-id", "true"], "/repo", AuditAction: "exec");
 
         // Act
-        var error = Assert.Throws<AuditFailedException>(() => port.Run(request));
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => port.Run(request));
 
         // Assert
         Assert.Equal("result full", error.Message);
@@ -516,7 +516,7 @@ public sealed class VmPolicyAuditTests
         var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "result", "start", "prlctl start id", 0, null, null, null);
 
         // Act
-        var error = Assert.Throws<AuditFailedException>(() => log.Append(record));
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => log.Append(record));
 
         // Assert
         Assert.Equal("primary down", error.Message);
@@ -534,7 +534,7 @@ public sealed class VmPolicyAuditTests
         var record = new AuditRecord("2026-01-01T00:00:00.0000000Z", "run", "selected-vm", "intent", "stop", "prlctl stop id", null, null, null, null);
 
         // Act
-        var error = Assert.Throws<AuditFailedException>(() => log.Append(record));
+        AuditFailedException error = Assert.Throws<AuditFailedException>(() => log.Append(record));
 
         // Assert
         Assert.Equal("recovery down", error.Message);
@@ -557,7 +557,7 @@ public sealed class VmPolicyAuditTests
         _ = port.Run(request);
 
         // Assert
-        var result = audit.Records[1];
+        AuditRecord result = audit.Records[1];
         Assert.Equal(2, result.ExitCode);
         Assert.Equal("exit 2", result.Failure);
         Assert.Equal("out" + Environment.NewLine + "err", result.Output);
@@ -580,7 +580,7 @@ public sealed class VmPolicyAuditTests
         _ = port.Run(request);
 
         // Assert
-        var result = audit.Records[1];
+        AuditRecord result = audit.Records[1];
         Assert.Equal(124, result.ExitCode);
         Assert.Equal("command timed out", result.Failure);
         Assert.Null(result.Output);
@@ -660,7 +660,7 @@ public sealed class VmPolicyAuditTests
             AuditAction: "exec");
 
         // Act
-        var error = Assert.Throws<ProcessUnavailableException>(() => port.Run(request));
+        ProcessUnavailableException error = Assert.Throws<ProcessUnavailableException>(() => port.Run(request));
 
         // Assert
         Assert.Equal("password=secret unavailable", error.Message);
@@ -682,7 +682,7 @@ public sealed class VmPolicyAuditTests
         var request = new ProcessRequest("service", ["start"], "/repo");
 
         // Act
-        var handle = port.Start(request);
+        IProcessHandle handle = port.Start(request);
 
         // Assert
         Assert.Equal(4242, handle.Id);
@@ -706,7 +706,7 @@ public sealed class VmPolicyAuditTests
         var request = new ProcessRequest("service", [], "/repo");
 
         // Act
-        var error = Assert.Throws<ProcessUnavailableException>(() => port.Start(request));
+        ProcessUnavailableException error = Assert.Throws<ProcessUnavailableException>(() => port.Start(request));
 
         // Assert
         Assert.Equal("cannot start", error.Message);

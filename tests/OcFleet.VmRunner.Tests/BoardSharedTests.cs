@@ -3,7 +3,6 @@ using System.Text.Json;
 
 namespace OcFleet.VmRunner.Tests;
 
-#pragma warning disable CA1416
 
 public sealed class BoardSharedTests
 {
@@ -17,7 +16,7 @@ public sealed class BoardSharedTests
         var bytes = BoardTestData.ReadyJson();
 
         // Act
-        var state = ReadyPayload.Validate(bytes, ReadyExpectation.DefaultPayload, "ready.json");
+        ReadyState state = ReadyPayload.Validate(bytes, ReadyExpectation.DefaultPayload, "ready.json");
 
         // Assert
         Assert.Equal("oc-fleet-demo", state.Board);
@@ -47,7 +46,7 @@ public sealed class BoardSharedTests
         });
 
         // Act
-        var state = ReadyPayload.Validate(bytes, ReadyExpectation.DetailPayload, "detail.json");
+        ReadyState state = ReadyPayload.Validate(bytes, ReadyExpectation.DetailPayload, "detail.json");
 
         // Assert
         Assert.Equal("example-task-05", state.Filter);
@@ -67,7 +66,7 @@ public sealed class BoardSharedTests
         });
 
         // Act
-        var state = ReadyPayload.Validate(bytes, ReadyExpectation.MissingBoard(9), "missing.json");
+        ReadyState state = ReadyPayload.Validate(bytes, ReadyExpectation.MissingBoard(9), "missing.json");
 
         // Assert
         Assert.Equal(9, state.Cards);
@@ -79,7 +78,7 @@ public sealed class BoardSharedTests
     public void ReadyPayloadNormalizedEvidenceMatchesReviewedShape()
     {
         // Arrange
-        var expected = "{\"board\":\"oc-fleet-demo\",\"cards\":10,\"columns\":6,\"detail\":\"example-task-05\","
+        const string expected = "{\"board\":\"oc-fleet-demo\",\"cards\":10,\"columns\":6,\"detail\":\"example-task-05\","
             + "\"detailCards\":1,\"detailScreenshot\":\"board-prototype-detail.png\","
             + "\"screenshot\":\"board-prototype.png\",\"sync\":true}\n";
 
@@ -96,7 +95,7 @@ public sealed class BoardSharedTests
     {
         // Arrange
         // Act
-        var payload = ReadyExpectation.DefaultPayload;
+        ReadyExpectation payload = ReadyExpectation.DefaultPayload;
 
         // Assert
         Assert.Equal(("oc-fleet-demo", 6, 10, true), (payload.Board, payload.Columns, payload.Cards, payload.Sync));
@@ -111,7 +110,7 @@ public sealed class BoardSharedTests
     {
         // Arrange
         // Act
-        var payload = ReadyExpectation.DetailPayload;
+        ReadyExpectation payload = ReadyExpectation.DetailPayload;
 
         // Assert
         Assert.Equal(("example-task-05", 1), (payload.Filter, payload.Cards));
@@ -152,7 +151,7 @@ public sealed class BoardSharedTests
         var bytes = Encoding.UTF8.GetBytes(json);
 
         // Act
-        var error = Assert.Throws<BoardException>(() => ReadyPayload.Validate(bytes, ReadyExpectation.DefaultPayload, "ready.json"));
+        BoardException error = Assert.Throws<BoardException>(() => ReadyPayload.Validate(bytes, ReadyExpectation.DefaultPayload, "ready.json"));
 
         // Assert
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
@@ -193,62 +192,16 @@ public sealed class BoardSharedTests
     public void ReadyPayloadRejectsInvalidFields(string caseName, string expected)
     {
         // Arrange
-        var expectation = caseName switch
+        ReadyExpectation expectation = caseName switch
         {
             "missing-detail" or "detail-number" or "filter-wrong" or "filter-number" => ReadyExpectation.DetailPayload,
             "error-expected-missing" or "error-expected-wrong" => ReadyExpectation.MissingBoard(10),
             _ => ReadyExpectation.DefaultPayload,
         };
-        var bytes = BoardTestData.ReadyJson(payload =>
-        {
-            if (caseName is "missing-detail" or "detail-number")
-            {
-                payload["cards"] = 1;
-                payload["filter"] = "example-task-05";
-            }
-            else if (caseName is "filter-wrong" or "filter-number")
-            {
-                payload["cards"] = 1;
-                payload["detail"] = "example-task-05";
-            }
-
-            switch (caseName)
-            {
-                case "missing-board": payload.Remove("board"); break;
-                case "board-number": payload["board"] = 3; break;
-                case "board-wrong": payload["board"] = "other"; break;
-                case "missing-columns": payload.Remove("columns"); break;
-                case "columns-string": payload["columns"] = "6"; break;
-                case "columns-fraction": payload["columns"] = 6.5; break;
-                case "columns-wrong": payload["columns"] = 5; break;
-                case "cards-fraction": payload["cards"] = 9.5; break;
-                case "cards-wrong": payload["cards"] = 9; break;
-                case "missing-filter": payload.Remove("filter"); break;
-                case "filter-wrong": payload["filter"] = "wrong"; break;
-                case "filter-number": payload["filter"] = 3; break;
-                case "missing-detail": payload.Remove("detail"); break;
-                case "detail-number": payload["detail"] = 3; break;
-                case "missing-sync": payload.Remove("sync"); break;
-                case "sync-string": payload["sync"] = "true"; break;
-                case "sync-wrong": payload["sync"] = false; break;
-                case "error-present": payload["error"] = "boom"; break;
-                case "error-number": payload["error"] = 3; break;
-                case "error-expected-missing": payload["error"] = null; break;
-                case "error-expected-wrong": payload["error"] = "other failure"; break;
-                case "pid-missing": payload.Remove("pid"); break;
-                case "pid-string": payload["pid"] = "123"; break;
-                case "pid-fraction": payload["pid"] = 1.5; break;
-                case "pid-zero": payload["pid"] = 0; break;
-                case "pid-negative": payload["pid"] = -1; break;
-                case "readyAt-missing": payload.Remove("readyAt"); break;
-                case "readyAt-number": payload["readyAt"] = 3; break;
-                case "readyAt-invalid": payload["readyAt"] = "not-a-date"; break;
-                case "screenshot-number": payload["screenshot"] = 3; break;
-            }
-        });
+        var bytes = BoardTestData.ReadyJson(payload => ApplyInvalidReadyPayloadCase(payload, caseName));
 
         // Act
-        var error = Assert.Throws<BoardException>(() => ReadyPayload.Validate(bytes, expectation, "ready.json"));
+        BoardException error = Assert.Throws<BoardException>(() => ReadyPayload.Validate(bytes, expectation, "ready.json"));
 
         // Assert
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
@@ -262,7 +215,7 @@ public sealed class BoardSharedTests
         var bytes = BoardTestData.ReadyJson(payload => payload["screenshot"] = null);
 
         // Act
-        var state = ReadyPayload.Validate(bytes, ReadyExpectation.DefaultPayload, "ready.json");
+        ReadyState state = ReadyPayload.Validate(bytes, ReadyExpectation.DefaultPayload, "ready.json");
 
         // Assert
         Assert.Null(state.Screenshot);
@@ -297,7 +250,7 @@ public sealed class BoardSharedTests
     public void PngValidatorAcceptsRgbaUnknownChunksAndMissingIend()
     {
         // Arrange
-        var rgba = BoardTestData.CreatePng(colorType: 6, filterCycleStart: 2, unknownChunk: true, includeIend: false);
+        var rgba = BoardTestData.CreatePng(colorType: 6, filterCycleStart: 2, includeIend: false, unknownChunk: true);
 
         // Act
         PngValidator.Validate(rgba, detail: false, "rgba.png");
@@ -325,7 +278,7 @@ public sealed class BoardSharedTests
         }
 
         // Act
-        var error = Assert.Throws<BoardException>(() => PngValidator.Validate(file, false, "bad.png"));
+        BoardException error = Assert.Throws<BoardException>(() => PngValidator.Validate(file, false, "bad.png"));
 
         // Assert
         Assert.Contains("not a valid PNG", error.Message, StringComparison.Ordinal);
@@ -358,7 +311,7 @@ public sealed class BoardSharedTests
         }
 
         // Act
-        var error = Assert.Throws<BoardException>(() => PngValidator.Validate(file, false, "bad.png"));
+        BoardException error = Assert.Throws<BoardException>(() => PngValidator.Validate(file, false, "bad.png"));
 
         // Assert
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
@@ -374,7 +327,7 @@ public sealed class BoardSharedTests
         Encoding.ASCII.GetBytes("JUNK").CopyTo(noHeader, ihdr);
 
         // Act
-        var error = Assert.Throws<BoardException>(() => PngValidator.ValidateHeader(noHeader, "no-header.png"));
+        BoardException error = Assert.Throws<BoardException>(() => PngValidator.ValidateHeader(noHeader, "no-header.png"));
 
         // Assert
         Assert.Contains("no PNG header", error.Message, StringComparison.Ordinal);
@@ -395,7 +348,7 @@ public sealed class BoardSharedTests
         var png = BoardTestData.BuildPng(width, height, bitDepth, colorType, interlace, compressedOverride: []);
 
         // Act
-        var error = Assert.Throws<BoardException>(() => PngValidator.ValidateHeader(png, "bad-header.png"));
+        BoardException error = Assert.Throws<BoardException>(() => PngValidator.ValidateHeader(png, "bad-header.png"));
 
         // Assert
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
@@ -409,7 +362,7 @@ public sealed class BoardSharedTests
         var wrongRaw = BoardTestData.BuildPng(1200, 800, 8, 2, 0, raw: new byte[10]);
 
         // Act
-        var error = Assert.Throws<BoardException>(() => PngValidator.Validate(wrongRaw, false, "size.png"));
+        BoardException error = Assert.Throws<BoardException>(() => PngValidator.Validate(wrongRaw, false, "size.png"));
 
         // Assert
         Assert.Contains("invalid decoded size", error.Message, StringComparison.Ordinal);
@@ -420,12 +373,12 @@ public sealed class BoardSharedTests
     public void PngValidatorRejectsUnsupportedFilter()
     {
         // Arrange
-        var raw = new byte[800 * (1200 * 3 + 1)];
+        var raw = new byte[800 * ((1200 * 3) + 1)];
         raw[0] = 5;
         var badFilter = BoardTestData.BuildPng(1200, 800, 8, 2, 0, raw: raw);
 
         // Act
-        var error = Assert.Throws<BoardException>(() => PngValidator.Validate(badFilter, false, "filter.png"));
+        BoardException error = Assert.Throws<BoardException>(() => PngValidator.Validate(badFilter, false, "filter.png"));
 
         // Assert
         Assert.Contains("unsupported PNG filter", error.Message, StringComparison.Ordinal);
@@ -451,7 +404,7 @@ public sealed class BoardSharedTests
         };
 
         // Act
-        var error = Assert.Throws<BoardException>(() => PngValidator.Validate(png, false, "bad.png"));
+        BoardException error = Assert.Throws<BoardException>(() => PngValidator.Validate(png, false, "bad.png"));
 
         // Assert
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
@@ -488,7 +441,7 @@ public sealed class BoardSharedTests
         var environment = new Dictionary<string, string> { ["K"] = "V" };
 
         // Act
-        var result = runner.Run(["dotnet", "build", "x"], "/repo", environment, "build");
+        ProcessResult result = runner.Run(["dotnet", "build", "x"], "/repo", environment, "build");
 
         // Assert
         Assert.Equal("ok", result.StdOut);
@@ -510,7 +463,7 @@ public sealed class BoardSharedTests
         var environment = new Dictionary<string, string> { ["K"] = "V" };
 
         // Act
-        var handle = runner.Start(["native", "--flag"], "/repo", environment);
+        IProcessHandle handle = runner.Start(["native", "--flag"], "/repo", environment);
 
         // Assert
         Assert.Equal(4242, handle.Id);
@@ -536,7 +489,7 @@ public sealed class BoardSharedTests
         var runner = new BoardCommandRunner(process);
 
         // Act
-        var error = Assert.Throws<BoardException>(() => runner.Run(["dotnet"], "/repo"));
+        BoardException error = Assert.Throws<BoardException>(() => runner.Run(["dotnet"], "/repo"));
 
         // Assert
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
@@ -547,12 +500,12 @@ public sealed class BoardSharedTests
     public void BoardAppLauncherStartsProcess()
     {
         // Arrange
-        var handle = new FakeProcessHandle { Id = 99 };
+        using var handle = new FakeProcessHandle { Id = 99 };
         var process = new FakeProcessPort { StartHandler = _ => handle };
         var launcher = new BoardAppLauncher(process, new FakeWaiter(), new FakeClock());
 
         // Act
-        using var started = launcher.Start("app", ["--root", "/r"], "/repo");
+        IProcessHandle started = launcher.Start("app", ["--root", "/r"], "/repo");
 
         // Assert
         Assert.Equal(99, started.Id);
@@ -571,11 +524,11 @@ public sealed class BoardSharedTests
         using var workspace = new TestWorkspace();
         var ready = workspace.PathFor("ready.json");
         File.WriteAllBytes(ready, BoardTestData.ReadyJson());
-        var handle = new FakeProcessHandle { Id = 99 };
+        using var handle = new FakeProcessHandle { Id = 99 };
         var launcher = new BoardAppLauncher(new FakeProcessPort(), new FakeWaiter(), new FakeClock());
 
         // Act
-        var state = launcher.WaitForReady(handle, ready, ReadyExpectation.DefaultPayload);
+        ReadyState state = launcher.WaitForReady(handle, ready, ReadyExpectation.DefaultPayload);
 
         // Assert
         Assert.Equal(10, state.Cards);
@@ -586,7 +539,7 @@ public sealed class BoardSharedTests
     public void BoardAppLauncherWaitsForCleanExit()
     {
         // Arrange
-        var handle = new FakeProcessHandle { WaitResult = true, WaitExitCode = 0 };
+        using var handle = new FakeProcessHandle { WaitResult = true, WaitExitCode = 0 };
 
         // Act
         BoardAppLauncher.WaitForExit(handle, 20000, "app");
@@ -621,13 +574,13 @@ public sealed class BoardSharedTests
         using var workspace = new TestWorkspace();
         var ready = workspace.PathFor("ready.json");
         File.WriteAllBytes(ready, BoardTestData.ReadyJson());
-        var handle = new FakeProcessHandle { Id = 99 };
+        using var handle = new FakeProcessHandle { Id = 99 };
         var waiter = new FakeWaiter();
         var launcher = new BoardAppLauncher(new FakeProcessPort(), waiter, new FakeClock(), 2);
         var after = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
         // Act
-        var state = launcher.WaitForReady(handle, ready, ReadyExpectation.DefaultPayload, after);
+        ReadyState state = launcher.WaitForReady(handle, ready, ReadyExpectation.DefaultPayload, after);
 
         // Assert
         Assert.Equal(10, state.Cards);
@@ -641,7 +594,7 @@ public sealed class BoardSharedTests
         using var workspace = new TestWorkspace();
         var ready = workspace.PathFor("ready.json");
         File.WriteAllText(ready, "{");
-        var handle = new FakeProcessHandle();
+        using var handle = new FakeProcessHandle();
         var writer = new FakeWaiter();
         var calls = 0;
         writer.OnSleep = _ =>
@@ -655,7 +608,7 @@ public sealed class BoardSharedTests
         var launcher = new BoardAppLauncher(new FakeProcessPort(), writer, new FakeClock(), pollAttempts: 3);
 
         // Act
-        var state = launcher.WaitForReady(handle, ready, ReadyExpectation.DefaultPayload);
+        ReadyState state = launcher.WaitForReady(handle, ready, ReadyExpectation.DefaultPayload);
 
         // Assert
         Assert.Equal(10, state.Cards);
@@ -674,8 +627,10 @@ public sealed class BoardSharedTests
         writer.OnSleep = _ => File.WriteAllBytes(ready, BoardTestData.ReadyJson());
         var launcher = new BoardAppLauncher(new FakeProcessPort(), writer, new FakeClock(), pollAttempts: 2);
 
+        using var handle = new FakeProcessHandle();
+
         // Act
-        var state = launcher.WaitForReady(new FakeProcessHandle(), ready, ReadyExpectation.DefaultPayload);
+        ReadyState state = launcher.WaitForReady(handle, ready, ReadyExpectation.DefaultPayload);
 
         // Assert
         Assert.Equal(10, state.Cards);
@@ -694,7 +649,7 @@ public sealed class BoardSharedTests
         var launcher = new BoardAppLauncher(new FakeProcessPort(), new FakeWaiter(), new FakeClock(), pollAttempts: 1);
 
         // Act
-        var error = Assert.Throws<BoardException>(() => launcher.WaitForReady(new FakeProcessHandle(), ready, ReadyExpectation.DefaultPayload, after));
+        BoardException error = Assert.Throws<BoardException>(() => launcher.WaitForReady(new FakeProcessHandle(), ready, ReadyExpectation.DefaultPayload, after));
 
         // Assert
         Assert.Contains("did not signal ready within the timeout", error.Message, StringComparison.Ordinal);
@@ -707,11 +662,11 @@ public sealed class BoardSharedTests
         // Arrange
         using var workspace = new TestWorkspace();
         var ready = workspace.PathFor("ready.json");
-        var exited = new FakeProcessHandle { HasExited = true, ExitCode = 2, Stderr = "boom" };
+        using var exited = new FakeProcessHandle { HasExited = true, ExitCode = 2, Stderr = "boom" };
         var launcher = new BoardAppLauncher(new FakeProcessPort(), new FakeWaiter(), new FakeClock(), pollAttempts: 1);
 
         // Act
-        var error = Assert.Throws<BoardException>(() => launcher.WaitForReady(exited, ready, ReadyExpectation.DefaultPayload));
+        BoardException error = Assert.Throws<BoardException>(() => launcher.WaitForReady(exited, ready, ReadyExpectation.DefaultPayload));
 
         // Assert
         Assert.Contains("exited before signaling ready", error.Message, StringComparison.Ordinal);
@@ -725,11 +680,11 @@ public sealed class BoardSharedTests
         // Arrange
         using var workspace = new TestWorkspace();
         var ready = workspace.PathFor("ready.json");
-        var running = new FakeProcessHandle();
+        using var running = new FakeProcessHandle();
         var launcher = new BoardAppLauncher(new FakeProcessPort(), new FakeWaiter(), new FakeClock(), pollAttempts: 1);
 
         // Act
-        var error = Assert.Throws<BoardException>(() => launcher.WaitForReady(running, ready, ReadyExpectation.DefaultPayload));
+        BoardException error = Assert.Throws<BoardException>(() => launcher.WaitForReady(running, ready, ReadyExpectation.DefaultPayload));
 
         // Assert
         Assert.Contains("did not signal ready within the timeout", error.Message, StringComparison.Ordinal);
@@ -751,7 +706,7 @@ public sealed class BoardSharedTests
             readFile: _ => throw new IOException("read broke"));
 
         // Act
-        var error = Assert.Throws<BoardException>(() => launcher.WaitForReady(new FakeProcessHandle(), ready, ReadyExpectation.DefaultPayload));
+        BoardException error = Assert.Throws<BoardException>(() => launcher.WaitForReady(new FakeProcessHandle(), ready, ReadyExpectation.DefaultPayload));
 
         // Assert
         Assert.Contains("cannot read ready signal", error.Message, StringComparison.Ordinal);
@@ -762,10 +717,10 @@ public sealed class BoardSharedTests
     public void BoardAppLauncherReportsExitTimeout()
     {
         // Arrange
-        var timeout = new FakeProcessHandle { WaitResult = false };
+        using var timeout = new FakeProcessHandle { WaitResult = false };
 
         // Act
-        var error = Assert.Throws<BoardException>(() => BoardAppLauncher.WaitForExit(timeout, 10, "app"));
+        BoardException error = Assert.Throws<BoardException>(() => BoardAppLauncher.WaitForExit(timeout, 10, "app"));
 
         // Assert
         Assert.Contains("timed out", error.Message, StringComparison.Ordinal);
@@ -777,10 +732,10 @@ public sealed class BoardSharedTests
     public void BoardAppLauncherReportsExitFailure()
     {
         // Arrange
-        var failure = new FakeProcessHandle { WaitExitCode = 7, Stderr = "bad exit" };
+        using var failure = new FakeProcessHandle { WaitExitCode = 7, Stderr = "bad exit" };
 
         // Act
-        var error = Assert.Throws<BoardException>(() => BoardAppLauncher.WaitForExit(failure, 10, "app"));
+        BoardException error = Assert.Throws<BoardException>(() => BoardAppLauncher.WaitForExit(failure, 10, "app"));
 
         // Assert
         Assert.Contains("exited with status 7", error.Message, StringComparison.Ordinal);
@@ -792,10 +747,10 @@ public sealed class BoardSharedTests
     {
         // Arrange
         var clock = new SystemClock();
-        var before = DateTimeOffset.UtcNow;
+        DateTimeOffset before = DateTimeOffset.UtcNow;
 
         // Act
-        var now = clock.UtcNow;
+        DateTimeOffset now = clock.UtcNow;
 
         // Assert
         Assert.True(now >= before);
@@ -827,7 +782,7 @@ public sealed class BoardSharedTests
         var nonce = nonces.NextHex();
 
         // Assert
-        Assert.Matches(@"^[0-9a-f]{32}$", nonce);
+        Assert.Matches("^[0-9a-f]{32}$", nonce);
     }
 
     // Test kind: state-based unit test for runtime adapters.
@@ -850,7 +805,7 @@ public sealed class BoardSharedTests
     public void ProgramMainRefusesUnknownCommand()
     {
         // Arrange
-        var originalError = Console.Error;
+        TextWriter originalError = Console.Error;
         using var captured = new StringWriter();
         Console.SetError(captured);
         try
@@ -865,6 +820,92 @@ public sealed class BoardSharedTests
         finally
         {
             Console.SetError(originalError);
+        }
+    }
+
+
+    private static void ApplyInvalidReadyPayloadCase(Dictionary<string, object?> payload, string caseName)
+    {
+        if (caseName is "missing-detail" or "detail-number")
+        {
+            payload["cards"] = 1;
+            payload["filter"] = "example-task-05";
+        }
+        else if (caseName is "filter-wrong" or "filter-number")
+        {
+            payload["cards"] = 1;
+            payload["detail"] = "example-task-05";
+        }
+
+        ApplyBoardOrColumnsMutation(payload, caseName);
+        ApplyCardsOrFilterOrDetailMutation(payload, caseName);
+        ApplySyncOrErrorMutation(payload, caseName);
+        ApplyPidMutation(payload, caseName);
+        ApplyReadyAtOrScreenshotMutation(payload, caseName);
+    }
+
+    private static void ApplyBoardOrColumnsMutation(Dictionary<string, object?> payload, string caseName)
+    {
+        switch (caseName)
+        {
+            case "missing-board": payload.Remove("board"); break;
+            case "board-number": payload["board"] = 3; break;
+            case "board-wrong": payload["board"] = "other"; break;
+            case "missing-columns": payload.Remove("columns"); break;
+            case "columns-string": payload["columns"] = "6"; break;
+            case "columns-fraction": payload["columns"] = 6.5; break;
+            case "columns-wrong": payload["columns"] = 5; break;
+        }
+    }
+
+    private static void ApplyCardsOrFilterOrDetailMutation(Dictionary<string, object?> payload, string caseName)
+    {
+        switch (caseName)
+        {
+            case "cards-fraction": payload["cards"] = 9.5; break;
+            case "cards-wrong": payload["cards"] = 9; break;
+            case "missing-filter": payload.Remove("filter"); break;
+            case "filter-wrong": payload["filter"] = "wrong"; break;
+            case "filter-number": payload["filter"] = 3; break;
+            case "missing-detail": payload.Remove("detail"); break;
+            case "detail-number": payload["detail"] = 3; break;
+        }
+    }
+
+    private static void ApplySyncOrErrorMutation(Dictionary<string, object?> payload, string caseName)
+    {
+        switch (caseName)
+        {
+            case "missing-sync": payload.Remove("sync"); break;
+            case "sync-string": payload["sync"] = "true"; break;
+            case "sync-wrong": payload["sync"] = false; break;
+            case "error-present": payload["error"] = "boom"; break;
+            case "error-number": payload["error"] = 3; break;
+            case "error-expected-missing": payload["error"] = null; break;
+            case "error-expected-wrong": payload["error"] = "other failure"; break;
+        }
+    }
+
+    private static void ApplyPidMutation(Dictionary<string, object?> payload, string caseName)
+    {
+        switch (caseName)
+        {
+            case "pid-missing": payload.Remove("pid"); break;
+            case "pid-string": payload["pid"] = "123"; break;
+            case "pid-fraction": payload["pid"] = 1.5; break;
+            case "pid-zero": payload["pid"] = 0; break;
+            case "pid-negative": payload["pid"] = -1; break;
+        }
+    }
+
+    private static void ApplyReadyAtOrScreenshotMutation(Dictionary<string, object?> payload, string caseName)
+    {
+        switch (caseName)
+        {
+            case "readyAt-missing": payload.Remove("readyAt"); break;
+            case "readyAt-number": payload["readyAt"] = 3; break;
+            case "readyAt-invalid": payload["readyAt"] = "not-a-date"; break;
+            case "screenshot-number": payload["screenshot"] = 3; break;
         }
     }
 

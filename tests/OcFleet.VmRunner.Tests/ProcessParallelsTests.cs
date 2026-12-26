@@ -24,7 +24,7 @@ public sealed class ProcessParallelsTests
             });
 
         // Act
-        var result = port.Run(request);
+        ProcessResult result = port.Run(request);
 
         // Assert
         Assert.False(result.TimedOut);
@@ -47,7 +47,7 @@ public sealed class ProcessParallelsTests
             StandardInput: Encoding.UTF8.GetBytes("hello-stdin"));
 
         // Act
-        var result = port.Run(request);
+        ProcessResult result = port.Run(request);
 
         // Assert
         Assert.True(result.Succeeded);
@@ -68,7 +68,7 @@ public sealed class ProcessParallelsTests
             StandardInput: payload);
 
         // Act
-        var result = port.Run(request);
+        ProcessResult result = port.Run(request);
 
         // Assert
         Assert.True(result.Succeeded);
@@ -89,7 +89,7 @@ public sealed class ProcessParallelsTests
             TimeoutMilliseconds: 50);
 
         // Act
-        var result = port.Run(request);
+        ProcessResult result = port.Run(request);
 
         // Assert
         Assert.True(result.TimedOut);
@@ -120,7 +120,7 @@ public sealed class ProcessParallelsTests
             Directory.GetCurrentDirectory());
 
         // Act
-        var error = Assert.Throws<ProcessUnavailableException>(() => port.Run(request));
+        ProcessUnavailableException error = Assert.Throws<ProcessUnavailableException>(() => port.Run(request));
 
         // Assert
         Assert.Contains("cannot start process", error.Message, StringComparison.Ordinal);
@@ -132,7 +132,7 @@ public sealed class ProcessParallelsTests
     {
         // Arrange
         var port = new SystemProcessPort();
-        using var handle = port.Start(new ProcessRequest(
+        using IProcessHandle handle = port.Start(new ProcessRequest(
             "/bin/sh",
             ["-c", "printf background-error >&2; exit 4"],
             Directory.GetCurrentDirectory()));
@@ -154,7 +154,7 @@ public sealed class ProcessParallelsTests
     {
         // Arrange
         var port = new SystemProcessPort();
-        using var handle = port.Start(new ProcessRequest(
+        using IProcessHandle handle = port.Start(new ProcessRequest(
             "/bin/sh",
             ["-c", "sleep 30"],
             Directory.GetCurrentDirectory()));
@@ -259,7 +259,7 @@ public sealed class ProcessParallelsTests
         var command = new ExecCommand([], "/repo");
 
         // Act
-        var error = Assert.Throws<CommandPolicyException>(() => GuestCommandFormatter.Format(command));
+        CommandPolicyException error = Assert.Throws<CommandPolicyException>(() => GuestCommandFormatter.Format(command));
 
         // Assert
         Assert.Contains("at least one argument", error.Message, StringComparison.Ordinal);
@@ -273,7 +273,7 @@ public sealed class ProcessParallelsTests
         var json = ValidIsolationJson("selected-vm");
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
+        IReadOnlyList<string> problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Empty(problems);
@@ -290,7 +290,7 @@ public sealed class ProcessParallelsTests
             StringComparison.Ordinal);
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
+        IReadOnlyList<string> problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Empty(problems);
@@ -306,7 +306,7 @@ public sealed class ProcessParallelsTests
     {
         // Arrange
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
+        IReadOnlyList<string> problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Contains(problems, problem => problem.Contains(expected, StringComparison.Ordinal));
@@ -340,7 +340,7 @@ public sealed class ProcessParallelsTests
         var json = ValidIsolationJson("selected-vm").Replace(oldValue, newValue, StringComparison.Ordinal);
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
+        IReadOnlyList<string> problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Contains(problems, problem => problem.Contains(expected, StringComparison.Ordinal));
@@ -357,7 +357,7 @@ public sealed class ProcessParallelsTests
         var json = ValidIsolationJson("selected-vm").Replace("\"Advanced\"", section + ", \"Advanced\"", StringComparison.Ordinal);
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
+        IReadOnlyList<string> problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Contains(problems, problem => problem.Contains(expected, StringComparison.Ordinal));
@@ -374,7 +374,7 @@ public sealed class ProcessParallelsTests
             StringComparison.Ordinal);
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
+        IReadOnlyList<string> problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Contains(problems, problem => problem.Contains("does not start headless", StringComparison.Ordinal));
@@ -388,7 +388,7 @@ public sealed class ProcessParallelsTests
         const string json = "[{},{}]";
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
+        IReadOnlyList<string> problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Contains(problems, problem => problem.Contains("more than one VM", StringComparison.Ordinal));
@@ -453,7 +453,7 @@ public sealed class ProcessParallelsTests
         var json = ValidIsolationJson("Selected-VM");
 
         // Act
-        var problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
+        IReadOnlyList<string> problems = ParallelsIsolation.Problems(json, "selected-vm", SelectedId);
 
         // Assert
         Assert.Contains("the VM identity does not match the selected VM", problems);
@@ -472,7 +472,7 @@ public sealed class ProcessParallelsTests
         var driver = new ParallelsDriver(policy, process);
 
         // Act
-        var error = Assert.Throws<DriverUnavailableException>(() => driver.Check());
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Check());
 
         // Assert
         Assert.Contains("prlctl is unavailable", error.Message, StringComparison.Ordinal);
@@ -485,11 +485,11 @@ public sealed class ProcessParallelsTests
     public void ParallelsDriverControlCommandReportsFailure(int exitCode, string stderr, string expected)
     {
         // Arrange
-        var (driver, _) = CreateVerifiedDriver(_ =>
+        (ParallelsDriver? driver, FakeProcessPort _) = CreateVerifiedDriver(_ =>
             new ProcessResult(exitCode, [], Encoding.UTF8.GetBytes(stderr)));
 
         // Act
-        var error = Assert.Throws<DriverUnavailableException>(() => driver.Start());
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Start());
 
         // Assert
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
@@ -505,7 +505,7 @@ public sealed class ProcessParallelsTests
         var driver = new ParallelsDriver(policy, process);
 
         // Act
-        var error = Assert.Throws<DriverUnavailableException>(() => driver.Start());
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.Start());
 
         // Assert
         Assert.Contains("identity has not been verified", error.Message, StringComparison.Ordinal);
@@ -535,7 +535,7 @@ public sealed class ProcessParallelsTests
         driver.VerifyIsolation();
 
         // Act
-        var error = Assert.Throws<DriverUnavailableException>(() => driver.VerifyIsolation());
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.VerifyIsolation());
 
         // Assert
         Assert.Contains("does not match the assigned VM UUID", error.Message, StringComparison.Ordinal);
@@ -575,7 +575,7 @@ public sealed class ProcessParallelsTests
         var driver = new ParallelsDriver(policy, process);
 
         // Act
-        var error = Assert.Throws<DriverUnavailableException>(() => driver.VerifyIsolation());
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.VerifyIsolation());
 
         // Assert
         Assert.Contains("isolation is unverified", error.Message, StringComparison.Ordinal);
@@ -587,7 +587,7 @@ public sealed class ProcessParallelsTests
     public void ParallelsDriverStartsPinnedIdentity()
     {
         // Arrange
-        var (driver, process) = CreateVerifiedDriver();
+        (ParallelsDriver? driver, FakeProcessPort? process) = CreateVerifiedDriver();
 
         // Act
         driver.Start();
@@ -604,11 +604,11 @@ public sealed class ProcessParallelsTests
     public void ParallelsDriverStartRefusedAsNotStoppedSurfacesTheRefusal()
     {
         // Arrange
-        var (driver, process) = CreateVerifiedDriver();
+        (ParallelsDriver? driver, FakeProcessPort? process) = CreateVerifiedDriver();
         process.RunHandler = _ => new ProcessResult(255, [], Encoding.UTF8.GetBytes("Unable to perform the action because the virtual machine is not stopped."));
 
         // Act
-        var startError = Assert.ThrowsAny<VmRunnerException>(() => driver.Start());
+        VmRunnerException startError = Assert.ThrowsAny<VmRunnerException>(() => driver.Start());
 
         // Assert
         Assert.Contains("not stopped", startError.Message, StringComparison.Ordinal);
@@ -621,11 +621,11 @@ public sealed class ProcessParallelsTests
     public void ParallelsDriverQueryStateReadsRunningFromTheListing()
     {
         // Arrange
-        var (driver, process) = CreateVerifiedDriver();
+        (ParallelsDriver? driver, FakeProcessPort? process) = CreateVerifiedDriver();
         process.RunHandler = _ => new ProcessResult(0, Encoding.UTF8.GetBytes("""[{"State":"running"}]"""), []);
 
         // Act
-        var state = driver.QueryState();
+        VmPowerState state = driver.QueryState();
 
         // Assert
         Assert.Equal(VmPowerState.Running, state);
@@ -638,7 +638,7 @@ public sealed class ProcessParallelsTests
     public void ParallelsDriverStopsPinnedIdentity()
     {
         // Arrange
-        var (driver, process) = CreateVerifiedDriver();
+        (ParallelsDriver? driver, FakeProcessPort? process) = CreateVerifiedDriver();
 
         // Act
         driver.Stop();
@@ -654,16 +654,16 @@ public sealed class ProcessParallelsTests
     public void ParallelsDriverExecutesQuotedGuestCommandsAsSelectedUser()
     {
         // Arrange
-        var (driver, process) = CreateVerifiedDriver(
+        (ParallelsDriver? driver, FakeProcessPort? process) = CreateVerifiedDriver(
             _ => new ProcessResult(0, Encoding.UTF8.GetBytes("ok"), []),
             vmUser: "guest-user");
 
         // Act
-        var result = driver.Execute(new ExecCommand(["npm", "run", "test:e2e"], "/repo"));
+        ProcessResult result = driver.Execute(new ExecCommand(["npm", "run", "test:e2e"], "/repo"));
 
         // Assert
         Assert.Equal("ok", result.StdOut);
-        var request = process.Requests[0];
+        ProcessRequest request = process.Requests[0];
         Assert.Equal(["exec", SelectedId, "--user", "guest-user"], request.Arguments.Take(4));
         Assert.Equal("sh -c 'cd /repo && exec \"$@\"' oc-fleet-ui npm run test:e2e", request.Arguments[4]);
         Assert.Equal("exec", request.AuditAction);
@@ -675,13 +675,13 @@ public sealed class ProcessParallelsTests
     public void ParallelsDriverExecuteAsRootTargetsPinnedUuidAsRootWithoutSudo()
     {
         // Arrange
-        var (driver, process) = CreateVerifiedDriver(vmUser: "guest-user");
+        (ParallelsDriver? driver, FakeProcessPort? process) = CreateVerifiedDriver(vmUser: "guest-user");
 
         // Act
         driver.ExecuteAsRoot(new ExecCommand(["id", "-u"], "/repo", AsRoot: true, TimeoutMilliseconds: 1234));
 
         // Assert
-        var request = process.Requests.Single();
+        ProcessRequest request = process.Requests.Single();
         Assert.Equal(["exec", SelectedId, "--user", "root", "sh -c 'cd /repo && exec \"$@\"' oc-fleet-ui id -u"], request.Arguments);
         Assert.Equal("exec-root", request.AuditAction);
         Assert.Equal(1234, request.TimeoutMilliseconds);
@@ -698,7 +698,7 @@ public sealed class ProcessParallelsTests
         var driver = new ParallelsDriver(policy, process);
 
         // Act
-        var error = Assert.Throws<DriverUnavailableException>(() => driver.ExecuteAsRoot(new ExecCommand(["true"], string.Empty)));
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => driver.ExecuteAsRoot(new ExecCommand(["true"], string.Empty)));
 
         // Assert
         Assert.Contains("identity has not been verified", error.Message, StringComparison.Ordinal);
@@ -710,7 +710,7 @@ public sealed class ProcessParallelsTests
     public void ParallelsDriverAuditsGuestCommandsUnderTheRequestedAction()
     {
         // Arrange
-        var (driver, process) = CreateVerifiedDriver();
+        (ParallelsDriver? driver, FakeProcessPort? process) = CreateVerifiedDriver();
 
         // Act
         _ = driver.Execute(new ExecCommand(["true"], "", AuditAction: RecoveryActions.AgentStop));
@@ -724,7 +724,7 @@ public sealed class ProcessParallelsTests
     public void ParallelsDriverExecutesAsCurrentUserByDefault()
     {
         // Arrange
-        var (driver, process) = CreateVerifiedDriver();
+        (ParallelsDriver? driver, FakeProcessPort? process) = CreateVerifiedDriver();
 
         // Act
         _ = driver.Execute(new ExecCommand(["true"], ""));
@@ -744,7 +744,7 @@ public sealed class ProcessParallelsTests
         File.WriteAllText(Path.Combine(source, "keep.txt"), "keep");
         File.WriteAllText(Path.Combine(source, "skip.txt"), "skip");
         byte[]? captured = null;
-        var (driver, process) = CreateVerifiedDriver(request =>
+        (ParallelsDriver? driver, FakeProcessPort? process) = CreateVerifiedDriver(request =>
         {
             captured = request.StandardInput;
             return new ProcessResult(0, [], []);
@@ -780,10 +780,10 @@ public sealed class ProcessParallelsTests
         var source = workspace.PathFor("src");
         Directory.CreateDirectory(source);
         File.WriteAllText(Path.Combine(source, "file.txt"), "x");
-        var (driver, _) = CreateVerifiedDriver(_ => new ProcessResult(5, [], []));
+        (ParallelsDriver? driver, FakeProcessPort _) = CreateVerifiedDriver(_ => new ProcessResult(5, [], []));
 
         // Act
-        var error = Assert.Throws<CommandPolicyException>(() => driver.CopyIn(source, "/guest", []));
+        CommandPolicyException error = Assert.Throws<CommandPolicyException>(() => driver.CopyIn(source, "/guest", []));
 
         // Assert
         Assert.Contains("copy into the selected VM failed", error.Message, StringComparison.Ordinal);
@@ -799,7 +799,7 @@ public sealed class ProcessParallelsTests
         Directory.CreateDirectory(source);
         File.WriteAllText(Path.Combine(source, "evidence.txt"), "evidence");
         var tar = new WorkspaceTar([]).Create(source);
-        var (driver, process) = CreateVerifiedDriver(_ => new ProcessResult(0, tar, []));
+        (ParallelsDriver? driver, FakeProcessPort? process) = CreateVerifiedDriver(_ => new ProcessResult(0, tar, []));
 
         // Act
         driver.CopyOut("/guest", workspace.PathFor("out"), workspace.Root);
@@ -818,10 +818,10 @@ public sealed class ProcessParallelsTests
     {
         // Arrange
         using var workspace = new TestWorkspace();
-        var (driver, _) = CreateVerifiedDriver(_ => new ProcessResult(6, [], []));
+        (ParallelsDriver? driver, FakeProcessPort _) = CreateVerifiedDriver(_ => new ProcessResult(6, [], []));
 
         // Act
-        var error = Assert.Throws<CommandPolicyException>(() => driver.CopyOut("/guest", workspace.PathFor("out"), workspace.Root));
+        CommandPolicyException error = Assert.Throws<CommandPolicyException>(() => driver.CopyOut("/guest", workspace.PathFor("out"), workspace.Root));
 
         // Assert
         Assert.Contains("copy from the selected VM failed", error.Message, StringComparison.Ordinal);
@@ -834,7 +834,7 @@ public sealed class ProcessParallelsTests
     public void ParallelsDriverMapsGuestPathProbeExitCodes(int exitCode, bool expected)
     {
         // Arrange
-        var (driver, process) = CreateVerifiedDriver(_ => new ProcessResult(exitCode, [], []));
+        (ParallelsDriver? driver, FakeProcessPort? process) = CreateVerifiedDriver(_ => new ProcessResult(exitCode, [], []));
 
         // Act
         var exists = driver.PathExists("/guest/file");
@@ -851,10 +851,10 @@ public sealed class ProcessParallelsTests
     public void ParallelsDriverRejectsUnexpectedGuestPathProbeExit()
     {
         // Arrange
-        var (driver, _) = CreateVerifiedDriver(_ => new ProcessResult(7, [], []));
+        (ParallelsDriver? driver, FakeProcessPort _) = CreateVerifiedDriver(_ => new ProcessResult(7, [], []));
 
         // Act
-        var error = Assert.Throws<CommandPolicyException>(() => driver.PathExists("/guest/file"));
+        CommandPolicyException error = Assert.Throws<CommandPolicyException>(() => driver.PathExists("/guest/file"));
 
         // Assert
         Assert.Contains("guest path probe failed", error.Message, StringComparison.Ordinal);
@@ -868,9 +868,14 @@ public sealed class ProcessParallelsTests
     {
         var process = new FakeProcessPort();
         process.RunHandler = request =>
-            request.Arguments.Count > 0 && request.Arguments[0] == "list"
-                ? new ProcessResult(0, Encoding.UTF8.GetBytes(ValidIsolationJson("selected-vm")), [])
-                : (targetHandler is null ? new ProcessResult(0, [], []) : targetHandler(request));
+        {
+            if (request.Arguments.Count > 0 && request.Arguments[0] == "list")
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes(ValidIsolationJson("selected-vm")), []);
+            }
+
+            return targetHandler is null ? new ProcessResult(0, [], []) : targetHandler(request);
+        };
         var policy = new VmPolicy("parallels", "selected-vm", SelectedId, ["selected-vm", "a", "b"]);
         var driver = new ParallelsDriver(policy, process, prlctl, vmUser, workingDirectory);
         driver.VerifyIsolation();

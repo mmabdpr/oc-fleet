@@ -24,7 +24,7 @@ public sealed class ConcurrentRunTests
         second.Driver.State = VmPowerState.Running;
         using var firstEntered = new ManualResetEventSlim(false);
         using var secondDone = new ManualResetEventSlim(false);
-        var defaults = first.Driver.ExecuteHandler;
+        Func<ExecCommand, ProcessResult> defaults = first.Driver.ExecuteHandler;
         first.Driver.ExecuteHandler = command =>
         {
             if (command.Arguments.Count > 0 && command.Arguments[0] == "npm")
@@ -35,11 +35,11 @@ public sealed class ConcurrentRunTests
 
             return defaults(command);
         };
-        var firstService = first.Build();
-        var secondService = second.Build();
-        var requestA = first.Request(skipSetup: true) with { Workspace = workspaceA.Root };
-        var requestB = second.Request(skipSetup: true) with { Workspace = workspaceB.Root };
-        var running = Task.Run(() => firstService.Run(requestA));
+        VmRunnerService firstService = first.Build();
+        VmRunnerService secondService = second.Build();
+        VmRunRequest requestA = first.Request(skipSetup: true) with { Workspace = workspaceA.Root };
+        VmRunRequest requestB = second.Request(skipSetup: true) with { Workspace = workspaceB.Root };
+        Task<int> running = Task.Run(() => firstService.Run(requestA));
         WaitOrThrow(firstEntered, "the first run to enter its suite");
         Exception? secondError = null;
         var secondExit = -1;
@@ -66,8 +66,8 @@ public sealed class ConcurrentRunTests
         Assert.Equal(0, secondExit);
         Assert.Contains(RunA, Assert.Single(first.Driver.CopyIns), StringComparison.Ordinal);
         Assert.Contains(RunB, Assert.Single(second.Driver.CopyIns), StringComparison.Ordinal);
-        var firstEnvironment = Assert.Single(first.Driver.Executes, command => command.Arguments.Count > 0 && command.Arguments[0] == "npm").Environment;
-        var secondEnvironment = Assert.Single(second.Driver.Executes, command => command.Arguments.Count > 0 && command.Arguments[0] == "npm").Environment;
+        IReadOnlyDictionary<string, string>? firstEnvironment = Assert.Single(first.Driver.Executes, command => command.Arguments.Count > 0 && command.Arguments[0] == "npm").Environment;
+        IReadOnlyDictionary<string, string>? secondEnvironment = Assert.Single(second.Driver.Executes, command => command.Arguments.Count > 0 && command.Arguments[0] == "npm").Environment;
         Assert.NotNull(firstEnvironment);
         Assert.NotNull(secondEnvironment);
         Assert.NotEqual(firstEnvironment["TMPDIR"], secondEnvironment["TMPDIR"]);
@@ -91,7 +91,7 @@ public sealed class ConcurrentRunTests
         observer.Driver.State = VmPowerState.Running;
         using var entered = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
-        var defaults = active.Driver.ExecuteHandler;
+        Func<ExecCommand, ProcessResult> defaults = active.Driver.ExecuteHandler;
         active.Driver.ExecuteHandler = command =>
         {
             if (command.Arguments.Count > 0 && command.Arguments[0] == "npm")
@@ -102,10 +102,10 @@ public sealed class ConcurrentRunTests
 
             return defaults(command);
         };
-        var request = active.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var activeService = active.Build();
-        var observerService = observer.Build();
-        var running = Task.Run(() => activeService.Run(request));
+        VmRunRequest request = active.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService activeService = active.Build();
+        VmRunnerService observerService = observer.Build();
+        Task<int> running = Task.Run(() => activeService.Run(request));
         WaitOrThrow(entered, "the active run to enter its suite");
         int checkExit;
 
@@ -145,7 +145,7 @@ public sealed class ConcurrentRunTests
         observer.Driver.State = VmPowerState.Running;
         using var entered = new ManualResetEventSlim(false);
         using var release = new ManualResetEventSlim(false);
-        var defaults = active.Driver.ExecuteHandler;
+        Func<ExecCommand, ProcessResult> defaults = active.Driver.ExecuteHandler;
         active.Driver.ExecuteHandler = command =>
         {
             if (command.Arguments.Count > 0 && command.Arguments[0] == "npm")
@@ -156,10 +156,10 @@ public sealed class ConcurrentRunTests
 
             return defaults(command);
         };
-        var request = active.Request(skipSetup: true) with { Workspace = workspace.Root };
-        var activeService = active.Build();
-        var observerService = observer.Build();
-        var running = Task.Run(() => activeService.Run(request));
+        VmRunRequest request = active.Request(skipSetup: true) with { Workspace = workspace.Root };
+        VmRunnerService activeService = active.Build();
+        VmRunnerService observerService = observer.Build();
+        Task<int> running = Task.Run(() => activeService.Run(request));
         WaitOrThrow(entered, "the active run to enter its suite");
         int recoverExit;
 
@@ -201,7 +201,7 @@ public sealed class ConcurrentRunTests
             FileShare.None);
         var observer = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
         observer.Driver.State = VmPowerState.Running;
-        var service = observer.Build();
+        VmRunnerService service = observer.Build();
 
         // Act
         var exit = service.Check(observer.Root);
@@ -212,7 +212,7 @@ public sealed class ConcurrentRunTests
         Assert.Empty(observer.Driver.Executes);
         Assert.Contains($"active run {RunA}", observer.Output.ToString(), StringComparison.Ordinal);
         Assert.True(File.Exists(marker));
-        var candidate = Assert.Single(gate.Inspect(SelectedId));
+        RunCandidate candidate = Assert.Single(gate.Inspect(SelectedId));
         Assert.Equal(RunA, candidate.RunId);
         Assert.True(candidate.Legacy);
         Assert.True(candidate.Active);
@@ -235,7 +235,7 @@ public sealed class ConcurrentRunTests
             FileShare.None);
         var observer = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
         observer.Driver.State = VmPowerState.Running;
-        var service = observer.Build();
+        VmRunnerService service = observer.Build();
 
         // Act
         var exit = service.Recover(observer.Root);
@@ -247,10 +247,10 @@ public sealed class ConcurrentRunTests
         Assert.Contains("left untouched", observer.Output.ToString(), StringComparison.Ordinal);
         Assert.True(File.Exists(marker));
         Assert.True(legacy.CanRead);
-        var candidate = Assert.Single(gate.Inspect(SelectedId));
+        RunCandidate candidate = Assert.Single(gate.Inspect(SelectedId));
         Assert.True(candidate.Legacy);
         Assert.True(candidate.Active);
-        var record = Assert.Single(observer.Audit.Records, item => item.Action == RecoveryActions.ActiveSkip);
+        AuditRecord record = Assert.Single(observer.Audit.Records, item => item.Action == RecoveryActions.ActiveSkip);
         Assert.Contains(RunA, record.Output, StringComparison.Ordinal);
     }
 
@@ -275,7 +275,7 @@ public sealed class ConcurrentRunTests
             gateWait: _ =>
             {
                 bWaitingAtGate.Set();
-                Thread.Sleep(5);
+                Task.Delay(TimeSpan.FromMilliseconds(5)).GetAwaiter().GetResult();
             });
         var first = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-a", Lock = gate };
         var second = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
@@ -283,11 +283,11 @@ public sealed class ConcurrentRunTests
         second.RunIds.Value = RunB;
         first.Driver.State = VmPowerState.Stopped;
         second.Driver.State = VmPowerState.Stopped;
-        var requestA = first.Request(skipSetup: true) with { Workspace = workspaceA.Root };
-        var requestB = second.Request(skipSetup: true) with { Workspace = workspaceB.Root };
-        var secondService = second.Build();
-        var firstService = first.Build();
-        Task<int>? concurrentRun = null;
+        VmRunRequest requestA = first.Request(skipSetup: true) with { Workspace = workspaceA.Root };
+        VmRunRequest requestB = second.Request(skipSetup: true) with { Workspace = workspaceB.Root };
+        VmRunnerService secondService = second.Build();
+        VmRunnerService firstService = first.Build();
+        var concurrentRun = new TaskCompletionSource<Task<int>>();
         first.Driver.StartCallback = () =>
         {
             first.Driver.State = VmPowerState.Running;
@@ -295,7 +295,7 @@ public sealed class ConcurrentRunTests
         };
         first.Driver.StopCallback = () =>
         {
-            concurrentRun = Task.Run(() => secondService.Run(requestB));
+            concurrentRun.TrySetResult(Task.Run(() => secondService.Run(requestB)));
             WaitAnyOrThrow(
                 TimeSpan.FromSeconds(5),
                 "the concurrent run to wait for the power gate or proceed",
@@ -327,8 +327,13 @@ public sealed class ConcurrentRunTests
 
         // Act
         var firstExit = firstService.Run(requestA);
-        var secondExit = await (concurrentRun
-            ?? throw new InvalidOperationException("the concurrent run was not started"));
+        if (!concurrentRun.Task.IsCompletedSuccessfully)
+        {
+            throw new InvalidOperationException("the concurrent run was not started");
+        }
+
+        Task<int> concurrentTask = await concurrentRun.Task;
+        var secondExit = await concurrentTask;
 
         // Assert
         Assert.Equal(0, firstExit);
@@ -359,8 +364,8 @@ public sealed class ConcurrentRunTests
         var fixture = new VmRunnerServiceTests.ServiceFixture { Root = "/checkout-b", Lock = gate };
         fixture.RunIds.Value = RunB;
         fixture.Driver.State = VmPowerState.Running;
-        var service = fixture.Build();
-        var request = fixture.Request(skipSetup: true) with
+        VmRunnerService service = fixture.Build();
+        VmRunRequest request = fixture.Request(skipSetup: true) with
         {
             Workspace = workspace.Root,
             ArtifactsRoot = artifacts.Root,
@@ -377,7 +382,7 @@ public sealed class ConcurrentRunTests
             command => command.Arguments.Any(argument => argument.Contains(RunA, StringComparison.Ordinal)));
         Assert.True(File.Exists(marker));
         Assert.True(legacy.CanRead);
-        var candidate = Assert.Single(gate.Inspect(SelectedId));
+        RunCandidate candidate = Assert.Single(gate.Inspect(SelectedId));
         Assert.Equal(RunA, candidate.RunId);
         Assert.True(candidate.Legacy);
         Assert.True(candidate.Active);
@@ -394,7 +399,7 @@ public sealed class ConcurrentRunTests
 
     private static void WaitAnyOrThrow(TimeSpan timeout, string description, params ManualResetEventSlim[] signals)
     {
-        var handles = signals.Select(signal => signal.WaitHandle).ToArray();
+        WaitHandle[] handles = signals.Select(signal => signal.WaitHandle).ToArray();
         if (WaitHandle.WaitAny(handles, timeout) == WaitHandle.WaitTimeout)
         {
             throw new TimeoutException($"timed out waiting for {description}");

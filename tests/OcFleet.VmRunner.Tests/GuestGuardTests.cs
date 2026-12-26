@@ -5,7 +5,6 @@ using System.Text.Json;
 
 namespace OcFleet.VmRunner.Tests;
 
-#pragma warning disable CA1416
 
 public sealed class GuestGuardTests
 {
@@ -47,10 +46,10 @@ public sealed class GuestGuardTests
     {
         // Arrange
         var fixture = new Fixture();
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo/sub");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo/sub");
 
         // Assert
         Assert.Equal(0, result.ExitCode);
@@ -73,10 +72,10 @@ public sealed class GuestGuardTests
         fixture.Environment["RUNNER_ENVIRONMENT"] = "github-hosted";
         fixture.Environment["GITHUB_RUN_ID"] = "run-1";
         fixture.Environment["GITHUB_WORKSPACE"] = "/repo";
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
@@ -103,10 +102,10 @@ public sealed class GuestGuardTests
             "/proc/cpuinfo" => cpuInfo,
             _ => null,
         };
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
@@ -121,10 +120,10 @@ public sealed class GuestGuardTests
         var fixture = new Fixture();
         fixture.Probe.SystemName = "Darwin";
         fixture.Probe.MacVirtualization = "hypervisor";
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(0, result.ExitCode);
@@ -152,10 +151,10 @@ public sealed class GuestGuardTests
             "/proc/cpuinfo" => cpuInfo,
             _ => null,
         };
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(expectedExit, result.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -168,10 +167,10 @@ public sealed class GuestGuardTests
         // Arrange
         var fixture = new Fixture();
         fixture.Probe.FileReader = path => path == "/sys/hypervisor/type" ? "xen" : null;
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(0, result.ExitCode);
@@ -187,10 +186,10 @@ public sealed class GuestGuardTests
         // Arrange
         var fixture = new Fixture();
         fixture.Environment["OC_FLEET_UI_ISOLATION_CHANNEL"] = channel;
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
@@ -220,10 +219,10 @@ public sealed class GuestGuardTests
         fixture.Facts.Info = new SocketInfo(exists, isSocket, infoUid);
         fixture.Facts.Uid = currentUid;
         fixture.Facts.Writable = writable;
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
@@ -237,10 +236,10 @@ public sealed class GuestGuardTests
         // Arrange
         var fixture = new Fixture();
         fixture.Environment["OC_FLEET_UI_ISOLATION_CHANNEL"] = "/";
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(0, result.ExitCode);
@@ -256,10 +255,10 @@ public sealed class GuestGuardTests
         // Arrange
         var fixture = new Fixture();
         fixture.Client.Handler = (_, _) => response;
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
@@ -276,10 +275,10 @@ public sealed class GuestGuardTests
         // Arrange
         var fixture = new Fixture();
         fixture.Client.Handler = (_, _) => response;
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
@@ -293,10 +292,10 @@ public sealed class GuestGuardTests
         // Arrange
         var fixture = new Fixture();
         fixture.Environment.Remove("OC_FLEET_UI_ISOLATION_RUN");
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
@@ -314,11 +313,11 @@ public sealed class GuestGuardTests
         // Arrange
         var fixture = new Fixture();
         fixture.Client.Handler = (_, nonce) => JsonSerializer.Serialize(new { nonce, run, repo });
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
         var cwd = expected.Contains("not running", StringComparison.Ordinal) ? "/outside" : "/repo/sub";
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, cwd);
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, cwd);
 
         // Assert
         Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
@@ -343,10 +342,10 @@ public sealed class GuestGuardTests
             accessed = true;
             return null;
         };
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
 
         // Act
-        var result = guard.Verify("launch-check", fixture.Environment, "/repo");
+        GuardResult result = guard.Verify("launch-check", fixture.Environment, "/repo");
 
         // Assert
         Assert.Equal(GuestGuard.RefusedExitCode, result.ExitCode);
@@ -376,11 +375,11 @@ public sealed class GuestGuardTests
     {
         // Arrange
         var fixture = new Fixture();
-        var guard = fixture.Build();
+        GuestGuard guard = fixture.Build();
         var adapter = new EnvironmentHostGuard(guard, () => fixture.Environment, () => "/repo");
 
         // Act
-        var result = adapter.Verify("launch-check");
+        GuardResult result = adapter.Verify("launch-check");
 
         // Assert
         Assert.Equal(0, result.ExitCode);
@@ -398,7 +397,7 @@ public sealed class GuestGuardTests
         var facts = new SystemChannelFacts(new SystemProcessPort());
 
         // Act
-        var info = facts.Lstat(path);
+        SocketInfo info = facts.Lstat(path);
 
         // Assert
         Assert.True(info.Exists);
@@ -462,7 +461,7 @@ public sealed class GuestGuardTests
         var facts = new SystemChannelFacts(new SystemProcessPort());
 
         // Act
-        var regular = facts.Lstat(file);
+        SocketInfo regular = facts.Lstat(file);
 
         // Assert
         Assert.True(regular.Exists);
@@ -478,7 +477,7 @@ public sealed class GuestGuardTests
         var facts = new SystemChannelFacts(new SystemProcessPort());
 
         // Act
-        var missing = facts.Lstat(workspace.PathFor("missing"));
+        SocketInfo missing = facts.Lstat(workspace.PathFor("missing"));
 
         // Assert
         Assert.False(missing.Exists);
@@ -502,7 +501,7 @@ public sealed class GuestGuardTests
         var facts = new SystemChannelFacts(process);
 
         // Act
-        var info = facts.Lstat("/tmp/socket");
+        SocketInfo info = facts.Lstat("/tmp/socket");
 
         // Assert
         Assert.Equal(exists, info.Exists);
@@ -557,7 +556,7 @@ public sealed class GuestGuardTests
         // Arrange
         using var workspace = new TestWorkspace();
         var path = ShortSocketPath();
-        var server = new UnixServer(path, Encoding.UTF8.GetBytes("{\"ok\":true}\n"));
+        using var server = new UnixServer(path, Encoding.UTF8.GetBytes("{\"ok\":true}\n"));
 
         // Act
         var response = new UnixChannelClient().ReadChannel(path, "nonce");
@@ -574,7 +573,7 @@ public sealed class GuestGuardTests
         // Arrange
         using var workspace = new TestWorkspace();
         var path = ShortSocketPath();
-        var server = new UnixServer(path, Encoding.UTF8.GetBytes("{\"ok\":true}"));
+        using var server = new UnixServer(path, Encoding.UTF8.GetBytes("{\"ok\":true}"));
 
         // Act
         var response = new UnixChannelClient().ReadChannel(path, "nonce");
@@ -591,7 +590,7 @@ public sealed class GuestGuardTests
         // Arrange
         using var workspace = new TestWorkspace();
         var path = ShortSocketPath();
-        var server = new UnixServer(path, []);
+        using var server = new UnixServer(path, []);
 
         // Act
         var response = new UnixChannelClient().ReadChannel(path, "nonce");
@@ -623,7 +622,7 @@ public sealed class GuestGuardTests
         using var workspace = new TestWorkspace();
         var path = ShortSocketPath();
         var payload = Enumerable.Repeat((byte)'x', 70_000).ToArray();
-        var server = new UnixServer(path, payload);
+        using var server = new UnixServer(path, payload);
 
         // Act
         var response = new UnixChannelClient().ReadChannel(path, "nonce");
@@ -675,11 +674,19 @@ public sealed class GuestGuardTests
     {
         // Arrange
         var process = new FakeProcessPort();
-        var expected = OperatingSystem.IsMacOS()
-            ? "Darwin"
-            : OperatingSystem.IsLinux()
-                ? "Linux"
-                : RuntimeInformation.OSDescription.Split(' ')[0];
+        string expected;
+        if (OperatingSystem.IsMacOS())
+        {
+            expected = "Darwin";
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            expected = "Linux";
+        }
+        else
+        {
+            expected = RuntimeInformation.OSDescription.Split(' ')[0];
+        }
 
         // Act
         var probe = new SystemGuestHostProbe(process);
@@ -838,16 +845,18 @@ public sealed class GuestGuardTests
             {
                 try
                 {
-                    using var connection = _listener.Accept();
+                    using Socket connection = _listener.Accept();
                     var buffer = new byte[256];
                     _ = connection.Receive(buffer);
                     _release.Wait(TimeSpan.FromSeconds(5));
                 }
-                catch (SocketException)
+                catch (SocketException error)
                 {
+                    _ = error;
                 }
-                catch (ObjectDisposedException)
+                catch (ObjectDisposedException error)
                 {
+                    _ = error;
                 }
             });
         }
@@ -878,7 +887,7 @@ public sealed class GuestGuardTests
             {
                 try
                 {
-                    using var connection = _listener.Accept();
+                    using Socket connection = _listener.Accept();
                     var buffer = new byte[256];
                     _ = connection.Receive(buffer);
                     if (response.Length == 0)
@@ -891,8 +900,9 @@ public sealed class GuestGuardTests
                     connection.Shutdown(SocketShutdown.Send);
                     Thread.Sleep(20);
                 }
-                catch (SocketException)
+                catch (SocketException error)
                 {
+                    _ = error;
                 }
             });
         }

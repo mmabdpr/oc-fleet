@@ -159,7 +159,7 @@ public sealed class StaleRunCleanupTests
         var info = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
         info.ArgumentList.Add("-c");
         info.ArgumentList.Add(script);
-        using var process = Process.Start(info)
+        using Process process = Process.Start(info)
             ?? throw new InvalidOperationException("the shell process did not start");
         process.StandardOutput.ReadToEnd();
         process.StandardError.ReadToEnd();

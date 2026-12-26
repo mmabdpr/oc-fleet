@@ -8,7 +8,7 @@ namespace OcFleet.VmRunner.Tests;
 /// calls stay in the single process adapter and the Parallels adapter accepts
 /// only typed selected-target operations.
 /// </summary>
-public sealed class StaticGuardrailTests
+public sealed partial class StaticGuardrailTests
 {
     private static readonly string[] LegacyFiles =
     [
@@ -99,7 +99,7 @@ public sealed class StaticGuardrailTests
         var sourceDirectory = Path.Combine(RepositoryRoot(), "src", "OcFleet.VmRunner");
 
         // Act
-        var sources = Directory.EnumerateFiles(sourceDirectory, "*.cs", SearchOption.TopDirectoryOnly)
+        (string Path, string Text)[] sources = Directory.EnumerateFiles(sourceDirectory, "*.cs", SearchOption.TopDirectoryOnly)
             .Select(path => (Path: Path.GetFileName(path), Text: File.ReadAllText(path)))
             .ToArray();
         var processSpawners = sources
@@ -154,7 +154,7 @@ public sealed class StaticGuardrailTests
     {
         // Arrange
         var root = RepositoryRoot();
-        var sources = GuardSourcePaths
+        (string Path, string Text)[] sources = GuardSourcePaths
             .Select(relative => (Path: relative, Text: File.ReadAllText(Path.Combine(root, relative))))
             .ToArray();
         var hostedTokens = HostedGuardTokens;
@@ -188,7 +188,7 @@ public sealed class StaticGuardrailTests
         };
 
         // Act
-        var contents = wrappers.ToDictionary(
+        Dictionary<string, string> contents = wrappers.ToDictionary(
             relative => relative,
             relative => File.ReadAllText(Path.Combine(root, relative)),
             StringComparer.Ordinal);
@@ -206,7 +206,7 @@ public sealed class StaticGuardrailTests
         // Arrange
         var root = RepositoryRoot();
         var provisioning = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "Provisioning.cs"));
-        var catalogCommands = ProvisionCatalog.Steps.SelectMany(step => new[] { step.Probe, step.Action("tester") }).ToArray();
+        ExecCommand[] catalogCommands = ProvisionCatalog.Steps.SelectMany(step => new[] { step.Probe, step.Action("tester") }).ToArray();
         var driver = File.ReadAllText(Path.Combine(root, "src", "OcFleet.VmRunner", "ParallelsDriver.cs"));
         var start = driver.IndexOf("public ProcessResult ExecuteAsRoot", StringComparison.Ordinal);
         var rootMethod = driver[start..driver.IndexOf("public void CopyIn", start, StringComparison.Ordinal)];
@@ -254,7 +254,7 @@ public sealed class StaticGuardrailTests
     public void CatalogScanMatchesTheRawScriptArgumentPassedToTheShell(string script, bool expected)
     {
         // Arrange
-        var commands = new[] { new ExecCommand(["sh", "-c", script], string.Empty) };
+        ExecCommand[] commands = new[] { new ExecCommand(["sh", "-c", script], string.Empty) };
 
         // Act
         var detected = ScriptsContainSudo(commands);
@@ -268,7 +268,7 @@ public sealed class StaticGuardrailTests
     public void CatalogScanIgnoresCommandsThatAreNotShellScripts()
     {
         // Arrange
-        var commands = new[] { new ExecCommand(["sudo", "id"], string.Empty) };
+        ExecCommand[] commands = new[] { new ExecCommand(["sudo", "id"], string.Empty) };
 
         // Act
         var detected = ScriptsContainSudo(commands);
@@ -283,12 +283,12 @@ public sealed class StaticGuardrailTests
     {
         // Arrange
         var harness = File.ReadAllText(Path.Combine(RepositoryRoot(), "plugin", "test", "e2e", "harness", "chrome-host.ts"));
-        var overrides = Regex.Matches(harness, @"env\.([A-Z_]+)\b")
+        var overrides = BrowserEnvRegex().Matches(harness)
             .Select(match => "$" + match.Groups[1].Value)
             .Distinct()
             .ToArray();
-        var linuxBlock = Regex.Match(harness, @"linux:\s*\[(?<paths>[^\]]*)\]").Groups["paths"].Value;
-        var linuxPaths = Regex.Matches(linuxBlock, "\"(?<path>/[^\"]+)\"").Select(match => match.Groups["path"].Value).ToArray();
+        var linuxBlock = LinuxBlockRegex().Match(harness).Groups["paths"].Value;
+        var linuxPaths = LinuxPathRegex().Matches(linuxBlock).Select(match => match.Groups["path"].Value).ToArray();
         var probe = ProvisionCatalog.Steps.Single(step => step.Id == "browser").Probe.Arguments[2];
 
         // Act
@@ -307,6 +307,15 @@ public sealed class StaticGuardrailTests
 
     internal static bool ScriptsContainSudo(IEnumerable<ExecCommand> commands) =>
         commands.Any(command => command.Arguments is [_, "-c", var script, ..] && ContainsSudoCommand(script));
+
+    [GeneratedRegex(@"env\.([A-Z_]+)\b")]
+    private static partial Regex BrowserEnvRegex();
+
+    [GeneratedRegex(@"linux:\s*\[(?<paths>[^\]]*)\]")]
+    private static partial Regex LinuxBlockRegex();
+
+    [GeneratedRegex("\"(?<path>/[^\"]+)\"")]
+    private static partial Regex LinuxPathRegex();
 
     private static readonly Regex SudoCommand = new(
         @"(^|[;&|(])\s*sudo\b",

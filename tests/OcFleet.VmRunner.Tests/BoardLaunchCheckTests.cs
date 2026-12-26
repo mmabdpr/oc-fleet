@@ -61,7 +61,7 @@ public sealed class BoardLaunchCheckTests
                 Directory.CreateDirectory(fleet);
                 using var connection = new SqliteConnection($"Data Source={Path.Combine(fleet, "board.sqlite3")}");
                 connection.Open();
-                using var command = connection.CreateCommand();
+                using SqliteCommand command = connection.CreateCommand();
                 command.CommandText = "CREATE TABLE tasks (id TEXT PRIMARY KEY)";
                 command.ExecuteNonQuery();
                 if (SeedRow)
@@ -125,10 +125,8 @@ public sealed class BoardLaunchCheckTests
         private void HandleSleep(TimeSpan duration)
         {
             Clock.UtcNow = Clock.UtcNow.Add(duration);
-            if (MutateReadyDuringSleep && _refreshReady is not null && _refreshStage == 0)
+            if (TryMutateReadyDuringSleep())
             {
-                _refreshStage = 1;
-                File.WriteAllBytes(_refreshReady, ReadyJson(10, null, ReadyAt.AddSeconds(1)));
                 return;
             }
 
@@ -137,20 +135,37 @@ public sealed class BoardLaunchCheckTests
                 return;
             }
 
-            var database = Path.Combine(_refreshRoot, ".fleet", "board.sqlite3");
+            RefreshReadyFromBoardDatabase();
+        }
+
+        private bool TryMutateReadyDuringSleep()
+        {
+            if (!MutateReadyDuringSleep || _refreshReady is null || _refreshStage != 0)
+            {
+                return false;
+            }
+
+            _refreshStage = 1;
+            File.WriteAllBytes(_refreshReady, ReadyJson(10, null, ReadyAt.AddSeconds(1)));
+            return true;
+        }
+
+        private void RefreshReadyFromBoardDatabase()
+        {
+            var database = Path.Combine(_refreshRoot!, ".fleet", "board.sqlite3");
             if (File.Exists(database))
             {
                 long count;
                 using (var connection = new SqliteConnection($"Data Source={database}"))
                 {
                     connection.Open();
-                    using var command = connection.CreateCommand();
+                    using SqliteCommand command = connection.CreateCommand();
                     command.CommandText = "SELECT COUNT(*) FROM tasks";
                     count = (long)(command.ExecuteScalar() ?? 0L);
                 }
 
                 File.WriteAllBytes(
-                    _refreshReady,
+                    _refreshReady!,
                     ReadyJson(count == 1 ? 9 : 10, null, ReadyAt.AddSeconds(1)));
             }
             else
@@ -162,7 +177,7 @@ public sealed class BoardLaunchCheckTests
                 }
 
                 File.WriteAllBytes(
-                    _refreshReady,
+                    _refreshReady!,
                     ReadyJson(9, "board read failed: no fleet board", ReadyAt.AddSeconds(2), errorExpected: true));
             }
         }
@@ -200,7 +215,7 @@ public sealed class BoardLaunchCheckTests
     {
         // Arrange
         using var fixture = new LaunchFixture();
-        var service = fixture.Build();
+        BoardLaunchCheck service = fixture.Build();
 
         // Act
         var exit = service.Run(fixture.EvidenceDirectory);
@@ -222,10 +237,10 @@ public sealed class BoardLaunchCheckTests
     {
         // Arrange
         using var fixture = new LaunchFixture();
-        var service = fixture.Build();
+        BoardLaunchCheck service = fixture.Build();
         _ = service.Run(fixture.EvidenceDirectory);
         var readyPath = Path.Combine(fixture.EvidenceDirectory, "ready.json");
-        var firstWrite = File.GetLastWriteTimeUtc(readyPath);
+        DateTime firstWrite = File.GetLastWriteTimeUtc(readyPath);
 
         // Act
         var exit = service.Run(fixture.EvidenceDirectory);
@@ -242,10 +257,10 @@ public sealed class BoardLaunchCheckTests
         // Arrange
         using var fixture = new LaunchFixture();
         fixture.Guard.Result = new GuardResult(3, null, "refused host");
-        var service = fixture.Build();
+        BoardLaunchCheck service = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => service.Run(null));
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
 
         // Assert
         Assert.Contains("refused host", error.Message, StringComparison.Ordinal);
@@ -259,10 +274,10 @@ public sealed class BoardLaunchCheckTests
         // Arrange
         using var fixture = new LaunchFixture();
         fixture.Guard.Result = new GuardResult(3, null, null);
-        var service = fixture.Build();
+        BoardLaunchCheck service = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => service.Run(null));
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
 
         // Assert
         Assert.Contains("not isolated", error.Message, StringComparison.Ordinal);
@@ -276,10 +291,10 @@ public sealed class BoardLaunchCheckTests
         using var fixture = new LaunchFixture();
         var app = Path.Combine(fixture.Repo.Root, "apps", "board-prototype", "BoardPrototype.Avalonia", "bin", "Release", "net11.0", "BoardPrototype");
         File.Delete(app);
-        var service = fixture.Build();
+        BoardLaunchCheck service = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => service.Run(null));
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
 
         // Assert
         Assert.Contains("was not produced", error.Message, StringComparison.Ordinal);
@@ -291,10 +306,10 @@ public sealed class BoardLaunchCheckTests
     {
         // Arrange
         using var fixture = new LaunchFixture { SameScreenshot = true };
-        var service = fixture.Build();
+        BoardLaunchCheck service = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => service.Run(null));
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
 
         // Assert
         Assert.Contains("identical", error.Message, StringComparison.Ordinal);
@@ -306,10 +321,10 @@ public sealed class BoardLaunchCheckTests
     {
         // Arrange
         using var fixture = new LaunchFixture { MutateReadyDuringSleep = true };
-        var service = fixture.Build();
+        BoardLaunchCheck service = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => service.Run(null));
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
 
         // Assert
         Assert.Contains("changed on an unchanged board", error.Message, StringComparison.Ordinal);
@@ -321,10 +336,10 @@ public sealed class BoardLaunchCheckTests
     {
         // Arrange
         using var fixture = new LaunchFixture { SeedRow = false };
-        var service = fixture.Build();
+        BoardLaunchCheck service = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => service.Run(null));
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
 
         // Assert
         Assert.Contains("expected to remove one demo task", error.Message, StringComparison.Ordinal);
@@ -336,10 +351,10 @@ public sealed class BoardLaunchCheckTests
     {
         // Arrange
         using var fixture = new LaunchFixture { RecreateDatabase = true };
-        var service = fixture.Build();
+        BoardLaunchCheck service = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => service.Run(null));
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
 
         // Assert
         Assert.Contains("recreated the missing database", error.Message, StringComparison.Ordinal);
@@ -351,10 +366,10 @@ public sealed class BoardLaunchCheckTests
     {
         // Arrange
         using var fixture = new LaunchFixture { WriteValidReady = false };
-        var service = fixture.Build();
+        BoardLaunchCheck service = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => service.Run(null));
+        BoardException error = Assert.Throws<BoardException>(() => service.Run(null));
 
         // Assert
         Assert.Contains("did not signal ready", error.Message, StringComparison.Ordinal);
