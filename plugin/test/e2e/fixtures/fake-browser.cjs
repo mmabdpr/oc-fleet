@@ -81,7 +81,6 @@ if (mode === "silent" || mode === "stderr-silent") {
             }
             if (expression === "__fakeMouseLog") return { result: { value: mouseLog } }
             if (expression === "__fakeKeyLog") return { result: { value: keyLog } }
-            if (expression === "__fakeEmulationLog") return { result: { value: emulationLog } }
             const key = selectorKey(expression)
             if (expression.includes("querySelectorAll")) {
                 const order = key.includes("ready") ? ["T-0202", "T-0203", "T-0201"] : ["T-0102", "T-0103", "T-0101"]
@@ -109,7 +108,6 @@ if (mode === "silent" || mode === "stderr-silent") {
         }
         const mouseLog = []
         const keyLog = []
-        const emulationLog = []
         const dispatchMouse = (params) => {
             mouseLog.push({ type: params.type, x: params.x, y: params.y, deltaX: params.deltaX, deltaY: params.deltaY })
             if (params.x !== 60 || params.y !== 40) return { error: { message: "unexpected mouse coordinates" } }
@@ -159,11 +157,6 @@ if (mode === "silent" || mode === "stderr-silent") {
                 }
                 const method = message.method
                 if (method === "Runtime.enable" || method === "Page.enable") {
-                    respond(socket, { id, result: {} })
-                    return
-                }
-                if (method === "Emulation.setDeviceMetricsOverride") {
-                    emulationLog.push(message.params)
                     respond(socket, { id, result: {} })
                     return
                 }

@@ -309,6 +309,24 @@ function failureMessage(message: string, stderrOutput: string): string {
     return detail === "" ? message : `${message}: ${detail}`
 }
 
+/** Sends one CDP command through the browser host connection. */
+export type CdpSend = (method: string, params?: Record<string, unknown>) => Promise<unknown>
+
+/**
+ * Applies an opt-in CSS-pixel viewport through CDP. Chromium's window-size
+ * flag does not guarantee CSS viewport pixels, and omitting the viewport sends
+ * nothing so default launches keep the browser's own sizing.
+ */
+export async function applyViewport(send: CdpSend, viewport?: { width: number; height: number }): Promise<void> {
+    if (!viewport) return
+    await send("Emulation.setDeviceMetricsOverride", {
+        width: viewport.width,
+        height: viewport.height,
+        deviceScaleFactor: 1,
+        mobile: false,
+    })
+}
+
 /** Launches a real Chromium-family browser over the Chrome DevTools Protocol. */
 export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Promise<DesktopGuiHost> {
     const guard = options.uiExecutionGuard ?? createEnvironmentUiExecutionGuard()
@@ -467,14 +485,7 @@ export async function launchChromeGuiHost(options: ChromeHostOptions = {}): Prom
             send("Input.dispatchMouseEvent", { type, x: point.x, y: point.y, ...extra })
         await send("Runtime.enable")
         await send("Page.enable")
-        if (options.viewport) {
-            await send("Emulation.setDeviceMetricsOverride", {
-                width: options.viewport.width,
-                height: options.viewport.height,
-                deviceScaleFactor: 1,
-                mobile: false,
-            })
-        }
+        await applyViewport(send, options.viewport)
 
         return {
             async navigate(url) {

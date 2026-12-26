@@ -34,6 +34,7 @@ import { supportsRealTerminalHost } from "./harness/terminal-host.ts"
 import { UI_ISOLATION_CHANNEL_ENV, UI_ISOLATION_RUN_ENV } from "./harness/runtime-isolation.ts"
 import { permitUiExecutionGuard, UI_ISOLATION_ENV } from "./harness/ui-execution-guard.ts"
 import {
+    applyViewport,
     cleanupBrowserHost,
     desktopGuiTimeouts,
     DesktopGuiHostUnavailableError,
@@ -2910,14 +2911,6 @@ describe("Desktop GUI browser adapter contract (fake CDP host)", () => {
         await expect(navigation).resolves.toBeUndefined()
     })
 
-    it("does not override the CSS viewport by default", async () => {
-        // Act
-        const log = await host.evaluate<Array<Record<string, unknown>>>("__fakeEmulationLog")
-
-        // Assert
-        expect(log).toEqual([])
-    })
-
     it("reports a fixture host error after navigation", async () => {
         // Arrange
         const url = "http://127.0.0.1/?mode=error"
@@ -3206,27 +3199,88 @@ describe("Desktop GUI browser screenshot failure contract", () => {
     })
 })
 
-describe("Desktop GUI browser adapter CSS viewport contract", () => {
+describe("CSS viewport override collaboration (recording CDP send)", () => {
+    it("sends one non-mobile device metrics override for a requested viewport", async () => {
+        // Arrange
+        const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+        const send = async (method: string, params: Record<string, unknown> = {}) => {
+            calls.push({ method, params })
+            return {}
+        }
+
+        // Act
+        await applyViewport(send, { width: 1280, height: 330 })
+
+        // Assert
+        expect(calls).toEqual([
+            {
+                method: "Emulation.setDeviceMetricsOverride",
+                params: { width: 1280, height: 330, deviceScaleFactor: 1, mobile: false },
+            },
+        ])
+    })
+
+    it("sends no CDP command when no viewport is requested", async () => {
+        // Arrange
+        const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+        const send = async (method: string, params: Record<string, unknown> = {}) => {
+            calls.push({ method, params })
+            return {}
+        }
+
+        // Act
+        await applyViewport(send)
+
+        // Assert
+        expect(calls).toEqual([])
+    })
+})
+
+describe("Desktop GUI browser adapter CSS viewport launch contract", () => {
     it(
-        "applies an opt-in CSS-pixel viewport through CDP",
+        "rejects an opt-in viewport launch when the browser rejects the override",
         async () => {
             // Arrange
-            const launch = launchWithMode("cdp-host", {
+            const options: ChromeHostOptions = {
                 executable: fakeBrowser,
                 timeoutMs: launchTestTimeout,
                 viewport: { width: 1280, height: 330 },
-            })
+            }
+            let host: DesktopGuiHost | undefined
+            let failure: unknown
 
             // Act
-            const host = await launch
+            try {
+                host = await launchWithMode("cdp-host", options)
+            } catch (error) {
+                failure = error
+            }
 
             // Assert
-            try {
-                const log = await host.evaluate<Array<Record<string, unknown>>>("__fakeEmulationLog")
-                expect(log).toEqual([{ width: 1280, height: 330, deviceScaleFactor: 1, mobile: false }])
-            } finally {
-                await host.close()
+            if (host) await host.close()
+            expect(host).toBeUndefined()
+            expect(failure).toBeInstanceOf(Error)
+            expect((failure as Error).message).toContain("Emulation.setDeviceMetricsOverride")
+        },
+        launchTestTimeout,
+    )
+
+    it(
+        "launches without a viewport override by default",
+        async () => {
+            // Arrange
+            const options: ChromeHostOptions = {
+                executable: fakeBrowser,
+                timeoutMs: launchTestTimeout,
+                commandTimeoutMs: 5000,
             }
+
+            // Act
+            const host = await launchWithMode("cdp-host", options)
+
+            // Assert
+            expect(host).toBeDefined()
+            await host.close()
         },
         launchTestTimeout,
     )

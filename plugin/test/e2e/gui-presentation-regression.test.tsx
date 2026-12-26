@@ -271,7 +271,7 @@ describe(
         for (const mode of ["side", "popup", "inbox"] as const) {
             it(`does not scroll the board row vertically in the ${mode} layout`, async () => {
                 // Arrange
-                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}&shortWindow=1`)
+                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}`)
 
                 // Act
                 const probe = await shortHost.evaluate<ColumnProbe | null>(COLUMN_LAYOUT_PROBE)
@@ -297,7 +297,7 @@ describe(
 
             it(`wheels only the long column's cards and keeps headers in view in the ${mode} layout`, async () => {
                 // Arrange
-                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}&shortWindow=1`)
+                await openPanel(shortHost, `${longColumnServer.url}/?mode=${mode}`)
                 await shortHost.evaluate<boolean>(SCROLL_DONE_INTO_VIEW)
                 const before = await shortHost.evaluate<PerColumnProbe>(PER_COLUMN_PROBE)
                 const diagnostic = JSON.stringify(before.geometry)

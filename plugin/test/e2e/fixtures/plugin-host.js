@@ -22,7 +22,6 @@
     const placementParam = params.get("placement") === "mobile" ? "mobile" : "side"
     const fixtureState = params.get("state") || "populated"
     const layoutMode = params.get("layout") || ""
-    const shortWindow = params.get("shortWindow") === "1"
     const brokenLayout = layoutMode === "broken"
     const stackedLayout = layoutMode === "stacked"
     const detailMode = params.get("detail") === "inline" ? "inline" : "overlay"
@@ -373,18 +372,9 @@
         render()
     }
 
-    function boundShortWindowFrame(el) {
-        if (!shortWindow) return
-        // The shipped board needs a definite height chain; a max-height shell
-        // and auto-height panel leave the row's percentage height indefinite.
-        el.style.flex = "1 1 0"
-        el.style.minHeight = "0"
-    }
-
     function render() {
         const shell = document.createElement("div")
         shell.dataset.key = "host-shell"
-        if (shortWindow) shell.style.height = "calc(100vh - 16px)"
         const palette = document.createElement("div")
         palette.dataset.key = "host-commands"
         for (const command of commands) {
@@ -417,7 +407,6 @@
             hostPanel.style.boxSizing = "border-box"
             hostPanel.style.padding = "0"
             hostPanel.style.border = "0"
-            boundShortWindowFrame(hostPanel)
             const node = panelSpec.render(view, panelProps())
             if (node) hostPanel.appendChild(node)
             if (inlineTaskDetail && dialogSpec) {
@@ -467,7 +456,6 @@
                 hostDialog.style.boxSizing = "border-box"
                 hostDialog.style.padding = "0"
                 hostDialog.style.border = "0"
-                boundShortWindowFrame(hostDialog)
                 if (params.get("dialogFrame") === "fixed") {
                     // Host large dialogs are a fixed-height frame that neither scrolls nor grows.
                     hostDialog.style.height = "86vh"
