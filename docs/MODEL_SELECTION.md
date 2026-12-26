@@ -80,10 +80,16 @@ a role, then pick a model from the dropdown (the models already configured, plus
 "Other model…" to type one) and, for roles that support it, an effort level.
 Global-override conflicts are shown with their source file, and the view reports
 when the live Fleet loop needs recovery and offers a confirmation to run model
-recovery or a loop restart.
+recovery or a Fleet loop restart.
 
 Saving goes through the `fleet_set_model_selections` tool, a thin pass-through
 to `set_model_selections`; the view never writes the config file. The read side
 is the `fleet_model_selections` tool, which derives the live loop model on the
 server so `needs_recovery` is accurate. A rejected selection shows the engine
-reason, reloads the current state, and leaves the config unchanged.
+reason in the reloaded menu, leaves the config unchanged, and keeps the current
+effective values visible.
+
+The Desktop GUI Settings menu lives in the shipped host-loaded GUI runtime, and
+the terminal board reaches the same flow through its `/fleet settings` command.
+Both surfaces send the same selection shape to the same validated engine
+operation.
