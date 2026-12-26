@@ -104,7 +104,7 @@ public sealed partial class EngineTests
         var harness = new HostHarness();
         var logging = new RecordingEngineLogging();
         harness.Logging = logging;
-        harness.Factory.EngineFor("/cwd").Stall = () => new LoopStallLogEntry("restart", "stalled", "ses-1", 10, 700, null);
+        harness.Factory.EngineFor("/cwd").Stall = () => new LoopStallLogEntry("restart", "stalled", 10, 700, null);
         harness.Console.Enqueue("{\"id\":\"x\",\"method\":\"list\"}");
 
         // Act
@@ -112,6 +112,8 @@ public sealed partial class EngineTests
 
         // Assert
         Assert.Equal(0, code);
-        Assert.Contains(logging.Events.Events, call => call.Event == "loop_stall" && call.Detail == "stalled:ses-1:");
+        var stall = Assert.Single(logging.Events.Events, call => call.Event == "loop_stall");
+        Assert.Equal("restart", stall.Method);
+        Assert.Equal("stalled:", stall.Detail);
     }
 }

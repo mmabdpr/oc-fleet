@@ -177,6 +177,7 @@ The host records these cataloged events:
 | `engine.request.started`                           | debug | request id, method, queue wait ms, busy method and age when waiting       |
 | `engine.request.finished`                          | debug | request id, method, queue wait, duration, outcome, closed error code      |
 | `engine.logging.fallback`                          | warn  | store busy or store unavailable                                           |
+| `engine.loop.stall`                                | warn  | loop stall restart request or reported outcome: action, state, threshold, silence, optional outcome |
 | `engine.config.reloaded`                           | info  | revision of a changed, valid fleet config that was published              |
 | `engine.config.reload_rejected`                    | warn  | closed reason (`invalid_config`, `unreadable`) for a rejected edit        |
 | `logging.pipeline.dropped`                         | warn  | new nonzero drop count per reason during the request loop and at shutdown |

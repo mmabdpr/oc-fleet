@@ -84,29 +84,75 @@ public sealed class EngineLoggingTests
     }
 
     // Test kind: state-based unit test. A stall record carries the decision
-    // fields, and the session and outcome only when present.
+    // fields and the restart outcome only when present, never a session
+    // attribute.
     [Theory]
-    [InlineData("ses-1", "restarted", true, true)]
-    [InlineData(null, null, false, false)]
-    public void LoopStallEmitsTheDecisionFieldsAndOptionalSessionAndOutcome(
-        string? session,
-        string? outcome,
-        bool hasSession,
-        bool hasOutcome)
+    [InlineData("restarted", true)]
+    [InlineData(null, false)]
+    public void LoopStallEmitsTheDecisionFieldsAndOptionalOutcome(string? outcome, bool hasOutcome)
     {
         // Arrange
         var write = new RecordingLogWrite();
         var log = new EngineLog(write);
 
         // Act
-        log.LoopStall(log.NewOperation(), new LoopStallLogEntry("outcome", "stalled", session, 10, 700.9, outcome));
+        log.LoopStall(log.NewOperation(), new LoopStallLogEntry("outcome", "stalled", 10, 700.9, outcome));
 
         // Assert
         var spec = Assert.Single(write.Specs);
         Assert.Equal("engine.loop.stall", spec.EventCode);
+        Assert.Equal("outcome", spec.Fields.Values["action"].Text);
         Assert.Equal("stalled", spec.Fields.Values["state"].Text);
-        Assert.Equal(hasSession, spec.Fields.Values.ContainsKey("loop_session"));
+        Assert.Equal(10, spec.Fields.Values["threshold_minutes"].IntegerValue);
+        Assert.Equal(700, spec.Fields.Values["silent_seconds"].IntegerValue);
         Assert.Equal(hasOutcome, spec.Fields.Values.ContainsKey("outcome"));
+        Assert.False(spec.Fields.Values.ContainsKey("loop_session"));
+    }
+
+    // Test kind: state-based unit test. A loop stall decision is admitted by the
+    // shipped catalog through the real pipeline as one warn record with the
+    // documented fields, no raw loop session, and the hashed session reference
+    // carried by the operation context.
+    [Fact]
+    public async Task LoopStallIsAdmittedByTheShippedCatalogWithARedactedSession()
+    {
+        // Arrange
+        var sink = new TestLogSink();
+        var options = new LogPipelineOptions
+        {
+            Instance = LogPipelineOptions.NewInstanceId(),
+            Build = "0.8.1",
+            Process = LogProcess.Engine,
+            MinimumLevel = LogLevel.Debug,
+        };
+        await using var pipeline = LoggingComposition.CreatePipeline(
+            options,
+            sink,
+            TestClocks.Fixed(LoggingFixtures.Timestamp));
+        var log = new EngineLog(pipeline, new RecordingLogRefHasher());
+        var operation = log.NewOperation(sessionId: "session-raw");
+
+        // Act
+        log.LoopStall(operation, new LoopStallLogEntry("outcome", "stalled", 10, 700.9, "restarted"));
+        await pipeline.FlushAsync();
+
+        // Assert
+        var stats = pipeline.Stats();
+        Assert.Equal(0, stats.Drops.Filtered(LogDropReason.InvalidEvent));
+        Assert.Equal(1, stats.Accepted);
+        var record = Assert.Single(sink.Snapshot());
+        Assert.Equal("engine.loop.stall", record.Event);
+        Assert.Equal(LogLevel.Warn, record.Level);
+        Assert.Equal(LogSubsystem.Method, record.Subsystem);
+        Assert.Equal("outcome", record.Attributes.Values["action"].Text);
+        Assert.Equal("stalled", record.Attributes.Values["state"].Text);
+        Assert.Equal(10, record.Attributes.Values["threshold_minutes"].IntegerValue);
+        Assert.Equal(700, record.Attributes.Values["silent_seconds"].IntegerValue);
+        Assert.Equal("restarted", record.Attributes.Values["outcome"].Text);
+        Assert.False(record.Attributes.Values.ContainsKey("loop_session"));
+        Assert.Equal("33333333333333333333333333333333", record.SessionRef);
+        var serialized = LogRecordJson.SerializeToString(record);
+        Assert.DoesNotContain("session-raw", serialized, StringComparison.Ordinal);
     }
 
     // Test kind: state-based unit test. A lifecycle event retries a transient
@@ -546,6 +592,8 @@ public sealed class EngineLoggingTests
                 errorCode: "invalid_request",
                 fields: MethodFields("list")),
             new LogEventSpec("engine.user.action", LogLevel.Info, LogOutcome.Ok, fields: MethodFields("submit")),
+            new LogEventSpec("engine.loop.stall", LogLevel.Warn, fields: StallFields("restarted")),
+            new LogEventSpec("engine.loop.stall", LogLevel.Warn, fields: StallFields(null)),
             new LogEventSpec("engine.request.rejected", LogLevel.Warn, fields: MethodFields("add")),
             new LogEventSpec("engine.logging.fallback", LogLevel.Warn, fields: FallbackFields()),
         };
@@ -993,7 +1041,7 @@ public sealed class EngineLoggingTests
     }
 
     // Test kind: state-based unit test. The no-op engine log accepts every
-    // event shape without side effects; each theory case performs one call.
+    // event shape without throwing; each theory case performs one call.
     [Theory]
     [InlineData("pipeline-start")]
     [InlineData("host-start")]
@@ -1007,55 +1055,58 @@ public sealed class EngineLoggingTests
     [InlineData("fallback")]
     [InlineData("host-stop")]
     [InlineData("pipeline-stop")]
-    public void NullEngineLogAcceptsEveryEvent(string eventName)
+    public void NullEngineLogDoesNotThrowForEveryEvent(string eventName)
     {
         // Arrange
         var log = new NullEngineLog();
         var operation = log.NewOperation();
 
         // Act
-        switch (eventName)
+        var exception = Record.Exception(() =>
         {
-            case "pipeline-start":
-                log.PipelineStarted();
-                break;
-            case "host-start":
-                log.HostStarted(12);
-                break;
-            case "dispatch":
-                log.Dispatch(operation, EngineDispatchKind.Command, "add", LogOutcome.Ok, 1, null);
-                break;
-            case "user-action":
-                log.UserAction(operation, "add", LogOutcome.Ok);
-                break;
-            case "rejected":
-                log.RequestRejected(operation, "add", "invalid_params");
-                break;
-            case "peak-hours":
-                log.PeakHourDecision(operation, true, "01:00-04:00");
-                break;
-            case "loop-stall":
-                log.LoopStall(operation, new LoopStallLogEntry("restart", "stalled", "ses-1", 10, 700, null));
-                break;
-            case "fallback":
-                log.LoggingFallback("store_busy");
-                break;
-            case "config-reloaded":
-                log.ConfigReloaded(operation, 2);
-                break;
-            case "config-rejected":
-                log.ConfigReloadRejected(operation, "invalid_config");
-                break;
-            case "host-stop":
-                log.HostStopped(12, TimeSpan.Zero);
-                break;
-            case "pipeline-stop":
-                log.PipelineStopped();
-                break;
-        }
+            switch (eventName)
+            {
+                case "pipeline-start":
+                    log.PipelineStarted();
+                    break;
+                case "host-start":
+                    log.HostStarted(12);
+                    break;
+                case "dispatch":
+                    log.Dispatch(operation, EngineDispatchKind.Command, "add", LogOutcome.Ok, 1, null);
+                    break;
+                case "user-action":
+                    log.UserAction(operation, "add", LogOutcome.Ok);
+                    break;
+                case "rejected":
+                    log.RequestRejected(operation, "add", "invalid_params");
+                    break;
+                case "peak-hours":
+                    log.PeakHourDecision(operation, true, "01:00-04:00");
+                    break;
+                case "loop-stall":
+                    log.LoopStall(operation, new LoopStallLogEntry("restart", "stalled", 10, 700, null));
+                    break;
+                case "fallback":
+                    log.LoggingFallback("store_busy");
+                    break;
+                case "config-reloaded":
+                    log.ConfigReloaded(operation, 2);
+                    break;
+                case "config-rejected":
+                    log.ConfigReloadRejected(operation, "invalid_config");
+                    break;
+                case "host-stop":
+                    log.HostStopped(12, TimeSpan.Zero);
+                    break;
+                case "pipeline-stop":
+                    log.PipelineStopped();
+                    break;
+            }
+        });
 
         // Assert
-        Assert.True(true);
+        Assert.Null(exception);
     }
 
     // Test kind: collaboration test. The facade exposes the closed fallback
@@ -1484,6 +1535,23 @@ public sealed class EngineLoggingTests
 
     private static LogFields FallbackFields() =>
         LogFields.From(("reason", LogValue.FromText("store_busy")));
+
+    private static LogFields StallFields(string? outcome)
+    {
+        var fields = new List<(string, LogValue)>
+        {
+            ("action", LogValue.FromText("outcome")),
+            ("state", LogValue.FromText("stalled")),
+            ("threshold_minutes", LogValue.FromInteger(10)),
+            ("silent_seconds", LogValue.FromInteger(700)),
+        };
+        if (outcome is not null)
+        {
+            fields.Add(("outcome", LogValue.FromText(outcome)));
+        }
+
+        return LogFields.From([.. fields]);
+    }
 
     private static LogDropTelemetry DropTelemetry(params object[] pairs) =>
         new(

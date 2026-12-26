@@ -9511,7 +9511,7 @@ public sealed partial class EngineTests
             Events.Add(new EngineLogCall("peak_hours", null, null, $"{(active ? "paused" : "running")}:{window}", operation));
 
         public void LoopStall(OperationContext operation, LoopStallLogEntry entry) =>
-            Events.Add(new EngineLogCall("loop_stall", entry.Action, null, $"{entry.State}:{entry.Session}:{entry.Outcome}", operation));
+            Events.Add(new EngineLogCall("loop_stall", entry.Action, null, $"{entry.State}:{entry.Outcome}", operation));
 
         public void UserAction(OperationContext operation, string method, LogOutcome outcome) =>
             Events.Add(new EngineLogCall("user", method, outcome, null, operation));

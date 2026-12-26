@@ -1485,7 +1485,7 @@ internal sealed class FleetEngine(
         var outcome = Required(parameters, "outcome");
         var threshold = ports.Configs.Load(_root).LoopStallMinutes;
         _stall.RecordOutcome(session, outcome);
-        _stallEntry = StallEntry("outcome", _stall.Snapshot(threshold), outcome) with { Session = session };
+        _stallEntry = StallEntry("outcome", _stall.Snapshot(threshold), outcome);
         return new { recorded = true };
     }
 
@@ -1530,7 +1530,7 @@ internal sealed class FleetEngine(
     }
 
     private static LoopStallLogEntry StallEntry(string action, LoopStallSnapshot snapshot, string? outcome) =>
-        new(action, snapshot.State, snapshot.Session, snapshot.ThresholdMinutes, snapshot.ElapsedSeconds, outcome);
+        new(action, snapshot.State, snapshot.ThresholdMinutes, snapshot.ElapsedSeconds, outcome);
 
     private object LoopRestartPlan(JsonElement parameters)
     {

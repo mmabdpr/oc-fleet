@@ -318,6 +318,56 @@
       ]
     },
     {
+      "code": "engine.loop.stall",
+      "default_level": "warn",
+      "subsystem": "method",
+      "allowed_errors": [],
+      "outcomes": [],
+      "fields": [
+        {
+          "name": "action",
+          "kind": "text",
+          "allowed_values": [
+            "restart",
+            "outcome"
+          ]
+        },
+        {
+          "name": "state",
+          "kind": "text",
+          "allowed_values": [
+            "disabled",
+            "idle",
+            "watching",
+            "unknown",
+            "stalled"
+          ]
+        },
+        {
+          "name": "threshold_minutes",
+          "kind": "number",
+          "minimum": 0
+        },
+        {
+          "name": "silent_seconds",
+          "kind": "number",
+          "minimum": 0
+        },
+        {
+          "name": "outcome",
+          "kind": "text",
+          "allowed_values": [
+            "restarted",
+            "already_replaced",
+            "no_session",
+            "config-error",
+            "busy",
+            "failed"
+          ]
+        }
+      ]
+    },
+    {
       "code": "engine.request.rejected",
       "default_level": "warn",
       "subsystem": "method",

@@ -538,6 +538,24 @@ public sealed class LogCatalog
                     LogFieldDefinition.Token("window"),
                 ]),
             new LogEventDefinition(
+                "engine.loop.stall",
+                LogLevel.Warn,
+                LogSubsystem.Method,
+                [
+                    LogFieldDefinition.Text("action", "restart", "outcome"),
+                    LogFieldDefinition.Text("state", "disabled", "idle", "watching", "unknown", "stalled"),
+                    LogFieldDefinition.Number("threshold_minutes", 0),
+                    LogFieldDefinition.Number("silent_seconds", 0),
+                    LogFieldDefinition.Text(
+                        "outcome",
+                        "restarted",
+                        "already_replaced",
+                        "no_session",
+                        "config-error",
+                        "busy",
+                        "failed"),
+                ]),
+            new LogEventDefinition(
                 "engine.request.rejected",
                 LogLevel.Warn,
                 LogSubsystem.Method,

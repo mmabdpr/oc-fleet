@@ -17,6 +17,7 @@ export const LOG_EVENT_CODES = [
     "engine.query.dispatch",
     "engine.user.action",
     "engine.peak_hours.decision",
+    "engine.loop.stall",
     "engine.request.rejected",
     "engine.request.received",
     "engine.request.started",
@@ -315,6 +316,40 @@ export const LOG_EVENTS: Readonly<Record<LogEventCode, LogEventSchema>> = {
             {
                 name: "window",
                 kind: "token",
+            },
+        ],
+    },
+    "engine.loop.stall": {
+        code: "engine.loop.stall",
+        defaultLevel: "warn",
+        subsystem: "method",
+        allowedErrors: [],
+        outcomes: [],
+        fields: [
+            {
+                name: "action",
+                kind: "text",
+                allowedValues: ["restart", "outcome"],
+            },
+            {
+                name: "state",
+                kind: "text",
+                allowedValues: ["disabled", "idle", "watching", "unknown", "stalled"],
+            },
+            {
+                name: "threshold_minutes",
+                kind: "number",
+                minimum: 0,
+            },
+            {
+                name: "silent_seconds",
+                kind: "number",
+                minimum: 0,
+            },
+            {
+                name: "outcome",
+                kind: "text",
+                allowedValues: ["restarted", "already_replaced", "no_session", "config-error", "busy", "failed"],
             },
         ],
     },
@@ -742,12 +777,50 @@ export const LOG_ATTR_PROPERTIES: Readonly<Record<string, Record<string, unknown
     },
     state: {
         type: "string",
-        enum: ["paused", "running"],
+        enum: ["paused", "running", "disabled", "idle", "watching", "unknown", "stalled"],
     },
     window: {
         type: "string",
         pattern: "^[a-z0-9][a-z0-9_.:-]*$",
         maxLength: 64,
+    },
+    action: {
+        anyOf: [
+            {
+                type: "string",
+                enum: [
+                    "restart",
+                    "outcome",
+                    "spawn",
+                    "ready",
+                    "exit",
+                    "stop",
+                    "tick",
+                    "claim",
+                    "release",
+                    "skip",
+                    "dead_owner_requeued",
+                    "dead_owner_blocked",
+                ],
+            },
+            {
+                type: "string",
+                pattern: "^[a-z0-9][a-z0-9_.:-]*$",
+                maxLength: 64,
+            },
+        ],
+    },
+    threshold_minutes: {
+        type: "integer",
+        minimum: 0,
+    },
+    silent_seconds: {
+        type: "integer",
+        minimum: 0,
+    },
+    outcome: {
+        type: "string",
+        enum: ["restarted", "already_replaced", "no_session", "config-error", "busy", "failed"],
     },
     request_id: {
         type: "string",
@@ -775,31 +848,6 @@ export const LOG_ATTR_PROPERTIES: Readonly<Record<string, Record<string, unknown
         type: "integer",
         minimum: 1,
         maximum: 1000000,
-    },
-    action: {
-        anyOf: [
-            {
-                type: "string",
-                enum: [
-                    "spawn",
-                    "ready",
-                    "exit",
-                    "restart",
-                    "stop",
-                    "tick",
-                    "claim",
-                    "release",
-                    "skip",
-                    "dead_owner_requeued",
-                    "dead_owner_blocked",
-                ],
-            },
-            {
-                type: "string",
-                pattern: "^[a-z0-9][a-z0-9_.:-]*$",
-                maxLength: 64,
-            },
-        ],
     },
     error_class: {
         type: "string",
