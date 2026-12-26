@@ -470,6 +470,28 @@ describe("GUI layout analyzer", () => {
         })
     })
 
+    it("reports a column header whose tag control wraps onto another row", () => {
+        // Arrange
+        const elements = [
+            ...cleanBoardGeometry().map((entry) =>
+                entry.key === "fleet-column-header-backlog" ? { ...entry, rect: box(29, 69, 214, 52) } : entry,
+            ),
+            element("fleet-tag-backlog", "button", box(60, 97, 24, 24), "fleet-column-header-backlog", {
+                text: "#",
+            }),
+        ]
+
+        // Act
+        const violations = analyzeGuiLayout(geometry(elements))
+
+        // Assert
+        expect(violations).toContainEqual({
+            rule: "column-header-wrap",
+            key: "fleet-column-header-backlog",
+            message: "column header controls must share one header row",
+        })
+    })
+
     it("reports clipped columns and clipped or missing column headers", () => {
         // Arrange
         const elements = [

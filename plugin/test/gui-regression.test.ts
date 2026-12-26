@@ -82,15 +82,20 @@ function boardState(overrides: Partial<BoardState> = {}): BoardState {
     }
 }
 
-test("regression: board model keeps fixed-width columns for a horizontal column row", () => {
+test("regression: board model computes whole columns and a horizontal column row", () => {
     // Arrange
     const state = boardState()
-    const inputs: Array<{ width?: number; placement: "side" | "mobile" | "popup"; expectedWidth: number }> = [
-        { width: 623, placement: "side", expectedWidth: 623 },
-        { width: 360, placement: "side", expectedWidth: 360 },
-        { width: undefined, placement: "side", expectedWidth: 0 },
-        { width: 500, placement: "mobile", expectedWidth: 500 },
-        { width: 623, placement: "popup", expectedWidth: 623 },
+    const inputs: Array<{
+        width?: number
+        placement: "side" | "mobile" | "popup"
+        expectedWidth: number
+        expectedColumnWidth: number
+    }> = [
+        { width: 623, placement: "side", expectedWidth: 623, expectedColumnWidth: 289 },
+        { width: 360, placement: "side", expectedWidth: 360, expectedColumnWidth: 336 },
+        { width: undefined, placement: "side", expectedWidth: 0, expectedColumnWidth: 272 },
+        { width: 500, placement: "mobile", expectedWidth: 500, expectedColumnWidth: 476 },
+        { width: undefined, placement: "popup", expectedWidth: 0, expectedColumnWidth: 272 },
     ]
 
     // Act
@@ -100,8 +105,8 @@ test("regression: board model keeps fixed-width columns for a horizontal column 
 
     // Assert
     for (let index = 0; index < inputs.length; index += 1) {
-        assert.equal(layouts[index].columnWidth, 230)
-        assert.equal(layouts[index].gap, 8)
+        assert.equal(layouts[index].columnWidth, inputs[index].expectedColumnWidth)
+        assert.equal(layouts[index].gap, 12)
         assert.equal(layouts[index].width, inputs[index].expectedWidth)
     }
 })
@@ -132,7 +137,7 @@ test("regression: task detail model exposes semantic risk and status colors", ()
     // Assert
     assert.ok(projected)
     assert.equal(projected.riskColor, "var(--text-link, #4da3ff)")
-    assert.equal(projected.statusColor, "#61afef")
+    assert.equal(projected.statusColor, "status-info")
 })
 
 test("regression: board view renders side-by-side columns in a horizontal scroller", () => {
@@ -150,12 +155,12 @@ test("regression: board view renders side-by-side columns in a horizontal scroll
     assert.ok(columns)
     assert.equal(columns.props.scrollX, true)
     assert.notEqual(columns.props.wrap, true)
-    assert.equal(columns.props.gap, 8)
+    assert.equal(columns.props.gap, 12)
     for (const id of ["backlog", "ready", "doing", "review", "blocked", "done", "cancelled"]) {
         const column = findUiNode(node, `fleet-column-${id}`)
         assert.ok(column, `missing column ${id}`)
-        assert.equal(column.props.w, 230)
-        assert.equal(column.props.minW, 230)
+        assert.equal(column.props.w, 289)
+        assert.equal(column.props.minW, 289)
         assert.equal(column.props.shrink, false)
     }
 })
@@ -200,8 +205,8 @@ test("regression: board view falls back to fixed columns when layout geometry is
     const node = viewModule.renderBoard(ui, fixture.view, layoutless, {} as BoardViewHandlers)
 
     // Assert
-    assert.equal(findUiNode(node, "fleet-columns")?.props.gap, 8)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
+    assert.equal(findUiNode(node, "fleet-columns")?.props.gap, 12)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 272)
 })
 
 test("regression: board rendering keeps task detail out of the board region", () => {

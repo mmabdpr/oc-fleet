@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { createBoardDataPort, type BoardDataPort } from "./harness/board-data.ts"
 import { desktopGuiTimeouts, launchChromeGuiHost, type DesktopGuiHost } from "./harness/chrome-host.ts"
 import { startPluginHostServer, type PluginHostServer } from "./harness/plugin-host-server.ts"
+import { analyzeGuiLayout, GUI_GEOMETRY_EXPRESSION, type VisualGeometry } from "./harness/visual-layout.ts"
 
 const timeouts = desktopGuiTimeouts(30000)
 
@@ -44,6 +45,7 @@ type ColumnProbe = {
     windowInnerHeight: number
     columns: Array<{ key: string; x: number; y: number; width: number; height: number }>
     geometry: ShortWindowGeometry
+    layout: VisualGeometry
 }
 
 type ShortWindowGeometry = {
@@ -177,7 +179,8 @@ const COLUMN_LAYOUT_PROBE = `(() => {
     documentScrollHeight: document.documentElement.scrollHeight,
     windowInnerHeight: window.innerHeight,
     columns,
-    geometry
+    geometry,
+    layout: ${GUI_GEOMETRY_EXPRESSION}
   }
 })()`
 
@@ -261,11 +264,12 @@ describe(
             const baselineY = probe.columns[0].y
             for (const column of probe.columns) {
                 expect(Math.abs(column.y - baselineY)).toBeLessThan(2)
-                expect(Math.round(column.width)).toBe(230)
+                expect(Math.round(column.width)).toBe(289)
             }
             for (let index = 1; index < probe.columns.length; index += 1) {
                 expect(probe.columns[index].x).toBeGreaterThan(probe.columns[index - 1].x)
             }
+            expect(analyzeGuiLayout(probe.layout)).toEqual([])
         })
 
         for (const mode of ["side", "popup", "inbox"] as const) {
@@ -287,12 +291,17 @@ describe(
                 expect(probe.scrollHeight, diagnostic).toBeLessThanOrEqual(probe.clientHeight)
                 expect(probe.scrollTop, diagnostic).toBe(0)
                 expect(probe.columns, diagnostic).toHaveLength(7)
-                for (const column of probe.columns) expect(column.height, diagnostic).toBeGreaterThan(0)
+                const expectedWidth = mode === "side" ? 289 : 272
+                for (const column of probe.columns) {
+                    expect(column.height, diagnostic).toBeGreaterThan(0)
+                    expect(Math.round(column.width), diagnostic).toBe(expectedWidth)
+                }
                 const tops = new Set(probe.columns.map((column) => Math.round(column.y)))
                 expect(tops.size, diagnostic).toBe(1)
                 const lefts = probe.columns.map((column) => column.x)
                 expect(lefts, diagnostic).toEqual([...lefts].sort((a, b) => a - b))
                 expect(new Set(lefts).size, diagnostic).toBe(lefts.length)
+                expect(analyzeGuiLayout(probe.layout), diagnostic).toEqual([])
             })
 
             it(`wheels only the long column's cards and keeps headers in view in the ${mode} layout`, async () => {
@@ -303,10 +312,12 @@ describe(
                 const diagnostic = JSON.stringify(before.geometry)
                 const doneBefore = before.columns.find((column) => column.key === "fleet-column-done")
                 await keepFrame(shortHost, mode, "loaded")
+                // A full-page screenshot resets inner scroll offsets, so restore the
+                // Done column into view before dispatching the wheel gesture.
+                await shortHost.evaluate<boolean>(SCROLL_DONE_INTO_VIEW)
 
                 // Act
                 await shortHost.wheelKey("fleet-column-cards-done", 400)
-                await keepFrame(shortHost, mode, "wheel-after")
 
                 // Assert
                 expect(before.windowInnerHeight, diagnostic).toBe(SHORT_VIEWPORT_HEIGHT)
@@ -346,6 +357,7 @@ describe(
                     expect(column.scrollTop).toBe(0)
                     expect(column.headerY).toBe(before.columns[after.columns.indexOf(column)].headerY)
                 })
+                await keepFrame(shortHost, mode, "wheel-after")
             })
         }
 

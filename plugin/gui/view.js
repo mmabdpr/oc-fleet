@@ -4,7 +4,7 @@
 // code renders only the projected board read model and forwards user events to
 // controller handlers; it never reads storage or mutates board state.
 
-const DEFAULT_LAYOUT = Object.freeze({ columnWidth: 230, gap: 8, width: 0 })
+const DEFAULT_LAYOUT = Object.freeze({ columnWidth: 272, gap: 12, width: 0 })
 
 function layoutOf(model) {
     return model.layout || DEFAULT_LAYOUT
@@ -94,10 +94,23 @@ function headerRow(ui, model) {
         txt(ui, "fleet-title", "Fleet board", 18, "text-base", { weight: 600 }),
         txt(ui, "fleet-directory", model.directory || "No workspace", 12, "text-weak"),
     ]
-    if (model.counts) children.push(txt(ui, "fleet-counts", model.counts, 12, "text-base"))
-    if (model.versionLabel) children.push(txt(ui, "fleet-version", model.versionLabel, 12, "text-weak"))
+    if (model.counts) {
+        children.push(txt(ui, "fleet-counts", model.counts, 12, model.paused ? "status-danger" : "text-base"))
+    }
     return ui.row(
         { key: "fleet-header", w: "full", minW: 0, shrink: true, gap: 8, align: "center", wrap: true },
+        children,
+    )
+}
+
+function diagnosticsRow(ui, model) {
+    const children = []
+    if (model.load) children.push(txt(ui, "fleet-load", model.load, 11, "text-weak"))
+    if (model.tick) children.push(txt(ui, "fleet-tick-line", model.tick, 11, "text-weak"))
+    if (model.versionLabel) children.push(txt(ui, "fleet-version", model.versionLabel, 11, "text-weak"))
+    if (children.length === 0) return null
+    return ui.row(
+        { key: "fleet-diagnostics", w: "full", minW: 0, shrink: true, gap: 8, align: "center", wrap: true },
         children,
     )
 }
@@ -105,7 +118,7 @@ function headerRow(ui, model) {
 function actionRows(ui, view, model, handlers) {
     const disabled = !model.canAct
     const actions = [
-        btn(ui, view, "fleet-refresh", "Refresh", "neutral", false, model.refreshing, handlers.refresh),
+        btn(ui, view, "fleet-refresh", "Refresh", "ghost", false, model.refreshing, handlers.refresh),
         btn(ui, view, "fleet-switch-view", model.viewLabel, "ghost", model.viewForced, false, handlers.switchView),
         btn(ui, view, "fleet-run", "Run tick", "contrast", disabled, model.busy, handlers.tick),
         btn(
@@ -131,7 +144,7 @@ function actionRows(ui, view, model, handlers) {
             handlers.search,
         ),
     ]
-    return ui.row({ key: "fleet-actions", w: "full", minW: 0, shrink: true, gap: 6, wrap: true }, actions)
+    return ui.row({ key: "fleet-actions", w: "full", minW: 0, shrink: true, gap: 8, wrap: true }, actions)
 }
 
 function sortControlsRow(ui, view, model, handlers) {
@@ -156,19 +169,25 @@ function sortControlsRow(ui, view, model, handlers) {
         )
     }
     return ui.row(
-        { key: "fleet-sort-controls", w: "full", minW: 0, shrink: true, gap: 6, align: "center", wrap: true },
+        { key: "fleet-sort-controls", w: "full", minW: 0, shrink: true, gap: 8, align: "center", wrap: true },
         children,
     )
 }
 
 function statusLines(ui, view, model, handlers) {
     const children = []
-    if (model.load) children.push(blockTxt(ui, "fleet-load", model.load, 12, "text-weak"))
-    if (model.tick) children.push(blockTxt(ui, "fleet-tick-line", model.tick, 12, "text-weak"))
+    if (model.error) {
+        children.push(
+            ui.row({ key: "fleet-error", w: "full", minW: 0, shrink: true, gap: 8, align: "center", wrap: true }, [
+                txt(ui, "fleet-error-text", model.error, 12, "status-danger", { grow: 1 }),
+                btn(ui, view, "fleet-retry", "Retry", "ghost", false, false, handlers.refresh),
+            ]),
+        )
+    }
     if (model.filterActive) {
         children.push(
             ui.row(
-                { key: "fleet-filter-status", w: "full", minW: 0, shrink: true, gap: 6, align: "center", wrap: true },
+                { key: "fleet-filter-status", w: "full", minW: 0, shrink: true, gap: 8, align: "center", wrap: true },
                 [
                     txt(ui, "fleet-filter-query", `Filter: ${model.filterQuery}`, 12, "text-base", { weight: 600 }),
                     txt(ui, "fleet-filter-count", model.filterCountText, 12, "text-weak"),
@@ -179,16 +198,8 @@ function statusLines(ui, view, model, handlers) {
     }
     if (!model.missing && (model.refreshing || model.loading)) {
         children.push(
-            ui.row({ key: "fleet-loading", w: "full", minW: 0, shrink: true, gap: 6, align: "center", wrap: true }, [
+            ui.row({ key: "fleet-loading", w: "full", minW: 0, shrink: true, gap: 8, align: "center", wrap: true }, [
                 txt(ui, "fleet-loading-text", model.loadingText, 12, "text-weak"),
-            ]),
-        )
-    }
-    if (model.error) {
-        children.push(
-            ui.row({ key: "fleet-error", w: "full", minW: 0, shrink: true, gap: 6, align: "center", wrap: true }, [
-                txt(ui, "fleet-error-text", model.error, 12, "status-danger", { grow: 1 }),
-                btn(ui, view, "fleet-retry", "Retry", "ghost", false, false, handlers.refresh),
             ]),
         )
     }
@@ -197,7 +208,7 @@ function statusLines(ui, view, model, handlers) {
 }
 
 function columnNode(ui, view, column, handlers, layout, showTagControls) {
-    const headerChildren = [txt(ui, `fleet-column-title-${column.id}`, column.title, 10, "text-base", { weight: 600 })]
+    const headerChildren = [txt(ui, `fleet-column-title-${column.id}`, column.title, 13, "text-base", { weight: 600 })]
     if (showTagControls) {
         headerChildren.push(
             btn(ui, view, `fleet-tag-${column.id}`, column.tagLabel, "ghost", false, false, () =>
@@ -224,15 +235,19 @@ function columnNode(ui, view, column, handlers, layout, showTagControls) {
             w: "full",
             minW: 0,
             shrink: true,
-            gap: 2,
+            gap: 4,
             align: "center",
-            wrap: true,
+            wrap: false,
         },
         headerChildren,
     )
     const children = []
     if (column.loading) {
-        children.push(blockTxt(ui, `fleet-column-loading-${column.id}`, "loading…", 12, "text-weak"))
+        children.push(
+            blockTxt(ui, `fleet-column-loading-${column.id}`, "loading…", 12, "text-weak", {
+                textAlign: "center",
+            }),
+        )
     }
     if (column.empty) {
         children.push(
@@ -242,11 +257,13 @@ function columnNode(ui, view, column, handlers, layout, showTagControls) {
                 column.emptyText,
                 12,
                 column.error ? "status-danger" : "text-weak",
+                { textAlign: "center" },
             ),
         )
     }
     for (const item of column.items) {
         const cardChildren = [
+            blockTxt(ui, `fleet-card-title-${item.id}`, item.title, 13, "text-base", { weight: 600 }),
             ui.row(
                 {
                     key: `fleet-card-top-${item.id}`,
@@ -258,7 +275,7 @@ function columnNode(ui, view, column, handlers, layout, showTagControls) {
                     wrap: true,
                 },
                 [
-                    txt(ui, `fleet-card-id-${item.id}`, item.id, 12, "text-base", { weight: 600 }),
+                    txt(ui, `fleet-card-id-${item.id}`, item.id, 11, "text-weak", { weight: 600 }),
                     ...[
                         badge(ui, "size", item.id, item.size, "text-weak"),
                         badge(ui, "risk", item.id, item.risk, item.riskTone),
@@ -266,11 +283,10 @@ function columnNode(ui, view, column, handlers, layout, showTagControls) {
                     ].filter(Boolean),
                 ],
             ),
-            blockTxt(ui, `fleet-card-title-${item.id}`, item.title, 13, "text-base", { weight: 600 }),
         ]
         if (item.tagLine) {
             cardChildren.push(
-                blockTxt(ui, `fleet-card-tags-${item.id}`, item.tagLine, 10, "text-weak", { wrap: false }),
+                blockTxt(ui, `fleet-card-tags-${item.id}`, item.tagLine, 11, "text-weak", { wrap: false }),
             )
         }
         if (item.flags) {
@@ -286,10 +302,11 @@ function columnNode(ui, view, column, handlers, layout, showTagControls) {
                     w: "full",
                     minW: 0,
                     shrink: true,
-                    gap: 4,
-                    pad: 8,
+                    gap: 8,
+                    pad: 12,
                     border: "border-weak",
-                    radius: 6,
+                    radius: 8,
+                    focusable: true,
                     onPress: view.Handler(() => handlers.openTask(item.id)),
                 },
                 cardChildren,
@@ -304,7 +321,7 @@ function columnNode(ui, view, column, handlers, layout, showTagControls) {
             minH: 0,
             shrink: true,
             grow: 1,
-            gap: 6,
+            gap: 8,
             scrollY: true,
         },
         children,
@@ -318,10 +335,7 @@ function columnNode(ui, view, column, handlers, layout, showTagControls) {
             minH: 0,
             shrink: false,
             clip: true,
-            gap: 6,
-            pad: 2,
-            border: "border-weak",
-            radius: 6,
+            gap: 8,
         },
         [header, list],
     )
@@ -347,19 +361,19 @@ function columnsNode(ui, view, model, handlers) {
 }
 
 function missingNode(ui, view, model, handlers) {
-    return ui.col({ key: "fleet-missing", w: "full", minW: 0, shrink: true, gap: 6, pad: 24, align: "center" }, [
+    return ui.col({ key: "fleet-missing", w: "full", minW: 0, shrink: true, gap: 8, pad: 16, align: "center" }, [
         blockTxt(ui, "fleet-missing-title", "No Fleet board in this workspace", 16, "text-base", {
             textAlign: "center",
             weight: 600,
         }),
-        blockTxt(ui, "fleet-missing-workspace", `Workspace: ${model.directory}`, 13, "text-weak", {
+        blockTxt(ui, "fleet-missing-workspace", `Workspace: ${model.directory}`, 12, "text-weak", {
             textAlign: "center",
         }),
         blockTxt(
             ui,
             "fleet-missing-detail",
             "Fleet is not initialized in this workspace. Create a board with the fleet_init tool, then choose Check again.",
-            13,
+            12,
             "text-weak",
             { textAlign: "center" },
         ),
@@ -375,12 +389,12 @@ function rulesNode(ui, view, rules, handlers) {
                 w: "full",
                 minW: 0,
                 shrink: true,
-                gap: 6,
+                gap: 8,
                 align: "center",
                 wrap: true,
             },
             [
-                txt(ui, "fleet-rules-title", "Project rules", 14, "text-base", { weight: 600 }),
+                txt(ui, "fleet-rules-title", "Project rules", 13, "text-base", { weight: 600 }),
                 btn(ui, view, "fleet-rules-refresh", "Refresh", "ghost", false, rules.loading, handlers.refreshRules),
                 btn(ui, view, "fleet-rules-add", "Add rule", "neutral", false, false, handlers.addRule),
                 btn(ui, view, "fleet-rules-review", "Review", "neutral", false, false, handlers.reviewRules),
@@ -393,7 +407,7 @@ function rulesNode(ui, view, rules, handlers) {
     if (rules.empty) children.push(blockTxt(ui, "fleet-rules-empty", "No project rules.", 12, "text-weak"))
     for (const rule of rules.rules) {
         const ruleHeader = [
-            txt(ui, `fleet-rule-id-${rule.id}`, rule.id, 12, "text-base", { weight: 600 }),
+            txt(ui, `fleet-rule-id-${rule.id}`, rule.id, 11, "text-weak", { weight: 600 }),
             txt(ui, `fleet-rule-title-${rule.id}`, rule.title, 13, "text-base", { weight: 600 }),
             txt(ui, `fleet-rule-meta-${rule.id}`, rule.meta, 11, "text-weak"),
         ]
@@ -478,8 +492,6 @@ function rulesNode(ui, view, rules, handlers) {
                     minW: 0,
                     shrink: true,
                     gap: 4,
-                    pad: 8,
-                    border: "border-weak",
                     radius: 6,
                 },
                 ruleChildren,
@@ -492,10 +504,7 @@ function rulesNode(ui, view, rules, handlers) {
             w: "full",
             minW: 0,
             shrink: true,
-            gap: 8,
-            pad: 10,
-            border: "border-weak",
-            radius: 6,
+            gap: 12,
         },
         children,
     )
@@ -509,12 +518,12 @@ function glossaryNode(ui, view, glossary, handlers) {
                 w: "full",
                 minW: 0,
                 shrink: true,
-                gap: 6,
+                gap: 8,
                 align: "center",
                 wrap: true,
             },
             [
-                txt(ui, "fleet-glossary-title", "Project glossary", 14, "text-base", { weight: 600 }),
+                txt(ui, "fleet-glossary-title", "Project glossary", 13, "text-base", { weight: 600 }),
                 btn(
                     ui,
                     view,
@@ -542,7 +551,7 @@ function glossaryNode(ui, view, glossary, handlers) {
             blockTxt(ui, `fleet-glossary-term-${index}-definition`, entry.definition, 12, "text-base"),
         ]
         if (entry.avoid) {
-            termChildren.push(blockTxt(ui, `fleet-glossary-term-${index}-avoid`, entry.avoid, 12, "text-weak"))
+            termChildren.push(blockTxt(ui, `fleet-glossary-term-${index}-avoid`, entry.avoid, 11, "text-weak"))
         }
         children.push(
             ui.col(
@@ -552,8 +561,6 @@ function glossaryNode(ui, view, glossary, handlers) {
                     minW: 0,
                     shrink: true,
                     gap: 4,
-                    pad: 8,
-                    border: "border-weak",
                     radius: 6,
                 },
                 termChildren,
@@ -566,10 +573,7 @@ function glossaryNode(ui, view, glossary, handlers) {
             w: "full",
             minW: 0,
             shrink: true,
-            gap: 8,
-            pad: 10,
-            border: "border-weak",
-            radius: 6,
+            gap: 12,
         },
         children,
     )
@@ -607,9 +611,9 @@ function chipsRow(ui, chips) {
                 {
                     key: `fleet-detail-chip-box-${chip.id}`,
                     minW: 0,
-                    pad: 3,
+                    pad: 2,
                     border: "border-weak",
-                    radius: 4,
+                    radius: 3,
                     align: "center",
                 },
                 [
@@ -617,7 +621,7 @@ function chipsRow(ui, chips) {
                         ui,
                         chip.id === "status" ? "fleet-detail-status" : `fleet-detail-chip-${chip.id}`,
                         chip.value,
-                        12,
+                        11,
                         chip.color,
                     ),
                 ],
@@ -645,15 +649,27 @@ function metaValue(ui, view, detail, row, handlers) {
 
 function metaGroupNodes(ui, view, detail, group, handlers) {
     return [
-        headingTxt(ui, `fleet-detail-meta-group-${group.id}`, group.title),
-        ...group.rows.map((row) =>
-            ui.row({ key: `fleet-detail-meta-${row.index}`, w: "full", minW: 0, gap: 8, align: "start" }, [
-                txt(ui, `fleet-detail-meta-label-${row.index}`, row.label, 12, "text-weak", {
-                    w: 130,
-                    shrink: false,
-                }),
-                metaValue(ui, view, detail, row, handlers),
-            ]),
+        ui.col(
+            {
+                key: `fleet-detail-meta-group-block-${group.id}`,
+                w: "full",
+                minW: 0,
+                shrink: true,
+                gap: 4,
+                radius: 6,
+            },
+            [
+                headingTxt(ui, `fleet-detail-meta-group-${group.id}`, group.title),
+                ...group.rows.map((row) =>
+                    ui.row({ key: `fleet-detail-meta-${row.index}`, w: "full", minW: 0, gap: 8, align: "start" }, [
+                        txt(ui, `fleet-detail-meta-label-${row.index}`, row.label, 12, "text-weak", {
+                            w: 130,
+                            shrink: false,
+                        }),
+                        metaValue(ui, view, detail, row, handlers),
+                    ]),
+                ),
+            ],
         ),
     ]
 }
@@ -664,10 +680,9 @@ function checkpointNode(ui, entry, index) {
             key: `fleet-detail-checkpoint-${index}`,
             w: "full",
             minW: 0,
-            gap: 2,
-            pad: 6,
-            border: "border-weak",
-            radius: 4,
+            shrink: true,
+            gap: 4,
+            radius: 6,
         },
         [
             blockTxt(ui, `fleet-detail-checkpoint-time-${index}`, entry.at || "No timestamp", 11, "text-weak", {
@@ -680,27 +695,37 @@ function checkpointNode(ui, entry, index) {
 
 function sectionNodes(ui, view, section, handlers) {
     const heading = headingTxt(ui, `fleet-detail-section-${section.key}`, section.title)
-    if (section.entries) return [heading, ...section.entries.map((entry, index) => checkpointNode(ui, entry, index))]
-    if (section.links) {
-        return [
-            heading,
-            ...section.links.map((link, index) =>
-                btn(
-                    ui,
-                    view,
-                    `fleet-detail-link-${section.key}-${index}`,
-                    `${link.id} · ${link.title} (${link.status})`,
-                    "ghost",
-                    false,
-                    false,
-                    () => handlers.openLinkedTask(link.id),
-                ),
+    let body
+    if (section.entries) {
+        body = section.entries.map((entry, index) => checkpointNode(ui, entry, index))
+    } else if (section.links) {
+        body = section.links.map((link, index) =>
+            btn(
+                ui,
+                view,
+                `fleet-detail-link-${section.key}-${index}`,
+                `${link.id} · ${link.title} (${link.status})`,
+                "ghost",
+                false,
+                false,
+                () => handlers.openLinkedTask(link.id),
             ),
-        ]
+        )
+    } else {
+        body = section.lines.map((line, index) => lineTxt(ui, `fleet-detail-line-${section.key}-${index}`, line))
     }
     return [
-        heading,
-        ...section.lines.map((line, index) => lineTxt(ui, `fleet-detail-line-${section.key}-${index}`, line)),
+        ui.col(
+            {
+                key: `fleet-detail-section-block-${section.key}`,
+                w: "full",
+                minW: 0,
+                shrink: true,
+                gap: 4,
+                radius: 6,
+            },
+            [heading, ...body],
+        ),
     ]
 }
 
@@ -710,7 +735,7 @@ function detailNode(ui, view, detail, handlers) {
     // One row that never wraps: the title takes the free width and wraps inside
     // it, so a long title cannot push an action onto its own line.
     const pinned = [
-        ui.row({ key: "fleet-detail-header", w: "full", minW: 0, gap: 6, align: "center" }, [
+        ui.row({ key: "fleet-detail-header", w: "full", minW: 0, gap: 8, align: "center" }, [
             txt(ui, "fleet-detail-title", detail.title, 16, "text-base", { weight: 600, grow: 1 }),
             action("fleet-detail-back", "Back", !detail.canBack, false, handlers.backDetail),
             action("fleet-detail-refresh", "Refresh", false, detail.loading, handlers.refreshDetail),
@@ -732,15 +757,14 @@ function detailNode(ui, view, detail, handlers) {
         if (group) children.push(...metaGroupNodes(ui, view, detail, group, handlers))
         if (section) children.push(...sectionNodes(ui, view, section, handlers))
     }
-    const attachments = detail.attachments
-    children.push(
+    const attachmentChildren = [
         ui.row(
             {
                 key: "fleet-attachments-header",
                 w: "full",
                 minW: 0,
                 shrink: true,
-                gap: 6,
+                gap: 8,
                 align: "center",
                 wrap: true,
             },
@@ -749,9 +773,9 @@ function detailNode(ui, view, detail, handlers) {
                 btn(ui, view, "fleet-attachment-add", "Add attachment", "ghost", false, false, handlers.addAttachment),
             ],
         ),
-    )
-    for (const attachment of attachments) {
-        children.push(
+    ]
+    for (const attachment of detail.attachments) {
+        attachmentChildren.push(
             ui.row(
                 {
                     key: `fleet-attachment-${attachment.id}`,
@@ -784,6 +808,12 @@ function detailNode(ui, view, detail, handlers) {
             ),
         )
     }
+    children.push(
+        ui.col(
+            { key: "fleet-detail-attachments-block", w: "full", minW: 0, shrink: true, gap: 4, radius: 6 },
+            attachmentChildren,
+        ),
+    )
     if (detail.trail.length > 0) {
         children.push(
             ui.row(
@@ -807,10 +837,8 @@ function detailNode(ui, view, detail, handlers) {
         ui,
         {
             key: "fleet-detail",
-            gap: 6,
-            pad: 10,
-            border: "border-weak",
-            radius: 6,
+            gap: 12,
+            pad: 12,
         },
         children,
         pinned,
@@ -819,11 +847,10 @@ function detailNode(ui, view, detail, handlers) {
 
 function renderBoard(ui, view, model, handlers) {
     return view.Memo("fleet-panel", model.version, () => {
-        const children = [
-            headerRow(ui, model),
-            actionRows(ui, view, model, handlers),
-            ...statusLines(ui, view, model, handlers),
-        ]
+        const children = [headerRow(ui, model), actionRows(ui, view, model, handlers)]
+        const diagnostics = diagnosticsRow(ui, model)
+        if (diagnostics) children.push(diagnostics)
+        children.push(...statusLines(ui, view, model, handlers))
         if (model.missing) children.push(missingNode(ui, view, model, handlers))
         else if (model.glossary) children.push(glossaryNode(ui, view, model.glossary, handlers))
         else if (model.rules) children.push(rulesNode(ui, view, model.rules, handlers))
@@ -831,8 +858,8 @@ function renderBoard(ui, view, model, handlers) {
             children.push(sortControlsRow(ui, view, model, handlers))
             children.push(columnsNode(ui, view, model, handlers))
         }
-        const pad = model.compact ? 8 : 12
-        return dialogBody(ui, { key: "fleet-panel", pad, gap: 8 }, children)
+        const pad = model.compact ? 12 : 16
+        return dialogBody(ui, { key: "fleet-panel", pad, gap: 12 }, children)
     })
 }
 
@@ -848,15 +875,15 @@ function renderTextDialog(ui, view, data, handlers) {
     const title = typeof data.title === "string" ? data.title : ""
     const lines = (typeof data.body === "string" ? data.body : "").split("\n")
     const pinned = [
-        ui.row({ key: "fleet-text-header", w: "full", minW: 0, gap: 6, align: "center" }, [
-            txt(ui, "fleet-text-title", title, 14, "text-base", { weight: 600, grow: 1 }),
+        ui.row({ key: "fleet-text-header", w: "full", minW: 0, gap: 8, align: "center" }, [
+            txt(ui, "fleet-text-title", title, 16, "text-base", { weight: 600, grow: 1 }),
             btn(ui, view, "fleet-text-close", "Close", "neutral", false, false, handlers.close),
         ]),
     ]
     const children = lines.map((line, index) =>
         blockTxt(ui, `fleet-text-line-${index}`, line === "" ? " " : line, 12, "text-base"),
     )
-    return dialogBody(ui, { key: "fleet-text", gap: 6, pad: 10 }, children, pinned)
+    return dialogBody(ui, { key: "fleet-text", gap: 8, pad: 12 }, children, pinned)
 }
 
 module.exports = { renderBoard, renderTaskDetail, renderTextDialog }

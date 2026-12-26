@@ -177,9 +177,11 @@ const EMPTY_DETAIL = Object.freeze({ id: "", task: null, history: Object.freeze(
 const EMPTY_RULES = Object.freeze({ open: false, rules: Object.freeze([]), loading: false, error: "" })
 const EMPTY_GLOSSARY = Object.freeze({ open: false, terms: Object.freeze([]), loading: false, error: "" })
 
-const COLUMN_GAP = 8
-const COLUMN_WIDTH = 230
+const COLUMN_GAP = 12
+const COLUMN_WIDTH = 272
 const COMPACT_MAX_WIDTH = 488
+const COMPACT_PANEL_PAD = 12
+const PANEL_PAD = 16
 
 const TASK_ACTION_LABELS = Object.freeze({
     show: "Show detail",
@@ -387,17 +389,15 @@ function visibleTasks(tasks, status, filter) {
 function statusTone(status) {
     switch (status) {
         case "doing":
-            return "#61afef"
-        case "review":
-            return "#c678dd"
+            return "status-info"
         case "done":
-            return "#98c379"
+            return "status-success"
         case "blocked":
-            return "#e06c75"
+            return "status-danger"
         case "cancelled":
-            return "#777"
+            return "text-weak"
         default:
-            return "#d19a66"
+            return "text-base"
     }
 }
 
@@ -993,9 +993,15 @@ function initialBoardState() {
     }
 }
 
-function boardLayout(state) {
+function boardLayout(state, placement) {
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
-    return { columnWidth: COLUMN_WIDTH, gap: COLUMN_GAP, width }
+    if (width === 0) return { columnWidth: COLUMN_WIDTH, gap: COLUMN_GAP, width }
+    const compact = placement === "mobile" || placement === "popup" || width < COMPACT_MAX_WIDTH
+    const pad = compact ? COMPACT_PANEL_PAD : PANEL_PAD
+    const available = Math.max(1, width - 2 * pad)
+    const columns = Math.max(1, Math.floor((available + COLUMN_GAP) / (COLUMN_WIDTH + COLUMN_GAP)))
+    const columnWidth = Math.max(1, Math.floor((available - (columns - 1) * COLUMN_GAP) / columns))
+    return { columnWidth, gap: COLUMN_GAP, width }
 }
 
 function boardModel(state, signalVersion) {
@@ -1040,7 +1046,7 @@ function boardModel(state, signalVersion) {
     const placement = state.placement || "side"
     const width = Number.isFinite(state.width) && state.width > 0 ? state.width : 0
     const compact = placement === "mobile" || placement === "popup" || (width > 0 && width < COMPACT_MAX_WIDTH)
-    const layout = boardLayout(state)
+    const layout = boardLayout(state, placement)
     const layoutSuffix = layout.width > 0 ? `:${layout.width}` : ""
     const detail = state.detail && state.detail.id ? detailModel(state.detail, tasks) : null
     const rules = state.rules && state.rules.open ? rulesModel(state.rules) : null

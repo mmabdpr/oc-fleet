@@ -413,8 +413,8 @@ describe("Desktop Fleet GUI visual layout regression", () => {
             expect(await narrowHost.attribute("host-panel", "data-width")).toBe("500")
             const backlogBox = await narrowHost.rect("fleet-column-backlog")
             const readyBox = await narrowHost.rect("fleet-column-ready")
-            expect(backlogBox.width).toBeCloseTo(230, 0)
-            expect(readyBox.width).toBeCloseTo(230, 0)
+            expect(backlogBox.width).toBeCloseTo(476, 0)
+            expect(readyBox.width).toBeCloseTo(476, 0)
             expect(Math.abs(readyBox.y - backlogBox.y)).toBeLessThanOrEqual(1)
             expect(readyBox.x).toBeGreaterThan(backlogBox.x)
             const scroller = await narrowHost.evaluate<{ overflowX: string; scrollWidth: number; clientWidth: number }>(

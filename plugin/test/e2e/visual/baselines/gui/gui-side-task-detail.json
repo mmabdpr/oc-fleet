@@ -5,7 +5,7 @@
   "columns": [
     {
       "id": "backlog",
-      "width": 230,
+      "width": 289,
       "cardIds": [
         "T-0102",
         "T-0103",
@@ -14,7 +14,7 @@
     },
     {
       "id": "ready",
-      "width": 230,
+      "width": 289,
       "cardIds": [
         "T-0202",
         "T-0203",
@@ -23,27 +23,27 @@
     },
     {
       "id": "doing",
-      "width": 230,
+      "width": 289,
       "cardIds": []
     },
     {
       "id": "review",
-      "width": 230,
+      "width": 289,
       "cardIds": []
     },
     {
       "id": "blocked",
-      "width": 230,
+      "width": 289,
       "cardIds": []
     },
     {
       "id": "done",
-      "width": 230,
+      "width": 289,
       "cardIds": []
     },
     {
       "id": "cancelled",
-      "width": 230,
+      "width": 289,
       "cardIds": []
     }
   ],
@@ -151,6 +151,7 @@
     "fleet-columns",
     "fleet-counts",
     "fleet-detail",
+    "fleet-detail-attachments-block",
     "fleet-detail-back",
     "fleet-detail-body",
     "fleet-detail-chip-box-priority",
@@ -178,6 +179,10 @@
     "fleet-detail-meta-7",
     "fleet-detail-meta-8",
     "fleet-detail-meta-9",
+    "fleet-detail-meta-group-block-code",
+    "fleet-detail-meta-group-block-task",
+    "fleet-detail-meta-group-block-timeline",
+    "fleet-detail-meta-group-block-tracking",
     "fleet-detail-meta-group-code",
     "fleet-detail-meta-group-task",
     "fleet-detail-meta-group-timeline",
@@ -220,6 +225,7 @@
     "fleet-detail-touch-0",
     "fleet-detail-trail",
     "fleet-detail-trail-0",
+    "fleet-diagnostics",
     "fleet-directory",
     "fleet-empty-blocked",
     "fleet-empty-cancelled",

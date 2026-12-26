@@ -248,6 +248,7 @@ export function analyzeGuiLayout(geometry: VisualGeometry, tolerance = LAYOUT_TO
             }
             const headerControls = [
                 `fleet-column-title-${columnId}`,
+                `fleet-tag-${columnId}`,
                 `fleet-sort-${columnId}`,
                 `fleet-sort-flip-${columnId}`,
                 `fleet-column-count-${columnId}`,

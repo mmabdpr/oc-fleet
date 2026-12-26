@@ -94,9 +94,12 @@ Interface layout or edits `drafts.sqlite`. It runs only in the selected VM
 - GUI: side panel (~623px) populated, empty, loading, error, blocked, and open
   sort dialog; narrow 360px side panel, 500px mobile placement, wide popup dialog
   (~623px), and narrow Inbox popup (~360px, no session tab), each populated.
-  Mobile asserts `mobile` placement at 500px and columns in one fixed-width row:
-  230px each, same vertical position, left to right, `overflowX: auto` with
-  `scrollWidth > clientWidth`, no wrap.
+  Mobile asserts `mobile` placement at 500px and columns in one horizontally
+  scrollable row: 476px each, same vertical position, left to right,
+  `overflowX: auto` with `scrollWidth > clientWidth`, no wrap. Known panel widths
+  compute whole columns from the available width: 623px shows two 289px columns,
+  360px shows one 336px column, and popup/Inbox layouts without a reported width
+  use 272px columns so the next column peeks in as the horizontal scroll cue.
 - Task detail: `gui-side-task-detail` (overlay `host-dialog-task` with the board
   mounted: `fleet-columns` and `host-dialog-task-frame` present) and
   `gui-inbox-task-detail` (board dialog and `fleet-columns` absent,
@@ -130,9 +133,17 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
 - **Board columns stay in one horizontally scrollable row.** The analyzer rejects
   a column row that is not a horizontal `auto`/`scroll` scroller (`column-layout`),
   a wrapped row or columns at different vertical positions (`column-wrap`), and
-  columns out of left-to-right order (`column-layout`). Browser tests assert 230px
-  fixed-width columns, one row, increasing positions, `overflowX: auto`, no wrap,
-  `flexWrap: nowrap`, and `scrollWidth > clientWidth`, probing all seven columns.
+  columns out of left-to-right order (`column-layout`). The read model projects
+  whole columns for a known panel width: with panel padding 16px (12px compact)
+  and column gap 12px, available width `A = width - 2 * pad` fits
+  `n = max(1, floor((A + 12) / 284))` columns of
+  `floor((A - (n - 1) * 12) / n)` pixels, so 623px shows two 289px columns and
+  360px shows one 336px column. Popup and Inbox layouts without a reported width
+  use 272px columns and rely on the partial next column as the scroll cue. Browser
+  tests assert the computed column width, one row, increasing positions,
+  `overflowX: auto`, no wrap, `flexWrap: nowrap`, and `scrollWidth > clientWidth`,
+  probing all seven columns, and the layout analyzer reports no clipping,
+  overlap, overflow, or wrapped column header at supported widths.
 - **Each column scrolls its own cards vertically.** The row is bounded to the
   viewport and scrolls horizontally only (`overflow-y` not `auto`/`scroll`); every
   column has a fixed header (`fleet-column-header-<id>`) and a card list
@@ -162,6 +173,28 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
   field text and confirmed the overlay existed, but not where anything sat, so
   they passed while the description opened below the visible dialog area and the
   header actions wrapped away from the title.
+- **The board uses a documented visual system.** Typography is a fixed scale:
+  board title 18/600, detail title 16/600, card and column titles 13/600, body 12,
+  and metadata/diagnostics 11. Spacing uses 4/8/12/16px rhythm with card padding
+  12px, card and row gaps 8px, panel padding 16px (12px compact), and column gap
+  12px. Radius is 8px for cards, 6px for sections, and 3px for badges; card badges
+  stay 10px text with 2px padding and a `border-weak` outline. Colors are semantic
+  tokens only (`text-base`, `text-weak`, `status-danger`, `status-info`,
+  `status-success`, `border-weak`) with no raw hex, CSS, shadows, or motion in the
+  view adapter. The header carries the title, workspace directory, and counts
+  (danger when paused); the toolbar keeps one contrast action (`Run tick`),
+  neutral `Add task`/`Pause` controls, and ghost `Refresh`/filter/view/Fleet
+  actions; load, tick, and version share one weak 11px diagnostics row; errors,
+  filters, and notices remain separate rows. Columns have no border and keep one
+  header row; cards put the title first, then a weak ID with size/risk/priority
+  badges, tags/flags, and the blocked reason in danger. Empty and loading messages
+  are centered weak text. Cards are marked focusable and keep their existing
+  press handler; keyboard activation and announced roles are not claimed without
+  host verification. Dialogs keep the host modal and pinned header while
+  detail/rules/glossary drop nested borders and use section gap 12px with 4-6px
+  row gaps. Status tones map in progress to `status-info`, done to
+  `status-success`, blocked to `status-danger`, cancelled to `text-weak`, and all
+  other statuses to `text-base`.
 - **Risk and size badges use reviewed semantic tokens.** The semantic host
   risk-tone mapping resolves standard risk to `status-info`
   (`rgb(77, 163, 255)`), risky to `status-danger` (`rgb(248, 113, 113)`),
@@ -178,7 +211,14 @@ review; `gui-presentation-regression.test.tsx` holds the true-browser checks and
 The earlier gates missed wrapped columns, inline detail, and restyled badges
 because baselines recorded no row positions, no overlay ancestry, and no computed
 styles, and `--update` accepted any change silently; the analyzers, token probes,
-and review manifest above close each gap. The 330px short-window regression had
+and review manifest above close each gap. For the visual redesign, the updated
+model, contract, and regression tests assert whole-column geometry at known
+widths, semantic status tones, one primary toolbar action, title-first focusable
+cards, and one diagnostics group; those tests fail against the previous
+fixed-width/hex implementation and pass after the redesign. The coverage suite
+runs the real GUI suites in the selected VM and enforces 100% statements,
+branches, functions, and lines on the included hand-written GUI modules, with no
+suppressions. The 330px short-window regression had
 two causes. A 330px `--window-size` window produced only a 243px CSS viewport,
 leaving a zero-height board row with 2025px of content. Setting a true 330 CSS
 pixel viewport through CDP alone produced a 71-79px row that still overflowed

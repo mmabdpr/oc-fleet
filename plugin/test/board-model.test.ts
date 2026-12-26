@@ -708,13 +708,13 @@ unitCases(
 )
 
 unitCases("statusTone", (status: string) => model.statusTone(status), [
-    { name: "doing", input: "doing", expected: "#61afef" },
-    { name: "review", input: "review", expected: "#c678dd" },
-    { name: "done", input: "done", expected: "#98c379" },
-    { name: "blocked", input: "blocked", expected: "#e06c75" },
-    { name: "cancelled", input: "cancelled", expected: "#777" },
-    { name: "ready", input: "ready", expected: "#d19a66" },
-    { name: "unknown", input: "mystery", expected: "#d19a66" },
+    { name: "doing", input: "doing", expected: "status-info" },
+    { name: "review", input: "review", expected: "text-base" },
+    { name: "done", input: "done", expected: "status-success" },
+    { name: "blocked", input: "blocked", expected: "status-danger" },
+    { name: "cancelled", input: "cancelled", expected: "text-weak" },
+    { name: "ready", input: "ready", expected: "text-base" },
+    { name: "unknown", input: "mystery", expected: "text-base" },
 ])
 
 unitCases("riskRole", (risk: string | undefined) => model.riskRole(risk), [
@@ -1610,7 +1610,7 @@ unitCases(
             name: "states status, priority, size, and risk",
             input: { status: "blocked", priority: 7, size: "L", risk: "risky" },
             expected: [
-                { id: "status", value: "blocked", color: "#e06c75" },
+                { id: "status", value: "blocked", color: "status-danger" },
                 { id: "priority", value: "P7", color: "text-base" },
                 { id: "size", value: "L", color: "text-base" },
                 { id: "risk", value: "risky", color: "status-danger" },
@@ -1619,7 +1619,7 @@ unitCases(
         {
             name: "omits a chip whose value is blank",
             input: { status: "ready", priority: Number.NaN, size: "\u200b", risk: "" },
-            expected: [{ id: "status", value: "ready", color: "#d19a66" }],
+            expected: [{ id: "status", value: "ready", color: "text-base" }],
         },
     ],
 )
@@ -1801,7 +1801,7 @@ unitCases(
                 title: "Known",
                 statusLine: "doing · P2 · M/standard",
                 riskColor: "var(--text-link, #4da3ff)",
-                statusColor: "#61afef",
+                statusColor: "status-info",
                 canBack: true,
                 trailLength: 2,
             },
@@ -1837,7 +1837,7 @@ unitCases(
                 title: "Task T-0001",
                 statusLine: "ready · P2 · ?/?",
                 riskColor: "var(--text-weak, #888)",
-                statusColor: "#d19a66",
+                statusColor: "text-base",
                 canBack: false,
                 trailLength: 1,
             },
@@ -2397,7 +2397,7 @@ test("boardModel selects the rules region when only rules are open", () => {
     assert.equal(projected.region, "rules")
 })
 
-test("boardModel projects fixed side-by-side column geometry at the reported side-panel width", () => {
+test("boardModel projects two whole columns at the reported 623px side-panel width", () => {
     // Arrange
     const state = widthState({ width: 623 })
 
@@ -2406,11 +2406,15 @@ test("boardModel projects fixed side-by-side column geometry at the reported sid
 
     // Assert
     assert.equal(projected.version, "2:3:623")
-    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 623 })
+    assert.deepEqual(projected.layout, { columnWidth: 289, gap: 12, width: 623 })
+    const available = 623 - 2 * 16
+    const wholeColumns = Math.floor((available + 12) / (289 + 12))
+    assert.equal(wholeColumns, 2)
+    assert.ok(wholeColumns * 289 + (wholeColumns - 1) * 12 <= available)
     assert.equal(projected.columns.length, 7)
 })
 
-test("boardModel keeps fixed-width column geometry in a narrow side panel", () => {
+test("boardModel projects one whole column at the narrow 360px side-panel width", () => {
     // Arrange
     const state = widthState({ width: 360 })
 
@@ -2420,10 +2424,14 @@ test("boardModel keeps fixed-width column geometry in a narrow side panel", () =
     // Assert
     assert.equal(projected.version, "2:3:360")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 360 })
+    assert.deepEqual(projected.layout, { columnWidth: 336, gap: 12, width: 360 })
+    const available = 360 - 2 * 12
+    const wholeColumns = Math.floor((available + 12) / (336 + 12))
+    assert.equal(wholeColumns, 1)
+    assert.ok(wholeColumns * 336 + (wholeColumns - 1) * 12 <= available)
 })
 
-test("boardModel keeps fixed-width column geometry just below the compact threshold", () => {
+test("boardModel keeps compact-width columns just below the compact threshold", () => {
     // Arrange
     const state = widthState({ width: 487 })
 
@@ -2433,10 +2441,10 @@ test("boardModel keeps fixed-width column geometry just below the compact thresh
     // Assert
     assert.equal(projected.compact, true)
     assert.equal(projected.version, "2:3:487")
-    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 487 })
+    assert.deepEqual(projected.layout, { columnWidth: 463, gap: 12, width: 487 })
 })
 
-test("boardModel keeps fixed-width column geometry at the compact threshold", () => {
+test("boardModel keeps non-compact columns at the compact threshold", () => {
     // Arrange
     const state = widthState({ width: 488 })
 
@@ -2445,10 +2453,10 @@ test("boardModel keeps fixed-width column geometry at the compact threshold", ()
 
     // Assert
     assert.equal(projected.compact, false)
-    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 488 })
+    assert.deepEqual(projected.layout, { columnWidth: 456, gap: 12, width: 488 })
 })
 
-test("boardModel keeps fixed-width column geometry in a wide side panel", () => {
+test("boardModel fits three whole columns in a wide side panel", () => {
     // Arrange
     const state = widthState({ width: 900 })
 
@@ -2457,10 +2465,10 @@ test("boardModel keeps fixed-width column geometry in a wide side panel", () => 
 
     // Assert
     assert.equal(projected.version, "2:3:900")
-    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 900 })
+    assert.deepEqual(projected.layout, { columnWidth: 281, gap: 12, width: 900 })
 })
 
-test("boardModel keeps fixed-width column geometry in a very wide side panel", () => {
+test("boardModel fits six whole columns in a very wide side panel", () => {
     // Arrange
     const state = widthState({ width: 2000 })
 
@@ -2469,10 +2477,10 @@ test("boardModel keeps fixed-width column geometry in a very wide side panel", (
 
     // Assert
     assert.equal(projected.version, "2:3:2000")
-    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 2000 })
+    assert.deepEqual(projected.layout, { columnWidth: 318, gap: 12, width: 2000 })
 })
 
-test("boardModel keeps fixed-width column geometry for a tiny panel width", () => {
+test("boardModel keeps a positive column width for a tiny panel width", () => {
     // Arrange
     const state = widthState({ width: 20 })
 
@@ -2482,10 +2490,10 @@ test("boardModel keeps fixed-width column geometry for a tiny panel width", () =
     // Assert
     assert.equal(projected.version, "2:3:20")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 20 })
+    assert.deepEqual(projected.layout, { columnWidth: 1, gap: 12, width: 20 })
 })
 
-test("boardModel ignores a non-positive panel width while keeping fixed column widths", () => {
+test("boardModel ignores a non-positive panel width and uses the unknown-width column", () => {
     // Arrange
     const state = widthState({ width: -10 })
 
@@ -2494,10 +2502,10 @@ test("boardModel ignores a non-positive panel width while keeping fixed column w
 
     // Assert
     assert.equal(projected.version, "2:3")
-    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 0 })
+    assert.deepEqual(projected.layout, { columnWidth: 272, gap: 12, width: 0 })
 })
 
-test("boardModel keeps fixed column geometry when panel width is absent", () => {
+test("boardModel uses the unknown-width column when panel width is absent", () => {
     // Arrange
     const state = widthState()
 
@@ -2506,10 +2514,10 @@ test("boardModel keeps fixed column geometry when panel width is absent", () => 
 
     // Assert
     assert.equal(projected.version, "2:3")
-    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 0 })
+    assert.deepEqual(projected.layout, { columnWidth: 272, gap: 12, width: 0 })
 })
 
-test("boardModel keeps fixed-width column geometry for mobile placement with a panel width", () => {
+test("boardModel fits two whole compact columns for mobile placement with a panel width", () => {
     // Arrange
     const state = widthState({ placement: "mobile", width: 623 })
 
@@ -2519,10 +2527,10 @@ test("boardModel keeps fixed-width column geometry for mobile placement with a p
     // Assert
     assert.equal(projected.version, "2:3:623")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 623 })
+    assert.deepEqual(projected.layout, { columnWidth: 293, gap: 12, width: 623 })
 })
 
-test("boardModel keeps fixed-width column geometry for popup placement without a dialog width", () => {
+test("boardModel uses the unknown-width column for popup placement without a dialog width", () => {
     // Arrange
     const state = widthState({ placement: "popup" })
 
@@ -2533,7 +2541,7 @@ test("boardModel keeps fixed-width column geometry for popup placement without a
     assert.equal(projected.version, "2:3")
     assert.equal(projected.placement, "popup")
     assert.equal(projected.compact, true)
-    assert.deepEqual(projected.layout, { columnWidth: 230, gap: 8, width: 0 })
+    assert.deepEqual(projected.layout, { columnWidth: 272, gap: 12, width: 0 })
 })
 
 const parityTasks = [

@@ -464,7 +464,7 @@ test("the idle panel renders board controls through the host UI adapter", () => 
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:623" }])
     assert.equal(node.type, "col")
     assert.equal(node.props.key, "fleet-panel")
-    assert.equal(node.props.pad, 12)
+    assert.equal(node.props.pad, 16)
     assert.equal(findUiNode(node, "fleet-title")?.text, "Fleet board")
     assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
     assert.equal(findUiNode(node, "fleet-refresh")?.props.disabled, false)
@@ -482,7 +482,7 @@ test("a mobile panel render uses compact spacing", () => {
 
     // Assert
     assert.equal(node?.props.key, "fleet-panel")
-    assert.equal(node?.props.pad, 8)
+    assert.equal(node?.props.pad, 12)
 })
 
 test("a panel render passes its supported width into responsive column geometry", () => {
@@ -502,9 +502,9 @@ test("a panel render passes its supported width into responsive column geometry"
     const columns = findUiNode(node, "fleet-columns")
     assert.equal(columns?.props.wrap, undefined)
     assert.equal(columns?.props.scrollX, true)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
-    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 230)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.minW, 230)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 289)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 289)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.minW, 289)
 })
 
 test("a narrow panel render keeps fixed-width columns in a horizontal scroll row", () => {
@@ -518,8 +518,8 @@ test("a narrow panel render keeps fixed-width columns in a horizontal scroll row
 
     // Assert
     assert.deepEqual(viewFixture.memos, [{ key: "fleet-panel", version: "0:0:360" }])
-    assert.equal(node?.props.pad, 8)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
+    assert.equal(node?.props.pad, 12)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 336)
     assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, undefined)
     assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, true)
 })
@@ -1651,11 +1651,11 @@ test("the popup dialog renderer keeps compact fixed-width columns in a horizonta
     assert.equal(viewFixture.memos[0]?.key, "fleet-panel")
     assert.equal(findUiNode(node, "fleet-title")?.text, "Fleet board")
     assert.equal(findUiNode(node, "fleet-directory")?.text, "/repo")
-    assert.equal(node?.props.pad, 8)
+    assert.equal(node?.props.pad, 12)
     assert.equal(findUiNode(node, "fleet-columns")?.props.wrap, undefined)
     assert.equal(findUiNode(node, "fleet-columns")?.props.scrollX, true)
-    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 230)
-    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 230)
+    assert.equal(findUiNode(node, "fleet-column-backlog")?.props.w, 272)
+    assert.equal(findUiNode(node, "fleet-column-ready")?.props.w, 272)
 })
 
 test("the popup dialog renderer falls back to an empty session when data is missing", () => {
@@ -2211,7 +2211,7 @@ test("the host adapter renderBoard delegates to the @opencode/ui view adapter", 
         version: "1:1",
         placement: "side",
         compact: false,
-        layout: { columnWidth: 230, gap: 8, width: 0 },
+        layout: { columnWidth: 272, gap: 12, width: 0 },
         directory: "/repo",
         sessionId: "ses_main",
         phase: "ready",
