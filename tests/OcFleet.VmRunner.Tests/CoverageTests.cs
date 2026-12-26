@@ -1,6 +1,5 @@
 using System.Text;
 
-#pragma warning disable CA1416
 
 namespace OcFleet.VmRunner.Tests;
 
@@ -12,9 +11,9 @@ public sealed class CoverageTests
     {
         // Arrange
         using var workspace = new TestWorkspace();
-        var report = WriteReport(workspace, "report.cobertura.xml", AllPackages());
-        var output = new StringWriter();
-        var error = new StringWriter();
+        WriteReport(workspace, "report.cobertura.xml", AllPackages());
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -40,8 +39,8 @@ public sealed class CoverageTests
             + FullClass("HandWritten2", "CompiledModels");
         var reports = AllPackages() + Package("Extra", "1", "1", extraClasses);
         WriteReport(workspace, "report.cobertura.xml", reports);
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -60,8 +59,8 @@ public sealed class CoverageTests
         using var workspace = new TestWorkspace();
         var extra = Package("GeneratedPackage", "0", "0", FullClass("Generated", "src/CompiledModels/Model.cs"));
         WriteReport(workspace, "report.cobertura.xml", AllPackages() + extra);
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -79,8 +78,8 @@ public sealed class CoverageTests
         using var workspace = new TestWorkspace();
         WriteReport(workspace, "one.cobertura.xml", AllPackages());
         WriteReport(workspace, "nested/two.cobertura.xml", Package("OcFleet.VmRunner", "1", "1", FullClass("ExtraClass", "src/Extra.cs")));
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -97,8 +96,8 @@ public sealed class CoverageTests
     {
         // Arrange
         using var workspace = new TestWorkspace();
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.PathFor("missing"), output, error);
@@ -115,8 +114,8 @@ public sealed class CoverageTests
     {
         // Arrange
         using var workspace = new TestWorkspace();
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -133,8 +132,8 @@ public sealed class CoverageTests
         // Arrange
         using var workspace = new TestWorkspace();
         WriteReport(workspace, "empty.cobertura.xml", "");
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -152,8 +151,8 @@ public sealed class CoverageTests
         // Arrange
         using var workspace = new TestWorkspace();
         WriteReport(workspace, "partial.cobertura.xml", Package("OcFleet.VmRunner", "1", "1", FullClass("C", "src/C.cs")));
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -166,6 +165,7 @@ public sealed class CoverageTests
 
     // Test kind: state-based unit test.
     [Fact]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public void CoverageCheckerReportsUnparseableAndUnreadableReports()
     {
         // Arrange
@@ -174,8 +174,8 @@ public sealed class CoverageTests
         var unreadable = workspace.PathFor("unreadable.cobertura.xml");
         File.WriteAllText(unreadable, "<coverage/>");
         File.SetUnixFileMode(unreadable, UnixFileMode.None);
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -223,8 +223,8 @@ public sealed class CoverageTests
         }
 
         WriteReport(workspace, "report.cobertura.xml", packages);
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -260,8 +260,8 @@ public sealed class CoverageTests
         }
 
         WriteReport(workspace, "report.cobertura.xml", packages);
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -305,8 +305,8 @@ public sealed class CoverageTests
         }
 
         WriteReport(workspace, "report.cobertura.xml", packages);
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -336,8 +336,8 @@ public sealed class CoverageTests
             </package>
             """;
         WriteReport(workspace, "report.cobertura.xml", bare);
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = CoverageChecker.Run(workspace.Root, output, error);
@@ -357,8 +357,8 @@ public sealed class CoverageTests
         Directory.CreateDirectory(workspace.PathFor("nested"));
         File.WriteAllText(workspace.PathFor("a.trx"), Trx(3));
         File.WriteAllText(workspace.PathFor("nested/b.trx"), Trx(4));
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = TrxCounter.Count(workspace.Root, output, error);
@@ -375,8 +375,8 @@ public sealed class CoverageTests
     {
         // Arrange
         using var workspace = new TestWorkspace();
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = TrxCounter.Count(workspace.PathFor("missing"), output, error);
@@ -392,8 +392,8 @@ public sealed class CoverageTests
     {
         // Arrange
         using var workspace = new TestWorkspace();
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = TrxCounter.Count(workspace.Root, output, error);
@@ -410,8 +410,8 @@ public sealed class CoverageTests
         // Arrange
         using var workspace = new TestWorkspace();
         File.WriteAllText(workspace.PathFor("empty.trx"), Trx(0));
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
         var exit = TrxCounter.Count(workspace.Root, output, error);
@@ -431,22 +431,21 @@ public sealed class CoverageTests
         // Arrange
         using var workspace = new TestWorkspace();
         File.WriteAllText(workspace.PathFor("bad.trx"), xml);
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
 
         // Act
-        var exception = Assert.Throws<TrxInvalidException>(() => TrxCounter.Count(workspace.Root, output, error));
+        TrxInvalidException exception = Assert.Throws<TrxInvalidException>(() => TrxCounter.Count(workspace.Root, output, error));
 
         // Assert
         Assert.Contains("no valid Counters total", exception.Message, StringComparison.Ordinal);
     }
 
-    private static string WriteReport(TestWorkspace workspace, string relative, string packages)
+    private static void WriteReport(TestWorkspace workspace, string relative, string packages)
     {
         var path = workspace.PathFor(relative);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, $"<coverage><packages>{packages}</packages></coverage>", new UTF8Encoding(false));
-        return path;
     }
 
     private static string AllPackages() => string.Concat(CoverageChecker.ExpectedPackages.Select(FullPackage));

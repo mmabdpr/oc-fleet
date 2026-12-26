@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -152,7 +153,7 @@ public sealed class ProvisioningTests
         // Assert
         Assert.Equal(1, exit);
         Assert.Single(fixture.Driver.RootExecutes);
-        var record = Assert.Single(fixture.Audit.Records);
+        AuditRecord record = Assert.Single(fixture.Audit.Records);
         Assert.Equal("privileged-user:failed", record.Action);
         Assert.Equal("action failed with exit 100", record.Failure);
         Assert.DoesNotContain("hunter2", record.Output, StringComparison.Ordinal);
@@ -172,7 +173,7 @@ public sealed class ProvisioningTests
 
         // Assert
         Assert.Equal(1, exit);
-        var record = Assert.Single(fixture.Audit.Records);
+        AuditRecord record = Assert.Single(fixture.Audit.Records);
         Assert.Equal("privileged-user:failed", record.Action);
         Assert.Equal("re-probe still fails after the action", record.Failure);
     }
@@ -188,7 +189,7 @@ public sealed class ProvisioningTests
         var fixture = new Fixture { User = user };
 
         // Act
-        var error = Assert.Throws<DriverUnavailableException>(() => fixture.Build().Run(apply: true));
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => fixture.Build().Run(apply: true));
 
         // Assert
         Assert.Contains("non-root", error.Message, StringComparison.Ordinal);
@@ -205,7 +206,7 @@ public sealed class ProvisioningTests
         fixture.Driver.ExecuteHandler = _ => new ProcessResult(1, Encoding.UTF8.GetBytes("tester"), []);
 
         // Act
-        var error = Assert.Throws<DriverUnavailableException>(() => fixture.Build().Run(apply: true));
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => fixture.Build().Run(apply: true));
 
         // Assert
         Assert.Contains("non-root", error.Message, StringComparison.Ordinal);
@@ -216,10 +217,10 @@ public sealed class ProvisioningTests
     public void CatalogCommandsPassTheUserOnlyAsAPositionalArgumentAndNeverUseSudoOrNetworkPipes()
     {
         // Arrange
-        var steps = ProvisionCatalog.Steps;
+        IReadOnlyList<ProvisionStep> steps = ProvisionCatalog.Steps;
 
         // Act
-        var actions = steps.Select(step => step.Action("tester")).ToArray();
+        ExecCommand[] actions = steps.Select(step => step.Action("tester")).ToArray();
         var text = string.Join('\n', actions.Select(action => string.Join(' ', action.Arguments)));
 
         // Assert
@@ -236,7 +237,7 @@ public sealed class ProvisioningTests
     public void PrivilegeActionInstallsSudoBeforeValidatingSudoersAndGuardsOnVisudo()
     {
         // Arrange
-        var step = ProvisionCatalog.Steps.Single(candidate => candidate.Id == "privileged-user");
+        ProvisionStep step = ProvisionCatalog.Steps.Single(candidate => candidate.Id == "privileged-user");
 
         // Act
         var script = step.Action("tester").Arguments[2];
@@ -257,10 +258,10 @@ public sealed class ProvisioningTests
     public void BrowserProbeIsReadOnlyAndHonorsOverridesBeforeFixedPaths()
     {
         // Arrange
-        var step = ProvisionCatalog.Steps.Single(candidate => candidate.Id == "browser");
+        ProvisionStep step = ProvisionCatalog.Steps.Single(candidate => candidate.Id == "browser");
 
         // Act
-        var probe = step.Probe;
+        ExecCommand probe = step.Probe;
 
         // Assert
         Assert.False(probe.AsRoot);
@@ -309,7 +310,7 @@ public sealed class ProvisioningTests
             start.Environment["CHROME_PATH"] = valid;
 
             // Act
-            using var process = System.Diagnostics.Process.Start(start)
+            using Process process = System.Diagnostics.Process.Start(start)
                 ?? throw new InvalidOperationException("The probe shell process did not start.");
             var output = process.StandardOutput.ReadToEnd().Trim();
             process.WaitForExit();
@@ -335,10 +336,10 @@ public sealed class ProvisioningTests
             // The fixture directory reaches the shell only through the process environment.
             var prelude = new StringBuilder();
             prelude.Append("command() { [ \"$1\" = -v ] && [ -f \"$FIXTURE_DIR/$2\" ] && echo \"$FIXTURE_DIR/$2\"; };");
-            foreach (var (name, body) in tools)
+            foreach (KeyValuePair<string, string> tool in tools)
             {
-                File.WriteAllText(Path.Combine(dir, name), body);
-                prelude.Append(name).Append("() { /bin/sh \"$FIXTURE_DIR/").Append(name).Append("\" \"$@\"; };");
+                File.WriteAllText(Path.Combine(dir, tool.Key), tool.Value);
+                prelude.Append(tool.Key).Append("() { /bin/sh \"$FIXTURE_DIR/").Append(tool.Key).Append("\" \"$@\"; };");
             }
 
             var probe = ProvisionCatalog.Steps.Single(step => step.Id == "node").Probe.Arguments[2];
@@ -346,7 +347,7 @@ public sealed class ProvisioningTests
             start.Environment["FIXTURE_DIR"] = dir;
             start.ArgumentList.Add("-c");
             start.ArgumentList.Add(prelude + probe);
-            using var process = System.Diagnostics.Process.Start(start)
+            using Process process = System.Diagnostics.Process.Start(start)
                 ?? throw new InvalidOperationException("The probe shell process did not start.");
             process.StandardOutput.ReadToEnd();
             process.StandardError.ReadToEnd();
@@ -506,7 +507,7 @@ public sealed class ProvisioningTests
     public void NodeActionReplacesTheOldNpmTreeBeforeExtracting()
     {
         // Arrange
-        var step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
+        ProvisionStep step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
 
         // Act
         var script = step.Action("tester").Arguments[2];
@@ -522,7 +523,7 @@ public sealed class ProvisioningTests
     public void NodeProbeChecksNpmStartupAndDerivesTheMinimumFromTheSharedRequirement()
     {
         // Arrange
-        var step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
+        ProvisionStep step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
         var minimum = System.Version.Parse(ProvisionCatalog.RequiredNodeVersion);
         var threshold = $"a>{minimum.Major}||(a==={minimum.Major}&&b>={minimum.Minor})";
 
@@ -541,7 +542,7 @@ public sealed class ProvisioningTests
     public void NodeInstallActionEmitsTheSharedInstallPin()
     {
         // Arrange
-        var step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
+        ProvisionStep step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
 
         // Act
         var action = step.Action("tester").Arguments[2];
@@ -555,7 +556,7 @@ public sealed class ProvisioningTests
     public void NodeActionInstallsAChecksumVerifiedOfficialBuildWithTypeScriptSupport()
     {
         // Arrange
-        var step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
+        ProvisionStep step = ProvisionCatalog.Steps.Single(item => item.Id == "node");
 
         // Act
         var script = step.Action("tester").Arguments[2];
@@ -572,7 +573,7 @@ public sealed class ProvisioningTests
     public void DotnetActionVerifiesAPinnedChecksumBeforeExtractingAndInstallsAtomically()
     {
         // Arrange
-        var step = ProvisionCatalog.Steps.Single(item => item.Id == "dotnet");
+        ProvisionStep step = ProvisionCatalog.Steps.Single(item => item.Id == "dotnet");
 
         // Act
         var script = step.Action("tester").Arguments[2];
@@ -603,10 +604,10 @@ public sealed class ProvisioningTests
     public void EveryProbeIsReadOnlyAndNoActionRunsAsRootThroughTheCommandFlag()
     {
         // Arrange
-        var steps = ProvisionCatalog.Steps;
+        IReadOnlyList<ProvisionStep> steps = ProvisionCatalog.Steps;
 
         // Act
-        var probes = steps.Select(step => step.Probe).ToArray();
+        ExecCommand[] probes = steps.Select(step => step.Probe).ToArray();
 
         // Assert
         Assert.All(probes, probe => Assert.True(probe.ReadOnlyProbe));
@@ -650,7 +651,7 @@ public sealed class ProvisioningTests
             start.Environment["PATH"] = bin + ":/usr/bin:/bin";
 
             // Act
-            using var process = System.Diagnostics.Process.Start(start)
+            using Process process = System.Diagnostics.Process.Start(start)
                 ?? throw new InvalidOperationException("The probe shell process did not start.");
             process.StandardOutput.ReadToEnd();
             process.StandardError.ReadToEnd();
@@ -690,10 +691,10 @@ public sealed class ProvisioningTests
     public void CatalogVersionReflectsTheRevisedPrerequisites()
     {
         // Arrange
-        var expected = 6;
+        const int expected = 6;
 
         // Act
-        var version = ProvisionCatalog.Version;
+        const int version = ProvisionCatalog.Version;
 
         // Assert
         Assert.Equal(expected, version);
@@ -706,7 +707,7 @@ public sealed class ProvisioningTests
         // Arrange
         var driver = new FakeVmDriver();
         var audit = new FakeAuditLog();
-        var service = BuildService(driver, audit, PolicyResult.Success(Policy()));
+        VmRunnerService service = BuildService(driver, audit, PolicyResult.Success(Policy()));
 
         // Act
         var exit = service.Provision(new VmProvisionRequest("/root", Apply: false));
@@ -722,10 +723,10 @@ public sealed class ProvisioningTests
     {
         // Arrange
         var driver = new FakeVmDriver();
-        var service = BuildService(driver, new FakeAuditLog(), PolicyResult.Denied("no policy"));
+        VmRunnerService service = BuildService(driver, new FakeAuditLog(), PolicyResult.Denied("no policy"));
 
         // Act
-        var error = Assert.Throws<PolicyDeniedException>(() => service.Provision(new VmProvisionRequest("/root", Apply: true)));
+        PolicyDeniedException error = Assert.Throws<PolicyDeniedException>(() => service.Provision(new VmProvisionRequest("/root", Apply: true)));
 
         // Assert
         Assert.Contains("no policy", error.Message, StringComparison.Ordinal);
@@ -738,10 +739,10 @@ public sealed class ProvisioningTests
     {
         // Arrange
         var driver = new FakeVmDriver { VerifyIsolationError = new DriverUnavailableException("not isolated") };
-        var service = BuildService(driver, new FakeAuditLog(), PolicyResult.Success(Policy()));
+        VmRunnerService service = BuildService(driver, new FakeAuditLog(), PolicyResult.Success(Policy()));
 
         // Act
-        var error = Assert.Throws<DriverUnavailableException>(() => service.Provision(new VmProvisionRequest("/root", Apply: true)));
+        DriverUnavailableException error = Assert.Throws<DriverUnavailableException>(() => service.Provision(new VmProvisionRequest("/root", Apply: true)));
 
         // Assert
         Assert.Contains("not isolated", error.Message, StringComparison.Ordinal);

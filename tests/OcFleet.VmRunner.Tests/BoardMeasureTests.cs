@@ -13,7 +13,7 @@ public sealed class BoardMeasureTests
         public FakeWaiter Waiter { get; } = new();
         public FakeClock Clock { get; } = new();
         public FakeHostGuard Guard { get; } = new();
-        public Dictionary<string, string?> Environment { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string?> Environment { get; } = [with(StringComparer.Ordinal)];
         public StringWriter Output { get; } = new();
         public List<string> PublishDestinations { get; } = [];
         public bool CreateApp { get; set; } = true;
@@ -88,7 +88,7 @@ public sealed class BoardMeasureTests
     {
         // Arrange
         using var fixture = new MeasureFixture();
-        var measure = fixture.Build();
+        BoardMeasure measure = fixture.Build();
         var artifactsRoot = Path.Combine(fixture.Workspace.Root, "apps", "board-prototype", "artifacts");
 
         // Act
@@ -106,7 +106,7 @@ public sealed class BoardMeasureTests
         Assert.True(File.Exists(Path.Combine(artifactsRoot, "publish-self-contained", "BoardPrototype")));
         Assert.True(File.Exists(fixture.OutputPath));
         using var report = JsonDocument.Parse(File.ReadAllText(fixture.OutputPath));
-        var root = report.RootElement;
+        JsonElement root = report.RootElement;
         Assert.Equal("Release, framework-dependent native host", root.GetProperty("configuration").GetString());
         Assert.Equal(10, root.GetProperty("fixture").GetProperty("tasks").GetInt32());
         Assert.Equal(2, root.GetProperty("startup").GetProperty("runs").GetInt32());
@@ -142,7 +142,7 @@ public sealed class BoardMeasureTests
             "rooted" => fixture.Workspace.PathFor("rooted-artifacts"),
             _ => Path.Combine(fixture.Workspace.Root, "apps", "board-prototype", "artifacts"),
         };
-        var measure = fixture.Build();
+        BoardMeasure measure = fixture.Build();
 
         // Act
         var exit = measure.Run(fixture.OutputPath, 1);
@@ -174,7 +174,7 @@ public sealed class BoardMeasureTests
         var selfContainedMarker = Path.Combine(selfContainedDirectory, "stale.txt");
         File.WriteAllText(frameworkMarker, "stale");
         File.WriteAllText(selfContainedMarker, "stale");
-        var measure = fixture.Build();
+        BoardMeasure measure = fixture.Build();
 
         // Act
         var exit = measure.Run(fixture.OutputPath, 1);
@@ -194,10 +194,10 @@ public sealed class BoardMeasureTests
         // Arrange
         using var fixture = new MeasureFixture();
         fixture.Guard.Result = new GuardResult(3, null, "host refused");
-        var measure = fixture.Build();
+        BoardMeasure measure = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
+        BoardException error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
 
         // Assert
         Assert.Contains("host refused", error.Message, StringComparison.Ordinal);
@@ -211,10 +211,10 @@ public sealed class BoardMeasureTests
         // Arrange
         using var fixture = new MeasureFixture();
         fixture.Guard.Result = new GuardResult(3, null, null);
-        var measure = fixture.Build();
+        BoardMeasure measure = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
+        BoardException error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
 
         // Assert
         Assert.Contains("not isolated", error.Message, StringComparison.Ordinal);
@@ -226,10 +226,10 @@ public sealed class BoardMeasureTests
     {
         // Arrange
         using var fixture = new MeasureFixture { CreateApp = false };
-        var measure = fixture.Build();
+        BoardMeasure measure = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
+        BoardException error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
 
         // Assert
         Assert.Contains("was not produced", error.Message, StringComparison.Ordinal);
@@ -241,10 +241,10 @@ public sealed class BoardMeasureTests
     {
         // Arrange
         using var fixture = new MeasureFixture { InvalidSample = true };
-        var measure = fixture.Build();
+        BoardMeasure measure = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
+        BoardException error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
 
         // Assert
         Assert.Contains("cannot parse process sample", error.Message, StringComparison.Ordinal);
@@ -256,10 +256,10 @@ public sealed class BoardMeasureTests
     {
         // Arrange
         using var fixture = new MeasureFixture { TimeoutProcess = true };
-        var measure = fixture.Build();
+        BoardMeasure measure = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
+        BoardException error = Assert.Throws<BoardException>(() => measure.Run(fixture.OutputPath, 1));
 
         // Assert
         Assert.Contains("timed out waiting for the native host", error.Message, StringComparison.Ordinal);
@@ -287,7 +287,7 @@ public sealed class BoardMeasureTests
     public void MeasureRejectsInvalidCpuTimeFormats(string value)
     {
         // Act
-        var error = Assert.Throws<BoardException>(() => BoardMeasure.ParseCpuSeconds(value));
+        BoardException error = Assert.Throws<BoardException>(() => BoardMeasure.ParseCpuSeconds(value));
 
         // Assert
         Assert.Contains("cannot parse CPU time", error.Message, StringComparison.Ordinal);
@@ -312,7 +312,7 @@ public sealed class BoardMeasureTests
     public void MeasureRejectsUnsupportedHostRid()
     {
         // Act
-        var error = Assert.Throws<BoardException>(() => BoardMeasure.ResolveHostRid("freebsd-x64"));
+        BoardException error = Assert.Throws<BoardException>(() => BoardMeasure.ResolveHostRid("freebsd-x64"));
 
         // Assert
         Assert.Contains("unsupported host runtime identifier", error.Message, StringComparison.Ordinal);

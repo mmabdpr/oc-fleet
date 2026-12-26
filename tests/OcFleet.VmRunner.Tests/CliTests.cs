@@ -35,7 +35,6 @@ public sealed class CliTests
             Paths.Map["/repo"] = "/repo";
             Paths.Map["/repo/sub"] = "/repo/sub";
             Paths.Map[Workspace.Root] = "/repo";
-            Paths.Map["/repo/sub"] = "/repo/sub";
             Client.Handler = (_, nonce) => JsonSerializer.Serialize(new { nonce, run = "run-cli", repo = "/repo" });
             Driver.ExecuteHandler = DefaultExecute;
             Process.RunHandler = request => request.FileName == "git"
@@ -109,9 +108,16 @@ public sealed class CliTests
     {
         // Arrange
         using var fixture = new CliFixture();
-        fixture.Driver.ExecuteHandler = command => command.Arguments is ["id", "-un"]
-            ? new ProcessResult(0, Encoding.UTF8.GetBytes("tester"), [])
-            : new ProcessResult(expectRoot && fixture.Driver.RootExecutes.Count == 0 ? 1 : 0, [], []);
+        fixture.Driver.ExecuteHandler = command =>
+        {
+            if (command.Arguments is ["id", "-un"])
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes("tester"), []);
+            }
+
+            var exitCode = expectRoot && fixture.Driver.RootExecutes.Count == 0 ? 1 : 0;
+            return new ProcessResult(exitCode, [], []);
+        };
 
         // Act
         var exit = fixture.Run(["provision", .. flags]);
@@ -768,21 +774,33 @@ public sealed class CliTests
         Assert.Contains("trx-count requires one directory argument", fixture.Error.ToString(), StringComparison.Ordinal);
     }
 
+    private static readonly string[] BoardOnlyArgs = ["board"];
+    private static readonly string[] BoardUnknownSubcommandArgs = ["board", "bad"];
+    private static readonly string[] BoardLaunchCheckUnknownOptionArgs = ["board", "launch-check", "--bad"];
+    private static readonly string[] BoardLaunchCheckMissingValueArgs = ["board", "launch-check", "--evidence-dir"];
+    private static readonly string[] BoardMeasureMissingOutputArgs = ["board", "measure"];
+    private static readonly string[] BoardMeasureInvalidStartupRunsArgs = ["board", "measure", "out.json", "--startup-runs", "abc"];
+    private static readonly string[] BoardMeasureZeroStartupRunsArgs = ["board", "measure", "out.json", "--startup-runs", "0"];
+    private static readonly string[] BoardMeasureExtraInputArgs = ["board", "measure", "a.json", "b.json"];
+    private static readonly string[] BoardMeasureUnknownOptionArgs = ["board", "measure", "out.json", "--bad"];
+    private static readonly string[] BoardPackageUnknownOptionArgs = ["board", "package", "--bad"];
+    private static readonly string[] BoardPackageInvalidEpochArgs = ["board", "package", "--source-date-epoch", "abc"];
+
     // Test kind: state-based unit test for board subcommand argument validation.
-    public static IEnumerable<object[]> InvalidBoardArguments()
-    {
-        yield return new object[] { new[] { "board" } };
-        yield return new object[] { new[] { "board", "bad" } };
-        yield return new object[] { new[] { "board", "launch-check", "--bad" } };
-        yield return new object[] { new[] { "board", "launch-check", "--evidence-dir" } };
-        yield return new object[] { new[] { "board", "measure" } };
-        yield return new object[] { new[] { "board", "measure", "out.json", "--startup-runs", "abc" } };
-        yield return new object[] { new[] { "board", "measure", "out.json", "--startup-runs", "0" } };
-        yield return new object[] { new[] { "board", "measure", "a.json", "b.json" } };
-        yield return new object[] { new[] { "board", "measure", "out.json", "--bad" } };
-        yield return new object[] { new[] { "board", "package", "--bad" } };
-        yield return new object[] { new[] { "board", "package", "--source-date-epoch", "abc" } };
-    }
+    public static TheoryData<string[]> InvalidBoardArguments() =>
+    [
+        BoardOnlyArgs,
+        BoardUnknownSubcommandArgs,
+        BoardLaunchCheckUnknownOptionArgs,
+        BoardLaunchCheckMissingValueArgs,
+        BoardMeasureMissingOutputArgs,
+        BoardMeasureInvalidStartupRunsArgs,
+        BoardMeasureZeroStartupRunsArgs,
+        BoardMeasureExtraInputArgs,
+        BoardMeasureUnknownOptionArgs,
+        BoardPackageUnknownOptionArgs,
+        BoardPackageInvalidEpochArgs,
+    ];
 
     // Test kind: state-based unit test for board subcommand argument validation.
     [Theory]

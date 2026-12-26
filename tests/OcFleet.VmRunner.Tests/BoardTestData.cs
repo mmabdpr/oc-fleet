@@ -25,6 +25,22 @@ internal static class BoardTestData
         int filterOverride = -1,
         bool unknownChunk = false)
     {
+        var total = width * height;
+        Dictionary<int, int> counts = CreateColorCounts(total, detail, pins, mutate);
+        var pixels = FillPixels(total, counts, pins);
+        var channels = colorType == 6 ? 4 : 3;
+        var stride = width * channels;
+        var raw = new byte[height * (stride + 1)];
+        EncodeScanlines(width, height, channels, stride, pixels, raw, filterCycleStart, filterOverride);
+        return BuildPng(width, height, 8, (byte)colorType, 0, raw, includeIend, unknownChunk);
+    }
+
+    private static Dictionary<int, int> CreateColorCounts(
+        int total,
+        bool detail,
+        int pins,
+        Action<Dictionary<int, int>>? mutate)
+    {
         var counts = new Dictionary<int, int>()
         {
             [0x010203] = 0,
@@ -42,7 +58,6 @@ internal static class BoardTestData
             [Rgb(154, 165, 206)] = 1_000,
             [Rgb(224, 175, 104)] = 100,
         };
-        var total = width * height;
         if (detail)
         {
             counts[Rgb(224, 175, 104)] = 0;
@@ -51,13 +66,18 @@ internal static class BoardTestData
         var used = counts.Values.Sum() + pins;
         counts[0x010203] += total - used;
         mutate?.Invoke(counts);
+        return counts;
+    }
+
+    private static int[] FillPixels(int total, Dictionary<int, int> counts, int pins)
+    {
         var pixels = new int[total];
         var index = 0;
-        foreach (var (color, count) in counts.OrderBy(pair => pair.Key))
+        foreach (KeyValuePair<int, int> entry in counts.OrderBy(pair => pair.Key))
         {
-            for (var i = 0; i < count && index < total; i++)
+            for (var i = 0; i < entry.Value && index < total; i++)
             {
-                pixels[index++] = color;
+                pixels[index++] = entry.Key;
             }
         }
 
@@ -76,9 +96,19 @@ internal static class BoardTestData
             pixels[index++] = 0x010203;
         }
 
-        var channels = colorType == 6 ? 4 : 3;
-        var stride = width * channels;
-        var raw = new byte[height * (stride + 1)];
+        return pixels;
+    }
+
+    private static void EncodeScanlines(
+        int width,
+        int height,
+        int channels,
+        int stride,
+        int[] pixels,
+        byte[] raw,
+        byte filterCycleStart,
+        int filterOverride)
+    {
         var previous = new byte[stride];
         var current = new byte[stride];
         var position = 0;
@@ -88,36 +118,45 @@ internal static class BoardTestData
             raw[position++] = filter;
             for (var x = 0; x < width; x++)
             {
-                var pixel = pixels[y * width + x];
+                var pixel = pixels[(y * width) + x];
                 current[x * channels] = (byte)((pixel >> 16) & 0xFF);
-                current[x * channels + 1] = (byte)((pixel >> 8) & 0xFF);
-                current[x * channels + 2] = (byte)(pixel & 0xFF);
+                current[(x * channels) + 1] = (byte)((pixel >> 8) & 0xFF);
+                current[(x * channels) + 2] = (byte)(pixel & 0xFF);
                 if (channels == 4)
                 {
-                    current[x * channels + 3] = 255;
+                    current[(x * channels) + 3] = 255;
                 }
             }
 
-            for (var i = 0; i < stride; i++)
-            {
-                var left = i >= channels ? current[i - channels] : 0;
-                var up = previous[i];
-                var upLeft = i >= channels ? previous[i - channels] : 0;
-                var value = current[i];
-                raw[position++] = filter switch
-                {
-                    0 => value,
-                    1 => (byte)(value - left),
-                    2 => (byte)(value - up),
-                    3 => (byte)(value - ((left + up) >> 1)),
-                    _ => (byte)(value - Paeth(left, up, upLeft)),
-                };
-            }
-
+            ApplyFilter(filter, channels, current, previous, stride, raw, ref position);
             (previous, current) = (current, previous);
         }
+    }
 
-        return BuildPng(width, height, 8, (byte)colorType, 0, raw, includeIend, unknownChunk);
+    private static void ApplyFilter(
+        byte filter,
+        int channels,
+        byte[] current,
+        byte[] previous,
+        int stride,
+        byte[] raw,
+        ref int position)
+    {
+        for (var i = 0; i < stride; i++)
+        {
+            var left = i >= channels ? current[i - channels] : 0;
+            var up = previous[i];
+            var upLeft = i >= channels ? previous[i - channels] : 0;
+            var value = current[i];
+            raw[position++] = filter switch
+            {
+                0 => value,
+                1 => (byte)(value - left),
+                2 => (byte)(value - up),
+                3 => (byte)(value - ((left + up) >> 1)),
+                _ => (byte)(value - Paeth(left, up, upLeft)),
+            };
+        }
     }
 
     public static byte[] BuildPng(

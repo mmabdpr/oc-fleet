@@ -304,7 +304,7 @@ internal sealed class TestAuditedVmDriver(
     public ProcessResult Execute(ExecCommand command)
     {
         audit.Append(Record("intent", "exec", string.Join(' ', command.Arguments), null, null));
-        var result = inner.Execute(command);
+        ProcessResult result = inner.Execute(command);
         audit.Append(Record("result", "exec", string.Join(' ', command.Arguments), result.ExitCode, result.StdOut));
         return result;
     }
@@ -312,7 +312,7 @@ internal sealed class TestAuditedVmDriver(
     public ProcessResult ExecuteAsRoot(ExecCommand command)
     {
         audit.Append(Record("intent", "exec-root", string.Join(' ', command.Arguments), null, null));
-        var result = inner.ExecuteAsRoot(command);
+        ProcessResult result = inner.ExecuteAsRoot(command);
         audit.Append(Record("result", "exec-root", string.Join(' ', command.Arguments), result.ExitCode, result.StdOut));
         return result;
     }
@@ -378,7 +378,7 @@ internal sealed class FakeAuditLog : IAuditLog
     {
         if (AppendError is not null && (FailAfter < 0 || Records.Count >= FailAfter))
         {
-            var error = AppendError;
+            Exception error = AppendError;
             if (FailOnce)
             {
                 AppendError = null;
@@ -428,7 +428,7 @@ internal sealed class FakeGuestHostProbe : IGuestHostProbe
 
 internal sealed class FakePathResolver : IPathResolver
 {
-    public Dictionary<string, string> Map { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> Map { get; } = [with(StringComparer.Ordinal)];
 
     public string Canonical(string path) => Map.TryGetValue(path, out var value) ? value : path;
 }
@@ -456,8 +456,8 @@ internal static class TestOutput
 internal sealed class FakeRunLock : IRunLock
 {
     private readonly object _gate = new();
-    private readonly HashSet<string> _activeRunIds = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _records = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _activeRunIds = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _records = [with(StringComparer.Ordinal)];
     private bool _powerGateHeld;
 
     public bool FailAcquire { get; set; }
@@ -503,9 +503,9 @@ internal sealed class FakeRunLock : IRunLock
 
     public List<string> AcquiredRunIds { get; } = [];
 
-    public Dictionary<string, string> AcquiredGuestRoots { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> AcquiredGuestRoots { get; } = [with(StringComparer.Ordinal)];
 
-    public Dictionary<string, string?> GuestRoots { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string?> GuestRoots { get; } = [with(StringComparer.Ordinal)];
 
     public List<string> ClearedRunIds { get; } = [];
 
@@ -515,7 +515,7 @@ internal sealed class FakeRunLock : IRunLock
 
     public List<RunCandidate> Candidates { get; } = [];
 
-    public HashSet<string> UnacquirableRunIds { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> UnacquirableRunIds { get; } = [with(StringComparer.Ordinal)];
 
     public IRunLease Acquire(string vmId, string runId, string guestRoot)
     {
@@ -550,7 +550,7 @@ internal sealed class FakeRunLock : IRunLock
             var candidates = new List<RunCandidate>(Candidates);
             foreach (var active in _activeRunIds.OrderBy(id => id, StringComparer.Ordinal))
             {
-                if (!candidates.Any(candidate => candidate.RunId == active && candidate.Active))
+                if (!candidates.Exists(candidate => candidate.RunId == active && candidate.Active))
                 {
                     candidates.Add(new RunCandidate(active, Legacy: false, Active: true));
                 }
@@ -558,7 +558,7 @@ internal sealed class FakeRunLock : IRunLock
 
             foreach (var record in _records.OrderBy(id => id, StringComparer.Ordinal))
             {
-                if (!candidates.Any(candidate => candidate.RunId == record))
+                if (!candidates.Exists(candidate => candidate.RunId == record))
                 {
                     candidates.Add(new RunCandidate(record, Legacy: false, Active: false));
                 }
@@ -602,7 +602,7 @@ internal sealed class FakeRunLock : IRunLock
             HasOtherActiveCheckedWhileGateHeld = _powerGateHeld;
             return OtherActiveRuns
                 || _activeRunIds.Any(active => !string.Equals(active, runId, StringComparison.Ordinal))
-                || Candidates.Any(candidate => candidate.Active
+                || Candidates.Exists(candidate => candidate.Active
                     && (candidate.Legacy || !string.Equals(candidate.RunId, runId, StringComparison.Ordinal)));
         }
     }
@@ -641,7 +641,7 @@ internal sealed class FakeRunLock : IRunLock
         lock (_gate)
         {
             return _records.Contains(runId)
-                || Candidates.Any(candidate => string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
+                || Candidates.Exists(candidate => string.Equals(candidate.RunId, runId, StringComparison.Ordinal));
         }
     }
 

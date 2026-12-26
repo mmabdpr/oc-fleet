@@ -71,74 +71,89 @@ public sealed class BoardPackageTests
         {
             if (request.FileName == "git")
             {
-                var args = request.Arguments;
-                if (args.Count > 0 && args[0] == "rev-parse")
-                {
-                    if (GitHeadFails)
-                    {
-                        return new ProcessResult(1, [], Encoding.UTF8.GetBytes("not a repo"));
-                    }
-
-                    return new ProcessResult(0, Encoding.UTF8.GetBytes(GitHeadOutput), []);
-                }
-
-                if (args.Count > 0 && args[0] == "status")
-                {
-                    return new ProcessResult(0, Encoding.UTF8.GetBytes(GitStatusOutput), []);
-                }
-
-                if (args.Count > 0 && args[0] == "log")
-                {
-                    if (GitLogUnavailable)
-                    {
-                        throw new ProcessUnavailableException("git is unavailable");
-                    }
-
-                    if (GitLogFails)
-                    {
-                        return new ProcessResult(1, [], []);
-                    }
-
-                    return new ProcessResult(0, Encoding.UTF8.GetBytes(GitLogOutput), []);
-                }
-
-                return new ProcessResult(0, [], []);
+                return HandleGitRun(request);
             }
 
-            if (request.FileName == "dotnet" && request.Arguments.Count > 0 && request.Arguments[0] == "publish")
+            if (request.FileName == "dotnet" && IsCommand(request.Arguments, "publish"))
             {
-                var args = request.Arguments.ToList();
-                var ridIndex = args.IndexOf("-r");
-                var rid = args[ridIndex + 1];
-                var outputIndex = args.IndexOf("-o");
-                var destination = args[outputIndex + 1];
-                PublishedRids.Add(rid);
-                Directory.CreateDirectory(destination);
-                if (!CreateExecutable)
-                {
-                    return new ProcessResult(0, [], []);
-                }
-
-                if (rid.StartsWith("win-", StringComparison.Ordinal))
-                {
-                    File.WriteAllText(Path.Combine(destination, "BoardPrototype.exe"), "exe");
-                    File.WriteAllText(Path.Combine(destination, "createdump.exe"), "dump");
-                    File.WriteAllText(Path.Combine(destination, "readme.txt"), "readme");
-                }
-                else
-                {
-                    File.WriteAllText(Path.Combine(destination, "BoardPrototype"), "exe");
-                    File.WriteAllText(Path.Combine(destination, "createdump"), "dump");
-                    File.WriteAllText(Path.Combine(destination, "lib.dylib"), "dylib");
-                    File.WriteAllText(Path.Combine(destination, "libfoo.so"), "so");
-                    File.WriteAllText(Path.Combine(destination, "libbar.so.1"), "so1");
-                    File.WriteAllText(Path.Combine(destination, "something.exe"), "exe2");
-                    File.WriteAllText(Path.Combine(destination, "readme.txt"), "readme");
-                }
+                return HandlePublishRun(request);
             }
 
             return new ProcessResult(0, [], []);
         }
+
+        private ProcessResult HandleGitRun(ProcessRequest request)
+        {
+            IReadOnlyList<string> args = request.Arguments;
+            if (IsCommand(args, "rev-parse"))
+            {
+                if (GitHeadFails)
+                {
+                    return new ProcessResult(1, [], Encoding.UTF8.GetBytes("not a repo"));
+                }
+
+                return new ProcessResult(0, Encoding.UTF8.GetBytes(GitHeadOutput), []);
+            }
+
+            if (IsCommand(args, "status"))
+            {
+                return new ProcessResult(0, Encoding.UTF8.GetBytes(GitStatusOutput), []);
+            }
+
+            if (IsCommand(args, "log"))
+            {
+                if (GitLogUnavailable)
+                {
+                    throw new ProcessUnavailableException("git is unavailable");
+                }
+
+                if (GitLogFails)
+                {
+                    return new ProcessResult(1, [], []);
+                }
+
+                return new ProcessResult(0, Encoding.UTF8.GetBytes(GitLogOutput), []);
+            }
+
+            return new ProcessResult(0, [], []);
+        }
+
+        private ProcessResult HandlePublishRun(ProcessRequest request)
+        {
+            var args = request.Arguments.ToList();
+            var ridIndex = args.IndexOf("-r");
+            var rid = args[ridIndex + 1];
+            var outputIndex = args.IndexOf("-o");
+            var destination = args[outputIndex + 1];
+            PublishedRids.Add(rid);
+            Directory.CreateDirectory(destination);
+            if (!CreateExecutable)
+            {
+                return new ProcessResult(0, [], []);
+            }
+
+            if (rid.StartsWith("win-", StringComparison.Ordinal))
+            {
+                File.WriteAllText(Path.Combine(destination, "BoardPrototype.exe"), "exe");
+                File.WriteAllText(Path.Combine(destination, "createdump.exe"), "dump");
+                File.WriteAllText(Path.Combine(destination, "readme.txt"), "readme");
+            }
+            else
+            {
+                File.WriteAllText(Path.Combine(destination, "BoardPrototype"), "exe");
+                File.WriteAllText(Path.Combine(destination, "createdump"), "dump");
+                File.WriteAllText(Path.Combine(destination, "lib.dylib"), "dylib");
+                File.WriteAllText(Path.Combine(destination, "libfoo.so"), "so");
+                File.WriteAllText(Path.Combine(destination, "libbar.so.1"), "so1");
+                File.WriteAllText(Path.Combine(destination, "something.exe"), "exe2");
+                File.WriteAllText(Path.Combine(destination, "readme.txt"), "readme");
+            }
+
+            return new ProcessResult(0, [], []);
+        }
+
+        private static bool IsCommand(IReadOnlyList<string> args, string command) =>
+            args.Count > 0 && args[0] == command;
 
         private FakeProcessHandle HandleStart(ProcessRequest request)
         {
@@ -169,7 +184,7 @@ public sealed class BoardPackageTests
         using var fixture = new PackageFixture();
         var firstDirectory = fixture.Workspace.PathFor("dist-one");
         var secondDirectory = fixture.Workspace.PathFor("dist-two");
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
         var baseline = package.Run(fixture.Options(rids: null, outputDirectory: firstDirectory));
 
         // Act
@@ -179,14 +194,14 @@ public sealed class BoardPackageTests
         Assert.Equal(0, baseline);
         Assert.Equal(0, rebuilt);
         Assert.Equal(5, fixture.PublishedRids.Distinct(StringComparer.Ordinal).Count());
-        var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(firstDirectory, "oc-fleet-board-1.2.3-manifest.json")))!.AsObject();
+        JsonObject manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(firstDirectory, "oc-fleet-board-1.2.3-manifest.json")))!.AsObject();
         Assert.Equal("abc123", Read(manifest["commit"]));
         Assert.Equal("Release", Read(manifest["configuration"]));
         Assert.Equal("oc-fleet-board", Read(manifest["name"]));
         Assert.Equal(1, manifest["schemaVersion"]!.GetValue<int>());
         Assert.True(manifest["selfContained"]!.GetValue<bool>());
         Assert.Equal("1.2.3", Read(manifest["version"]));
-        var artifacts = manifest["artifacts"]!.AsArray();
+        JsonArray artifacts = manifest["artifacts"]!.AsArray();
         Assert.Equal(5, artifacts.Count);
         Assert.Equal("macOS", Read(artifacts[2]!["platform"]));
         Assert.Equal("arm64", Read(artifacts[2]!["architecture"]));
@@ -212,7 +227,7 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
 
         // Act
         var build = package.Run(fixture.Options(version: "2.0.0", rids: "host,osx-arm64,,  ,linux-x64"));
@@ -228,7 +243,7 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build(hostRid: null);
+        BoardPackage package = fixture.Build(hostRid: null);
 
         // Act
         var build = package.Run(fixture.Options(version: "2.0.0", rids: "host"));
@@ -244,7 +259,7 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
         _ = package.Run(fixture.Options(version: "2.0.0", rids: "host,osx-arm64,,  ,linux-x64"));
 
         // Act
@@ -264,10 +279,10 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: rids)));
+        BoardException error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: rids)));
 
         // Assert
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
@@ -279,10 +294,10 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(version: "bad")));
+        BoardException error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(version: "bad")));
 
         // Assert
         Assert.Contains("invalid package version", error.Message, StringComparison.Ordinal);
@@ -315,10 +330,10 @@ public sealed class BoardPackageTests
             File.WriteAllText(fixture.Workspace.PathFor("plugin/package.json"), "{\"version\":3}");
         }
 
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(version: null, rids: "osx-arm64")));
+        BoardException error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(version: null, rids: "osx-arm64")));
 
         // Assert
         Assert.Contains(expected, error.Message, StringComparison.Ordinal);
@@ -330,7 +345,7 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
         var previous = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
         Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", "1234");
         try
@@ -356,13 +371,13 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
         var previous = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
         Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", value);
         try
         {
             // Act
-            var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", epoch: null)));
+            BoardException error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", epoch: null)));
 
             // Assert
             Assert.Contains("invalid SOURCE_DATE_EPOCH", error.Message, StringComparison.Ordinal);
@@ -379,7 +394,7 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
         var previous = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
         Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", null);
         try
@@ -403,10 +418,10 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", epoch: -1)));
+        BoardException error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", epoch: -1)));
 
         // Assert
         Assert.Contains("must not be negative", error.Message, StringComparison.Ordinal);
@@ -418,7 +433,7 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
         var previous = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
         Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", null);
         fixture.GitLogOutput = "not-a-number\n";
@@ -429,10 +444,10 @@ public sealed class BoardPackageTests
 
             // Assert
             Assert.Equal(0, exit);
-            using var stream = File.OpenRead(Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz"));
+            using FileStream stream = File.OpenRead(Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz"));
             using var gzip = new GZipStream(stream, CompressionMode.Decompress);
             using var reader = new TarReader(gzip);
-            var entry = reader.GetNextEntry();
+            TarEntry? entry = reader.GetNextEntry();
             Assert.NotNull(entry);
             Assert.Equal(0, entry.ModificationTime.ToUnixTimeSeconds());
         }
@@ -448,7 +463,7 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture { GitLogUnavailable = true };
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
         var previous = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
         Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", null);
         try
@@ -458,10 +473,10 @@ public sealed class BoardPackageTests
 
             // Assert
             Assert.Equal(0, exit);
-            using var stream = File.OpenRead(Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz"));
+            using FileStream stream = File.OpenRead(Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz"));
             using var gzip = new GZipStream(stream, CompressionMode.Decompress);
             using var reader = new TarReader(gzip);
-            var entry = reader.GetNextEntry();
+            TarEntry? entry = reader.GetNextEntry();
             Assert.NotNull(entry);
             Assert.Equal(0, entry.ModificationTime.ToUnixTimeSeconds());
         }
@@ -477,7 +492,7 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture { GitLogFails = true };
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
         var previous = Environment.GetEnvironmentVariable("SOURCE_DATE_EPOCH");
         Environment.SetEnvironmentVariable("SOURCE_DATE_EPOCH", null);
         try
@@ -487,10 +502,10 @@ public sealed class BoardPackageTests
 
             // Assert
             Assert.Equal(0, exit);
-            using var stream = File.OpenRead(Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz"));
+            using FileStream stream = File.OpenRead(Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz"));
             using var gzip = new GZipStream(stream, CompressionMode.Decompress);
             using var reader = new TarReader(gzip);
-            var entry = reader.GetNextEntry();
+            TarEntry? entry = reader.GetNextEntry();
             Assert.NotNull(entry);
             Assert.Equal(0, entry.ModificationTime.ToUnixTimeSeconds());
         }
@@ -508,14 +523,14 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture { GitStatusOutput = status };
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
 
         // Act
         var exit = package.Run(fixture.Options(rids: "osx-arm64"));
 
         // Assert
         Assert.Equal(0, exit);
-        var manifest = JsonNode.Parse(File.ReadAllText(fixture.ManifestPath()))!.AsObject();
+        JsonObject manifest = JsonNode.Parse(File.ReadAllText(fixture.ManifestPath()))!.AsObject();
         Assert.Equal(expected, Read(manifest["commit"]));
         Assert.Equal(mode == "dirty", expected.EndsWith("-dirty", StringComparison.Ordinal));
     }
@@ -528,14 +543,14 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture { GitHeadFails = headFails, GitHeadOutput = headOutput };
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
 
         // Act
         var exit = package.Run(fixture.Options(rids: "osx-arm64"));
 
         // Assert
         Assert.Equal(0, exit);
-        var manifest = JsonNode.Parse(File.ReadAllText(fixture.ManifestPath()))!.AsObject();
+        JsonObject manifest = JsonNode.Parse(File.ReadAllText(fixture.ManifestPath()))!.AsObject();
         Assert.False(manifest.ContainsKey("commit"));
     }
 
@@ -545,7 +560,7 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
 
         // Act
         var exit = package.Run(fixture.Options(rids: "osx-arm64", smoke: true));
@@ -563,7 +578,7 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build(hostRid: "win-x64");
+        BoardPackage package = fixture.Build(hostRid: "win-x64");
 
         // Act
         var exit = package.Run(fixture.Options(rids: "win-x64", smoke: true));
@@ -580,7 +595,7 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
         _ = package.Run(fixture.Options(rids: "osx-arm64"));
 
         // Act
@@ -602,10 +617,10 @@ public sealed class BoardPackageTests
         // Arrange
         using var fixture = new PackageFixture();
         fixture.Guard.Result = new GuardResult(3, null, "refused smoke");
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", smoke: true)));
+        BoardException error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", smoke: true)));
 
         // Assert
         Assert.Contains("refused smoke", error.Message, StringComparison.Ordinal);
@@ -620,10 +635,10 @@ public sealed class BoardPackageTests
         // Arrange
         using var fixture = new PackageFixture();
         fixture.Guard.Result = new GuardResult(3, null, null);
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", smoke: true)));
+        BoardException error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "osx-arm64", smoke: true)));
 
         // Assert
         Assert.Contains("not isolated", error.Message, StringComparison.Ordinal);
@@ -635,10 +650,10 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
 
         // Act
-        var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "linux-x64", smoke: true)));
+        BoardException error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(rids: "linux-x64", smoke: true)));
 
         // Assert
         Assert.Contains("does not contain the host runtime identifier", error.Message, StringComparison.Ordinal);
@@ -684,12 +699,124 @@ public sealed class BoardPackageTests
     {
         // Arrange
         using var fixture = new PackageFixture();
-        var package = fixture.Build();
+        BoardPackage package = fixture.Build();
         _ = package.Run(fixture.Options());
         var manifestPath = fixture.ManifestPath();
         var checksumsPath = fixture.ChecksumsPath();
         var archivePath = Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz");
-        var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+        JsonObject manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+        ApplyCorruptedPackageCase(caseName, manifest, manifestPath, checksumsPath, archivePath);
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(verify: true)));
+
+        // Assert
+        Assert.False(string.IsNullOrWhiteSpace(error.Message));
+    }
+
+    // Test kind: state-based unit test for missing publish output.
+    [Fact]
+    public void PackageFailsWhenPublishDoesNotProduceExecutable()
+    {
+        // Arrange
+        using var fixture = new PackageFixture { CreateExecutable = false };
+        BoardPackage package = fixture.Build();
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => package.Run(fixture.Options()));
+
+        // Assert
+        Assert.Contains("publish did not produce BoardPrototype", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for default output directory.
+    [Fact]
+    public void PackageUsesRepositoryDefaultOutputDirectory()
+    {
+        // Arrange
+        using var fixture = new PackageFixture();
+        BoardPackage package = fixture.Build();
+        var options = new PackageOptions("1.2.3", "osx-arm64", null, null, Verify: true, Smoke: false);
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => package.Run(options));
+
+        // Assert
+        Assert.Contains(Path.Combine(fixture.Workspace.Root, "artifacts", "board-app"), error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for smoke archive without executable.
+    [Fact]
+    public void PackageSmokeFailsWhenArchiveLacksExecutable()
+    {
+        // Arrange
+        using var fixture = new PackageFixture();
+        Directory.CreateDirectory(fixture.OutputDirectory);
+        var archivePath = Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz");
+        using (FileStream file = File.Create(archivePath))
+        using (var gzip = new GZipStream(file, CompressionLevel.Fastest))
+        using (var tar = new TarWriter(gzip, leaveOpen: false))
+        {
+            tar.WriteEntry(new UstarTarEntry(TarEntryType.RegularFile, "oc-fleet-board-1.2.3-osx-arm64/readme.txt")
+            {
+                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("readme")),
+            });
+        }
+
+        BoardPackage package = fixture.Build();
+        var artifact = new PackageArtifact(
+            "osx-arm64",
+            "macOS",
+            "arm64",
+            "tar.gz",
+            "oc-fleet-board-1.2.3-osx-arm64.tar.gz",
+            new FileInfo(archivePath).Length,
+            new string('f', 64));
+
+        // Act
+        BoardException error = Assert.Throws<BoardException>(() => package.Smoke(fixture.OutputDirectory, "1.2.3", [artifact]));
+
+        // Assert
+        Assert.Contains("does not contain BoardPrototype", error.Message, StringComparison.Ordinal);
+    }
+
+    // Test kind: state-based unit test for package artifact metadata and output.
+    [Fact]
+    public void PackageArtifactsExposeParsedManifestFields()
+    {
+        // Arrange
+        using var fixture = new PackageFixture();
+        BoardPackage package = fixture.Build();
+        _ = package.Run(fixture.Options(rids: "osx-arm64,osx-x64,win-x64"));
+
+        // Act
+        var verify = package.Run(fixture.Options(rids: "osx-arm64", verify: true));
+
+        // Assert
+        Assert.Equal(0, verify);
+        Assert.Contains("Package manifest verified: 3 artifact(s)", fixture.Output.ToString(), StringComparison.Ordinal);
+        Assert.Equal(3, fixture.PublishedRids.Count);
+    }
+
+    private static void ApplyCorruptedPackageCase(
+        string caseName,
+        JsonObject manifest,
+        string manifestPath,
+        string checksumsPath,
+        string archivePath)
+    {
+        ApplyManifestCorruptionCaseGroupA(caseName, manifest, manifestPath);
+        ApplyManifestCorruptionCaseGroupB(caseName, manifest, manifestPath);
+        ApplyManifestCorruptionCaseGroupC(caseName, manifest, manifestPath);
+        ApplyChecksumCorruptionCase(caseName, checksumsPath);
+        ApplyArtifactCorruptionCase(caseName, manifest, manifestPath, checksumsPath, archivePath);
+    }
+
+    private static void ApplyManifestCorruptionCaseGroupA(
+        string caseName,
+        JsonObject manifest,
+        string manifestPath)
+    {
         switch (caseName)
         {
             case "missing-manifest":
@@ -717,6 +844,16 @@ public sealed class BoardPackageTests
                 manifest["version"] = "9.9.9";
                 File.WriteAllText(manifestPath, manifest.ToJsonString());
                 break;
+        }
+    }
+
+    private static void ApplyManifestCorruptionCaseGroupB(
+        string caseName,
+        JsonObject manifest,
+        string manifestPath)
+    {
+        switch (caseName)
+        {
             case "artifacts-missing":
                 manifest.Remove("artifacts");
                 File.WriteAllText(manifestPath, manifest.ToJsonString());
@@ -749,6 +886,16 @@ public sealed class BoardPackageTests
                 manifest["artifacts"]![0]!["file"] = "wrong.tar.gz";
                 File.WriteAllText(manifestPath, manifest.ToJsonString());
                 break;
+        }
+    }
+
+    private static void ApplyManifestCorruptionCaseGroupC(
+        string caseName,
+        JsonObject manifest,
+        string manifestPath)
+    {
+        switch (caseName)
+        {
             case "platform":
                 manifest["artifacts"]![0]!["platform"] = "Linux";
                 File.WriteAllText(manifestPath, manifest.ToJsonString());
@@ -781,6 +928,13 @@ public sealed class BoardPackageTests
                 manifest["artifacts"]![0]!["sha256"] = "xyz";
                 File.WriteAllText(manifestPath, manifest.ToJsonString());
                 break;
+        }
+    }
+
+    private static void ApplyChecksumCorruptionCase(string caseName, string checksumsPath)
+    {
+        switch (caseName)
+        {
             case "checksum-missing-file":
                 File.Delete(checksumsPath);
                 break;
@@ -805,6 +959,18 @@ public sealed class BoardPackageTests
             case "checksum-set-mismatch":
                 File.WriteAllText(checksumsPath, "");
                 break;
+        }
+    }
+
+    private static void ApplyArtifactCorruptionCase(
+        string caseName,
+        JsonObject manifest,
+        string manifestPath,
+        string checksumsPath,
+        string archivePath)
+    {
+        switch (caseName)
+        {
             case "artifact-missing":
                 File.Delete(archivePath);
                 break;
@@ -820,95 +986,5 @@ public sealed class BoardPackageTests
                 File.WriteAllText(checksumsPath, string.Join('\n', checksum) + "\n");
                 break;
         }
-
-        // Act
-        var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options(verify: true)));
-
-        // Assert
-        Assert.False(string.IsNullOrWhiteSpace(error.Message));
-    }
-
-    // Test kind: state-based unit test for missing publish output.
-    [Fact]
-    public void PackageFailsWhenPublishDoesNotProduceExecutable()
-    {
-        // Arrange
-        using var fixture = new PackageFixture { CreateExecutable = false };
-        var package = fixture.Build();
-
-        // Act
-        var error = Assert.Throws<BoardException>(() => package.Run(fixture.Options()));
-
-        // Assert
-        Assert.Contains("publish did not produce BoardPrototype", error.Message, StringComparison.Ordinal);
-    }
-
-    // Test kind: state-based unit test for default output directory.
-    [Fact]
-    public void PackageUsesRepositoryDefaultOutputDirectory()
-    {
-        // Arrange
-        using var fixture = new PackageFixture();
-        var package = fixture.Build();
-        var options = new PackageOptions("1.2.3", "osx-arm64", null, null, Verify: true, Smoke: false);
-
-        // Act
-        var error = Assert.Throws<BoardException>(() => package.Run(options));
-
-        // Assert
-        Assert.Contains(Path.Combine(fixture.Workspace.Root, "artifacts", "board-app"), error.Message, StringComparison.Ordinal);
-    }
-
-    // Test kind: state-based unit test for smoke archive without executable.
-    [Fact]
-    public void PackageSmokeFailsWhenArchiveLacksExecutable()
-    {
-        // Arrange
-        using var fixture = new PackageFixture();
-        Directory.CreateDirectory(fixture.OutputDirectory);
-        var archivePath = Path.Combine(fixture.OutputDirectory, "oc-fleet-board-1.2.3-osx-arm64.tar.gz");
-        using (var file = File.Create(archivePath))
-        using (var gzip = new GZipStream(file, CompressionLevel.Fastest))
-        using (var tar = new TarWriter(gzip, leaveOpen: false))
-        {
-            tar.WriteEntry(new UstarTarEntry(TarEntryType.RegularFile, "oc-fleet-board-1.2.3-osx-arm64/readme.txt")
-            {
-                DataStream = new MemoryStream(Encoding.UTF8.GetBytes("readme")),
-            });
-        }
-
-        var package = fixture.Build();
-        var artifact = new PackageArtifact(
-            "osx-arm64",
-            "macOS",
-            "arm64",
-            "tar.gz",
-            "oc-fleet-board-1.2.3-osx-arm64.tar.gz",
-            new FileInfo(archivePath).Length,
-            new string('f', 64));
-
-        // Act
-        var error = Assert.Throws<BoardException>(() => package.Smoke(fixture.OutputDirectory, "1.2.3", [artifact]));
-
-        // Assert
-        Assert.Contains("does not contain BoardPrototype", error.Message, StringComparison.Ordinal);
-    }
-
-    // Test kind: state-based unit test for package artifact metadata and output.
-    [Fact]
-    public void PackageArtifactsExposeParsedManifestFields()
-    {
-        // Arrange
-        using var fixture = new PackageFixture();
-        var package = fixture.Build();
-        _ = package.Run(fixture.Options(rids: "osx-arm64,osx-x64,win-x64"));
-
-        // Act
-        var verify = package.Run(fixture.Options(rids: "osx-arm64", verify: true));
-
-        // Assert
-        Assert.Equal(0, verify);
-        Assert.Contains("Package manifest verified: 3 artifact(s)", fixture.Output.ToString(), StringComparison.Ordinal);
-        Assert.Equal(3, fixture.PublishedRids.Count);
     }
 }

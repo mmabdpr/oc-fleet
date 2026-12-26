@@ -32,7 +32,7 @@ public sealed class AgentScriptsTests
     {
         // Arrange
         // Act
-        var paths = (
+        (string Directory, string Socket, string Ready, string Pid, string Log, string Temp) paths = (
             Directory: AgentScripts.ChannelDirectory("run-1"),
             Socket: AgentScripts.SocketPath("run-1"),
             Ready: AgentScripts.ReadyPath("run-1"),
@@ -179,7 +179,7 @@ public sealed class AgentScriptsTests
 
             // Assert
             Assert.Equal(0, exit);
-            var mode = File.GetUnixFileMode(channelRoot);
+            UnixFileMode mode = File.GetUnixFileMode(channelRoot);
             Assert.Equal(
                 UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
                 | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
@@ -194,7 +194,7 @@ public sealed class AgentScriptsTests
 
     // Test kind: true external-boundary test that the agent never runs when registration fails.
     [Fact]
-    public void LaunchFailsAndNeverRunsTheAgentWhenTheProcessIdCannotBeRegistered()
+    public async Task LaunchFailsAndNeverRunsTheAgentWhenTheProcessIdCannotBeRegistered()
     {
         if (OperatingSystem.IsWindows())
         {
@@ -214,7 +214,7 @@ public sealed class AgentScriptsTests
 
         // Assert
         Assert.NotEqual(0, exit);
-        Thread.Sleep(300);
+        await Task.Delay(300);
         Assert.False(File.Exists(ran));
         Assert.False(File.Exists(paths.Pid));
     }
@@ -327,7 +327,7 @@ public sealed class AgentScriptsTests
         // Arrange
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
-        using var unrelated = StartShell("exec sleep 30");
+        using Process unrelated = StartShell("exec sleep 30");
         File.WriteAllText(paths.Pid, unrelated.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
         try
         {
@@ -359,8 +359,8 @@ public sealed class AgentScriptsTests
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
         var padding = new string('x', 400);
-        using var agent = StartShell($"exec sh -c 'while :; do sleep 1; done' agent {padding} {Marker}");
-        File.WriteAllText(paths.Pid, Pid(agent));
+        using Process agent = StartShell($"exec sh -c 'while :; do sleep 1; done' agent {padding} {Marker}");
+        File.WriteAllText(paths.Pid, ProcessId(agent));
         try
         {
             // Act
@@ -393,8 +393,8 @@ public sealed class AgentScriptsTests
         // Arrange
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
-        using var agent = StartIdleProcess();
-        File.WriteAllText(paths.Pid, Pid(agent));
+        using Process agent = StartIdleProcess();
+        File.WriteAllText(paths.Pid, ProcessId(agent));
         try
         {
             // Act
@@ -446,8 +446,8 @@ public sealed class AgentScriptsTests
         // Arrange
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
-        using var stubborn = StartIdleProcess("trap '' TERM; ");
-        File.WriteAllText(paths.Pid, Pid(stubborn));
+        using Process stubborn = StartIdleProcess("trap '' TERM; ");
+        File.WriteAllText(paths.Pid, ProcessId(stubborn));
         var counter = state.PathFor("probe-count");
         var fakeProbe = $"ps() {{ n=$(cat '{counter}' 2>/dev/null || echo 0); echo $((n+1)) > '{counter}'; "
             + $"if [ \"$n\" -lt 1 ]; then echo \"agent {Marker}\"; else echo unrelated; fi; }}; ";
@@ -480,8 +480,8 @@ public sealed class AgentScriptsTests
         // Arrange
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
-        using var agent = StartIdleProcess("trap '' TERM; ");
-        File.WriteAllText(paths.Pid, Pid(agent));
+        using Process agent = StartIdleProcess("trap '' TERM; ");
+        File.WriteAllText(paths.Pid, ProcessId(agent));
         var counter = state.PathFor("probe-count");
         var fakeProbe = $"ps() {{ n=$(cat '{counter}' 2>/dev/null || echo 0); echo $((n+1)) > '{counter}'; "
             + $"if [ \"$n\" -lt 1 ]; then echo \"agent {Marker}\"; else return 7; fi; }}; ";
@@ -626,7 +626,7 @@ public sealed class AgentScriptsTests
         using var state = new TestWorkspace();
         var paths = new ScriptPaths(state.Root);
         File.WriteAllText(paths.Socket, string.Empty);
-        using var agent = StartIdleProcess($": --run {Marker}; ");
+        using Process agent = StartIdleProcess($": --run {Marker}; ");
         try
         {
             // Act
@@ -697,7 +697,7 @@ public sealed class AgentScriptsTests
         Process.Start(new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", script } })
             ?? throw new InvalidOperationException("the shell process did not start");
 
-    private static string Pid(Process process) =>
+    private static string ProcessId(Process process) =>
         process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private string Launch(ScriptPaths paths, string agentBody, string? marker = null)
@@ -734,12 +734,12 @@ public sealed class AgentScriptsTests
         var script = AgentScripts.ReadLogTail(log);
 
         // Act
-        var (exit, output) = RunShellCapturing(script);
+        (int Exit, string Output) captured = RunShellCapturing(script);
 
         // Assert
-        Assert.Equal(0, exit);
-        Assert.Equal(AgentScripts.LogTailBytes, output.Length);
-        Assert.EndsWith("TAIL-MARK", output, StringComparison.Ordinal);
+        Assert.Equal(0, captured.Exit);
+        Assert.Equal(AgentScripts.LogTailBytes, captured.Output.Length);
+        Assert.EndsWith("TAIL-MARK", captured.Output, StringComparison.Ordinal);
     }
 
     // Test kind: true external-boundary test of the missing-log contract.
@@ -756,11 +756,11 @@ public sealed class AgentScriptsTests
         var script = AgentScripts.ReadLogTail(state.PathFor("absent.log"));
 
         // Act
-        var (exit, output) = RunShellCapturing(script);
+        (int Exit, string Output) captured = RunShellCapturing(script);
 
         // Assert
-        Assert.Equal(1, exit);
-        Assert.Equal(string.Empty, output);
+        Assert.Equal(1, captured.Exit);
+        Assert.Equal(string.Empty, captured.Output);
     }
 
     private static (int Exit, string Output) RunShellCapturing(string script)
@@ -768,7 +768,7 @@ public sealed class AgentScriptsTests
         var info = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
         info.ArgumentList.Add("-c");
         info.ArgumentList.Add(script);
-        using var process = Process.Start(info)
+        using Process process = Process.Start(info)
             ?? throw new InvalidOperationException("the shell process did not start");
         var output = process.StandardOutput.ReadToEnd();
         process.StandardError.ReadToEnd();
@@ -781,7 +781,7 @@ public sealed class AgentScriptsTests
         var info = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
         info.ArgumentList.Add("-c");
         info.ArgumentList.Add(script);
-        using var process = Process.Start(info)
+        using Process process = Process.Start(info)
             ?? throw new InvalidOperationException("the shell process did not start");
         process.StandardOutput.ReadToEnd();
         process.StandardError.ReadToEnd();
