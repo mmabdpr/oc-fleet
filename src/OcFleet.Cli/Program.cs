@@ -27,27 +27,29 @@ internal sealed class CliHost(
     IBackupQueryPort backupQueries,
     IBackupCommandPort backupCommands)
 {
-    private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> ValueOptions =
+    [
+        with(StringComparer.Ordinal),
         "root", "base-branch", "wip", "dep", "parent", "accept", "touches", "size",
         "risk", "priority", "iteration", "review", "verify", "body", "status", "limit",
         "format", "write", "owner", "session", "lease", "minutes", "note", "next",
         "summary", "head", "evidence", "test", "family", "model", "verdict",
         "findings", "degraded-review", "task", "reason", "text", "why", "max-age", "for-review",
-    };
+    ];
 
-    private static readonly HashSet<string> FlagOptions = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> FlagOptions =
+    [
+        with(StringComparer.Ordinal),
         "json", "force", "ready", "no-ready", "reviews", "auto", "promote",
         "no-promote", "no-conflict-tasks", "dry-run", "irreversible", "list",
         "refresh", "help", "version", "no-extend", "include-config", "replace", "verify-only",
-    };
+    ];
 
     internal int Run(string[] args)
     {
         try
         {
-            var parsed = Parse(args);
+            Parsed parsed = Parse(args);
             if (parsed.GetFlag("version"))
             {
                 console.WriteLine($"fleetctl {Program.Version}");
@@ -120,7 +122,7 @@ internal sealed class CliHost(
         var root = parsed.Get("root") is { } explicitRoot
             ? Path.GetFullPath(FleetRoot.ExpandHome(explicitRoot))
             : Path.GetFullPath(environment.CurrentDirectory);
-        var result = initializer.Initialize(
+        InitResult result = initializer.Initialize(
             root,
             parsed.Get("base-branch"),
             parsed.GetInt("wip"),
@@ -135,8 +137,8 @@ internal sealed class CliHost(
 
     private int Add(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var task = board.AddTask(new AddTaskRequest
+        IBoard board = OpenBoard(parsed);
+        FleetTask task = board.AddTask(new AddTaskRequest
         {
             Title = parsed.Positional(0, "title"),
             Body = parsed.Get("body") ?? string.Empty,
@@ -160,7 +162,7 @@ internal sealed class CliHost(
 
     private int Refine(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
+        IBoard board = OpenBoard(parsed);
         var id = parsed.Positional(0, "id");
         var changes = new UpdateTaskRequest
         {
@@ -174,24 +176,24 @@ internal sealed class CliHost(
             VerifyRequired = parsed.GetInt("verify") is { } verify ? verify != 0 : null,
             Body = parsed.Get("body"),
         };
-        var task = board.Refine(id, !parsed.GetFlag("no-ready"), changes: changes);
+        FleetTask task = board.Refine(id, !parsed.GetFlag("no-ready"), changes: changes);
         Emit(parsed, task, TaskHuman(task));
         return 0;
     }
 
     private int Dependency(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var task = board.AddDependency(parsed.Positional(0, "id"), parsed.Positional(1, "depends_on"));
+        IBoard board = OpenBoard(parsed);
+        FleetTask task = board.AddDependency(parsed.Positional(0, "id"), parsed.Positional(1, "depends_on"));
         Emit(parsed, task, $"{task.Id} now depends on {parsed.Positional(1, "depends_on")}");
         return 0;
     }
 
     private int List(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
+        IBoard board = OpenBoard(parsed);
         TaskStatus? status = parsed.Get("status") is { } value ? FleetValues.ParseStatus(value) : null;
-        var tasks = board.ListTasks(status, parsed.GetFlag("ready"), parsed.GetInt("limit"));
+        IReadOnlyList<FleetTask> tasks = board.ListTasks(status, parsed.GetFlag("ready"), parsed.GetInt("limit"));
         if (parsed.GetFlag("json"))
         {
             EmitJson(tasks);
@@ -208,16 +210,16 @@ internal sealed class CliHost(
 
     private int Show(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
+        IBoard board = OpenBoard(parsed);
         var reviews = parsed.GetFlag("reviews");
-        var task = board.GetTask(parsed.Positional(0, "id"), reviews);
+        FleetTask task = board.GetTask(parsed.Positional(0, "id"), reviews);
         Emit(parsed, task, TaskHuman(task, reviews));
         return 0;
     }
 
     private int Board(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
+        IBoard board = OpenBoard(parsed);
         var text = board.Render(parsed.Get("format") ?? "text");
         if (parsed.Get("write") is { } write)
         {
@@ -238,8 +240,8 @@ internal sealed class CliHost(
 
     private int ClaimNext(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var task = board.ClaimNext(
+        IBoard board = OpenBoard(parsed);
+        FleetTask? task = board.ClaimNext(
             parsed.Get("owner") ?? "fleet-worker",
             parsed.Get("session"),
             parsed.GetInt("lease"));
@@ -258,8 +260,8 @@ internal sealed class CliHost(
 
     private int Claim(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var task = board.ClaimTask(
+        IBoard board = OpenBoard(parsed);
+        FleetTask task = board.ClaimTask(
             parsed.Positional(0, "id"),
             parsed.Get("owner") ?? "fleet-worker",
             parsed.Get("session"),
@@ -270,8 +272,8 @@ internal sealed class CliHost(
 
     private int Attach(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var task = board.AttachSession(
+        IBoard board = OpenBoard(parsed);
+        FleetTask task = board.AttachSession(
             parsed.Positional(0, "id"),
             parsed.Required("session"));
         Emit(parsed, task, $"attached {parsed.Required("session")} to {task.Id}");
@@ -280,16 +282,16 @@ internal sealed class CliHost(
 
     private int Heartbeat(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var task = board.Heartbeat(parsed.Positional(0, "id"), parsed.GetInt("minutes"));
+        IBoard board = OpenBoard(parsed);
+        FleetTask task = board.Heartbeat(parsed.Positional(0, "id"), parsed.GetInt("minutes"));
         Emit(parsed, task, $"{task.Id} lease until {task.LeaseUntil}");
         return 0;
     }
 
     private int Checkpoint(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var task = board.Checkpoint(
+        IBoard board = OpenBoard(parsed);
+        FleetTask task = board.Checkpoint(
             parsed.Positional(0, "id"),
             parsed.Required("note"),
             parsed.Get("next") ?? string.Empty,
@@ -300,17 +302,17 @@ internal sealed class CliHost(
 
     private int Handoff(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
+        IBoard board = OpenBoard(parsed);
         var next = parsed.Required("next");
-        var task = board.Handoff(parsed.Positional(0, "id"), parsed.Required("note"), next);
+        FleetTask task = board.Handoff(parsed.Positional(0, "id"), parsed.Required("note"), next);
         Emit(parsed, task, $"{task.Id} handed off; next: {next}");
         return 0;
     }
 
     private int Submit(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var task = board.Submit(
+        IBoard board = OpenBoard(parsed);
+        FleetTask task = board.Submit(
             parsed.Positional(0, "id"),
             parsed.Get("summary") ?? string.Empty,
             parsed.Get("head"),
@@ -322,9 +324,9 @@ internal sealed class CliHost(
 
     private int Review(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var verdict = FleetValues.ParseVerdict(parsed.Required("verdict"));
-        var task = board.RecordReview(
+        IBoard board = OpenBoard(parsed);
+        ReviewVerdict verdict = FleetValues.ParseVerdict(parsed.Required("verdict"));
+        FleetTask task = board.RecordReview(
             parsed.Positional(0, "id"),
             parsed.Required("family"),
             verdict,
@@ -341,9 +343,9 @@ internal sealed class CliHost(
 
     private int Verify(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var status = FleetValues.ParseVerification(parsed.Required("status"));
-        var task = board.RecordVerification(
+        IBoard board = OpenBoard(parsed);
+        VerificationStatus status = FleetValues.ParseVerification(parsed.Required("status"));
+        FleetTask task = board.RecordVerification(
             parsed.Positional(0, "id"),
             status,
             parsed.Get("evidence") ?? string.Empty,
@@ -354,8 +356,8 @@ internal sealed class CliHost(
 
     private int Finish(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var task = board.Finish(
+        IBoard board = OpenBoard(parsed);
+        FleetTask task = board.Finish(
             parsed.Positional(0, "id"),
             parsed.Get("summary") ?? string.Empty,
             parsed.Get("degraded-review"),
@@ -366,13 +368,17 @@ internal sealed class CliHost(
 
     private int Integrate(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        bool? promote = parsed.GetFlag("no-promote")
-            ? false
-            : parsed.GetFlag("promote")
-                ? true
-                : null;
-        var result = board.Integrate(
+        IBoard board = OpenBoard(parsed);
+        bool? promote = null;
+        if (parsed.GetFlag("no-promote"))
+        {
+            promote = false;
+        }
+        else if (parsed.GetFlag("promote"))
+        {
+            promote = true;
+        }
+        IntegrationResult result = board.Integrate(
             parsed.GetMany("task"),
             parsed.GetFlag("auto"),
             parsed.Get("test"),
@@ -407,51 +413,51 @@ internal sealed class CliHost(
 
     private int GarbageCollect(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var result = board.GarbageCollect(parsed.GetFlag("force"), parsed.GetFlag("dry-run"));
+        IBoard board = OpenBoard(parsed);
+        GcResult result = board.GarbageCollect(parsed.GetFlag("force"), parsed.GetFlag("dry-run"));
         Emit(parsed, result, $"removed {result.Removed.Count} worktree(s), skipped {result.Skipped.Count}");
         return 0;
     }
 
     private int Block(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
+        IBoard board = OpenBoard(parsed);
         var reason = parsed.Required("reason");
-        var task = board.BlockTask(parsed.Positional(0, "id"), reason);
+        FleetTask task = board.BlockTask(parsed.Positional(0, "id"), reason);
         Emit(parsed, task, $"{task.Id} blocked: {reason}");
         return 0;
     }
 
     private int Unblock(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var task = board.Unblock(parsed.Positional(0, "id"));
+        IBoard board = OpenBoard(parsed);
+        FleetTask task = board.Unblock(parsed.Positional(0, "id"));
         Emit(parsed, task, $"{task.Id} ready");
         return 0;
     }
 
     private int Retry(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var task = board.Retry(parsed.Positional(0, "id"));
+        IBoard board = OpenBoard(parsed);
+        FleetTask task = board.Retry(parsed.Positional(0, "id"));
         Emit(parsed, task, $"{task.Id} retry scheduled");
         return 0;
     }
 
     private int Recover(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var recovered = board.Recover();
+        IBoard board = OpenBoard(parsed);
+        IReadOnlyList<RecoveredTask> recovered = board.Recover();
         Emit(parsed, new { recovered }, $"recovered {recovered.Count} task(s)");
         return 0;
     }
 
     private int Assume(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
+        IBoard board = OpenBoard(parsed);
         if (parsed.GetFlag("list"))
         {
-            var assumptions = board.ListAssumptions();
+            IReadOnlyList<AssumptionRecord> assumptions = board.ListAssumptions();
             Emit(
                 parsed,
                 assumptions,
@@ -462,7 +468,7 @@ internal sealed class CliHost(
             return 0;
         }
 
-        var assumption = board.AddAssumption(
+        AssumptionRecord assumption = board.AddAssumption(
             parsed.Get("text") ?? string.Empty,
             parsed.Get("why") ?? string.Empty,
             parsed.Get("task"),
@@ -473,8 +479,8 @@ internal sealed class CliHost(
 
     private int Stats(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var stats = board.Stats();
+        IBoard board = OpenBoard(parsed);
+        StatsResult stats = board.Stats();
         Emit(parsed, stats, JsonSerializer.Serialize(stats, FleetJson.Options));
         return 0;
     }
@@ -482,7 +488,7 @@ internal sealed class CliHost(
     private int Quota(Parsed parsed)
     {
         var root = roots.Find(parsed.Get("root"));
-        var plan = quota.Probe(root, parsed.GetFlag("refresh"), parsed.GetInt("max-age"));
+        QuotaPlan plan = quota.Probe(root, parsed.GetFlag("refresh"), parsed.GetInt("max-age"));
         if (parsed.GetInt("for-review") is { } count)
         {
             plan = plan with { Selected = quota.PickReviewers(plan, count) };
@@ -512,23 +518,31 @@ internal sealed class CliHost(
 
     private int Status(Parsed parsed)
     {
-        var board = OpenBoard(parsed);
-        var status = board.StatusSummary();
+        IBoard board = OpenBoard(parsed);
+        BoardStatus status = board.StatusSummary();
         Emit(parsed, status, StatusHuman(status));
         return 0;
     }
 
     private int Doctor(Parsed parsed)
     {
-        var root = parsed.Get("root") is { } explicitRoot
-            ? roots.Find(explicitRoot)
-            : environment.DirectoryExists(Path.Combine(environment.CurrentDirectory, FleetRoot.FleetDir))
-                ? Path.GetFullPath(environment.CurrentDirectory)
-                : environment.CurrentDirectory;
+        string root;
+        if (parsed.Get("root") is { } explicitRoot)
+        {
+            root = roots.Find(explicitRoot);
+        }
+        else if (environment.DirectoryExists(Path.Combine(environment.CurrentDirectory, FleetRoot.FleetDir)))
+        {
+            root = Path.GetFullPath(environment.CurrentDirectory);
+        }
+        else
+        {
+            root = environment.CurrentDirectory;
+        }
         var opencodePath = doctor.Which("opencode");
         var agentPath = Path.Combine(ConfigDir(), "agents", "fleet.md");
-        var checks = new List<DoctorCheck>
-        {
+        List<DoctorCheck> checks =
+        [
             new()
             {
                 Check = "git",
@@ -552,11 +566,11 @@ internal sealed class CliHost(
                 Ok = doctor.FileExists(agentPath),
                 Path = agentPath,
             },
-        };
+        ];
         checks.Add(WorkerShellCheck(ConfigDir()));
         if (doctor.HasBoard(root))
         {
-            var config = doctor.LoadConfig(root);
+            FleetConfig config = doctor.LoadConfig(root);
             var worktree = Path.Combine(root, config.WorktreeDir);
             checks.Add(new DoctorCheck
             {
@@ -564,7 +578,7 @@ internal sealed class CliHost(
                 Ok = environment.DirectoryExists(Path.GetDirectoryName(worktree)),
                 Path = worktree,
             });
-            var capacity = doctor.PlanCapacity(root, config);
+            CapacityPlan capacity = doctor.PlanCapacity(root, config);
             checks.Add(new DoctorCheck
             {
                 Check = "capacity",
@@ -588,8 +602,8 @@ internal sealed class CliHost(
 
     private DoctorCheck WorkerShellCheck(string configDirectory)
     {
-        var global = doctor.ReadGlobalRules(configDirectory);
-        var worker = doctor.ReadWorkerRules(configDirectory);
+        ShellRulesRead global = doctor.ReadGlobalRules(configDirectory);
+        ShellRulesRead worker = doctor.ReadWorkerRules(configDirectory);
         var failure = global.Error ?? worker.Error;
         if (failure is not null)
         {
@@ -624,7 +638,7 @@ internal sealed class CliHost(
     {
         var archive = parsed.Positional(0, "archive");
         var root = roots.Find(parsed.Get("root"));
-        var result = backupQueries.Export(root, archive, parsed.GetFlag("include-config"));
+        ExportFleetResult result = backupQueries.Export(root, archive, parsed.GetFlag("include-config"));
         Emit(parsed, result, BackupHuman("exported", result.Archive, result.Entries.Count, result.Warnings));
         return 0;
     }
@@ -634,7 +648,7 @@ internal sealed class CliHost(
         var archive = parsed.Positional(0, "archive");
         if (parsed.GetFlag("verify-only"))
         {
-            var verification = backupQueries.Verify(archive);
+            VerifyFleetResult verification = backupQueries.Verify(archive);
             Emit(parsed, verification, VerifyHuman(verification));
             return 0;
         }
@@ -642,7 +656,7 @@ internal sealed class CliHost(
         var root = parsed.Get("root") is { } explicitRoot
             ? Path.GetFullPath(FleetRoot.ExpandHome(explicitRoot))
             : Path.GetFullPath(environment.CurrentDirectory);
-        var result = parsed.GetFlag("replace")
+        ImportFleetResult result = parsed.GetFlag("replace")
             ? backupCommands.Replace(root, archive)
             : backupCommands.Import(root, archive);
         Emit(parsed, result, BackupHuman("imported", result.Archive, result.Entries.Count, result.Warnings));
@@ -699,6 +713,17 @@ internal sealed class CliHost(
             $"reviews: {task.Approvals}/{task.ReviewCount}  verified: {task.Verified}  "
             + $"attempts: {task.Attempts}",
         };
+        AppendTaskDetails(lines, task);
+        if (reviews)
+        {
+            AppendReviewDetails(lines, task);
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private static void AppendTaskDetails(List<string> lines, FleetTask task)
+    {
         if (!string.IsNullOrWhiteSpace(task.Acceptance))
         {
             lines.Add("acceptance:\n" + task.Acceptance);
@@ -738,25 +763,23 @@ internal sealed class CliHost(
         {
             lines.Add("checkpoint:" + task.Checkpoint.TrimEnd());
         }
+    }
 
-        if (reviews)
+    private static void AppendReviewDetails(List<string> lines, FleetTask task)
+    {
+        foreach (ReviewRecord review in task.Reviews ?? [])
         {
-            foreach (var review in task.Reviews ?? [])
-            {
-                lines.Add(
-                    $"review {review.Id}: {review.Verdict.ToDb()} by {review.ModelFamily} "
-                    + $"({(string.IsNullOrWhiteSpace(review.Summary) ? "no summary" : review.Summary)})");
-            }
-
-            foreach (var verification in task.Verifications ?? [])
-            {
-                lines.Add(
-                    $"verify {verification.Id}: {verification.Status.ToDb()} "
-                    + $"({FleetValues.Shorten(verification.Evidence, 200)})");
-            }
+            lines.Add(
+                $"review {review.Id}: {review.Verdict.ToDb()} by {review.ModelFamily} "
+                + $"({(string.IsNullOrWhiteSpace(review.Summary) ? "no summary" : review.Summary)})");
         }
 
-        return string.Join(Environment.NewLine, lines);
+        foreach (VerificationRecord verification in task.Verifications ?? [])
+        {
+            lines.Add(
+                $"verify {verification.Id}: {verification.Status.ToDb()} "
+                + $"({FleetValues.Shorten(verification.Evidence, 200)})");
+        }
     }
 
     private static string StatusHuman(BoardStatus status)
@@ -775,7 +798,7 @@ internal sealed class CliHost(
             lines.Add("reasons: " + string.Join("; ", status.Reasons));
         }
 
-        foreach (var task in status.InFlight)
+        foreach (InFlightTask task in status.InFlight)
         {
             lines.Add(
                 $"  doing {task.Id} [{task.Size.ToDb()}]  {task.Title}  owner={task.Owner ?? "-"}  "
@@ -805,12 +828,13 @@ internal sealed class CliHost(
         var options = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
         var positionals = new List<string>();
         string? command = null;
-        for (var index = 0; index < args.Length; index++)
+        var index = 0;
+        while (index < args.Length)
         {
-            var arg = args[index];
+            var arg = args[index++];
             if (arg == "--")
             {
-                positionals.AddRange(args[(index + 1)..]);
+                positionals.AddRange(args[index..]);
                 break;
             }
 
@@ -828,36 +852,54 @@ internal sealed class CliHost(
                 continue;
             }
 
-            var equal = arg.IndexOf('=', StringComparison.Ordinal);
-            var name = equal >= 0 ? arg[2..equal] : arg[2..];
-            string? value = null;
-            if (equal >= 0)
+            ParseEntry entry = ReadEntry(arg, args, index);
+            if (entry.ConsumesNext)
             {
-                value = arg[(equal + 1)..];
-            }
-            else if (ValueOptions.Contains(name)
-                     && index + 1 < args.Length
-                     && !args[index + 1].StartsWith("--", StringComparison.Ordinal))
-            {
-                value = args[++index];
+                index++;
             }
 
-            if (!ValueOptions.Contains(name) && !FlagOptions.Contains(name))
-            {
-                throw new FleetException($"unknown option --{name}", "usage");
-            }
-
-            if (!options.TryGetValue(name, out var values))
-            {
-                values = [];
-                options[name] = values;
-            }
-
-            values.Add(value ?? "true");
+            AddOption(options, entry.Name, entry.Value);
         }
 
         return new Parsed(command, options, positionals);
     }
+
+    private static ParseEntry ReadEntry(string arg, string[] args, int index)
+    {
+        var equal = arg.IndexOf('=', StringComparison.Ordinal);
+        var name = equal >= 0 ? arg[2..equal] : arg[2..];
+        if (equal >= 0)
+        {
+            return new ParseEntry(name, arg[(equal + 1)..], false);
+        }
+
+        if (ValueOptions.Contains(name)
+            && index < args.Length
+            && !args[index].StartsWith("--", StringComparison.Ordinal))
+        {
+            return new ParseEntry(name, args[index], true);
+        }
+
+        return new ParseEntry(name, null, false);
+    }
+
+    private static void AddOption(Dictionary<string, List<string?>> options, string name, string? value)
+    {
+        if (!ValueOptions.Contains(name) && !FlagOptions.Contains(name))
+        {
+            throw new FleetException($"unknown option --{name}", "usage");
+        }
+
+        if (!options.TryGetValue(name, out List<string?>? values))
+        {
+            values = [];
+            options[name] = values;
+        }
+
+        values.Add(value ?? "true");
+    }
+
+    private readonly record struct ParseEntry(string Name, string? Value, bool ConsumesNext);
 
     private void PrintHelp() =>
         console.WriteLine(
@@ -893,7 +935,7 @@ internal sealed class CliHost(
                 : throw new FleetException($"missing {name}", "usage");
 
         public string? Get(string name) =>
-            options.TryGetValue(name, out var values) ? values[^1] : null;
+            options.TryGetValue(name, out List<string?>? values) ? values[^1] : null;
 
         public string Required(string name) =>
             Get(name) ?? throw new FleetException($"missing --{name}", "usage");
@@ -913,7 +955,7 @@ internal sealed class CliHost(
 
         public string[]? GetMany(string name)
         {
-            if (!options.TryGetValue(name, out var values))
+            if (!options.TryGetValue(name, out List<string?>? values))
             {
                 return null;
             }
@@ -980,7 +1022,7 @@ internal sealed class FleetBoardSource(IRootLocator roots, OcFleet.Core.IBoardSo
 {
     public IBoard Open(string? explicitRoot)
     {
-        var board = boards.Open(roots.Find(explicitRoot));
+        FleetBoard board = boards.Open(roots.Find(explicitRoot));
         var queries = new BoardQueryHandler(new FleetBoardReadAdapter(board));
         var commands = new BoardCommandHandler(
             new VisualEvidenceBoardWritePort(
