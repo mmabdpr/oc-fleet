@@ -6,13 +6,13 @@
  * command, which is the only writer of the fleet config; this module never
  * touches the config file itself. Model names exist only at runtime.
  */
+import { loopRestartToast, type LoopRestartReply } from "./loop-restart.ts"
 import type { ActionApi, SelectOption } from "./ui-actions.ts"
 
 /** Roles that accept an effort level; every role accepts a model. */
 export const EFFORT_ROLES: readonly string[] = ["primary", "secondary", "fallback", "architect"]
 
 const OTHER_MODEL = "__other__"
-const CLEAR_EFFORT = "__default__"
 
 export type SettingsConflict = { role?: string; model?: string; source_path?: string }
 
@@ -129,15 +129,27 @@ async function pickModel(api: ActionApi, state: SettingsState, role: SettingsSta
 }
 
 async function pickEffort(api: ActionApi, state: SettingsState, role: SettingsState["roles"][number]) {
-    const choice = await api.select(
+    return api.select(
         `Effort for ${role.role}`,
-        [
-            ...state.effortLevels.map((value) => ({ value, title: value })),
-            { value: CLEAR_EFFORT, title: "Default", description: "Use the role's built-in effort" },
-        ],
-        role.effort ?? CLEAR_EFFORT,
+        state.effortLevels.map((value) => ({ value, title: value })),
+        role.effort ?? undefined,
     )
-    return choice === CLEAR_EFFORT ? "" : choice
+}
+
+type FailureReply = { error?: unknown; action?: unknown; next_step?: unknown }
+
+function replyRecord<T>(value: unknown): T | undefined {
+    return typeof value === "object" && value !== null ? (value as T) : undefined
+}
+
+function failureText(label: string, reply: FailureReply | undefined): string {
+    const record = reply ?? {}
+    const error = typeof record.error === "string" ? record.error : ""
+    const action = typeof record.action === "string" ? record.action : ""
+    const detail = error || action || "unknown error"
+    const nextStep = typeof record.next_step === "string" ? record.next_step : ""
+    const next = nextStep ? ` ${nextStep}` : ""
+    return `${label}: ${detail}.${next}`
 }
 
 /** Save through the port once; a rejection shows the engine reason and changes nothing. */
@@ -163,7 +175,18 @@ export async function offerRecovery(api: ActionApi, port: SettingsPort, hint: st
     )
     if (!apply) return
     try {
-        await port.recover()
+        const reply = replyRecord<{ ok?: boolean; action?: string; error?: string; next_step?: string }>(
+            await port.recover(),
+        )
+        if (!reply || reply.ok !== true) {
+            api.toast(failureText("Loop recovery failed", reply), "error")
+            return
+        }
+        if (reply.action === "no-live-session") {
+            const nextStep = typeof reply.next_step === "string" ? reply.next_step : ""
+            api.toast(nextStep || "No live Fleet loop session.", "info")
+            return
+        }
         api.toast("Loop recovered", "success")
     } catch (error) {
         api.toast(`Loop recovery failed: ${reason(error)}`, "error")
@@ -198,8 +221,13 @@ export async function settingsMenu(api: ActionApi, port: SettingsPort): Promise<
         if (choice === "restart") {
             if (!(await api.confirm("Restart loop", "Replace the live Fleet loop with a fresh one?"))) continue
             try {
-                await port.restart()
-                api.toast("Loop restarted", "success")
+                const reply = replyRecord<LoopRestartReply>(await port.restart())
+                if (!reply || reply.ok !== true) {
+                    api.toast(failureText("Loop restart failed", reply), "error")
+                    continue
+                }
+                const toast = loopRestartToast(reply)
+                api.toast(toast.text, toast.variant === "default" ? "info" : toast.variant)
             } catch (error) {
                 api.toast(`Loop restart failed: ${reason(error)}`, "error")
             }

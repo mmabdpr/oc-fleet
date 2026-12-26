@@ -65,7 +65,17 @@ function recordingApi(script: Script = {}) {
     return { api, selects, toasts, confirms, calls }
 }
 
-function recordingPort(options: { views?: SettingsView[]; saveError?: unknown; loadError?: unknown } = {}) {
+function recordingPort(
+    options: {
+        views?: SettingsView[]
+        saveError?: unknown
+        loadError?: unknown
+        recoverReply?: unknown
+        restartReply?: unknown
+        recoverError?: unknown
+        restartError?: unknown
+    } = {},
+) {
     const events: string[] = []
     const saves: SettingsSelection[] = []
     let loads = 0
@@ -83,11 +93,13 @@ function recordingPort(options: { views?: SettingsView[]; saveError?: unknown; l
         },
         async recover() {
             events.push("recover")
-            if (options.saveError === "recover") throw new Error("busy")
+            if (options.recoverError) throw options.recoverError
+            return options.recoverReply
         },
         async restart() {
             events.push("restart")
-            if (options.saveError === "restart") throw new Error("busy")
+            if (options.restartError) throw options.restartError
+            return options.restartReply
         },
     }
     return { port, events, saves }
@@ -257,10 +269,10 @@ test("a dismissed typed model or model dropdown saves nothing", async () => {
     assert.deepEqual(saves, [])
 })
 
-test("effort roles choose between model and effort and save the effort level", async () => {
+test("effort roles choose between model and effort, offer no Default option, and save the effort level", async () => {
     // Arrange
     const { api, selects } = recordingApi({ selects: ["role:primary", "effort", "low", undefined] })
-    const { port, saves } = recordingPort()
+    const { port, saves } = recordingPort({ views: [VIEW, { ...VIEW, needs_recovery: false }] })
 
     // Act
     await settingsMenu(api, port)
@@ -269,22 +281,30 @@ test("effort roles choose between model and effort and save the effort level", a
     assert.deepEqual(saves, [{ efforts: { primary: "low" } }])
     assert.deepEqual(
         selects[2].options.map((option) => option.value),
-        ["low", "high", "__default__"],
+        ["low", "high"],
+    )
+    assert.deepEqual(
+        selects[2].options.map((option) => option.title),
+        ["low", "high"],
     )
     assert.equal(selects[2].current, "high")
 })
 
-test("choosing the default effort clears it and a missing effort offers default", async () => {
+test("a role without an effort pin offers only effort levels and preselects nothing", async () => {
     // Arrange
-    const { api, selects } = recordingApi({ selects: ["role:architect", "effort", "__default__", undefined] })
+    const { api, selects } = recordingApi({ selects: ["role:architect", "effort", "low", undefined] })
     const { port, saves } = recordingPort()
 
     // Act
     await settingsMenu(api, port)
 
     // Assert
-    assert.deepEqual(saves, [{ efforts: { architect: "" } }])
-    assert.equal(selects[2].current, "__default__")
+    assert.equal(selects[2].current, undefined)
+    assert.deepEqual(
+        selects[2].options.map((option) => option.value),
+        ["low", "high"],
+    )
+    assert.deepEqual(saves, [{ efforts: { architect: "low" } }])
 })
 
 test("dismissed effort or field dropdowns save nothing", async () => {
@@ -346,7 +366,14 @@ test("a save that leaves the loop stale offers recovery and applies it on confir
         selects: ["role:worker", "p/a-model", undefined],
         confirms: [true],
     })
-    const { port, events } = recordingPort({ views: [VIEW, RECOVERY_VIEW] })
+    const { port, events } = recordingPort({
+        views: [VIEW, RECOVERY_VIEW],
+        recoverReply: {
+            ok: true,
+            action: "retargeted",
+            next_step: "The live loop session now uses the configured model.",
+        },
+    })
 
     // Act
     await settingsMenu(api, port)
@@ -372,10 +399,10 @@ test("declining recovery leaves the loop untouched", async () => {
     assert.deepEqual(events, [])
 })
 
-test("a failed recovery reports the reason", async () => {
+test("a recovery failure thrown by the port reports the reason", async () => {
     // Arrange
     const { api, toasts, confirms } = recordingApi({ confirms: [true] })
-    const { port } = recordingPort({ saveError: "recover" })
+    const { port } = recordingPort({ recoverError: new Error("busy") })
 
     // Act
     await offerRecovery(api, port, null)
@@ -385,10 +412,160 @@ test("a failed recovery reports the reason", async () => {
     assert.match(confirms[0].message, /does not use the configured model/)
 })
 
+const RECOVERY_REPLIES: Array<{ name: string; reply: unknown; text: string; variant: string }> = [
+    { name: "a missing reply", reply: undefined, text: "Loop recovery failed: unknown error.", variant: "error" },
+    { name: "a null reply", reply: null, text: "Loop recovery failed: unknown error.", variant: "error" },
+    {
+        name: "ok false with error and next step",
+        reply: { ok: false, action: "busy", error: "busy now", next_step: "retry later." },
+        text: "Loop recovery failed: busy now. retry later.",
+        variant: "error",
+    },
+    {
+        name: "ok false without error falls back to action",
+        reply: { ok: false, action: "busy", next_step: "retry later." },
+        text: "Loop recovery failed: busy. retry later.",
+        variant: "error",
+    },
+    {
+        name: "ok false with an empty error and no action",
+        reply: { ok: false, error: "", next_step: "retry later." },
+        text: "Loop recovery failed: unknown error. retry later.",
+        variant: "error",
+    },
+    {
+        name: "ok false without error, action, or next step",
+        reply: { ok: false },
+        text: "Loop recovery failed: unknown error.",
+        variant: "error",
+    },
+    {
+        name: "a reply without ok",
+        reply: { action: "retargeted" },
+        text: "Loop recovery failed: retargeted.",
+        variant: "error",
+    },
+    {
+        name: "ok true retargeted",
+        reply: { ok: true, action: "retargeted", next_step: "done" },
+        text: "Loop recovered",
+        variant: "success",
+    },
+    {
+        name: "ok true no live session shows next step",
+        reply: { ok: true, action: "no-live-session", next_step: "Run fleet_tick to start one." },
+        text: "Run fleet_tick to start one.",
+        variant: "info",
+    },
+    {
+        name: "ok true no live session without next step",
+        reply: { ok: true, action: "no-live-session" },
+        text: "No live Fleet loop session.",
+        variant: "info",
+    },
+]
+
+for (const scenario of RECOVERY_REPLIES) {
+    test(`recovery reply handling: ${scenario.name}`, async () => {
+        // Arrange
+        const { api, toasts } = recordingApi({ confirms: [true] })
+        const { port } = recordingPort({ recoverReply: scenario.reply })
+
+        // Act
+        await offerRecovery(api, port, null)
+
+        // Assert
+        assert.deepEqual(toasts, [{ message: scenario.text, variant: scenario.variant }])
+    })
+}
+
+const RESTART_REPLIES: Array<{ name: string; reply: unknown; text: string; variant: string }> = [
+    { name: "a missing reply", reply: undefined, text: "Loop restart failed: unknown error.", variant: "error" },
+    { name: "a null reply", reply: null, text: "Loop restart failed: unknown error.", variant: "error" },
+    {
+        name: "ok false with error and next step",
+        reply: { ok: false, action: "busy", error: "busy now", next_step: "run fleet_loop_restart." },
+        text: "Loop restart failed: busy now. run fleet_loop_restart.",
+        variant: "error",
+    },
+    {
+        name: "ok false without error falls back to action",
+        reply: { ok: false, action: "failed", next_step: "retry." },
+        text: "Loop restart failed: failed. retry.",
+        variant: "error",
+    },
+    {
+        name: "ok false without error or action",
+        reply: { ok: false },
+        text: "Loop restart failed: unknown error.",
+        variant: "error",
+    },
+    {
+        name: "a reply without ok",
+        reply: { action: "restarted", session: "ses_loop" },
+        text: "Loop restart failed: restarted.",
+        variant: "error",
+    },
+    {
+        name: "ok true restarted",
+        reply: { ok: true, action: "restarted", session: "ses_loop", next_step: "ready" },
+        text: "Loop restarted. New session ses_loop.",
+        variant: "success",
+    },
+    {
+        name: "ok true restarted with retirement failure",
+        reply: { ok: true, action: "restarted", retirement_failed: true, next_step: "retire it." },
+        text: "Loop restarted. New session unknown. The old session could not be retired. retire it.",
+        variant: "info",
+    },
+    {
+        name: "ok true already replaced",
+        reply: { ok: true, action: "already_replaced", session: "ses_loop", next_step: "ready" },
+        text: "Loop already replaced. Live session ses_loop.",
+        variant: "info",
+    },
+    {
+        name: "ok true busy",
+        reply: { ok: true, action: "busy", next_step: "retry later." },
+        text: "Another loop operation is running. retry later.",
+        variant: "info",
+    },
+    {
+        name: "ok true no session",
+        reply: { ok: true, action: "no_session", next_step: "run fleet_tick." },
+        text: "No live loop session. run fleet_tick.",
+        variant: "info",
+    },
+    {
+        name: "ok true with an unknown action",
+        reply: { ok: true, action: "mystery", next_step: "look around." },
+        text: "Loop restart failed: mystery. look around.",
+        variant: "error",
+    },
+]
+
+for (const scenario of RESTART_REPLIES) {
+    test(`restart reply handling: ${scenario.name}`, async () => {
+        // Arrange
+        const { api, toasts } = recordingApi({ selects: ["restart", undefined], confirms: [true] })
+        const { port, events } = recordingPort({ restartReply: scenario.reply })
+
+        // Act
+        await settingsMenu(api, port)
+
+        // Assert
+        assert.deepEqual(events, ["load", "restart", "load"])
+        assert.deepEqual(toasts, [{ message: scenario.text, variant: scenario.variant }])
+    })
+}
+
 test("the recover entry appears only when recovery is needed and offers it", async () => {
     // Arrange
     const { api, selects } = recordingApi({ selects: ["recover", undefined], confirms: [true] })
-    const { port, events } = recordingPort({ views: [RECOVERY_VIEW] })
+    const { port, events } = recordingPort({
+        views: [RECOVERY_VIEW],
+        recoverReply: { ok: true, action: "retargeted", next_step: "done" },
+    })
 
     // Act
     await settingsMenu(api, port)
@@ -401,20 +578,22 @@ test("the recover entry appears only when recovery is needed and offers it", asy
 test("restart replaces the loop only after confirmation", async () => {
     // Arrange
     const { api, toasts } = recordingApi({ selects: ["restart", "restart", undefined], confirms: [false, true] })
-    const { port, events } = recordingPort()
+    const { port, events } = recordingPort({
+        restartReply: { ok: true, action: "restarted", session: "ses_loop", next_step: "ready" },
+    })
 
     // Act
     await settingsMenu(api, port)
 
     // Assert
     assert.deepEqual(events, ["load", "load", "restart", "load"])
-    assert.deepEqual(toasts, [{ message: "Loop restarted", variant: "success" }])
+    assert.deepEqual(toasts, [{ message: "Loop restarted. New session ses_loop.", variant: "success" }])
 })
 
-test("a failed restart reports the reason", async () => {
+test("a restart failure thrown by the port reports the reason", async () => {
     // Arrange
     const { api, toasts } = recordingApi({ selects: ["restart", undefined], confirms: [true] })
-    const { port } = recordingPort({ saveError: "restart" })
+    const { port } = recordingPort({ restartError: new Error("busy") })
 
     // Act
     await settingsMenu(api, port)

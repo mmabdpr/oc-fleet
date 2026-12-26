@@ -20,7 +20,6 @@ const CANCELLED = { cancelled: true }
 const SYNC_MAPPING_KEYS = ["backlog", "ready", "doing", "review", "blocked", "done"]
 const EFFORT_ROLES = ["primary", "secondary", "fallback", "architect"]
 const OTHER_MODEL = "__other__"
-const CLEAR_EFFORT = "__default__"
 const DEFAULT_SYNC_MAPPING = {
     backlog: "Todo",
     ready: "Todo",
@@ -1679,6 +1678,46 @@ function createBoardController(ports) {
         )
     }
 
+    function settingsReply(value) {
+        return typeof value === "object" && value !== null ? value : undefined
+    }
+
+    function settingsFailure(label, reply) {
+        const record = reply ?? {}
+        const error = typeof record.error === "string" ? record.error : ""
+        const action = typeof record.action === "string" ? record.action : ""
+        const detail = error || action || "unknown error"
+        const nextStep = typeof record.next_step === "string" ? record.next_step : ""
+        const next = nextStep ? ` ${nextStep}` : ""
+        return `${label}: ${detail}.${next}`
+    }
+
+    function settingsLoopRestartToast(reply) {
+        const next = reply.next_step ? ` ${reply.next_step}` : ""
+        switch (reply.action) {
+            case "restarted": {
+                const text = `Loop restarted. New session ${reply.session ?? "unknown"}.`
+                return reply.retirement_failed
+                    ? { text: `${text} The old session could not be retired.${next}`, variant: "default" }
+                    : { text, variant: "success" }
+            }
+            case "already_replaced":
+                return {
+                    text: `Loop already replaced. Live session ${reply.session ?? "unknown"}.`,
+                    variant: "default",
+                }
+            case "busy":
+                return { text: `Another loop operation is running.${next}`, variant: "default" }
+            case "no_session":
+                return { text: `No live loop session.${next}`, variant: "default" }
+            default:
+                return {
+                    text: `Loop restart failed: ${reply.error ?? reply.action ?? "unknown error"}.${next}`,
+                    variant: "error",
+                }
+        }
+    }
+
     async function offerRecovery(root, hint) {
         const apply = await ports.dialogs.confirm({
             title: "Loop recovery needed",
@@ -1687,7 +1726,21 @@ function createBoardController(ports) {
         })
         if (apply !== true) return
         try {
-            await ports.bridge.command.call(root, "model_recover", {})
+            const response = await ports.bridge.command.call(root, "model_recover", {})
+            const reply = settingsReply(response?.result)
+            if (!reply || reply.ok !== true) {
+                ports.notify(settingsFailure("Loop recovery failed", reply), "error")
+                return
+            }
+            if (reply.action === "no-live-session") {
+                ports.notify(
+                    typeof reply.next_step === "string" && reply.next_step
+                        ? reply.next_step
+                        : "No live Fleet loop session.",
+                    "default",
+                )
+                return
+            }
             ports.notify("Loop recovered", "success")
         } catch (error) {
             ports.notify(`Loop recovery failed: ${message(error)}`, "error")
@@ -1723,14 +1776,18 @@ function createBoardController(ports) {
             }
             const options = [
                 ...state.roles.map((role) => ({ value: `role:${role.role}`, label: settingsRoleLabel(role) })),
-                ...(state.needsRecovery ? [{ value: "recover", label: "Recover loop" }] : []),
+                ...(state.needsRecovery
+                    ? [
+                          {
+                              value: "recover",
+                              label: "Recover loop",
+                              description: state.recoveryHint ?? undefined,
+                          },
+                      ]
+                    : []),
                 { value: "restart", label: "Restart Fleet loop" },
             ]
             const titleLines = ["Fleet settings", ...(notice ? [notice] : []), ...settingsConflictLines(state)]
-            if (state.needsRecovery) {
-                titleLines.push(`Loop recovery needed${state.recoveryHint ? `: ${state.recoveryHint}` : ""}`)
-            }
-            if (notice) titleLines.push(notice)
             const choice = await ports.dialogs.select({
                 title: titleLines.join("\n"),
                 options,
@@ -1747,8 +1804,14 @@ function createBoardController(ports) {
                 })
                 if (confirmed !== true) continue
                 try {
-                    await ports.bridge.command.call(root, "loop_restart", {})
-                    ports.notify("Loop restarted", "success")
+                    const response = await ports.bridge.command.call(root, "loop_restart", {})
+                    const reply = settingsReply(response?.result)
+                    if (!reply || reply.ok !== true) {
+                        ports.notify(settingsFailure("Loop restart failed", reply), "error")
+                        continue
+                    }
+                    const toast = settingsLoopRestartToast(reply)
+                    ports.notify(toast.text, toast.variant)
                 } catch (error) {
                     ports.notify(`Loop restart failed: ${message(error)}`, "error")
                 }
@@ -1770,7 +1833,7 @@ function createBoardController(ports) {
                     title: `Model for ${role.role}`,
                     options: [
                         ...state.modelOptions.map((value) => ({ value, label: value })),
-                        { value: OTHER_MODEL, label: "Other model…" },
+                        { value: OTHER_MODEL, label: "Other model…", description: "Type a provider/model reference" },
                     ],
                     value: role.model ?? undefined,
                 })
@@ -1787,15 +1850,11 @@ function createBoardController(ports) {
             } else if (field === "effort") {
                 const choice = await ports.dialogs.select({
                     title: `Effort for ${role.role}`,
-                    options: [
-                        ...state.effortLevels.map((value) => ({ value, label: value })),
-                        { value: CLEAR_EFFORT, label: "Default" },
-                    ],
-                    value: role.effort ?? CLEAR_EFFORT,
+                    options: state.effortLevels.map((value) => ({ value, label: value })),
+                    value: role.effort ?? undefined,
                 })
                 if (typeof choice === "string") {
-                    const effort = choice === CLEAR_EFFORT ? "" : choice
-                    notice = await saveSelection(root, { efforts: { [role.role]: effort } })
+                    notice = await saveSelection(root, { efforts: { [role.role]: choice } })
                 }
             }
         }

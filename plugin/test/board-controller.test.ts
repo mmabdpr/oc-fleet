@@ -1,6 +1,14 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import {
+    offerRecovery as offerRecoveryFlow,
+    settingsMenu as settingsMenuFlow,
+    type SettingsPort,
+    type SettingsSelection,
+    type SettingsView,
+} from "../src/settings-model.ts"
+import type { ActionApi, SelectOption } from "../src/ui-actions.ts"
+import {
     loadPsychoscript,
     psychoscriptPath,
     type BoardControllerModule,
@@ -5596,7 +5604,7 @@ test("fleetActions opens settings with effective values, conflicts, and recovery
     const menu = harness.calls.selects[1]
     assert.equal(
         menu?.title,
-        "Fleet settings\nGlobal override for architect (p/x-model) in global/opencode.jsonc is ignored; the fleet config wins.\nGlobal override for a role (unknown model) in an unknown file is ignored; the fleet config wins.\nLoop recovery needed: the live loop uses p/old-model",
+        "Fleet settings\nGlobal override for architect (p/x-model) in global/opencode.jsonc is ignored; the fleet config wins.\nGlobal override for a role (unknown model) in an unknown file is ignored; the fleet config wins.",
     )
     assert.deepEqual(
         menu?.options.map((option) => option.label),
@@ -5609,6 +5617,8 @@ test("fleetActions opens settings with effective values, conflicts, and recovery
             "Restart Fleet loop",
         ],
     )
+    const recoverOption = menu?.options[4] as { label: string; description?: string } | undefined
+    assert.equal(recoverOption?.description, "the live loop uses p/old-model")
 })
 
 test("settingsMenu requires a workspace before loading", async () => {
@@ -5660,6 +5670,9 @@ test("settingsMenu recovers the loop after confirmation", async () => {
     // Arrange
     const harness = await readyHarness({
         queryResults: { model_selections: { ...SETTINGS_VIEW, recovery_hint: null } },
+        commandResults: {
+            model_recover: { ok: true, action: "retargeted", next_step: "The loop now uses p/a-model." },
+        },
         selects: ["settings", "recover", null],
         confirms: [true],
     })
@@ -5680,7 +5693,7 @@ test("settingsMenu recovers the loop after confirmation", async () => {
     assert.deepEqual(harness.calls.notify.at(-1), { text: "Loop recovered", variant: "success" })
 })
 
-test("settingsMenu reports a recovery failure", async () => {
+test("settingsMenu reports a recovery failure thrown by the command", async () => {
     // Arrange
     const harness = await readyHarness({
         queryResults: { model_selections: SETTINGS_VIEW },
@@ -5695,6 +5708,188 @@ test("settingsMenu reports a recovery failure", async () => {
     // Assert
     assert.deepEqual(harness.calls.notify.at(-1), { text: "Loop recovery failed: not ready", variant: "error" })
 })
+
+const GUI_RECOVERY_REPLIES: Array<{
+    name: string
+    result: unknown
+    text: string
+    variant: string
+}> = [
+    { name: "a missing reply", result: undefined, text: "Loop recovery failed: unknown error.", variant: "error" },
+    { name: "a null reply", result: null, text: "Loop recovery failed: unknown error.", variant: "error" },
+    {
+        name: "ok false with error and next step",
+        result: { ok: false, action: "busy", error: "busy now", next_step: "retry later." },
+        text: "Loop recovery failed: busy now. retry later.",
+        variant: "error",
+    },
+    {
+        name: "ok false without error falls back to action",
+        result: { ok: false, action: "busy", next_step: "retry later." },
+        text: "Loop recovery failed: busy. retry later.",
+        variant: "error",
+    },
+    {
+        name: "ok false without error, action, or next step",
+        result: { ok: false },
+        text: "Loop recovery failed: unknown error.",
+        variant: "error",
+    },
+    {
+        name: "a reply without ok",
+        result: { action: "retargeted" },
+        text: "Loop recovery failed: retargeted.",
+        variant: "error",
+    },
+    {
+        name: "ok true retargeted",
+        result: { ok: true, action: "retargeted", next_step: "done" },
+        text: "Loop recovered",
+        variant: "success",
+    },
+    {
+        name: "ok true no live session shows next step",
+        result: { ok: true, action: "no-live-session", next_step: "Run fleet_tick to start one." },
+        text: "Run fleet_tick to start one.",
+        variant: "default",
+    },
+    {
+        name: "ok true no live session without next step",
+        result: { ok: true, action: "no-live-session" },
+        text: "No live Fleet loop session.",
+        variant: "default",
+    },
+]
+
+for (const scenario of GUI_RECOVERY_REPLIES) {
+    test(`settingsMenu recovery reply handling: ${scenario.name}`, async () => {
+        // Arrange
+        const harness = await readyHarness({
+            queryResults: { model_selections: SETTINGS_VIEW },
+            commandResults: { model_recover: scenario.result },
+            selects: ["settings", "recover", null],
+            confirms: [true],
+        })
+
+        // Act
+        await harness.controller.fleetActions()
+
+        // Assert
+        assert.deepEqual(harness.calls.notify.at(-1), { text: scenario.text, variant: scenario.variant })
+    })
+}
+
+const GUI_RESTART_REPLIES: Array<{
+    name: string
+    result: unknown
+    text: string
+    variant: string
+}> = [
+    { name: "a missing reply", result: undefined, text: "Loop restart failed: unknown error.", variant: "error" },
+    { name: "a null reply", result: null, text: "Loop restart failed: unknown error.", variant: "error" },
+    {
+        name: "ok false with error and next step",
+        result: { ok: false, action: "busy", error: "busy now", next_step: "run fleet_loop_restart." },
+        text: "Loop restart failed: busy now. run fleet_loop_restart.",
+        variant: "error",
+    },
+    {
+        name: "ok false without error falls back to action",
+        result: { ok: false, action: "failed", next_step: "retry." },
+        text: "Loop restart failed: failed. retry.",
+        variant: "error",
+    },
+    {
+        name: "ok false without error or action",
+        result: { ok: false },
+        text: "Loop restart failed: unknown error.",
+        variant: "error",
+    },
+    {
+        name: "a reply without ok",
+        result: { action: "restarted", session: "ses_loop" },
+        text: "Loop restart failed: restarted.",
+        variant: "error",
+    },
+    {
+        name: "ok true restarted",
+        result: { ok: true, action: "restarted", session: "ses_loop", next_step: "ready" },
+        text: "Loop restarted. New session ses_loop.",
+        variant: "success",
+    },
+    {
+        name: "ok true restarted without next step",
+        result: { ok: true, action: "restarted", session: "ses_loop" },
+        text: "Loop restarted. New session ses_loop.",
+        variant: "success",
+    },
+    {
+        name: "ok true restarted with retirement failure",
+        result: { ok: true, action: "restarted", retirement_failed: true, next_step: "retire it." },
+        text: "Loop restarted. New session unknown. The old session could not be retired. retire it.",
+        variant: "default",
+    },
+    {
+        name: "ok true already replaced",
+        result: { ok: true, action: "already_replaced", session: "ses_loop", next_step: "ready" },
+        text: "Loop already replaced. Live session ses_loop.",
+        variant: "default",
+    },
+    {
+        name: "ok true already replaced without session",
+        result: { ok: true, action: "already_replaced" },
+        text: "Loop already replaced. Live session unknown.",
+        variant: "default",
+    },
+    {
+        name: "ok true busy",
+        result: { ok: true, action: "busy", next_step: "retry later." },
+        text: "Another loop operation is running. retry later.",
+        variant: "default",
+    },
+    {
+        name: "ok true no session",
+        result: { ok: true, action: "no_session", next_step: "run fleet_tick." },
+        text: "No live loop session. run fleet_tick.",
+        variant: "default",
+    },
+    {
+        name: "ok true with an unknown action",
+        result: { ok: true, action: "mystery", next_step: "look around." },
+        text: "Loop restart failed: mystery. look around.",
+        variant: "error",
+    },
+    {
+        name: "ok true with an unknown action and error",
+        result: { ok: true, action: "mystery", error: "bad", next_step: "look around." },
+        text: "Loop restart failed: bad. look around.",
+        variant: "error",
+    },
+    {
+        name: "ok true without action",
+        result: { ok: true, next_step: "look around." },
+        text: "Loop restart failed: unknown error. look around.",
+        variant: "error",
+    },
+]
+
+for (const scenario of GUI_RESTART_REPLIES) {
+    test(`settingsMenu restart reply handling: ${scenario.name}`, async () => {
+        // Arrange
+        const harness = await readyHarness({
+            queryResults: { model_selections: SETTINGS_VIEW },
+            commandResults: { loop_restart: scenario.result },
+            selects: ["settings", "restart", null],
+            confirms: [true],
+        })
+
+        // Act
+        await harness.controller.fleetActions()
+
+        // Assert
+        assert.deepEqual(harness.calls.notify.at(-1), { text: scenario.text, variant: scenario.variant })
+    })
+}
 
 test("settingsMenu leaves recovery alone when declined", async () => {
     // Arrange
@@ -5731,6 +5926,9 @@ test("settingsMenu restarts the loop", async () => {
     // Arrange
     const harness = await readyHarness({
         queryResults: { model_selections: SETTINGS_VIEW },
+        commandResults: {
+            loop_restart: { ok: true, action: "restarted", session: "ses_loop", next_step: "ready" },
+        },
         selects: ["settings", "restart", null],
         confirms: [true],
     })
@@ -5743,10 +5941,13 @@ test("settingsMenu restarts the loop", async () => {
         harness.calls.command.map((call) => call.method),
         ["loop_restart"],
     )
-    assert.deepEqual(harness.calls.notify.at(-1), { text: "Loop restarted", variant: "success" })
+    assert.deepEqual(harness.calls.notify.at(-1), {
+        text: "Loop restarted. New session ses_loop.",
+        variant: "success",
+    })
 })
 
-test("settingsMenu reports a restart failure", async () => {
+test("settingsMenu reports a restart failure thrown by the command", async () => {
     // Arrange
     const harness = await readyHarness({
         queryResults: { model_selections: SETTINGS_VIEW },
@@ -5875,7 +6076,7 @@ test("settingsMenu starts a typed model prompt with an empty value when the role
     assert.equal(harness.calls.command.length, 0)
 })
 
-test("settingsMenu saves an effort level", async () => {
+test("settingsMenu saves an effort level and offers no Default option", async () => {
     // Arrange
     const saved = { ...SETTINGS_VIEW, needs_recovery: false }
     const harness = await readyHarness({
@@ -5893,30 +6094,37 @@ test("settingsMenu saves an effort level", async () => {
     assert.equal(picker?.value, "medium")
     assert.deepEqual(
         picker?.options.map((option) => option.value),
-        ["low", "medium", "high", "__default__"],
+        ["low", "medium", "high"],
+    )
+    assert.deepEqual(
+        picker?.options.map((option) => option.label),
+        ["low", "medium", "high"],
     )
     assert.deepEqual(harness.calls.command[0]?.params, { efforts: { primary: "high" } })
 })
 
-test("settingsMenu clears an effort to the built-in default", async () => {
+test("settingsMenu preselects nothing when a role has no effort pin", async () => {
     // Arrange
     const view = {
         ...SETTINGS_VIEW,
         roles: [{ role: "primary", model: "p/a-model", effort: null, conflicts: [] }],
     }
-    const saved = { ...view, needs_recovery: false }
     const harness = await readyHarness({
         queryResults: { model_selections: view },
-        commandResults: { set_model_selections: saved },
-        selects: ["settings", "role:primary", "effort", "__default__", null],
+        selects: ["settings", "role:primary", "effort", null, null],
     })
 
     // Act
     await harness.controller.fleetActions()
 
     // Assert
-    assert.equal(harness.calls.selects[3]?.value, "__default__")
-    assert.deepEqual(harness.calls.command[0]?.params, { efforts: { primary: "" } })
+    const picker = harness.calls.selects[3]
+    assert.equal(picker?.value, undefined)
+    assert.deepEqual(
+        picker?.options.map((option) => option.value),
+        ["low", "medium", "high"],
+    )
+    assert.equal(harness.calls.command.length, 0)
 })
 
 test("settingsMenu skips a cancelled effort choice", async () => {
@@ -5948,12 +6156,13 @@ test("settingsMenu ignores unknown roles and fields", async () => {
     assert.equal(harness.calls.selects.length, 7)
 })
 
-test("settingsMenu reports an engine rejection and reloads the unchanged view", async () => {
+test("settingsMenu reports an engine rejection once in the reloaded title and reloads the unchanged view", async () => {
     // Arrange
+    const rejection = "invalid model selection: primary model p/missing-model is not in the model catalog"
     const harness = await readyHarness({
         queryResults: { model_selections: SETTINGS_VIEW },
         selects: ["settings", "role:primary", "model", "p/missing-model", null],
-        commandErrors: { set_model_selections: new Error("worker: model p/missing-model is not in the catalog") },
+        commandErrors: { set_model_selections: new Error(rejection) },
     })
 
     // Act
@@ -5961,9 +6170,13 @@ test("settingsMenu reports an engine rejection and reloads the unchanged view", 
 
     // Assert
     assert.deepEqual(harness.calls.notify.at(-1), {
-        text: "Settings not saved: worker: model p/missing-model is not in the catalog",
+        text: `Settings not saved: ${rejection}`,
         variant: "error",
     })
+    assert.equal(
+        harness.calls.selects.at(-1)?.title,
+        `Fleet settings\nSettings not saved: ${rejection}\nGlobal override for architect (p/x-model) in global/opencode.jsonc is ignored; the fleet config wins.\nGlobal override for a role (unknown model) in an unknown file is ignored; the fleet config wins.`,
+    )
     assert.equal(harness.calls.query.filter((call) => call.method === "model_selections").length, 2)
 })
 
@@ -5971,7 +6184,10 @@ test("settingsMenu offers recovery when a saved view still needs it", async () =
     // Arrange
     const harness = await readyHarness({
         queryResults: { model_selections: SETTINGS_VIEW },
-        commandResults: { set_model_selections: { ...SETTINGS_VIEW, recovery_hint: "saved hint" } },
+        commandResults: {
+            set_model_selections: { ...SETTINGS_VIEW, recovery_hint: "saved hint" },
+            model_recover: { ok: true, action: "retargeted", next_step: "done" },
+        },
         selects: ["settings", "role:primary", "model", "p/b-model", null],
         confirms: [true],
     })
@@ -6002,3 +6218,237 @@ test("settingsMenu treats a missing saved view as empty", async () => {
     assert.deepEqual(harness.calls.notify.at(-1), { text: "Settings saved", variant: "success" })
     assert.equal(harness.calls.confirms.length, 0)
 })
+
+type CapturedSelect = { title: string; options: readonly SelectOption<unknown>[]; current?: unknown }
+
+async function runSettingsFlowForParity(view: SettingsView, selects: unknown[]) {
+    const captured: CapturedSelect[] = []
+    const toasts: Array<{ message: string; variant?: string }> = []
+    let index = 0
+    const api: ActionApi = {
+        root: "/repo",
+        async call() {
+            return { ok: true }
+        },
+        async alert() {},
+        async confirm() {
+            return true
+        },
+        async prompt() {
+            return undefined
+        },
+        async select<T>(title: string, options: readonly SelectOption<T>[], current?: T) {
+            captured.push({ title, options, current })
+            return selects[index++] as T | undefined
+        },
+        toast(message, variant) {
+            toasts.push({ message, variant })
+        },
+    }
+    const port: SettingsPort = {
+        async load() {
+            return view
+        },
+        async save(_selection: SettingsSelection) {
+            return view
+        },
+        async recover() {
+            return { ok: true, action: "retargeted", next_step: "done" }
+        },
+        async restart() {
+            return { ok: true, action: "restarted", session: "ses_loop", next_step: "ready" }
+        },
+    }
+    await settingsMenuFlow(api, port)
+    return { captured, toasts }
+}
+
+test("the shipped GUI menu and the shared settings flow keep identical titles and options", async () => {
+    // Arrange
+    const view: SettingsView = {
+        roles: [
+            { role: "worker", model: "p/a-model", effort: "low", conflicts: [] },
+            {
+                role: "architect",
+                model: "p/b-model",
+                effort: "high",
+                conflicts: [{ role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" }],
+            },
+            { role: "primary", model: "p/a-model", effort: "medium" },
+            { role: "scout", model: null, effort: null, conflicts: [{}] },
+        ],
+        conflicts: [{ role: "architect", model: "p/x-model", source_path: "global/opencode.jsonc" }, {}],
+        effort_levels: ["low", "medium", "high"],
+        needs_recovery: true,
+        recovery_hint: "the live loop uses p/old-model",
+    }
+    const tsRole = await runSettingsFlowForParity(view, [undefined])
+    const guiRoleHarness = await readyHarness({
+        queryResults: { model_selections: view },
+        selects: ["settings", null],
+    })
+    await guiRoleHarness.controller.fleetActions()
+    const tsEffort = await runSettingsFlowForParity(view, ["role:primary", "effort", undefined])
+    const guiEffortHarness = await readyHarness({
+        queryResults: { model_selections: view },
+        selects: ["settings", "role:primary", "effort", null, null],
+    })
+    await guiEffortHarness.controller.fleetActions()
+    const tsModel = await runSettingsFlowForParity(view, ["role:primary", "model", undefined])
+    const guiModelHarness = await readyHarness({
+        queryResults: { model_selections: view },
+        selects: ["settings", "role:primary", "model", null, null],
+    })
+    await guiModelHarness.controller.fleetActions()
+
+    // Act
+    const normalizeGui = (select: BoardDialogSelect | undefined) => ({
+        title: select?.title,
+        options: (select?.options ?? []).map((option) => {
+            const described = option as { value: string; label: string; description?: string }
+            return {
+                value: described.value,
+                title: described.label,
+                description: described.description,
+            }
+        }),
+        current: select?.value,
+    })
+    const normalizeTs = (select: CapturedSelect) => ({
+        title: select.title,
+        options: select.options.map((option) => ({
+            value: option.value,
+            title: option.title,
+            description: option.description,
+        })),
+        current: select.current,
+    })
+
+    // Assert
+    assert.deepEqual(normalizeGui(guiRoleHarness.calls.selects[1]), normalizeTs(tsRole.captured[0]))
+    assert.deepEqual(normalizeGui(guiEffortHarness.calls.selects[3]), normalizeTs(tsEffort.captured[2]))
+    assert.deepEqual(normalizeGui(guiModelHarness.calls.selects[3]), normalizeTs(tsModel.captured[2]))
+})
+
+const PARITY_TOAST_CASES = [
+    { name: "missing reply", result: undefined },
+    { name: "ok false busy", result: { ok: false, action: "busy", error: "busy now", next_step: "retry later." } },
+    { name: "ok true no live session", result: { ok: true, action: "no-live-session", next_step: "run fleet_tick." } },
+] as const
+
+for (const scenario of PARITY_TOAST_CASES) {
+    test(`recovery toast parity across both surfaces: ${scenario.name}`, async () => {
+        // Arrange
+        const view: SettingsView = { ...SETTINGS_VIEW }
+        const tsToasts: Array<{ message: string; variant?: string }> = []
+        const tsApi: ActionApi = {
+            root: "/repo",
+            async call() {
+                return {}
+            },
+            async alert() {},
+            async confirm() {
+                return true
+            },
+            async prompt() {
+                return undefined
+            },
+            async select() {
+                return undefined
+            },
+            toast(message, variant) {
+                tsToasts.push({ message, variant })
+            },
+        }
+        const tsPort: SettingsPort = {
+            async load() {
+                return view
+            },
+            async save() {
+                return view
+            },
+            async recover() {
+                return scenario.result
+            },
+            async restart() {
+                return scenario.result
+            },
+        }
+        const harness = await readyHarness({
+            queryResults: { model_selections: view },
+            commandResults: { model_recover: scenario.result, loop_restart: scenario.result },
+            selects: ["settings", "recover", null],
+            confirms: [true],
+        })
+
+        // Act
+        await offerRecoveryFlow(tsApi, tsPort, null)
+        await harness.controller.fleetActions()
+
+        // Assert
+        const normalizedTs = tsToasts.map((toast) => ({
+            message: toast.message,
+            variant: toast.variant === "info" ? "default" : toast.variant,
+        }))
+        const last = harness.calls.notify.at(-1)
+        assert.deepEqual(normalizedTs, [{ message: last?.text, variant: last?.variant }])
+    })
+
+    test(`restart toast parity across both surfaces: ${scenario.name}`, async () => {
+        // Arrange
+        const view: SettingsView = { ...SETTINGS_VIEW }
+        const tsToasts: Array<{ message: string; variant?: string }> = []
+        const selectChoices: Array<string | undefined> = ["restart", undefined]
+        const tsApi: ActionApi = {
+            root: "/repo",
+            async call() {
+                return {}
+            },
+            async alert() {},
+            async confirm() {
+                return true
+            },
+            async prompt() {
+                return undefined
+            },
+            async select<T>(_title: string, _options: readonly SelectOption<T>[], _current?: T) {
+                return selectChoices.shift() as T | undefined
+            },
+            toast(message, variant) {
+                tsToasts.push({ message, variant })
+            },
+        }
+        const tsPort: SettingsPort = {
+            async load() {
+                return view
+            },
+            async save() {
+                return view
+            },
+            async recover() {
+                return scenario.result
+            },
+            async restart() {
+                return scenario.result
+            },
+        }
+        const harness = await readyHarness({
+            queryResults: { model_selections: view },
+            commandResults: { loop_restart: scenario.result },
+            selects: ["settings", "restart", null],
+            confirms: [true],
+        })
+
+        // Act
+        await settingsMenuFlow(tsApi, tsPort)
+        await harness.controller.fleetActions()
+
+        // Assert
+        const normalizedTs = tsToasts.map((toast) => ({
+            message: toast.message,
+            variant: toast.variant === "info" ? "default" : toast.variant,
+        }))
+        const last = harness.calls.notify.at(-1)
+        assert.deepEqual(normalizedTs, [{ message: last?.text, variant: last?.variant }])
+    })
+}
