@@ -801,7 +801,11 @@ basic correctness, a mock or direct import of an unowned type, a collaboration
 stub with no contract case, a test that is not AAA, and business logic in the
 composition root as S1 when the task declares a boundary. A declared write path
 or boundary test with no guardrail is S1 unless the task records why no
-automated check is practical. A visual-bug task missing the before or after
+automated check is practical. The reviewer records acceptance of any justified
+omission allowed by `docs/CQRS.md` and `docs/BOUNDARY-PLAYBOOK.md` in the
+review; an accepted, justified omission is not S1. The orchestrator copies an
+accepted guardrail `none — <reason>` verbatim from the review into the verifier
+brief's guardrail field. A visual-bug task missing the before or after
 screenshot attachment is S1. Record it with `fleet_review`:
 
 ```text
@@ -823,9 +827,10 @@ rule. Do not block on style or speculative improvements.
 Verifier brief: exact acceptance commands, applicable project `must` rules,
 applicable glossary terms,
 worktree, the task's `CQRS:` and `Boundary:` declarations when it has them, each
-guardrail command they name (or the documented manual guardrail the reviewer
-accepted because no automated check is practical, recorded as `none — <reason>`),
-and the required boundary test commands separately from the boundary guardrail.
+guardrail command they name (or the guardrail omission `none — <reason>` that
+the declaration records and the review records the reviewer's acceptance of,
+copied verbatim from the review because no automated check is practical), and
+the required boundary test commands separately from the boundary guardrail.
 For a declared read path, write path, or persistence, and for an applicable
 `Boundary:` declaration (not `not applicable` or `none`), the verifier runs each
 named guardrail command and confirms the guardrail check is present and passes;
@@ -839,17 +844,19 @@ omission without the required reason (or without a recorded manual guardrail
 and reviewer's acceptance) as FAIL, and leaves the judgment of the reason to the
 reviewer. Confirm every declared test, guardrail, contract suite, and crash
 double is present and green; a missing, skipped, or excluded one is FAIL. A
-contract suite omission is valid only as `none — <reason>` when the change uses
-no test double and reaches no port; require a crash double when the declaration
-names one or a failure class clients rely on, and otherwise its absence alone is
-not FAIL. An omission without the required reason is FAIL, and required boundary
-tests stay mandatory; a reason cannot waive them. The verifier checks that the
-required reason is recorded; the reviewer judges it. For an applicable boundary
-declaration, the required tests stay mandatory and separate from the guardrail:
-confirm the named tests are present and green; a missing, skipped, failing, or
-excluded boundary test is FAIL. The reviewer owns the read/write split and
-design judgment. It only runs checks and reports PASS/FAIL with command output.
-Record with:
+contract suite omission is valid only as `none — <reason>` with a stated reason
+when the change uses no test double and reaches no port; require a crash double
+when the declaration names one, names a failure class clients rely on, or one
+is needed by a port fake, and otherwise its absence alone is not FAIL. The
+declaration's `no new tests — <why>` is honored with a stated reason; a
+declared or existing required test stays mandatory. An omission without the
+required reason is FAIL, and required boundary tests stay mandatory; a reason
+cannot waive them. The verifier checks that the required reason is recorded;
+the reviewer judges it. For an applicable boundary declaration, the required
+tests stay mandatory and separate from the guardrail: confirm the named tests
+are present and green; a missing, skipped, failing, or excluded boundary test
+is FAIL. The reviewer owns the read/write split and design judgment. It only
+runs checks and reports PASS/FAIL with command output. Record with:
 
 ```text
 fleet_verify({
@@ -975,15 +982,15 @@ A task is done only when:
 - its acceptance commands ran in the task worktree with exact evidence;
 - every applicable project `must` rule was respected and checked;
 - a task that changes a read path, a write path, or persistence has its `CQRS:`
-  declaration satisfied, and its guardrail ran or the task records a
-  reviewer-accepted documented manual guardrail because no automated check is
-  practical;
+  declaration satisfied, and its guardrail ran or the declaration records
+  `none — <reason>` with the reviewer's acceptance recorded because no
+  automated check is practical;
 - a task that adds or changes production code or tests around an unowned
   boundary has its `Boundary:` declaration satisfied: each changed test is
   classified, adapters sit behind owned ports, the composition root wires them,
-  tests are AAA, and the declared boundary tests and guardrail ran or the task
-  records a reviewer-accepted documented manual guardrail because no automated
-  check is practical;
+  tests are AAA, and the declared boundary tests and guardrail ran or the
+  declaration records `none — <reason>` with the reviewer's acceptance recorded
+  because no automated check is practical;
 - its required risk-based reviews are recorded;
 - a risky task has a PASS verification;
 - the worktree is clean and its HEAD did not move after review;
@@ -1147,15 +1154,27 @@ expose mutation; and the named guardrail must exist and cover the split. A
 query-to-write dependency or a bypassed write port is S1. If the task changes a
 read path, a write path, or persistence and has no declaration, that is S1 too.
 Do not demand a declaration from a task that changes no read path, write path,
-or persistence.
+or persistence. A guardrail declared `none — <reason>` is allowed only when the
+review records acceptance of that reason; an accepted, justified omission is not
+S1.
 
 For a task with a boundary declaration, check it against the diff: every changed
 test has one of the four kinds; an integrated test used for our own component's
 basic correctness, a mock or direct import of a type we do not own, a
 collaboration stub or expectation with no contract case, a test that is not
 Arrange-Act-Assert, and business logic in the composition root are S1; and the
-named guardrail exists and covers the risk. A declared boundary test or guardrail
-that is missing, skipped, or excluded is S1 too. If the task adds or changes
+named guardrail exists and covers the risk. Every declared test, guardrail,
+contract suite, and crash double must be present and green; a missing, skipped,
+failing, or excluded required test or guardrail is S1. A contract suite omission
+is valid only as `none — <reason>` with a stated reason when the change uses no
+test double and reaches no port. Require a crash double when the declaration
+names one, names a failure class clients rely on, or one is needed by a port
+fake; otherwise its absence alone is not S1. The declaration's `no new tests —
+<why>` is honored with a stated reason; a declared or existing required test
+stays mandatory. An omission without the required reason is S1, and required
+boundary tests stay mandatory; a reason cannot waive them. A guardrail declared
+`none — <reason>` is accepted only when the review records acceptance of that
+reason; an accepted, justified omission is not S1. If the task adds or changes
 production code or tests around an unowned boundary and has no declaration, that
 is S1. Do not demand a declaration from a task that touches no boundary.
 A visual-bug task (tagged `visual`) without both the before and the after
@@ -1200,15 +1219,17 @@ PROJECT MUST RULES: <every applicable rule, verbatim; include rule IDs>
 GLOSSARY: <applicable terms from fleet_glossary: canonical term, definition, aliases to avoid>
 CQRS: <the task's declaration, or "not applicable — <reason>"; "none" when the
   task changes no read path, write path, or persistence>
-CQRS GUARDRAIL: <the guardrail command from the task's declaration, the
-  documented manual guardrail the reviewer accepted, or "none — <reason>">
+CQRS GUARDRAIL: <the guardrail command from the task's declaration, or the
+  reviewer-accepted `none — <reason>` copied verbatim from the review, or "none">
 Boundary: <the task's declaration, or "not applicable — <reason>"; "none" when
   the task touches no unowned boundary and no test>
 BOUNDARY GUARDRAIL: <the guardrail command from the task's boundary
-  declaration, the documented manual guardrail the reviewer accepted, or
-  "none — <reason>">
+  declaration, or the reviewer-accepted `none — <reason>` copied verbatim from
+  the review, or "none">
 BOUNDARY TESTS: <the required boundary test commands from the task's boundary
-  declaration, or "none — <reason>">
+  declaration; otherwise the declaration's "no new tests — <why>"; "not
+  applicable — <reason>" only when the task has no applicable boundary; never
+  bare "none">
 EXPECTED: <what success looks like>
 
 Call fleet_rules({ "touches": [...] }) before running checks. Also check
@@ -1219,27 +1240,29 @@ declaration (not `not applicable` or `none`), run each named guardrail command
 (CQRS and boundary) and confirm the guardrail check is present and passes; a
 missing, skipped, or failing guardrail is FAIL, including when a declaration
 omits its guardrail. For either guardrail type, the only exception is a
-documented manual guardrail that the reviewer accepted because no automated
-check is practical, or a guardrail omission recorded as `none — <reason>` when
-no automated check is practical; do not fail solely because no command is named
+guardrail omission recorded as `none — <reason>` when no automated check is
+practical that the reviewer accepted and recorded in the review, copied verbatim
+into the guardrail field above; do not fail solely because no command is named
 for it, but confirm that the required reason, the documented manual guardrail,
 and the reviewer's acceptance are recorded, and treat the guardrail as missing
 (FAIL) if the required reason, manual guardrail, or reviewer's acceptance is not
 recorded or the reviewer did not accept it. Every declared test, guardrail,
 contract suite, and crash double must be present and green; missing, skipped,
-or excluded is FAIL. A contract suite omission is valid as `none — <reason>`
-only when the change uses no test double and reaches no port; require a crash
-double when the declaration names one or a failure class clients rely on, and
-otherwise its absence alone is not FAIL. An omission without the required
-reason is FAIL, and required boundary tests stay mandatory; a reason cannot
-waive them. For an applicable `Boundary:` declaration, the required boundary
-tests stay mandatory and separate from the guardrail: run the declared test
-kinds and check that no changed test is excluded or skipped; a missing,
-skipped, failing, or excluded boundary test is FAIL. Check that the required
-reason is recorded; the reviewer judges it. Do not re-review the read/write
-split or design; the reviewer owns that. Report PASS or FAIL with the exact
-commands, exit codes, and concise output. If a must rule is violated, FAIL and
-cite the rule ID.
+or excluded is FAIL. A contract suite omission is valid only as `none — <reason>`
+with a stated reason when the change uses no test double and reaches no port;
+require a crash double when the declaration names one, names a failure class
+clients rely on, or one is needed by a port fake, and otherwise its absence
+alone is not FAIL. The declaration's `no new tests — <why>` is honored with a
+stated reason; a declared or existing required test stays mandatory. An omission
+without the required reason is FAIL, and required boundary tests stay mandatory;
+a reason cannot waive them. For an applicable `Boundary:` declaration, the
+required boundary tests stay mandatory and separate from the guardrail: run the
+declared test kinds and check that no changed test is excluded or skipped; a
+missing, skipped, failing, or excluded boundary test is FAIL. Check that the
+required reason is recorded; the reviewer judges it. Do not re-review the
+read/write split or design; the reviewer owns that. Report PASS or FAIL with the
+exact commands, exit codes, and concise output. If a must rule is violated, FAIL
+and cite the rule ID.
 Use fleet_verify({ "id": "<id>", "status": "PASS|FAIL", "evidence": "..." }).
 If the worktree is dirty or HEAD moved, FAIL and report the exact discrepancy.
 ```

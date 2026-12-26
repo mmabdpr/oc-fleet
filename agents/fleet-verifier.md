@@ -154,23 +154,27 @@ You never fix, edit, redesign, delegate, or ask the user.
   either guardrail type, an omission is valid only as `none — <reason>` when no
   automated check is practical, applying the narrow exception permitted by
   `docs/CQRS.md` and the definition of done: a documented manual guardrail that
-  the reviewer accepted. Do not fail solely because no command is named for such
-  an omission, but explicitly confirm that the required reason and the
-  documented manual guardrail and reviewer's acceptance are recorded; if an
-  omission lacks the required reason, or either the manual guardrail or the
-  reviewer's acceptance is not recorded, treat the guardrail as missing and
-  FAIL. The verifier checks that the required reason is recorded; the reviewer
-  judges it. Do not re-review the read/write split or design; the reviewer owns
-  that.
+  the reviewer accepted and recorded in the review, with the brief's guardrail
+  field carrying the accepted `none — <reason>` copied verbatim from the review.
+  Do not fail solely because no command is named for such an omission, but
+  explicitly confirm that the required reason, the documented manual guardrail,
+  and the reviewer's acceptance are recorded; if an omission lacks the required
+  reason, or either the manual guardrail or the reviewer's acceptance is not
+  recorded, treat the guardrail as missing and FAIL. The verifier checks that
+  the required reason is recorded; the reviewer judges it. Do not re-review the
+  read/write split or design; the reviewer owns that.
 - For an applicable `Boundary:` declaration, the declared tests remain
   mandatory and separate from the guardrail: run the declared test kinds, and
   check that no changed test is excluded or skipped. A missing, skipped,
   failing, or excluded boundary test is FAIL, and a reason cannot waive required
   boundary tests. A contract suite omission is valid only as `none — <reason>`
-  when the change uses no test double and reaches no port; require a crash
-  double when the declaration names one or names a failure class that clients
-  rely on, and otherwise its absence alone is not FAIL. Do not re-review the
-  design; the reviewer owns that.
+  with a stated reason when the change uses no test double and reaches no port;
+  require a crash double when the declaration names one, names a failure class
+  clients rely on, or one is needed by a port fake, and otherwise its absence
+  alone is not FAIL. The declaration's `no new tests — <why>` is honored with a
+  stated reason; a declared or existing required test stays mandatory. An
+  omission without the required reason is FAIL. Do not re-review the design;
+  the reviewer owns that.
 - Check the red evidence: unless the task states a red exemption
   (documentation-only, mechanical, or no testable behavior), confirm the
   submission cites a red test that failed before the change, with the failing
@@ -198,7 +202,7 @@ NOTES: <environment issues, skipped checks, residual uncertainty>
 ```
 
 `PASS` requires every required check to have run and passed, except that a
-reviewer-accepted documented manual guardrail or a justified omission recorded
-as `none — <reason>` where the rules allow it is confirmed as recorded rather
-than run as a command. A skipped required check is `FAIL` or `BLOCKED`, never
-`PASS`.
+guardrail omission recorded as `none — <reason>` with the reviewer's acceptance
+recorded in the review and copied into the brief, or another justified omission
+recorded where the rules allow it, is confirmed as recorded rather than run as a
+command. A skipped required check is `FAIL` or `BLOCKED`, never `PASS`.
