@@ -11,7 +11,7 @@ public sealed class FileExchangeRateSource(string path) : IExchangeRateSource
     public decimal RateFor(string currency)
     {
         var json = File.ReadAllText(path);
-        var rates = JsonSerializer.Deserialize<Dictionary<string, decimal>>(json);
+        Dictionary<string, decimal>? rates = JsonSerializer.Deserialize<Dictionary<string, decimal>>(json);
 
         if (rates is null)
         {
