@@ -5,7 +5,15 @@
     repository's Directory.Build.props: copying this directory into another
     repository must keep working without oc-fleet. Keep the C# settings in step
     with the repository's C# stack (net11.0, C# 15, nullable enabled, warnings
-    as errors).
+    as errors, Recommended analyzers and code style in build). Inside the
+    repository the shared analyzer profile is imported; when this directory is
+    copied outside the repository the shared import is absent, so the centrally
+    versioned analyzer packages are referenced here to keep the committed lock
+    files valid. Standalone copies retain those analyzer packages and their
+    default rule settings, but not the repository-specific gates: the root
+    CodeMetricsConfig.txt, SonarLint.xml, and .editorconfig are not copied, so
+    the documented thresholds and severities do not apply there (for example
+    CA1502 is disabled by default).
   -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
@@ -14,11 +22,21 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest</AnalysisLevel>
+    <AnalysisMode>Recommended</AnalysisMode>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <CoverletOutputFormat>cobertura</CoverletOutputFormat>
     <CoverletOutput>$(MSBuildThisFileDirectory)artifacts/coverage/</CoverletOutput>
   </PropertyGroup>
+
+  <Import Project="../../../../Directory.Analyzers.props"
+          Condition="Exists('$(MSBuildThisFileDirectory)../../../../Directory.Analyzers.props')" />
+
+  <ItemGroup Condition="!Exists('$(MSBuildThisFileDirectory)../../../../Directory.Analyzers.props')">
+    <PackageReference Include="Roslynator.Analyzers" PrivateAssets="all" />
+    <PackageReference Include="SonarAnalyzer.CSharp" PrivateAssets="all" />
+  </ItemGroup>
 
 </Project>

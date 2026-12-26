@@ -243,11 +243,11 @@ public sealed class ConfigSnapshotTests : IDisposable
     {
         File.WriteAllText(ConfigPath, Json("team/one"));
         FleetConfigLoader loader = Loader();
-        using IDisposable outer = loader.Pin(_root);
-        using (IDisposable inner = loader.Pin(_root))
+        using IConfigPin outer = loader.Pin(_root);
+        using (IConfigPin inner = loader.Pin(_root))
         {
             File.WriteAllText(ConfigPath, Json("team/two"));
-            inner.Dispose();
+            inner.Release();
         }
 
         var stillPinned = loader.Load(_root).ReviewModels.Primary;

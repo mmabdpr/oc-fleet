@@ -31,10 +31,18 @@ Run the same checks CI runs before opening a pull request.
 ```sh
 dotnet restore OcFleet.slnx --locked-mode
 dotnet restore apps/board-prototype/BoardPrototype.slnx --locked-mode
+dotnet restore docs/examples/boundary-skeleton/csharp/BoundarySkeleton/BoundarySkeleton.csproj --locked-mode
+dotnet restore docs/examples/boundary-skeleton/csharp/BoundarySkeleton.Tests/BoundarySkeleton.Tests.csproj --locked-mode
+dotnet restore docs/examples/cqrs-skeleton/csharp/CqrsSkeleton/CqrsSkeleton.csproj --locked-mode
+dotnet restore docs/examples/cqrs-skeleton/csharp/CqrsSkeleton.Tests/CqrsSkeleton.Tests.csproj --locked-mode
 dotnet format OcFleet.slnx --verify-no-changes --no-restore
 dotnet format apps/board-prototype/BoardPrototype.slnx --verify-no-changes --no-restore
-dotnet build OcFleet.slnx -c Release --no-restore
-dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore
+dotnet build OcFleet.slnx -c Release --no-restore -warnaserror
+dotnet build apps/board-prototype/BoardPrototype.slnx -c Release --no-restore -warnaserror
+dotnet build docs/examples/boundary-skeleton/csharp/BoundarySkeleton/BoundarySkeleton.csproj -c Release --no-restore -warnaserror
+dotnet build docs/examples/boundary-skeleton/csharp/BoundarySkeleton.Tests/BoundarySkeleton.Tests.csproj -c Release --no-restore -warnaserror
+dotnet build docs/examples/cqrs-skeleton/csharp/CqrsSkeleton/CqrsSkeleton.csproj -c Release --no-restore -warnaserror
+dotnet build docs/examples/cqrs-skeleton/csharp/CqrsSkeleton.Tests/CqrsSkeleton.Tests.csproj -c Release --no-restore -warnaserror
 rm -rf artifacts/coverage
 dotnet test tests/OcFleet.Tests/OcFleet.Tests.csproj -c Release --no-build \
   --collect:"XPlat Code Coverage" --settings tests/OcFleet.Tests/coverlet.runsettings \
@@ -115,6 +123,147 @@ Rejected titles:
 - `feat(plugin) add lease` (missing `: `)
 - `chore: ` (description is empty)
 
+## Analyzer gates
+
+C# builds enforce one analyzer profile through `Directory.Analyzers.props`, which
+is imported by the root `Directory.Build.props` and by both standalone example
+`Directory.Build.props` files when they are built inside this repository. It
+references the centrally versioned analyzer packages and supplies the analyzer
+configuration files:
+
+- .NET SDK 11.0.101 built-in analyzers and IDE code style: `AnalysisLevel`
+  `latest`, `AnalysisMode` `Recommended`, `EnableNETAnalyzers` and
+  `EnforceCodeStyleInBuild` enabled, and `TreatWarningsAsErrors` enabled.
+- `Roslynator.Analyzers` 5.0.1 (Apache-2.0), referenced with
+  `PrivateAssets="all"`.
+- `SonarAnalyzer.CSharp` 9.32.0.97167 (LGPL-3.0-only), referenced with
+  `PrivateAssets="all"`. Sonar 10.x uses the Sonar Source-Available License and
+  must not be adopted. All analyzer packages are compatible with the repository's
+  `AGPL-3.0-or-later` license.
+
+The example `Directory.Build.props` files also reference the same centrally
+versioned analyzer packages when the shared import is absent, so a copied
+example directory keeps its committed lock files valid and restores in locked
+mode outside this repository. Standalone copies retain the analyzer packages and
+their default rule settings, but not the repository-specific gates: the root
+`CodeMetricsConfig.txt`, `SonarLint.xml`, and `.editorconfig` are not copied, so
+the documented thresholds and severities do not apply there (for example
+`CA1502` is disabled by default).
+
+Thresholds and rule configuration live at the repository root:
+
+| Gate | Configuration | Limit or severity |
+| --- | --- | --- |
+| Cyclomatic complexity | `CodeMetricsConfig.txt` (`CA1502`) | 10 (`error`) |
+| Nesting depth | `SonarLint.xml` (`S134`) | 3 (`error`) |
+| Correctness | `.editorconfig` (`CA2013`) | warning (fails with warnings as errors) |
+| Security | `.editorconfig` (`CA5350`) | warning (fails with warnings as errors) |
+| Performance | `.editorconfig` (`CA1827`) | warning (fails with warnings as errors) |
+| Reliability | `.editorconfig` (`CA2016`) | warning (fails with warnings as errors) |
+| Design | `.editorconfig` (`CA1051`) | error |
+| Usage | `.editorconfig` (`CA2200`) | warning (fails with warnings as errors) |
+| Maintainability | `.editorconfig` (`S1144`) | warning (fails with warnings as errors) |
+| Style | `.editorconfig` (`IDE0161`, file-scoped namespaces) | error |
+| Roslynator | `.editorconfig` (`RCS1075`) | warning (fails with warnings as errors) |
+
+The cleanup inventory profile also keeps `CA2011`, `CA5394`, `CA1822`,
+`CA2000`, `CA2208`, and `CA1508` at `error` in `.editorconfig`.
+
+Warnings are build errors because `TreatWarningsAsErrors` is enabled, so every
+explicit `warning` entry is a blocking gate. `tests/AnalyzerGate` contains
+deliberately invalid compilation cases, one per gate category, and
+`tests/OcFleet.VmRunner.Tests/AnalyzerGateTests.cs` launches a real `dotnet
+build` for each case. The clean control must build with zero warnings and no
+`AD0001` analyzer crash; each seeded case must fail with its own rule ID. Run the
+gate directly with:
+
+```sh
+dotnet test tests/OcFleet.VmRunner.Tests/OcFleet.VmRunner.Tests.csproj \
+  -c Release --no-build --filter "FullyQualifiedName~AnalyzerGateTests"
+```
+
+The VmRunner test suite runs this gate in CI. The `CI`, `CI macOS`, and
+`Release` workflows restore both solutions and the four example projects in
+locked mode and build them in Release with `-warnaserror`; the `CodeQL` workflow
+restores and builds `OcFleet.slnx` and the four example projects the same way.
+
+The analyzer contract tests in `AnalyzerGateTests` verify the central analyzer
+package versions and `PrivateAssets="all"` references, the complexity and
+nesting thresholds, the documented `.editorconfig` severities and file-scoped
+namespace style, the analyzer profile settings in the root and example build
+props, and the example shared-profile import and standalone analyzer references.
+Their MSBuild build-file scan reads `.props`, `.targets`, and `.csproj` files
+directly in the repository root and anywhere under `src`, `tests`, `apps`, and
+`docs/examples`, skipping the excluded directories `.git`, `.fleet`, `artifacts`,
+`bin`, `dist`, `node_modules`, and `obj`; build files outside that scope are not
+scanned. Within that scope the tests reject any `NoWarn` or
+`WarningsNotAsErrors` setting and any analyzer profile property set to a value
+other than the documented one.
+
+The `.editorconfig` severity scan enumerates files named `.editorconfig` anywhere
+under the repository root except paths with any of the same excluded directory
+segments (`.git`, `.fleet`, `artifacts`, `bin`, `dist`, `node_modules`, `obj`).
+For each line it trims surrounding whitespace and inspects only lines whose
+literal, case-sensitive prefix is `dotnet_diagnostic.`; it takes the text before
+the first `=`, strips a `.severity` suffix only when the suffix matches that exact
+lowercase spelling (case-sensitive), trims the value, and flags only the exact
+lowercase values `none`, `silent`, and `suggestion`. The `.severity` suffix is
+optional for detection: the value is checked whether or not the key ends with it,
+so both `dotnet_diagnostic.CA1502 = none` and
+`dotnet_diagnostic.CA1502.SEVERITY = none` are flagged (the second keeps
+`CA1502.SEVERITY` as its rule ID and is still flagged by value). Case sensitivity
+applies to prefix matching, suffix stripping, and value matching, not to the whole
+key, so any key body after the exact `dotnet_diagnostic.` prefix is inspected.
+This is a literal line scan, not an `.editorconfig` parser: because
+`.editorconfig` keys and severity values are case-insensitive, other valid forms
+such as a differently cased prefix, `dotnet_analyzer_diagnostic.severity`,
+uppercase or mixed-case values (`NONE`, `Silent`, `Suggestion`), inline comments
+after the value, or files in excluded directories are not detected. The full
+prohibition on lowering severities is enforced in review, not by this scan alone.
+
+They also scan hand-written C# files under `src`, `tests`, `apps`, and
+`docs/examples` (excluding the generated EF Core `CompiledModels` files) for a
+line whose first non-whitespace text starts with one of these literal prefixes:
+`#pragma warning disable`, `[SuppressMessage`, `[assembly: SuppressMessage`,
+`[System.Diagnostics.CodeAnalysis.SuppressMessage`,
+`[assembly: System.Diagnostics.CodeAnalysis.SuppressMessage`,
+`[ExcludeFromCodeCoverage`, or `[assembly: ExcludeFromCodeCoverage`. That scan
+is a line-prefix heuristic, not a C# parser, so it misses other valid forms such
+as `# pragma warning disable`, whitespace inside the attribute brackets, a fully
+qualified `ExcludeFromCodeCoverage` or `global::` attribute name, an attribute
+split across lines, or a directive that follows other text on the line. The full
+prohibition on suppressions is enforced in review, not by the scan alone.
+
+### Suppression policy
+
+Do not lower warning levels, disable analyzers, or add suppressions to make CI
+pass. The following are rejected in review: baseline files, adding analyzer
+suppressions or coverage exclusions, and lowering `AnalysisLevel`,
+`AnalysisMode`, `EnableNETAnalyzers`, `EnforceCodeStyleInBuild`, or
+`TreatWarningsAsErrors`. In the MSBuild build files within the scan scope
+described above, the analyzer contract tests reject `NoWarn` and
+`WarningsNotAsErrors` and analyzer profile settings that differ from the
+documented values; build files outside that scope are covered by review only.
+The `.editorconfig` severity scan flags lines with the exact case-sensitive
+`dotnet_diagnostic.` prefix and the exact lowercase values `none`, `silent`, or
+`suggestion`, with or without a case-sensitively stripped `.severity` suffix,
+within the scope described above; prefix matching, suffix stripping, and value
+matching are case-sensitive, but the rest of the key is not. Other valid
+`.editorconfig` spellings and placements, such as a differently cased prefix,
+`dotnet_analyzer_diagnostic.severity`, mixed-case values, inline comments, or
+files in excluded directories, are rejected in review. Their C# source
+scan only flags the limited line-prefix forms listed above; other spellings and
+placements of `#pragma warning disable`, `SuppressMessage`, and
+`ExcludeFromCodeCoverage` are rejected in review rather than by the automated
+check. Fix the code or track the cleanup separately. Add no new coverage
+exclusions. The only existing exclusions
+are generated code, documented in `docs/COVERAGE.md`: the local MSBuild/Coverlet
+denominator in `Directory.Build.props` excludes EF Core generated
+`CompiledModels` files (`**/CompiledModels/*.cs`), and the CI coverage checker
+excludes two generated-code families, files in a `CompiledModels` directory and
+generated source under `obj/`. Hand-written code has no coverage exclusions
+anywhere.
+
 ## Code style
 
 - C# formatting is enforced by `dotnet format` and `.editorconfig`. Analyzers
@@ -132,7 +281,7 @@ purpose — state-based unit/microtest, collaboration, contract, or true
 external-boundary integration — and give the boundary rationale in the pull
 request. The doctrine is in [`docs/TESTING.md`](docs/TESTING.md).
 
-Coverage is enforced at 100% line and branch for every hand-written .NET
+Coverage is enforced at 100% line, branch, and method for every hand-written .NET
 assembly and at 100% statements, branches, functions, and lines for the plugin. CI runs the runtime `XPlat Code Coverage`
 collector, then the C# `OcFleet.VmRunner` coverage command on Ubuntu; the plugin merge
 step fails closed when any included file or total is below the floor. Only the
@@ -167,7 +316,7 @@ intended required checks for merging:
 
 | Check                  | Workflow            | What it covers                                                         |
 | ---------------------- | ------------------- | ---------------------------------------------------------------------- |
-| `.NET (ubuntu-latest)` | `CI`                | Locked restore, format, Release build, tests, 100% coverage, packaging |
+| `.NET (ubuntu-latest)` | `CI`                | Locked restore, format, analyzer-gated Release build of solutions and examples, tests, 100% coverage, packaging |
 | `Plugin`               | `CI`                | Plugin lint, format, typecheck, tests, 100% coverage, GUI build        |
 | `Pull request title`   | `CI`                | Conventional Commit title rule                                         |
 | `Analyze (<language>)` | `CodeQL`            | Static analysis for C# and JavaScript/TypeScript                       |
