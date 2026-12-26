@@ -11,7 +11,7 @@ public sealed class LoggingPipelineTests
     public void ConstructorRejectsNullSink()
     {
         // Arrange
-        BoundedLogQueue queue = ProducerQueue();
+        BoundedLogBuffer queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
         TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
@@ -40,7 +40,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        BoundedLogQueue queue = ProducerQueue();
+        BoundedLogBuffer queue = ProducerQueue();
         var redactor = new FleetRedactor();
         TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
 
@@ -54,7 +54,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        BoundedLogQueue queue = ProducerQueue();
+        BoundedLogBuffer queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
         TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
 
@@ -68,7 +68,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        BoundedLogQueue queue = ProducerQueue();
+        BoundedLogBuffer queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
 
@@ -82,7 +82,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        BoundedLogQueue queue = ProducerQueue();
+        BoundedLogBuffer queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
         TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
@@ -97,7 +97,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        BoundedLogQueue queue = ProducerQueue();
+        BoundedLogBuffer queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
         TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
@@ -112,7 +112,7 @@ public sealed class LoggingPipelineTests
     {
         // Arrange
         var sink = new TestLogSink();
-        BoundedLogQueue queue = ProducerQueue();
+        BoundedLogBuffer queue = ProducerQueue();
         var catalog = LogCatalog.CreateCore();
         var redactor = new FleetRedactor();
         TestClock clock = TestClocks.Fixed(LoggingFixtures.Timestamp);
@@ -1694,7 +1694,7 @@ public sealed class LoggingPipelineTests
     public void CreateCollectorQueueStartsEmpty()
     {
         // Act
-        BoundedLogQueue queue = LoggingComposition.CreateCollectorQueue();
+        BoundedLogBuffer queue = LoggingComposition.CreateCollectorQueue();
 
         // Assert
         Assert.Equal(0, queue.Snapshot().Count);
@@ -2149,7 +2149,7 @@ public sealed class LoggingPipelineTests
         var appendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var flushGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sink = new TestLogSink { AppendGate = appendGate, FlushGate = flushGate };
-        var queue = new BoundedLogQueue(
+        var queue = new BoundedLogBuffer(
             new LogQueueLimits(32, 1_000_000, 16, 100_000),
             new SerializedLogQueueGate());
         await using LogPipeline pipeline = CreatePipeline(
@@ -2285,7 +2285,7 @@ public sealed class LoggingPipelineTests
     internal static LogPipeline CreatePipeline(
         ILogSink sink,
         LogPipelineOptions? options = null,
-        ILogQueue? queue = null,
+        ILogBuffer? queue = null,
         LogCatalog? catalog = null,
         ILogRedactor? redactor = null,
         ILogTimeSource? timeSource = null)
@@ -2329,7 +2329,7 @@ public sealed class LoggingPipelineTests
         return latest;
     }
 
-    private static BoundedLogQueue ProducerQueue() =>
+    private static BoundedLogBuffer ProducerQueue() =>
         new(LogQueueLimits.Producer, new SerializedLogQueueGate());
 
     private static LogCatalog CountCatalog() =>
