@@ -12,10 +12,10 @@ public sealed class ArchitectureGuardrailTests
     public void ReferenceQueryHandlerDependsOnlyOnReadPort()
     {
         // Arrange
-        var handler = typeof(ListOrdersHandler);
+        Type handler = typeof(ListOrdersHandler);
 
         // Act
-        var violations = ArchitectureGuardrail.QueryHandlerViolations(handler);
+        IReadOnlyList<string> violations = ArchitectureGuardrail.QueryHandlerViolations(handler);
 
         // Assert
         Assert.Empty(violations);
@@ -25,10 +25,10 @@ public sealed class ArchitectureGuardrailTests
     public void QueryHandlerThatDependsOnWritePortIsRejected()
     {
         // Arrange
-        var handler = typeof(QueryHandlerDependingOnWriteStore);
+        Type handler = typeof(QueryHandlerDependingOnWriteStore);
 
         // Act
-        var violations = ArchitectureGuardrail.QueryHandlerViolations(handler);
+        IReadOnlyList<string> violations = ArchitectureGuardrail.QueryHandlerViolations(handler);
 
         // Assert
         var violation = Assert.Single(violations);
@@ -39,10 +39,10 @@ public sealed class ArchitectureGuardrailTests
     public void ReferenceCommandHandlerDependsOnWritePort()
     {
         // Arrange
-        var handler = typeof(PlaceOrderHandler);
+        Type handler = typeof(PlaceOrderHandler);
 
         // Act
-        var violations = ArchitectureGuardrail.CommandHandlerViolations(handler);
+        IReadOnlyList<string> violations = ArchitectureGuardrail.CommandHandlerViolations(handler);
 
         // Assert
         Assert.Empty(violations);
@@ -52,10 +52,10 @@ public sealed class ArchitectureGuardrailTests
     public void CommandHandlerWithoutWritePortIsRejected()
     {
         // Arrange
-        var handler = typeof(CommandHandlerWithoutWriteStore);
+        Type handler = typeof(CommandHandlerWithoutWriteStore);
 
         // Act
-        var violations = ArchitectureGuardrail.CommandHandlerViolations(handler);
+        IReadOnlyList<string> violations = ArchitectureGuardrail.CommandHandlerViolations(handler);
 
         // Assert
         Assert.Contains(violations, violation =>

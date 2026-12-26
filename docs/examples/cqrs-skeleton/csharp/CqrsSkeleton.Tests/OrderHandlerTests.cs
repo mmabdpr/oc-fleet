@@ -19,7 +19,7 @@ public sealed class OrderHandlerTests
         handler.Handle(new PlaceOrder("o-1", "Ada"));
 
         // Assert
-        var saved = Assert.Single(writeStore.Saved);
+        Order saved = Assert.Single(writeStore.Saved);
         Assert.Equal("o-1", saved.OrderId);
         Assert.Equal("Ada", saved.Customer);
     }
@@ -33,7 +33,7 @@ public sealed class OrderHandlerTests
         var handler = new ListOrdersHandler(readStore);
 
         // Act
-        var result = handler.Handle();
+        IReadOnlyList<OrderSummary> result = handler.Handle();
 
         // Assert
         Assert.Same(expected, Assert.Single(result));
@@ -43,14 +43,14 @@ public sealed class OrderHandlerTests
     public void CompositionRootWiresCommandAndQueryToTheSameStorage()
     {
         // Arrange
-        var module = CompositionRoot.Create();
+        OrderModule module = CompositionRoot.Create();
 
         // Act
         module.PlaceOrder.Handle(new PlaceOrder("o-1", "Ada"));
-        var result = module.ListOrders.Handle();
+        IReadOnlyList<OrderSummary> result = module.ListOrders.Handle();
 
         // Assert
-        var summary = Assert.Single(result);
+        OrderSummary summary = Assert.Single(result);
         Assert.Equal("o-1", summary.OrderId);
         Assert.Equal("Ada", summary.Customer);
     }
