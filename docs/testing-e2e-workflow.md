@@ -52,7 +52,9 @@ without mocking unowned host APIs.
   and fixture pause state;
 - restarts the loop from the sidebar, popup, and Inbox popup toolbars and checks
   the `restart_loop` RPC call, the fresh-session toast, and the refreshed loop
-  state in the tick line and fixture snapshot;
+  state in the tick line and fixture snapshot; a restart reply or board reload
+  that arrives after the workspace changes is ignored so one workspace never
+  publishes another workspace's board;
 - claims a task via the actions menu, select dialog, and owner prompt and checks
   the moved card, flags, toast, and fixture state;
 - switches side panel and popup with the view control with fixture state unchanged;
