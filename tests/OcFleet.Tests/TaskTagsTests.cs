@@ -45,7 +45,7 @@ public sealed class TaskTagsTests : IDisposable
     [InlineData("a\u0001b")]
     public void NormalizeTagRejectsBlankAndMalformedTags(string? value)
     {
-        var error = Assert.Throws<FleetException>(() => FleetValues.NormalizeTag(value));
+        FleetException error = Assert.Throws<FleetException>(() => FleetValues.NormalizeTag(value));
 
         Assert.Equal("invalid_params", error.Code);
     }
@@ -53,7 +53,7 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void NormalizeTagRejectsOverlongTags()
     {
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => FleetValues.NormalizeTag(new string('a', FleetValues.MaxTagLength + 1)));
 
         Assert.Equal("invalid_params", error.Code);
@@ -62,7 +62,7 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void NormalizeTagsDeduplicatesOrdinallyKeepingFirstSeenOrder()
     {
-        var tags = FleetValues.NormalizeTags(["Beta", "alpha", "BETA", " alpha "]);
+        IReadOnlyList<string> tags = FleetValues.NormalizeTags(["Beta", "alpha", "BETA", " alpha "]);
 
         Assert.Equal(["beta", "alpha"], tags);
     }
@@ -70,7 +70,7 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void NormalizeTagsRejectsTheWholeListWhenOneTagIsBlank()
     {
-        var error = Assert.Throws<FleetException>(() => FleetValues.NormalizeTags(["ok", " "]));
+        FleetException error = Assert.Throws<FleetException>(() => FleetValues.NormalizeTags(["ok", " "]));
 
         Assert.Equal("invalid_params", error.Code);
     }
@@ -80,7 +80,7 @@ public sealed class TaskTagsTests : IDisposable
     {
         var many = Enumerable.Range(0, FleetValues.MaxTagsPerTask + 1).Select(index => $"t{index}").ToArray();
 
-        var error = Assert.Throws<FleetException>(() => FleetValues.NormalizeTags(many));
+        FleetException error = Assert.Throws<FleetException>(() => FleetValues.NormalizeTags(many));
 
         Assert.Equal("invalid_params", error.Code);
     }
@@ -90,9 +90,9 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void AddWithoutTagsStoresAnEmptyList()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
 
-        var added = board.AddTask(new AddTaskRequest { Title = "plain" });
+        FleetTask added = board.AddTask(new AddTaskRequest { Title = "plain" });
 
         Assert.Empty(added.Tags);
         Assert.Empty(board.GetTask(added.Id).Tags);
@@ -101,9 +101,9 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void AddNormalizesAndPersistsTagsAcrossReopen()
     {
-        var added = OpenBoard().AddTask(new AddTaskRequest { Title = "tagged", Tags = ["Web", "api", "WEB"] });
+        FleetTask added = OpenBoard().AddTask(new AddTaskRequest { Title = "tagged", Tags = ["Web", "api", "WEB"] });
 
-        var reopened = OpenBoard().GetTask(added.Id);
+        FleetTask reopened = OpenBoard().GetTask(added.Id);
 
         Assert.Equal(["web", "api"], reopened.Tags);
     }
@@ -111,9 +111,9 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void AddWithInvalidTagCreatesNothing()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
 
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => board.AddTask(new AddTaskRequest { Title = "bad", Tags = ["fine", ""] }));
 
         Assert.Equal("invalid_params", error.Code);
@@ -123,7 +123,7 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void RefineWithoutTagsLeavesThemUnchanged()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
 
         _ = board.UpdateTask(id, new UpdateTaskRequest { Title = "renamed" });
@@ -134,7 +134,7 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void RefineWithTagsReplacesThemNormalized()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
 
         _ = board.UpdateTask(id, new UpdateTaskRequest { Tags = ["Two", "three"] });
@@ -145,7 +145,7 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void RefineWithEmptyListClearsTags()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
 
         _ = board.UpdateTask(id, new UpdateTaskRequest { Tags = [] });
@@ -156,14 +156,14 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void RefineWithInvalidTagLeavesTheTaskUntouched()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
 
-        var error = Assert.Throws<FleetException>(
+        FleetException error = Assert.Throws<FleetException>(
             () => board.UpdateTask(id, new UpdateTaskRequest { Title = "changed", Tags = ["a b"] }));
 
         Assert.Equal("invalid_params", error.Code);
-        var task = board.GetTask(id);
+        FleetTask task = board.GetTask(id);
         Assert.Equal("t", task.Title);
         Assert.Equal(["one"], task.Tags);
     }
@@ -174,14 +174,14 @@ public sealed class TaskTagsTests : IDisposable
     [InlineData("we", 0, 0, "")]
     public void ListFiltersByWholeNormalizedTagBeforePagination(string tag, int limit, int offset, string expected)
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         _ = board.AddTask(new AddTaskRequest { Title = "a", Tags = ["web"] });
         _ = board.AddTask(new AddTaskRequest { Title = "b", Tags = ["webapp"] });
         _ = board.AddTask(new AddTaskRequest { Title = "c", Tags = ["web", "api"] });
         _ = board.AddTask(new AddTaskRequest { Title = "d" });
         _ = board.AddTask(new AddTaskRequest { Title = "e", Tags = ["web"] });
 
-        var titles = board.ListTasks(limit: limit == 0 ? null : limit, offset: offset == 0 ? null : offset, tag: tag)
+        IEnumerable<string> titles = board.ListTasks(limit: limit == 0 ? null : limit, offset: offset == 0 ? null : offset, tag: tag)
             .Select(task => task.Title);
 
         Assert.Equal(expected, string.Join(",", titles));
@@ -190,9 +190,9 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void ListRejectsBlankTagFilter()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
 
-        var error = Assert.Throws<FleetException>(() => board.ListTasks(tag: " "));
+        FleetException error = Assert.Throws<FleetException>(() => board.ListTasks(tag: " "));
 
         Assert.Equal("invalid_params", error.Code);
     }
@@ -204,7 +204,7 @@ public sealed class TaskTagsTests : IDisposable
     [InlineData("null")]
     public void MalformedStoredTagsReadAsEmpty(string? stored)
     {
-        var tags = FleetMapping.ParseTags(stored);
+        IReadOnlyList<string> tags = FleetMapping.ParseTags(stored);
 
         Assert.Empty(tags);
     }
@@ -212,7 +212,7 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void StoredTagsReadBackAsTheirList()
     {
-        var tags = FleetMapping.ParseTags("[\"x\"]");
+        IReadOnlyList<string> tags = FleetMapping.ParseTags("[\"x\"]");
 
         Assert.Equal(["x"], tags);
     }
@@ -224,7 +224,7 @@ public sealed class TaskTagsTests : IDisposable
     {
         var id = SeedLegacyBoard();
 
-        var task = OpenBoard().GetTask(id);
+        FleetTask task = OpenBoard().GetTask(id);
 
         Assert.Empty(task.Tags);
         Assert.Equal(1, ColumnCount(BoardPath()));
@@ -237,7 +237,7 @@ public sealed class TaskTagsTests : IDisposable
         var id = SeedLegacyBoard();
         _ = OpenBoard();
 
-        var task = OpenBoard().GetTask(id);
+        FleetTask task = OpenBoard().GetTask(id);
 
         Assert.Equal(1, ColumnCount(BoardPath()));
         Assert.Equal("legacy", task.Title);
@@ -249,7 +249,7 @@ public sealed class TaskTagsTests : IDisposable
         var id = SeedLegacyBoard();
         _ = OpenBoard().UpdateTask(id, new UpdateTaskRequest { Tags = ["Kept"] });
 
-        var reopened = OpenBoard().GetTask(id);
+        FleetTask reopened = OpenBoard().GetTask(id);
 
         Assert.Equal(["kept"], reopened.Tags);
     }
@@ -258,8 +258,8 @@ public sealed class TaskTagsTests : IDisposable
     public void ColumnUpgradeIsANoOpWithoutATasksTable()
     {
         var path = Path.Combine(_root, "empty.sqlite3");
-        using var connection = Open(path);
-        using var transaction = connection.BeginTransaction();
+        using SqliteConnection connection = Open(path);
+        using SqliteTransaction transaction = connection.BeginTransaction();
 
         TaskTagsColumn.Ensure(connection, transaction);
         transaction.Commit();
@@ -295,7 +295,7 @@ public sealed class TaskTagsTests : IDisposable
     {
         var id = SeedLegacyBoard();
         var staged = StageBoard();
-        var plan = Plan(staged);
+        BackupImportPlan plan = Plan(staged);
         var target = Path.Combine(_root, "import-target");
         var importer = new SqliteBoardImportTarget();
 
@@ -311,7 +311,7 @@ public sealed class TaskTagsTests : IDisposable
     {
         var id = SeedLegacyBoard();
         var staged = StageBoard();
-        var plan = Plan(staged);
+        BackupImportPlan plan = Plan(staged);
         var target = Path.Combine(_root, "restore-target");
         Directory.CreateDirectory(Path.Combine(target, FleetRoot.FleetDir));
         File.WriteAllText(FleetRoot.BoardPath(target), "old board");
@@ -342,8 +342,8 @@ public sealed class TaskTagsTests : IDisposable
 
         SqliteBoardImportTarget.MigrateStagedBoard(staging);
 
-        using var connection = Open(Path.Combine(staging, FleetBackupFormat.BoardSnapshotPath));
-        using var command = connection.CreateCommand();
+        using SqliteConnection connection = Open(Path.Combine(staging, FleetBackupFormat.BoardSnapshotPath));
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT tags_json FROM tasks WHERE id = $id";
         _ = command.Parameters.AddWithValue("$id", id);
         Assert.Equal("[\"keep\"]", command.ExecuteScalar());
@@ -371,10 +371,10 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void BlockingForUserDecisionAddsTagAndKeepsOthers()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
 
-        var blocked = board.BlockTask(id, "needs user decision: pick a store");
+        FleetTask blocked = board.BlockTask(id, "needs user decision: pick a store");
 
         Assert.Equal(["one", FleetValues.NeedsUserDecisionTag], blocked.Tags);
     }
@@ -382,11 +382,11 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void BlockingForUserDecisionTwiceKeepsOneTag()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t" }).Id;
         _ = board.BlockTask(id, "needs user decision");
 
-        var blocked = board.BlockTask(id, "awaiting user decision again");
+        FleetTask blocked = board.BlockTask(id, "awaiting user decision again");
 
         Assert.Equal([FleetValues.NeedsUserDecisionTag], blocked.Tags);
     }
@@ -394,10 +394,10 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void BlockingForInternalReasonAddsNoTag()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
 
-        var blocked = board.BlockTask(id, "retry limit reached");
+        FleetTask blocked = board.BlockTask(id, "retry limit reached");
 
         Assert.Equal(["one"], blocked.Tags);
     }
@@ -405,14 +405,14 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void IntegrationBlockMentioningUserDecisionFileAddsNoTag()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
-        using (var connection = Open(BoardPath()))
+        using (SqliteConnection connection = Open(BoardPath()))
         {
             Exec(connection, $"UPDATE tasks SET status = 'done' WHERE id = '{id}'");
         }
 
-        var blocked = board.BlockTask(id, "merge conflict: docs/user decision.md");
+        FleetTask blocked = board.BlockTask(id, "merge conflict: docs/user decision.md");
 
         Assert.Equal(["one"], blocked.Tags);
     }
@@ -420,11 +420,11 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void BlockingForUserDecisionAtTagCapDoesNotThrowOrAddTag()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var tags = Enumerable.Range(0, FleetValues.MaxTagsPerTask).Select(i => $"t{i}").ToArray();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = tags }).Id;
 
-        var blocked = board.BlockTask(id, "needs user decision");
+        FleetTask blocked = board.BlockTask(id, "needs user decision");
 
         Assert.Equal(tags, blocked.Tags);
     }
@@ -432,11 +432,11 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void UnblockClearsOnlyTheUserDecisionTag()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
         _ = board.BlockTask(id, "needs user decision");
 
-        var unblocked = board.Unblock(id);
+        FleetTask unblocked = board.Unblock(id);
 
         Assert.Equal(["one"], unblocked.Tags);
     }
@@ -444,11 +444,11 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void RetryClearsOnlyTheUserDecisionTag()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = ["one"] }).Id;
         _ = board.BlockTask(id, "needs user decision");
 
-        var retried = board.Retry(id);
+        FleetTask retried = board.Retry(id);
 
         Assert.Equal(["one"], retried.Tags);
     }
@@ -456,10 +456,10 @@ public sealed class TaskTagsTests : IDisposable
     [Fact]
     public void RetryRemovesAUserAddedTagWithTheSameName()
     {
-        var board = OpenBoard();
+        FleetBoard board = OpenBoard();
         var id = board.AddTask(new AddTaskRequest { Title = "t", Tags = [FleetValues.NeedsUserDecisionTag] }).Id;
 
-        var retried = board.Retry(id);
+        FleetTask retried = board.Retry(id);
 
         Assert.Empty(retried.Tags);
     }
@@ -469,7 +469,7 @@ public sealed class TaskTagsTests : IDisposable
         new FleetConfig().Save(_root, TestFiles.FileSystem);
         var factory = new FleetDbContextFactory(_root, create: true);
         factory.EnsureCreated();
-        using (var database = factory.Create())
+        using (FleetDbContext database = factory.Create())
         {
             if (database.GetMeta("next_task") is null)
             {
@@ -516,8 +516,8 @@ public sealed class TaskTagsTests : IDisposable
 
     private static string ReadTitle(string path, string id)
     {
-        using var connection = Open(path);
-        using var command = connection.CreateCommand();
+        using SqliteConnection connection = Open(path);
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT title FROM tasks WHERE id = $id";
         _ = command.Parameters.AddWithValue("$id", id);
         return (string)command.ExecuteScalar()!;
@@ -529,7 +529,7 @@ public sealed class TaskTagsTests : IDisposable
     {
         var id = OpenBoard().AddTask(new AddTaskRequest { Title = "legacy" }).Id;
         SqliteConnection.ClearAllPools();
-        using (var connection = Open(BoardPath()))
+        using (SqliteConnection connection = Open(BoardPath()))
         {
             Exec(connection, "ALTER TABLE tasks DROP COLUMN tags_json");
         }
@@ -549,15 +549,15 @@ public sealed class TaskTagsTests : IDisposable
 
     private static void Exec(SqliteConnection connection, string sql)
     {
-        using var command = connection.CreateCommand();
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = sql;
         _ = command.ExecuteNonQuery();
     }
 
     private static int ColumnCount(string path)
     {
-        using var connection = Open(path);
-        using var command = connection.CreateCommand();
+        using SqliteConnection connection = Open(path);
+        using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'tags_json'";
         return Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
     }

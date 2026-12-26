@@ -60,11 +60,11 @@ public sealed class ClaimableReadyStatusTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = Add(board, "no touches yet", priority: 50);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = Add(board, "no touches yet", priority: 50);
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.Equal([task.Id], status.ClaimableReady);
@@ -77,14 +77,14 @@ public sealed class ClaimableReadyStatusTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var later = Add(board, "later", priority: 30, touches: ["src/b.cs"]);
-        var first = Add(board, "first", priority: 10, touches: ["src/a.cs"]);
-        var blocker = board.AddTask(new AddTaskRequest { Title = "open dependency", Acceptance = string.Empty });
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask later = Add(board, "later", priority: 30, touches: ["src/b.cs"]);
+        FleetTask first = Add(board, "first", priority: 10, touches: ["src/a.cs"]);
+        FleetTask blocker = board.AddTask(new AddTaskRequest { Title = "open dependency", Acceptance = string.Empty });
         _ = Add(board, "blocked by dependency", priority: 20, dependsOn: [blocker.Id]);
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.Equal([later.Id, first.Id], status.ClaimableReady);
@@ -95,13 +95,13 @@ public sealed class ClaimableReadyStatusTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var waiting = Add(board, "waiting", priority: 10);
-        var other = Add(board, "other", priority: 20);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask waiting = Add(board, "waiting", priority: 10);
+        FleetTask other = Add(board, "other", priority: 20);
         _ = board.WaitForQuota(waiting.Id, "reviewer", "ready", "exhausted");
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.Equal([other.Id], status.ClaimableReady);
@@ -115,13 +115,13 @@ public sealed class ClaimableReadyStatusTests
         var config = FleetConfig.Load(repo.Root, TestFiles.FileSystem);
         config.Wip.Doing = 2;
         config.Save(repo.Root, TestFiles.FileSystem);
-        var board = TestBoards.Open(repo.Root);
+        FleetBoard board = TestBoards.Open(repo.Root);
         _ = Add(board, "one", priority: 10, touches: ["src/one.cs"]);
         _ = Add(board, "two", priority: 20, touches: ["src/two.cs"]);
         _ = Add(board, "three", priority: 30, touches: ["src/three.cs"]);
 
         // Act
-        var status = board.StatusSummary();
+        BoardStatus status = board.StatusSummary();
 
         // Assert
         Assert.Equal(3, status.ClaimableReady.Count);
@@ -133,8 +133,8 @@ public sealed class ClaimableReadyStatusTests
     {
         // Arrange
         using var repo = new Repo();
-        var board = TestBoards.Open(repo.Root);
-        var task = Add(board, "read only", priority: 10);
+        FleetBoard board = TestBoards.Open(repo.Root);
+        FleetTask task = Add(board, "read only", priority: 10);
         var before = System.Text.Json.JsonSerializer.Serialize(board.GetTask(task.Id), FleetJson.Options);
 
         // Act

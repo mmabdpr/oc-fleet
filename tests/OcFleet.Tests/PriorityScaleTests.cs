@@ -16,7 +16,7 @@ public sealed class PriorityScaleTests
         IReadOnlyList<PriorityScaleEntry> existing = null!;
 
         // Act
-        var exception = Record.Exception(() => PriorityScale.Rescale(90, existing));
+        Exception exception = Record.Exception(() => PriorityScale.Rescale(90, existing));
 
         // Assert
         Assert.IsType<ArgumentNullException>(exception);
@@ -73,7 +73,7 @@ public sealed class PriorityScaleTests
         PriorityScaleEntry[] existing = [];
 
         // Act
-        var result = PriorityScale.Rescale(90, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(90, existing);
 
         // Assert
         Assert.Equal(90, result.TargetPriority);
@@ -89,10 +89,10 @@ public sealed class PriorityScaleTests
         int[] expectedPriorities)
     {
         // Arrange
-        var existing = Entries(existingPriorities);
+        PriorityScaleEntry[] existing = Entries(existingPriorities);
 
         // Act
-        var result = PriorityScale.Rescale(target, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(target, existing);
 
         // Assert
         Assert.Equal(PriorityScale.Clamp(target), result.TargetPriority);
@@ -104,7 +104,7 @@ public sealed class PriorityScaleTests
     public void HighTargetWithFreeTargetSlotLeavesLowerTasksUnchanged()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             Entry("A", 60),
             Entry("B", 50),
@@ -112,7 +112,7 @@ public sealed class PriorityScaleTests
         };
 
         // Act
-        var result = PriorityScale.Rescale(90, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(90, existing);
 
         // Assert
         Assert.Equal([60, 50, 40], existing.Select(entry => result.Priorities[entry.Id]));
@@ -122,7 +122,7 @@ public sealed class PriorityScaleTests
     public void HighTargetShiftsOnlyTheOccupiedBlockAndStopsAtFirstGap()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             Entry("A", 80),
             Entry("B", 79),
@@ -132,7 +132,7 @@ public sealed class PriorityScaleTests
         };
 
         // Act
-        var result = PriorityScale.Rescale(80, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(80, existing);
 
         // Assert
         Assert.Equal(80, result.TargetPriority);
@@ -143,7 +143,7 @@ public sealed class PriorityScaleTests
     public void HighTargetSeparatesTiesDeterministicallyByCreatedAtThenId()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             new PriorityScaleEntry("tie-later", 70, "2026-01-02T00:00:00Z"),
             new PriorityScaleEntry("tie-b", 70, SameTime),
@@ -151,7 +151,7 @@ public sealed class PriorityScaleTests
         };
 
         // Act
-        var result = PriorityScale.Rescale(80, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(80, existing);
 
         // Assert
         Assert.Equal(70, result.Priorities["tie-a"]);
@@ -163,14 +163,14 @@ public sealed class PriorityScaleTests
     public void HighTargetSeparatesExistingTiesDownwardFromTheirOriginalValue()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             Entry("earlier", 60),
             Entry("later", 60),
         };
 
         // Act
-        var result = PriorityScale.Rescale(100, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(100, existing);
 
         // Assert
         Assert.Equal(60, result.Priorities["earlier"]);
@@ -181,7 +181,7 @@ public sealed class PriorityScaleTests
     public void HighTargetAllocatesAboveTargetTopDownWithoutRaisingOrReordering()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             new PriorityScaleEntry("Y1", 99, "2026-01-01T00:00:00Z"),
             new PriorityScaleEntry("Y2", 99, "2026-01-02T00:00:00Z"),
@@ -190,7 +190,7 @@ public sealed class PriorityScaleTests
         };
 
         // Act
-        var result = PriorityScale.Rescale(80, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(80, existing);
 
         // Assert
         Assert.Equal(100, result.Priorities["X"]);
@@ -207,7 +207,7 @@ public sealed class PriorityScaleTests
     public void HighTargetKeepsAboveTargetGapsAndShiftsOnlyTheOccupiedBlock()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             Entry("A", 80),
             Entry("B", 100),
@@ -217,7 +217,7 @@ public sealed class PriorityScaleTests
         };
 
         // Act
-        var result = PriorityScale.Rescale(90, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(90, existing);
 
         // Assert
         Assert.Equal(90, result.TargetPriority);
@@ -238,14 +238,14 @@ public sealed class PriorityScaleTests
     public void AboveTargetTiesAreSeparatedWhenHeadroomExists()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             Entry("later", 100),
             Entry("earlier", 100),
         };
 
         // Act
-        var result = PriorityScale.Rescale(95, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(95, existing);
 
         // Assert
         Assert.Equal(100, result.Priorities["earlier"]);
@@ -259,7 +259,7 @@ public sealed class PriorityScaleTests
     public void AboveTargetTiesPreserveOrderWhenNoHeadroomExists()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             new PriorityScaleEntry("older", 100, "2026-01-01T00:00:00Z"),
             new PriorityScaleEntry("middle", 100, "2026-01-02T00:00:00Z"),
@@ -267,7 +267,7 @@ public sealed class PriorityScaleTests
         };
 
         // Act
-        var result = PriorityScale.Rescale(99, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(99, existing);
 
         // Assert
         Assert.Equal(100, result.Priorities["older"]);
@@ -291,7 +291,7 @@ public sealed class PriorityScaleTests
         existing.Add(new PriorityScaleEntry("Z-0099", 99, "2026-02-01T00:00:00Z"));
 
         // Act
-        var result = PriorityScale.Rescale(90, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(90, existing);
 
         // Assert
         Assert.Equal(91, result.Priorities["Z-0099"]);
@@ -306,7 +306,7 @@ public sealed class PriorityScaleTests
     public void MaxTargetProducesNoDuplicateMaximum()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             Entry("A", 100),
             Entry("B", 100),
@@ -315,7 +315,7 @@ public sealed class PriorityScaleTests
         };
 
         // Act
-        var result = PriorityScale.Rescale(100, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(100, existing);
 
         // Assert
         Assert.Equal(100, result.TargetPriority);
@@ -335,14 +335,14 @@ public sealed class PriorityScaleTests
     public void LowSaturationKeepsDistinctPrioritiesAndOrderAtZero()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             new PriorityScaleEntry("A", 1, "2026-01-02T00:00:00Z"),
             new PriorityScaleEntry("B", 0, "2026-01-01T00:00:00Z"),
         };
 
         // Act
-        var result = PriorityScale.Rescale(80, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(80, existing);
 
         // Assert
         Assert.Equal(1, result.Priorities["A"]);
@@ -354,7 +354,7 @@ public sealed class PriorityScaleTests
     public void LowSaturationReservesSlotsForDistinctLowerGroups()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             new PriorityScaleEntry("T-0001", 2, "2026-01-01T00:00:00Z"),
             new PriorityScaleEntry("T-0002", 1, "2026-01-02T00:00:00Z"),
@@ -363,7 +363,7 @@ public sealed class PriorityScaleTests
         };
 
         // Act
-        var result = PriorityScale.Rescale(80, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(80, existing);
 
         // Assert
         Assert.Equal([2, 1, 1, 0], existing.Select(entry => result.Priorities[entry.Id]));
@@ -373,7 +373,7 @@ public sealed class PriorityScaleTests
     public void AllTiesAtZeroStayTiedInDeterministicOrder()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             new PriorityScaleEntry("older", 0, "2026-01-01T00:00:00Z"),
             new PriorityScaleEntry("middle", 0, "2026-01-02T00:00:00Z"),
@@ -381,7 +381,7 @@ public sealed class PriorityScaleTests
         };
 
         // Act
-        var result = PriorityScale.Rescale(80, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(80, existing);
 
         // Assert
         Assert.All(existing, entry => Assert.Equal(0, result.Priorities[entry.Id]));
@@ -391,12 +391,12 @@ public sealed class PriorityScaleTests
     public void FullLowScaleClampsAtZeroWithoutReordering()
     {
         // Arrange
-        var existing = Enumerable.Range(0, 81)
+        PriorityScaleEntry[] existing = Enumerable.Range(0, 81)
             .Select(index => Entry($"T-{index + 1:0000}", 80 - index))
             .ToArray();
 
         // Act
-        var result = PriorityScale.Rescale(80, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(80, existing);
 
         // Assert
         Assert.Equal(81, result.Priorities.Count);
@@ -416,10 +416,10 @@ public sealed class PriorityScaleTests
         int[] expectedPriorities)
     {
         // Arrange
-        var existing = Entries(existingPriorities);
+        PriorityScaleEntry[] existing = Entries(existingPriorities);
 
         // Act
-        var result = PriorityScale.Rescale(target, existing);
+        PriorityScaleResult result = PriorityScale.Rescale(target, existing);
 
         // Assert
         Assert.Equal(PriorityScale.Clamp(target), result.TargetPriority);
@@ -431,20 +431,20 @@ public sealed class PriorityScaleTests
     public void HighTargetRescaleIsIdempotentOnItsOwnOutput()
     {
         // Arrange
-        var existing = new[]
+        PriorityScaleEntry[] existing = new[]
         {
             Entry("A", 96),
             Entry("B", 96),
             Entry("C", 81),
             Entry("D", 40),
         };
-        var first = PriorityScale.Rescale(91, existing);
-        var onceRescaled = existing
+        PriorityScaleResult first = PriorityScale.Rescale(91, existing);
+        PriorityScaleEntry[] onceRescaled = existing
             .Select(entry => Entry(entry.Id, first.Priorities[entry.Id], entry.CreatedAt))
             .ToArray();
 
         // Act
-        var second = PriorityScale.Rescale(91, onceRescaled);
+        PriorityScaleResult second = PriorityScale.Rescale(91, onceRescaled);
 
         // Assert
         Assert.Equal(
@@ -456,14 +456,14 @@ public sealed class PriorityScaleTests
     public void LowTargetRescaleIsIdempotentOnAlreadyClampedValues()
     {
         // Arrange
-        var existing = Entries([120, 70, -5]);
-        var first = PriorityScale.Rescale(60, existing);
-        var onceRescaled = existing
+        PriorityScaleEntry[] existing = Entries([120, 70, -5]);
+        PriorityScaleResult first = PriorityScale.Rescale(60, existing);
+        PriorityScaleEntry[] onceRescaled = existing
             .Select(entry => Entry(entry.Id, first.Priorities[entry.Id]))
             .ToArray();
 
         // Act
-        var second = PriorityScale.Rescale(60, onceRescaled);
+        PriorityScaleResult second = PriorityScale.Rescale(60, onceRescaled);
 
         // Assert
         Assert.Equal(
