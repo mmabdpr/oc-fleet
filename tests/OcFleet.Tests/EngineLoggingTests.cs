@@ -1041,7 +1041,7 @@ public sealed class EngineLoggingTests
     }
 
     // Test kind: state-based unit test. The no-op engine log accepts every
-    // event shape without side effects; each theory case performs one call.
+    // event shape without throwing; each theory case performs one call.
     [Theory]
     [InlineData("pipeline-start")]
     [InlineData("host-start")]
@@ -1055,55 +1055,58 @@ public sealed class EngineLoggingTests
     [InlineData("fallback")]
     [InlineData("host-stop")]
     [InlineData("pipeline-stop")]
-    public void NullEngineLogAcceptsEveryEvent(string eventName)
+    public void NullEngineLogDoesNotThrowForEveryEvent(string eventName)
     {
         // Arrange
         var log = new NullEngineLog();
         var operation = log.NewOperation();
 
         // Act
-        switch (eventName)
+        var exception = Record.Exception(() =>
         {
-            case "pipeline-start":
-                log.PipelineStarted();
-                break;
-            case "host-start":
-                log.HostStarted(12);
-                break;
-            case "dispatch":
-                log.Dispatch(operation, EngineDispatchKind.Command, "add", LogOutcome.Ok, 1, null);
-                break;
-            case "user-action":
-                log.UserAction(operation, "add", LogOutcome.Ok);
-                break;
-            case "rejected":
-                log.RequestRejected(operation, "add", "invalid_params");
-                break;
-            case "peak-hours":
-                log.PeakHourDecision(operation, true, "01:00-04:00");
-                break;
-            case "loop-stall":
-                log.LoopStall(operation, new LoopStallLogEntry("restart", "stalled", 10, 700, null));
-                break;
-            case "fallback":
-                log.LoggingFallback("store_busy");
-                break;
-            case "config-reloaded":
-                log.ConfigReloaded(operation, 2);
-                break;
-            case "config-rejected":
-                log.ConfigReloadRejected(operation, "invalid_config");
-                break;
-            case "host-stop":
-                log.HostStopped(12, TimeSpan.Zero);
-                break;
-            case "pipeline-stop":
-                log.PipelineStopped();
-                break;
-        }
+            switch (eventName)
+            {
+                case "pipeline-start":
+                    log.PipelineStarted();
+                    break;
+                case "host-start":
+                    log.HostStarted(12);
+                    break;
+                case "dispatch":
+                    log.Dispatch(operation, EngineDispatchKind.Command, "add", LogOutcome.Ok, 1, null);
+                    break;
+                case "user-action":
+                    log.UserAction(operation, "add", LogOutcome.Ok);
+                    break;
+                case "rejected":
+                    log.RequestRejected(operation, "add", "invalid_params");
+                    break;
+                case "peak-hours":
+                    log.PeakHourDecision(operation, true, "01:00-04:00");
+                    break;
+                case "loop-stall":
+                    log.LoopStall(operation, new LoopStallLogEntry("restart", "stalled", 10, 700, null));
+                    break;
+                case "fallback":
+                    log.LoggingFallback("store_busy");
+                    break;
+                case "config-reloaded":
+                    log.ConfigReloaded(operation, 2);
+                    break;
+                case "config-rejected":
+                    log.ConfigReloadRejected(operation, "invalid_config");
+                    break;
+                case "host-stop":
+                    log.HostStopped(12, TimeSpan.Zero);
+                    break;
+                case "pipeline-stop":
+                    log.PipelineStopped();
+                    break;
+            }
+        });
 
         // Assert
-        Assert.True(true);
+        Assert.Null(exception);
     }
 
     // Test kind: collaboration test. The facade exposes the closed fallback

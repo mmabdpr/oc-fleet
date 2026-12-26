@@ -499,10 +499,12 @@ disable the watchdog.
 
 `fleet_status` reports the watchdog as `loop_stall` (state, threshold, seconds
 of silence, session, last outcome), and `fleet_doctor` adds a `loop_stall`
-check that fails while the loop is stalled. Each decision is logged as the
-warn-level `engine.loop.stall` event with the action, state, threshold, seconds
-of silence, and optional restart outcome. The loop session never appears as a
-raw log attribute; it is recorded only as the hashed session reference.
+check that fails while the loop is stalled. Each restart request and each
+reported restart outcome is logged as the warn-level `engine.loop.stall` event
+with the action, state, threshold, seconds of silence, and the restart outcome
+when reported. Nudge-only and ordinary observation decisions emit no stall
+record. The loop session never appears as a raw log attribute; it is recorded
+only as the hashed session reference.
 
 ### Refreshing a stale loop context
 
