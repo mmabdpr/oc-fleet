@@ -452,12 +452,14 @@ via the VM runner.
   `loop=orchestrator-open` and `loop=orchestrator-return` parameters while the
   default loop reply stays idle; the TUI fixture uses the matching
   `TUI_HOST_SCENARIO` values.
-- **Known pre-existing VM suite failures.** The selected-VM end-to-end and full
-  coverage suites still fail six pre-existing GUI presentation regression cases
-  for board-row scrolling and column-height behavior in the side, popup, and
-  Inbox layouts. Those failures predate this label work and are outside this
-  change; the host gates and the selected-VM visual suite pass, and the host
-  headless coverage gates remain at 100 percent.
+- **Selected-VM suite status.** On the current integration branch the
+  selected-VM visual suite passes 139 tests, the end-to-end suite passes 685
+  tests, and the full coverage suite passes all 3608 tests with 100 percent
+  statement, branch, function, and line coverage. The earlier six GUI
+  presentation regression cases for board-row scrolling and column-height
+  behavior are fixed on the integration branch, so the end-to-end and coverage
+  suites no longer carry a known failure exception. The host headless gates
+  also remain at 100 percent coverage.
 
 ## Before and after screenshots for visual bugs
 
