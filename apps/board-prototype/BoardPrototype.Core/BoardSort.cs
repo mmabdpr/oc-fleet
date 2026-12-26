@@ -119,8 +119,8 @@ public static class BoardSortModel
 
     public static string DefaultDirection(string key) => key switch
     {
-        "created" or "updated" or "completed" or "started" => "desc",
-        "priority" or "title" or "size" => "asc",
+        "priority" or "created" or "updated" or "completed" or "started" => "desc",
+        "title" or "size" => "asc",
         _ => throw new ArgumentException($"unknown sort key '{key}'", nameof(key)),
     };
 

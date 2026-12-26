@@ -6,6 +6,7 @@ import test from "node:test"
 import { analyzeTuiLayout } from "./e2e/harness/visual-layout.ts"
 import type { BoardStatus, BoardTask, ReviewRecord, TaskEventRecord, VerificationRecord } from "../src/tui-types.ts"
 import { truncate } from "../src/tui-format.ts"
+import { projectGlossary } from "../src/glossary-view.ts"
 import {
     attachmentLine,
     blockedRow,
@@ -47,6 +48,7 @@ import {
     touchesRow,
     verificationLine,
     wipLine,
+    glossaryLines,
 } from "../src/tui-view.ts"
 
 function task(overrides: Partial<BoardTask> = {}): BoardTask {
@@ -1137,4 +1139,72 @@ test("a popup board column basis starts from zero while a panel keeps content si
     const bases = [popupBoardBasis("popup"), popupBoardBasis("panel")]
 
     assert.deepEqual(bases, [0, undefined])
+})
+
+// Kind: state-based unit. Glossary layout at narrow, popup, and panel widths.
+
+test("glossary lines wrap definitions and aliases within every width", () => {
+    // Arrange
+    const view = projectGlossary([
+        {
+            term: "alpha",
+            definition: "one two three four five six seven eight nine ten",
+            aliases: ["aa", "bb", "cc", "dd"],
+        },
+        { term: "beta", definition: "short" },
+    ])
+
+    // Act
+    const byWidth = [20, 40, 80].map((width) => glossaryLines(view, width))
+
+    // Assert
+    for (const [index, width] of [20, 40, 80].entries()) {
+        assert.ok(
+            byWidth[index].every((line) => displayWidth(line) <= width),
+            `width ${width}`,
+        )
+    }
+    assert.deepEqual(byWidth[2], [
+        "alpha",
+        "  one two three four five six seven eight nine ten",
+        "  avoid: aa, bb, cc, dd",
+        "",
+        "beta",
+        "  short",
+    ])
+    assert.ok(byWidth[0].length > byWidth[2].length)
+})
+
+test("glossary lines cut an overlong unbroken word to the width", () => {
+    // Arrange
+    const view = projectGlossary([{ term: "alpha", definition: `x${"y".repeat(60)} z` }])
+
+    // Act
+    const lines = glossaryLines(view, 20)
+
+    // Assert
+    assert.ok(lines.every((line) => displayWidth(line) <= 20))
+    assert.equal(lines.at(-1), "  z")
+})
+
+test("glossary lines show the empty state", () => {
+    // Arrange
+    const view = projectGlossary([])
+
+    // Act
+    const lines = glossaryLines(view, 40)
+
+    // Assert
+    assert.deepEqual(lines, ["No glossary terms recorded."])
+})
+
+test("glossary lines show the error state", () => {
+    // Arrange
+    const view = projectGlossary(undefined, "engine down")
+
+    // Act
+    const lines = glossaryLines(view, 40)
+
+    // Assert
+    assert.deepEqual(lines, ["Glossary unavailable: engine down"])
 })

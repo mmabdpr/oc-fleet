@@ -304,13 +304,14 @@ public sealed class CliTests
         Assert.DoesNotContain("stop", fixture.Driver.Operations);
     }
 
-    // Test kind: collaboration test that the CLI takes the injected run lock and fails while it is held.
+    // Test kind: collaboration test that the CLI fails closed when the injected run lock cannot
+    // create an ownership record.
     [Fact]
-    public void CliRunFailsWhileTheInjectedRunLockIsHeld()
+    public void CliRunFailsClosedWhenTheInjectedRunLockCannotCreateARecord()
     {
         // Arrange
         using var fixture = new CliFixture();
-        fixture.RunLock.Held = true;
+        fixture.RunLock.FailAcquire = true;
         var workspace = fixture.Workspace.PathFor("workspace");
         Directory.CreateDirectory(workspace);
 
@@ -319,7 +320,7 @@ public sealed class CliTests
 
         // Assert
         Assert.Equal(1, exit);
-        Assert.Contains("run lock", fixture.Error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("run ownership record", fixture.Error.ToString(), StringComparison.Ordinal);
         Assert.Equal(["11111111-2222-3333-4444-555555555555"], fixture.RunLock.VmIds);
         Assert.Empty(fixture.Driver.Operations);
     }

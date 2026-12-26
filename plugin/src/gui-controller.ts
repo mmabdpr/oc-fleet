@@ -1,3 +1,4 @@
+import { EMPTY_GLOSSARY_VIEW, projectGlossary, type GlossaryRow, type GlossaryView } from "./glossary-view.ts"
 import { isFleetMissingError, isFleetUninitialized } from "./fleet-state.ts"
 import { chooseFleetCommand, chooseTaskAction, runTaskAction, type ActionApi, type SelectOption } from "./ui-actions.ts"
 
@@ -970,6 +971,65 @@ export const EMPTY_RULES_STATE: RulesState = {
     rules: [],
     loading: false,
     error: null,
+}
+
+export type GlossaryState = {
+    open: boolean
+    loading: boolean
+    view: GlossaryView
+}
+
+export const EMPTY_GLOSSARY_STATE: GlossaryState = Object.freeze({
+    open: false,
+    loading: false,
+    view: EMPTY_GLOSSARY_VIEW,
+})
+
+export type GlossaryPorts = {
+    /** The engine query port; the controller only ever calls the glossary list query. */
+    call(method: string, params: Record<string, unknown>): Promise<{ result: unknown }>
+    onState(state: GlossaryState): void
+}
+
+export type GlossaryController = {
+    state(): GlossaryState
+    open(): void
+    close(): void
+    refresh(): Promise<void>
+}
+
+/** Read-only glossary view: loads active terms and projects them into the display model. */
+export function createGlossaryController(ports: GlossaryPorts): GlossaryController {
+    let current = EMPTY_GLOSSARY_STATE
+
+    const publish = (next: GlossaryState) => {
+        current = next
+        ports.onState(next)
+    }
+
+    const refresh = async () => {
+        publish({ ...current, loading: true })
+        let view: GlossaryView
+        try {
+            const response = (await ports.call("glossary", {})) as { result: { terms?: readonly GlossaryRow[] } }
+            view = projectGlossary(response.result.terms)
+        } catch (cause) {
+            view = projectGlossary(undefined, message(cause))
+        }
+        publish({ ...current, view, loading: false })
+    }
+
+    return {
+        state: () => current,
+        open() {
+            publish({ ...current, open: true })
+            void refresh()
+        },
+        close() {
+            publish({ ...current, open: false })
+        },
+        refresh,
+    }
 }
 
 export type RulesDialogs = {

@@ -56,6 +56,7 @@ const QUERY_METHODS = Object.freeze([
     "delivery_status",
     "doctor",
     "export",
+    "glossary",
     "list",
     "loop_preflight",
     "loop_status",

@@ -38,6 +38,8 @@ internal static class RecoveryActions
     public const string Stop = "stop";
     public const string AgentStop = "agent-stop";
     public const string AgentVerify = "agent-verify";
+    public const string RunCleanup = "run-cleanup";
+    public const string ActiveSkip = "run-active-skip";
 }
 
 internal sealed class RecoveryAuditLog(IAuditLog primary, IAuditLog recovery) : IAuditLog
@@ -48,7 +50,7 @@ internal sealed class RecoveryAuditLog(IAuditLog primary, IAuditLog recovery) : 
         {
             primary.Append(record);
         }
-        catch (AuditFailedException) when (record.Action is RecoveryActions.Stop or RecoveryActions.AgentStop)
+        catch (AuditFailedException) when (record.Action is RecoveryActions.Stop or RecoveryActions.AgentStop or RecoveryActions.RunCleanup)
         {
             recovery.Append(record);
         }

@@ -1,11 +1,23 @@
 {
   "version": 1,
   "reviewed": true,
-  "note": "Popup footer keeps the tag shortcuts in two hint rows with the close action clear of the bottom border",
+  "note": "Reviewed side and Inbox task-detail screenshots after the dialog body became scrollable. Popup footer keeps the tag shortcuts in two hint rows with the close action clear of the bottom border",
   "entries": [
     {
       "path": "gui/design-tokens.json",
       "sha256": "a86ccc67a0a8b8f72dd1bd21a9d6896863ca6e149cdc8dbf3726c79e56421db0"
+    },
+    {
+      "path": "gui/gui-glossary-inbox.json",
+      "sha256": "2b805eb0d817be38373c7b1eded700fc14062ceb31d31fc04e6d6b59a81dae0d"
+    },
+    {
+      "path": "gui/gui-glossary-popup.json",
+      "sha256": "d65e20d6b053b8cd19ca122043bd285400bf15342b3bab2b32d743a7b2d924d8"
+    },
+    {
+      "path": "gui/gui-glossary-side.json",
+      "sha256": "e38c3e1bb91aad5371ad6f1019d5f2a294d9b89ced68036e604cd23abe5483cb"
     },
     {
       "path": "gui/gui-inbox-popup.json",
@@ -13,7 +25,7 @@
     },
     {
       "path": "gui/gui-inbox-task-detail.json",
-      "sha256": "1b87e455a061cd7fe3f2b9616699c459edac7e6c118c55cbdb1483d9d240f369"
+      "sha256": "27979486f565823b2a288c51c0e052f257f0863b54e42e20c3f80a3b65df60a7"
     },
     {
       "path": "gui/gui-mobile.json",
@@ -53,7 +65,7 @@
     },
     {
       "path": "gui/gui-side-task-detail.json",
-      "sha256": "a996c2617991c3611338b1c475d1e165b7fc3310c63ee6605fb7cf6de8c8521c"
+      "sha256": "bf019647350972156c2a4dd8ab9024f230ac83dd51496e8e57c1e71468f36c3f"
     },
     {
       "path": "gui/gui-sort-dialog.json",
@@ -64,12 +76,24 @@
       "sha256": "d64fb8a80e30c682dfad4c1936d58e55cee84632d54d0e15a825c7a648a6121f"
     },
     {
+      "path": "screenshots/gui/gui-glossary-inbox.png",
+      "sha256": "f665cb1addede69fcc3b4575467a40090ff40bc9aabd352269aa03ee6c063e9b"
+    },
+    {
+      "path": "screenshots/gui/gui-glossary-popup.png",
+      "sha256": "72d3a7a0588131ca0a1840c6e451bbd72579ba0fc63c0563d5d55de7fbd47c72"
+    },
+    {
+      "path": "screenshots/gui/gui-glossary-side.png",
+      "sha256": "27e0b9741f6df0136e5f47512d3198c6514897647b8bcdc80df403ef62566be1"
+    },
+    {
       "path": "screenshots/gui/gui-inbox-popup.png",
       "sha256": "948e57f66e636a594d38086a95eb9a7e6435986e3807d27cf4570e4acdcdde45"
     },
     {
       "path": "screenshots/gui/gui-inbox-task-detail.png",
-      "sha256": "bdef7b13f24824b5e32ec649f4cfffb1ff5f733dd4a4ed0207ae0caccf31d478"
+      "sha256": "248b1a5624b06d2bdbe2c15e00894f3d87579da8ae12897dfdb097b56dea81eb"
     },
     {
       "path": "screenshots/gui/gui-mobile.png",
@@ -109,7 +133,7 @@
     },
     {
       "path": "screenshots/gui/gui-side-task-detail.png",
-      "sha256": "1e3ac62590b9bf5a893bbfab4ec5b312275981f12b778c0ed1e3f34d064ff9fd"
+      "sha256": "197b6865146253b9fbf0bdf77908a2d9530e672d1545835dfac4161fe8c687b5"
     },
     {
       "path": "screenshots/gui/gui-sort-dialog.png",
@@ -130,6 +154,10 @@
     {
       "path": "screenshots/tui/tui-error.svg",
       "sha256": "d1842cf0bb672db16576aafb1075065e3a1783ba91ad91bd953b99d38506ae65"
+    },
+    {
+      "path": "screenshots/tui/tui-glossary.svg",
+      "sha256": "39386fd85c3775a08028213e82f3b2816bbda0e602889ef80d3772f771edfdfd"
     },
     {
       "path": "screenshots/tui/tui-loading.svg",
@@ -162,6 +190,10 @@
     {
       "path": "tui/tui-error.txt",
       "sha256": "2265b7dec8d0ef92732fadccacf6e09ac69d6401adb75558e14c6d4550fc7c0e"
+    },
+    {
+      "path": "tui/tui-glossary.txt",
+      "sha256": "527ce8542420865bf995cae7a1258652251d2e64e75f375ff4762e7f13f072d9"
     },
     {
       "path": "tui/tui-loading.txt",

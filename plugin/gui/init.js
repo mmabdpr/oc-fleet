@@ -6,7 +6,7 @@ const ui = require("@opencode/ui")
 const { createRpcBridge } = require("./bridge")
 const { createBoardController } = require("./board-controller")
 const boardModelModule = require("./board-model")
-const { createPsychoscriptHost, COMMAND_ID, DIALOG_ID, TASK_DIALOG_ID, PANEL_ID } = require("./host")
+const { createPsychoscriptHost, COMMAND_ID, DIALOG_ID, TASK_DIALOG_ID, TEXT_DIALOG_ID, PANEL_ID } = require("./host")
 const { createShellController } = require("./shell")
 
 const BACKGROUND_REFRESH_MS = 5000
@@ -69,6 +69,8 @@ module.exports = plugin.defineWindow((ctx) => {
             fleetActions: () => host.spawn(() => controller.fleetActions()),
             closeRules: () => controller.closeRules(),
             refreshRules: () => host.spawn(() => controller.refreshRules()),
+            closeGlossary: () => controller.closeGlossary(),
+            refreshGlossary: () => host.spawn(() => controller.refreshGlossary()),
             addRule: () => host.spawn(() => controller.addRule()),
             updateRule: (rule) => host.spawn(() => controller.updateRule(rule)),
             archiveRule: (rule) => host.spawn(() => controller.archiveRule(rule)),
@@ -127,6 +129,7 @@ module.exports = plugin.defineWindow((ctx) => {
         id: DIALOG_ID,
         title: "Fleet board",
         size: "x-large",
+        onDismiss: () => host.dialogDismissed(),
         render: (view, props) => {
             const data = props.data || {}
             startBackgroundRefresh()
@@ -139,6 +142,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: "Task details",
         size: "x-large",
         onDismiss: () => {
+            host.dialogDismissed()
             host.spawn(() => controller.dismissDetail())
         },
         render: (view, props) => {
@@ -147,6 +151,15 @@ module.exports = plugin.defineWindow((ctx) => {
             const session = sessionFrom(data)
             return host.renderTaskDetail(view, boardModelFor(session, "popup", undefined), handlersFor(session))
         },
+    })
+
+    host.addDialog({
+        id: TEXT_DIALOG_ID,
+        title: "Fleet details",
+        size: "x-large",
+        onDismiss: () => host.textDialog.dismiss(),
+        render: (view, props) =>
+            host.renderTextDialog(view, props.data || {}, { close: () => host.textDialog.close() }),
     })
 
     host.addCommand({

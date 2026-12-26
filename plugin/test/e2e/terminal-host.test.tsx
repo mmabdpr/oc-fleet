@@ -115,6 +115,7 @@ async function launchWithFakes(
         gracefulExitMs?: number
         forceKillMs?: number
         statePath?: string
+        action?: string
     } = {},
     initialLines: string[] = [],
     processOptions: FakeProcessOptions = {},
@@ -216,6 +217,21 @@ describe("terminal host orchestration (collaboration tests)", () => {
         // Assert
         try {
             expect(setup.spawnOptions()?.env.TUI_HOST_STATE_PATH).toBe(statePath)
+        } finally {
+            await setup.host.dispose()
+        }
+    })
+
+    it("passes the requested terminal host action to the child environment", async () => {
+        // Arrange
+        const action = "glossary"
+
+        // Act
+        const setup = await launchWithFakes({ action })
+
+        // Assert
+        try {
+            expect(setup.spawnOptions()?.env.TUI_HOST_ACTION).toBe("glossary")
         } finally {
             await setup.host.dispose()
         }

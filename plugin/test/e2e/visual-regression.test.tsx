@@ -152,12 +152,27 @@ async function waitForGuiText(host: DesktopGuiHost, key: string, expected: strin
     throw new Error(`browser text mismatch for ${key}: expected ${expected}, got ${last}`)
 }
 
+async function openGlossaryFromFleetActions(host: DesktopGuiHost, server: PluginHostServer): Promise<void> {
+    await host.clickKey("fleet-fleet-actions")
+    await host.waitForKey("host-select-dialog")
+    server.clearRpcCalls()
+    await host.clickKey("host-select-option-8")
+    await host.waitForKey("fleet-glossary-panel")
+    await host.waitForKey("fleet-glossary-term-0")
+    await waitForGuiText(host, "fleet-glossary-term-0-term", "agent")
+}
+
+function expectOnlyGlossaryRpc(server: PluginHostServer): void {
+    expect(server.rpcCalls()).toEqual([{ method: "call", inner: "glossary", directory: "/workspace" }])
+}
+
 type TuiCaptureOptions = {
     cols: number
     rows: number
     state?: "populated" | "empty" | "loading" | "error" | "blocked"
     viewMode: "panel" | "popup"
     overlay?: boolean
+    action?: string
 }
 
 function tuiAnalysisOptions(options: TuiCaptureOptions): TuiLayoutOptions {
@@ -181,6 +196,7 @@ async function captureTui(
         rows: options.rows,
         state: options.state ?? "populated",
         timeoutMs: 15000,
+        action: options.action,
     })
     try {
         await host.waitForText("Fleet board")
@@ -419,6 +435,87 @@ describe("Desktop Fleet GUI visual layout regression", () => {
 
             // Assert
             await expectGuiBaseline("gui-inbox-popup", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the read-only glossary panel in the side layout through the glossary query only",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=side`
+
+            // Act
+            const capture = await captureGui(wideHost, url, ["fleet-title", "fleet-card-T-0101"], async (host) => {
+                await openGlossaryFromFleetActions(host, populatedServer)
+            })
+
+            // Assert
+            expect(await wideHost.exists("fleet-glossary-panel")).toBe(true)
+            expect(await wideHost.exists("fleet-columns")).toBe(false)
+            expect(await wideHost.text("fleet-glossary-term-3-term")).toBe("workspace")
+            expect(await wideHost.text("fleet-glossary-term-3-avoid")).toBe(
+                "avoid: project folder, shared root directory",
+            )
+            expect(await wideHost.exists("fleet-glossary-term-4")).toBe(false)
+            expectOnlyGlossaryRpc(populatedServer)
+            await expectGuiBaseline("gui-glossary-side", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the read-only glossary dialog in the popup layout through the glossary query only",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=popup&width=623`
+
+            // Act
+            const capture = await captureGui(
+                wideHost,
+                url,
+                ["host-dialog-board", "fleet-title", "fleet-card-T-0101"],
+                async (host) => {
+                    await openGlossaryFromFleetActions(host, populatedServer)
+                },
+            )
+
+            // Assert
+            expect(await wideHost.exists("host-dialog-board")).toBe(true)
+            expect(await wideHost.exists("fleet-glossary-panel")).toBe(true)
+            expect(await wideHost.exists("fleet-columns")).toBe(false)
+            expect(await wideHost.text("fleet-glossary-term-0-term")).toBe("agent")
+            expectOnlyGlossaryRpc(populatedServer)
+            await expectGuiBaseline("gui-glossary-popup", capture)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the read-only glossary dialog in the narrow Inbox layout through the glossary query only",
+        async () => {
+            // Arrange
+            const url = `${populatedServer.url}/?mode=inbox&width=360`
+
+            // Act
+            const capture = await captureGui(
+                narrowHost,
+                url,
+                ["host-dialog-board", "fleet-title", "fleet-card-T-0101"],
+                async (host) => {
+                    await openGlossaryFromFleetActions(host, populatedServer)
+                },
+            )
+
+            // Assert
+            expect(await narrowHost.exists("host-dialog-board")).toBe(true)
+            expect(await narrowHost.exists("fleet-glossary-panel")).toBe(true)
+            expect(await narrowHost.exists("fleet-columns")).toBe(false)
+            expect(await narrowHost.text("fleet-glossary-term-3-avoid")).toBe(
+                "avoid: project folder, shared root directory",
+            )
+            expectOnlyGlossaryRpc(populatedServer)
+            await expectGuiBaseline("gui-glossary-inbox", capture)
         },
         TEST_TIMEOUT_MS,
     )
@@ -723,6 +820,31 @@ describe.skipIf(!supportsRealTerminalHost(process.platform))("Terminal Fleet TUI
 
             // Assert
             await expectTuiBaseline("tui-sort-dialog", frame, options)
+        },
+        TEST_TIMEOUT_MS,
+    )
+
+    it(
+        "captures the read-only project glossary through the TUI glossary action without layout violations",
+        async () => {
+            // Arrange
+            const options: TuiCaptureOptions = {
+                cols: 150,
+                rows: 45,
+                state: "populated",
+                viewMode: "panel",
+                overlay: true,
+                action: "glossary",
+            }
+
+            // Act
+            const frame = await captureTui(options, ["Project glossary", "avoid: assistant"])
+
+            // Assert
+            expect(frame).toContain("Prompt file that implements a role.")
+            expect(frame).toContain("avoid: project folder, shared root directory")
+            expect(frame).not.toContain("legacy term")
+            await expectTuiBaseline("tui-glossary", frame, options)
         },
         TEST_TIMEOUT_MS,
     )

@@ -893,18 +893,18 @@ test("toggledColumnSorts leaves a default column unchanged", () => {
     assert.equal(next, sorts)
 })
 
-test("defaultDirection sorts time keys newest first and the rest ascending", () => {
+test("defaultDirection sorts priority and time keys descending and the rest ascending", () => {
     // Arrange
-    const timeKeys: SortKey[] = ["created", "updated", "completed", "started"]
-    const otherKeys: SortKey[] = ["priority", "title", "size"]
+    const descendingKeys: SortKey[] = ["priority", "created", "updated", "completed", "started"]
+    const ascendingKeys: SortKey[] = ["title", "size"]
 
     // Act
-    const timeDirections = timeKeys.map(defaultDirection)
-    const otherDirections = otherKeys.map(defaultDirection)
+    const descendingDirections = descendingKeys.map(defaultDirection)
+    const ascendingDirections = ascendingKeys.map(defaultDirection)
 
     // Assert
-    assert.deepEqual(timeDirections, ["desc", "desc", "desc", "desc"])
-    assert.deepEqual(otherDirections, ["asc", "asc", "asc"])
+    assert.deepEqual(descendingDirections, ["desc", "desc", "desc", "desc", "desc"])
+    assert.deepEqual(ascendingDirections, ["asc", "asc"])
 })
 
 test("sort control labels and options are shared", () => {
@@ -1143,7 +1143,7 @@ test("applying a key and direction while synced sorts every column the same way"
 test("choosing a key while synced uses its sensible default direction on every column", () => {
     // Arrange
     const state = defaultSortState()
-    const expected: ColumnSort = { key: "priority", direction: "asc" }
+    const expected: ColumnSort = { key: "priority", direction: "desc" }
 
     // Act
     const next = applyColumnSort(state, "blocked", "priority")

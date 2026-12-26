@@ -255,6 +255,13 @@ export type BoardRule = {
     active?: boolean
 }
 
+export type BoardGlossaryTerm = {
+    term: string
+    definition: string
+    aliases?: string[]
+    status?: string
+}
+
 export type BoardState = {
     version: number
     phase?: "idle" | "loading" | "ready" | "error"
@@ -270,6 +277,7 @@ export type BoardState = {
     sort: BoardSortState
     detail: { id: string; task: BoardTask | null; history: string[]; loading: boolean; error: string }
     rules: { open?: boolean; rules: BoardRule[]; loading: boolean; error: string }
+    glossary: { open?: boolean; terms: BoardGlossaryTerm[]; loading: boolean; error: string }
     viewMode: "side" | "popup"
     sessionId: string
     placement: "side" | "mobile" | "popup"
@@ -389,6 +397,17 @@ export type BoardModel = {
             text: string
         }>
     } | null
+    glossary: {
+        loading: boolean
+        error: string
+        empty: boolean
+        terms: Array<{
+            term: string
+            definition: string
+            aliases: string[]
+            avoid: string
+        }>
+    } | null
 }
 
 export type BoardAttachmentModel = NonNullable<BoardModel["detail"]>["attachments"][number]
@@ -396,6 +415,7 @@ export type BoardAttachmentModel = NonNullable<BoardModel["detail"]>["attachment
 export type BoardModelModule = {
     EMPTY_DETAIL: BoardState["detail"]
     EMPTY_RULES: BoardState["rules"]
+    EMPTY_GLOSSARY: BoardState["glossary"]
     TASK_ACTION_LABELS: Record<string, string>
     BOARD_COLUMNS: ReadonlyArray<{ id: string; title: string }>
     SORT_CHOICES: ReadonlyArray<{ id: string; label: string; short: string }>
@@ -434,6 +454,7 @@ export type BoardModelModule = {
     directionGlyph(direction: string): string
     flipColumnSort(state: BoardSortState, column: string): BoardSortState
     formatWhen(value?: string): string
+    glossaryModel(glossary: BoardState["glossary"]): NonNullable<BoardModel["glossary"]>
     initialBoardState(): BoardState
     loadLine(status: BoardStatus): string
     message(error: unknown): string
@@ -539,6 +560,9 @@ export type BoardController = {
     openRules(): Promise<BoardState>
     closeRules(): BoardState
     refreshRules(): Promise<BoardState>
+    openGlossary(): Promise<BoardState>
+    closeGlossary(): BoardState
+    refreshGlossary(): Promise<BoardState>
     addRule(): Promise<BoardState>
     updateRule(rule: BoardRule): Promise<BoardState>
     archiveRule(rule: BoardRule): Promise<BoardState>
@@ -593,6 +617,8 @@ export type BoardViewHandlers = {
     openRules: () => void
     closeRules: () => void
     refreshRules: () => void
+    closeGlossary: () => void
+    refreshGlossary: () => void
     addRule: () => void
     updateRule: (rule: { id: string; title?: string; text?: string }) => void
     archiveRule: (rule: { id: string }) => void
@@ -612,6 +638,7 @@ export type HostModule = {
     COMMAND_ID: string
     DIALOG_ID: string
     TASK_DIALOG_ID: string
+    TEXT_DIALOG_ID: string
     PANEL_ID: string
     mapResponse(response: {
         ok: boolean
@@ -779,7 +806,7 @@ export type RpcCallRecord = {
     options?: { directory?: string }
 }
 
-export type PsychoscriptDialogData = { sessionId?: string; directory?: string }
+export type PsychoscriptDialogData = { sessionId?: string; directory?: string; title?: string; body?: string }
 
 export type PsychoscriptDialogProps = {
     data?: PsychoscriptDialogData
@@ -887,6 +914,8 @@ export function defaultRpcOutput(request: { method: string; input: Record<string
                 }
             case "rules":
                 return { result: { rules: [] } }
+            case "glossary":
+                return { result: { terms: [] } }
             case "show":
                 return {
                     result: {

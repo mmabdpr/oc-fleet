@@ -104,6 +104,8 @@ const HANDLER_NAMES: ReadonlyArray<keyof BoardViewHandlers> = [
     "openRules",
     "closeRules",
     "refreshRules",
+    "closeGlossary",
+    "refreshGlossary",
     "addRule",
     "updateRule",
     "archiveRule",
@@ -265,30 +267,58 @@ function modelFor(overrides: Partial<BoardState> = {}): BoardModel {
 
 const closedDetail = { ...modelModule.EMPTY_DETAIL, history: [] }
 const closedRules = { open: false, rules: [], loading: false, error: "" }
+const closedGlossary = { open: false, terms: [], loading: false, error: "" }
 
 function boardModelFor(overrides: Partial<BoardState> = {}): BoardModel {
-    return modelFor({ detail: closedDetail, rules: closedRules, ...overrides })
+    return modelFor({ detail: closedDetail, rules: closedRules, glossary: closedGlossary, ...overrides })
 }
 
 function rulesModelFor(rules: BoardState["rules"]): BoardModel {
-    return modelFor({ detail: closedDetail, rules })
+    return modelFor({ detail: closedDetail, rules, glossary: closedGlossary })
+}
+
+function glossaryModelFor(glossary: BoardState["glossary"]): BoardModel {
+    return modelFor({ detail: closedDetail, rules: closedRules, glossary })
 }
 
 function forcedViewModel(): BoardModel {
-    const state = { ...baseState, detail: closedDetail, rules: closedRules, viewForced: true }
+    const state = {
+        ...baseState,
+        detail: closedDetail,
+        rules: closedRules,
+        glossary: closedGlossary,
+        viewForced: true,
+    }
     return modelModule.boardModel(state, 3)
 }
 
 type WidthState = BoardState & { width?: number }
 
 function modelAtWidth(width: number, overrides: Partial<WidthState> = {}): BoardModel {
-    const state: WidthState = { ...baseState, detail: closedDetail, rules: closedRules, ...overrides, width }
+    const state: WidthState = {
+        ...baseState,
+        detail: closedDetail,
+        rules: closedRules,
+        glossary: closedGlossary,
+        ...overrides,
+        width,
+    }
     return modelModule.boardModel(state, 3)
 }
 
-const detailModel = modelFor({ rules: closedRules })
+const detailModel = modelFor({ rules: closedRules, glossary: closedGlossary })
 const boardModel = boardModelFor()
 const rulesModel = rulesModelFor(baseState.rules)
+const glossaryModel = glossaryModelFor({
+    open: true,
+    terms: [
+        { term: "workspace", definition: "Shared root.", aliases: ["working directory"] },
+        { term: "agent", definition: "Prompt file." },
+        { term: "retired", definition: "Old meaning.", aliases: ["old"], status: "archived" },
+    ],
+    loading: false,
+    error: "",
+})
 
 function eventFor(key: string): { kind: string; key: string } {
     return { kind: "press", key }
@@ -351,6 +381,8 @@ const controls: readonly ControlCase[] = [
     { key: "fleet-rules-add", handler: "addRule", model: rulesModel },
     { key: "fleet-rules-review", handler: "reviewRules", model: rulesModel },
     { key: "fleet-rules-close", handler: "closeRules", model: rulesModel },
+    { key: "fleet-glossary-refresh", handler: "refreshGlossary", model: glossaryModel },
+    { key: "fleet-glossary-close", handler: "closeGlossary", model: glossaryModel },
     { key: "fleet-rule-update-R-0001", handler: "updateRule", model: rulesModel, derivedRule: true },
     { key: "fleet-rule-archive-R-0001", handler: "archiveRule", model: rulesModel, derivedRule: true },
     {
@@ -899,6 +931,85 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
+        name: "renders glossary loading state",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(
+                glossaryModelFor({ open: true, terms: [], loading: true, error: "" }),
+                handlers,
+            )
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-loading")?.text, "Loading glossary…")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-refresh")?.props.loading, true)
+            assert.ok(findUiNode(rendered.node, "fleet-glossary-close"))
+        },
+    },
+    {
+        name: "renders glossary error state without the empty message",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(
+                glossaryModelFor({ open: true, terms: [], loading: false, error: "glossary down" }),
+                handlers,
+            )
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-error")?.text, "glossary down")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-empty"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-refresh")?.props.loading, false)
+        },
+    },
+    {
+        name: "renders glossary empty state",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(
+                glossaryModelFor({ open: true, terms: [], loading: false, error: "" }),
+                handlers,
+            )
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-empty")?.text, "No glossary terms recorded.")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0"), undefined)
+        },
+    },
+    {
+        name: "renders populated glossary terms with definitions and omitted aliases",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(glossaryModel, handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-title")?.text, "Project glossary")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-term")?.text, "agent")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-definition")?.text, "Prompt file.")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-avoid"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-1-term")?.text, "workspace")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-1-definition")?.text, "Shared root.")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-1-avoid")?.text, "avoid: working directory")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-2"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-add"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-update"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-archive"), undefined)
+            assert.ok(findUiNode(rendered.node, "fleet-glossary-refresh"))
+            assert.ok(findUiNode(rendered.node, "fleet-glossary-close"))
+        },
+    },
+    {
         name: "renders detail loading state",
         run(_t, subject) {
             // Arrange
@@ -1183,6 +1294,23 @@ const cases: ContractCase<BoardUiSubject>[] = [
         },
     },
     {
+        name: "replaces the board region with glossary when detail is closed",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+
+            // Act
+            const rendered = subject.render(glossaryModel, handlers)
+
+            // Assert
+            assert.ok(findUiNode(rendered.node, "fleet-glossary-panel"))
+            assert.ok(findUiNode(rendered.node, "fleet-actions"))
+            assert.equal(findUiNode(rendered.node, "fleet-rules-panel"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-detail"), undefined)
+            assert.equal(findUiNode(rendered.node, "fleet-columns"), undefined)
+        },
+    },
+    {
         name: "wraps status and rules content inside their containers",
         run(_t, subject) {
             // Arrange
@@ -1230,6 +1358,52 @@ const cases: ContractCase<BoardUiSubject>[] = [
             assert.equal(findUiNode(rendered.node, "fleet-rule-text-R-0001")?.props.w, "full")
             assert.equal(findUiNode(rendered.node, "fleet-rule-text-R-0001")?.props.wrap, true)
             assert.equal(findUiNode(rendered.node, "fleet-rule-check-R-0001")?.props.w, "full")
+        },
+    },
+    {
+        name: "wraps glossary content inside its containers",
+        run(_t, subject) {
+            // Arrange
+            const { handlers } = createRecorder()
+            const glossary = {
+                open: true,
+                terms: [
+                    {
+                        term: "a long glossary term that needs to wrap",
+                        definition: "A long definition that explains the term without overflowing a narrow panel.",
+                        aliases: ["a long avoided alias that also needs to wrap"],
+                    },
+                ],
+                loading: false,
+                error: "",
+            }
+
+            // Act
+            const rendered = subject.render(glossaryModelFor(glossary), handlers)
+
+            // Assert
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-panel")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-panel")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-panel")?.props.shrink, true)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-header")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-header")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-header")?.props.shrink, true)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-header")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0")?.props.shrink, true)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-term")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-term")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-term")?.props.shrink, true)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-term")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-definition")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-definition")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-definition")?.props.shrink, true)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-definition")?.props.minW, 0)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-avoid")?.props.w, "full")
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-avoid")?.props.wrap, true)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-avoid")?.props.shrink, true)
+            assert.equal(findUiNode(rendered.node, "fleet-glossary-term-0-avoid")?.props.minW, 0)
         },
     },
     {

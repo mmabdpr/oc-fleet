@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { createBoardDataPort } from "./harness/board-data.ts"
+import { createBoardDataPort, createWorkflowBoardPort } from "./harness/board-data.ts"
 import {
     diffDesignTokens,
     GUI_DESIGN_TOKEN_EXPRESSION,
@@ -1460,6 +1460,52 @@ describe("board fixture states", () => {
             ["T-0403", "M", "risky", 40],
             ["T-0404", "L", "unclassified", 100],
         ])
+    })
+
+    it("serves glossary rows with active terms, aliases, and an archived term", () => {
+        // Arrange
+        const port = createBoardDataPort()
+
+        // Act
+        const glossary = port.call("glossary") as {
+            terms: Array<{ term: string; definition: string; aliases?: string[]; status?: string }>
+        }
+
+        // Assert
+        expect(glossary.terms.map((entry) => entry.term)).toEqual([
+            "workspace",
+            "agent",
+            "board",
+            "change request",
+            "legacy term",
+        ])
+        expect(glossary.terms).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    term: "agent",
+                    definition: "Prompt file that implements a role.",
+                    aliases: ["assistant"],
+                }),
+                expect.objectContaining({
+                    term: "workspace",
+                    aliases: ["project folder", "shared root directory"],
+                }),
+                expect.objectContaining({ term: "legacy term", status: "archived" }),
+            ]),
+        )
+    })
+
+    it("serves and journals glossary rows through the workflow fixture port", () => {
+        // Arrange
+        const port = createWorkflowBoardPort()
+
+        // Act
+        const glossary = port.call("glossary") as { terms: Array<{ term: string }> }
+
+        // Assert
+        expect(glossary.terms.map((entry) => entry.term)).toContain("board")
+        expect(glossary.terms.map((entry) => entry.term)).toContain("legacy term")
+        expect(port.snapshot().calls).toContainEqual({ method: "glossary" })
     })
 })
 

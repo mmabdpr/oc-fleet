@@ -50,7 +50,7 @@ public sealed class BoardSortModelTests
 
     // Test kind: state-based unit/microtest.
     [Theory]
-    [InlineData("priority", "asc")]
+    [InlineData("priority", "desc")]
     [InlineData("title", "asc")]
     [InlineData("size", "asc")]
     [InlineData("created", "desc")]

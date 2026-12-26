@@ -9,6 +9,33 @@ internal static class AgentScripts
     private const int StopGraceSeconds = 5;
     private const int RegistrationSeconds = 5;
     internal const string RegistrationFailedMessage = "agent registration failed";
+    public const string ChannelRoot = "/var/run/oc-fleet-ui-isolation";
+    public const string DefaultGuestRoot = "/tmp/oc-fleet-ui";
+
+    /// <summary>
+    /// True when a guest root is a safe absolute directory path that can be joined with a run
+    /// identity: absolute, not the filesystem root, and with no empty, ".", or ".." segment,
+    /// control character, or Unicode replacement character.
+    /// </summary>
+    public static bool IsValidGuestRoot(string guestRoot)
+    {
+        if (guestRoot.Length < 2
+            || guestRoot[0] != '/'
+            || guestRoot.Any(character => char.IsControl(character) || character == '\uFFFD'))
+        {
+            return false;
+        }
+
+        foreach (var segment in guestRoot[1..].Split('/'))
+        {
+            if (segment.Length == 0 || segment is "." or "..")
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     // Fails unless the full process listing succeeds and shows no agent for the run. The match
     // string is assembled at run time so the script's own command line never matches itself.
@@ -23,18 +50,41 @@ internal static class AgentScripts
     public static string PidPath(string channelDirectory, string runId) =>
         $"{channelDirectory}/agent-{runId}.pid";
 
+    /// <summary>Per-run guest channel directory under the shared channel root.</summary>
+    public static string ChannelDirectory(string runId) => $"{ChannelRoot}/{runId}";
+
+    /// <summary>Per-run socket path inside the run's own channel directory.</summary>
+    public static string SocketPath(string runId) => $"{ChannelDirectory(runId)}/attest.sock";
+
+    /// <summary>Per-run readiness file inside the run's own channel directory.</summary>
+    public static string ReadyPath(string runId) => $"{ChannelDirectory(runId)}/ready";
+
+    /// <summary>Per-run agent pid record inside the run's own channel directory.</summary>
+    public static string RunPidPath(string runId) => PidPath(ChannelDirectory(runId), runId);
+
+    /// <summary>Per-run agent log path in the guest log directory.</summary>
+    public static string LogPath(string runId) => $"/tmp/oc-fleet-ui-attest-{runId}.log";
+
     /// <summary>
-    /// Removes the run directories and agent logs that earlier runs left in the guest (their names
-    /// start with a UTC run id), keeping the current run's. The caller holds the run lock, so no other
-    /// run can be using them; without this the guest tmpfs fills up and dependency installs fail.
+    /// Per-run temporary directory exposed to the suite as TMPDIR. It lives under the guest's
+    /// shared /tmp so snap-confined browsers can create profiles inside it, while remaining
+    /// unique to each run.
     /// </summary>
-    public static string CleanStaleRuns(string guestRoot, string logDirectory, string currentRunId)
+    public static string TempPath(string runId) => $"/tmp/oc-fleet-ui-tmp-{runId}";
+
+    /// <summary>
+    /// Removes exactly the guest paths owned by one run identity: its workspace directory, its
+    /// channel directory, its temporary directory, and its agent log. Never expands a glob, so
+    /// concurrent runs and unrelated files are untouched. Every removal is idempotent, so
+    /// repeating the command succeeds after a partial or complete cleanup.
+    /// </summary>
+    public static string RemoveStaleRun(string guestRoot, string channelRoot, string logDirectory, string runId)
     {
-        var current = ShellQuote.Quote(currentRunId);
-        return $"for p in {ShellQuote.Quote(guestRoot)}/[0-9]*Z-*; do "
-            + $"[ -d \"$p\" ] && [ \"${{p##*/}}\" != {current} ] && rm -rf \"$p\"; done; "
-            + $"for f in {ShellQuote.Quote(logDirectory)}/oc-fleet-ui-attest-[0-9]*Z-*.log; do "
-            + $"[ -f \"$f\" ] && case \"$f\" in *{current}.log) ;; *) rm -f \"$f\";; esac; done; true";
+        var guestDirectory = ShellQuote.Quote($"{guestRoot}/{runId}");
+        var channelDirectory = ShellQuote.Quote($"{channelRoot}/{runId}");
+        var tempDirectory = ShellQuote.Quote($"{logDirectory}/oc-fleet-ui-tmp-{runId}");
+        var logPath = ShellQuote.Quote($"{logDirectory}/oc-fleet-ui-attest-{runId}.log");
+        return $"set -e; rm -rf {guestDirectory}; rm -rf {channelDirectory}; rm -rf {tempDirectory}; rm -f {logPath}";
     }
 
     /// <summary>
@@ -45,7 +95,9 @@ internal static class AgentScripts
     /// registered in time.
     /// </summary>
     public static string Launch(
+        string channelRoot,
         string channelDirectory,
+        string tempDirectory,
         string socketPath,
         string readyPath,
         string pidPath,
@@ -57,7 +109,10 @@ internal static class AgentScripts
         var staging = ShellQuote.Quote(pidPath + ".tmp");
         return "set -e; "
             + $"mkdir -p {ShellQuote.Quote(channelDirectory)}; "
+            + $"chmod 0755 {ShellQuote.Quote(channelRoot)}; "
             + $"chmod 0755 {ShellQuote.Quote(channelDirectory)}; "
+            + $"mkdir -p {ShellQuote.Quote(tempDirectory)}; "
+            + $"chmod 1777 {ShellQuote.Quote(tempDirectory)}; "
             + $"rm -f {ShellQuote.Quote(socketPath)} {ShellQuote.Quote(readyPath)} {pidFile} {staging}; "
             + $": > {pidFile}; "
             + $"nohup sh -c {Wrapper} oc-fleet-agent {pidFile} {command} < /dev/null > {ShellQuote.Quote(logPath)} 2>&1 & "
@@ -128,7 +183,7 @@ internal static class AgentScripts
     {
         var pidFile = ShellQuote.Quote(pidPath);
         var errFile = ShellQuote.Quote(pidPath + ".err");
-        return $"marker={ShellQuote.Quote(marker)}; "
+        return $"marker={ShellQuote.Quote(marker)}; needle=\"--run $marker\"; "
             + $"probe() {{ out=\"$(ps -ww -p \"$pid\" -o args= 2>{errFile})\"; rc=$?; err=\"$(cat {errFile} 2>/dev/null)\"; "
             + "if [ \"$rc\" -eq 0 ] && [ -n \"$out\" ]; then case \"$out\" in *\"$marker\"*) return 0;; *) return 3;; esac; "
             + "elif [ \"$rc\" -eq 1 ] && [ -z \"$out\" ] && [ -z \"$err\" ]; then return 1; fi; return 2; }; "

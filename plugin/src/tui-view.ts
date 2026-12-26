@@ -1,3 +1,4 @@
+import type { GlossaryView } from "./glossary-view.ts"
 import type {
     BoardStatus,
     BoardTask,
@@ -322,4 +323,38 @@ export function tagChipLine(tags: readonly string[], width: number): string {
 /** Button suffix naming the active board-wide tag filter, or nothing when it is off. */
 export function tagFilterLabel(filters: Pick<TagFilters, "board">): string {
     return filters.board.length > 0 ? `: ${truncate(filters.board.map((tag) => `#${tag}`).join(" "), 24)}` : ""
+}
+
+/** Wrap whitespace-separated words into lines no wider than `width`; an overlong word is cut. */
+function wrapWords(text: string, width: number): string[] {
+    const lines: string[] = []
+    let line = ""
+    for (const word of text.split(/\s+/).filter(Boolean)) {
+        const next = line ? `${line} ${word}` : word
+        if (displayWidth(next) <= width) {
+            line = next
+            continue
+        }
+        if (line) lines.push(line)
+        line = truncate(word, width)
+    }
+    if (line) lines.push(line)
+    return lines
+}
+
+/**
+ * The glossary as display lines no wider than `width`: each term on its own
+ * line, its definition wrapped beneath, then the aliases to avoid.
+ */
+export function glossaryLines(view: GlossaryView, width: number): string[] {
+    if (view.state === "error") return [fitLine(`Glossary unavailable: ${view.error}`, width)]
+    if (view.state === "empty") return ["No glossary terms recorded."]
+    return view.entries.flatMap((entry, index) => [
+        ...(index > 0 ? [""] : []),
+        fitLine(entry.term, width),
+        ...wrapWords(entry.definition, width - 2).map((line) => `  ${line}`),
+        ...(entry.aliases.length > 0
+            ? wrapWords(`avoid: ${entry.aliases.join(", ")}`, width - 2).map((line) => `  ${line}`)
+            : []),
+    ])
 }

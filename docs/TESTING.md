@@ -421,6 +421,24 @@ from the selected VM, in every affected layout (sidebar, popup, Inbox):
 4. If the VM is unavailable, do not finish the task: block it with a
    VM-unavailable reason so the gap stays visible on the board.
 
+### Glossary view coverage
+
+The read-only glossary view is covered at four levels. State-based unit tests
+cover the pure board projection (archived filtering, case-insensitive term
+ordering, alias-to-avoid mapping, empty, loading, and error states), with a
+parity contract against the shared glossary projector. Collaboration tests use
+recording query and command ports to prove that opening, refreshing, and closing
+the view call only the glossary query and never a term command. Contract tests
+render the glossary panel in the owned view and the host adapter, asserting the
+view keys, alias omission, region replacement, read-only controls, and wrapped
+content at narrow widths. The guarded VM visual suite runs the real GUI in the
+sidebar, popup, and Inbox layouts and the real TUI host, asserting the layout
+analyzer, rendered text, and that the browser RPC journal contains only the
+glossary query for the open action. The glossary baselines are committed; the
+before and after VM screenshots for each layout are attached as review evidence.
+The plugin's structural contracts and the visual fixture details are described
+in [the visual regression guide](testing-visual-regression.md).
+
 ## Commands
 
 | Purpose | Command | Where |

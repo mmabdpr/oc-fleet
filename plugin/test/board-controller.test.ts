@@ -5,6 +5,7 @@ import {
     psychoscriptPath,
     type BoardControllerModule,
     type BoardControllerPorts,
+    type BoardGlossaryTerm,
     type BoardDialogAlert,
     type BoardDialogConfirm,
     type BoardDialogPrompt,
@@ -34,6 +35,8 @@ type HarnessOptions = {
     loop?: BoardLoop | null
     rules?: BoardRule[]
     rulesResult?: unknown
+    glossary?: BoardGlossaryTerm[]
+    glossaryResult?: unknown
     contextText?: string | null
     queryResults?: Record<string, unknown>
     queryErrors?: Partial<Record<string, Error>>
@@ -92,6 +95,8 @@ function createBoardHarness(options: HarnessOptions = {}) {
                 : options.loop,
         rules: options.rules ?? [],
         rulesResult: options.rulesResult,
+        glossary: options.glossary ?? [],
+        glossaryResult: options.glossaryResult,
         contextText: options.contextText === undefined ? "context text" : options.contextText,
         queryResults: options.queryResults ?? {},
         queryErrors: options.queryErrors ?? {},
@@ -164,6 +169,12 @@ function createBoardHarness(options: HarnessOptions = {}) {
                 if (method === "rules") {
                     return {
                         result: config.rulesResult === undefined ? { rules: config.rules } : config.rulesResult,
+                    }
+                }
+                if (method === "glossary") {
+                    return {
+                        result:
+                            config.glossaryResult === undefined ? { terms: config.glossary } : config.glossaryResult,
                     }
                 }
                 if (method === "show") {
@@ -1085,7 +1096,7 @@ test("chooseSort applies a column sort choice through the shared projection", as
 
     // Assert
     assert.equal(state.sort.active?.key, "priority")
-    assert.equal(state.sort.active?.direction, "asc")
+    assert.equal(state.sort.active?.direction, "desc")
     assert.equal(state.sort.columns.ready?.key, "priority")
 })
 
@@ -1258,6 +1269,240 @@ test("closeRules hides the rules projection", async () => {
 
     // Assert
     assert.equal(state.rules.open, false)
+})
+
+test("refreshGlossary without a workspace reports an inline error", async () => {
+    // Arrange
+    const harness = createBoardHarness()
+
+    // Act
+    const state = await harness.controller.refreshGlossary()
+
+    // Assert
+    assert.equal(state.glossary.error, "no workspace folder is available")
+    assert.equal(state.glossary.loading, false)
+    assert.equal(harness.calls.query.length, 0)
+})
+
+test("openGlossary loads glossary terms through the query port only", async () => {
+    // Arrange
+    const terms: BoardGlossaryTerm[] = [
+        { term: "workspace", definition: "Shared root.", aliases: ["working directory"] },
+        { term: "agent", definition: "Prompt file." },
+    ]
+    const harness = await readyHarness({ glossary: terms })
+    harness.calls.query.length = 0
+    harness.calls.command.length = 0
+
+    // Act
+    const state = await harness.controller.openGlossary()
+
+    // Assert
+    assert.equal(state.glossary.open, true)
+    assert.equal(state.glossary.loading, false)
+    assert.deepEqual(state.glossary.terms, terms)
+    assert.deepEqual(harness.calls.query, [{ root: "/repo", method: "glossary", params: {} }])
+    assert.deepEqual(harness.calls.command, [])
+})
+
+test("openGlossary closes an open rules panel", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        rules: [{ id: "R-0001", title: "Rule one" }],
+        glossary: [{ term: "agent", definition: "Prompt file." }],
+    })
+    await harness.controller.openRules()
+
+    // Act
+    const state = await harness.controller.openGlossary()
+
+    // Assert
+    assert.equal(state.rules.open, false)
+    assert.equal(state.glossary.open, true)
+})
+
+test("openGlossary closes an open task detail so only one region is active", async () => {
+    // Arrange
+    const harness = await readyHarness({ glossary: [{ term: "agent", definition: "Prompt file." }] })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    const state = await harness.controller.openGlossary()
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.deepEqual(state.detail.history, [])
+    assert.equal(state.glossary.open, true)
+})
+
+test("openGlossary from an overlay in popup mode closes detail and restores the board popup", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+        glossary: [{ term: "agent", definition: "Prompt file." }],
+    })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    const state = await harness.controller.openGlossary()
+
+    // Assert
+    assert.equal(state.detail.id, "")
+    assert.equal(state.glossary.open, true)
+    assert.equal(harness.calls.taskDialogClose, 1)
+    assert.deepEqual(harness.calls.openPopup, [{ sessionId: "ses_child", directory: "/repo" }])
+})
+
+test("openGlossary with the side panel open does not reopen the board popup", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+        panelOpen: true,
+        glossary: [{ term: "agent", definition: "Prompt file." }],
+    })
+    await harness.controller.openTask("T-0001")
+
+    // Act
+    await harness.controller.openGlossary()
+
+    // Assert
+    assert.equal(harness.calls.taskDialogClose, 1)
+    assert.deepEqual(harness.calls.openPopup, [])
+})
+
+test("openGlossary without detail in popup mode keeps the board popup in place", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        initialStateOverrides: { sessionId: "ses_child", viewMode: "popup" },
+        glossary: [{ term: "agent", definition: "Prompt file." }],
+    })
+
+    // Act
+    const state = await harness.controller.openGlossary()
+
+    // Assert
+    assert.equal(state.glossary.open, true)
+    assert.equal(harness.calls.taskDialogClose, 0)
+    assert.deepEqual(harness.calls.openPopup, [])
+})
+
+test("refreshGlossary normalizes a non-array terms payload", async () => {
+    // Arrange
+    const harness = await readyHarness({ glossaryResult: { terms: "broken" } })
+
+    // Act
+    const state = await harness.controller.refreshGlossary()
+
+    // Assert
+    assert.deepEqual(state.glossary.terms, [])
+    assert.equal(state.glossary.error, "")
+})
+
+test("refreshGlossary handles a null glossary result", async () => {
+    // Arrange
+    const harness = await readyHarness({ glossaryResult: null })
+
+    // Act
+    const state = await harness.controller.refreshGlossary()
+
+    // Assert
+    assert.deepEqual(state.glossary.terms, [])
+})
+
+test("refreshGlossary reports query failures inline", async () => {
+    // Arrange
+    const harness = await readyHarness({ queryErrors: { glossary: new Error("glossary unavailable") } })
+
+    // Act
+    const state = await harness.controller.refreshGlossary()
+
+    // Assert
+    assert.equal(state.glossary.error, "glossary unavailable")
+    assert.equal(state.glossary.loading, false)
+})
+
+test("closeGlossary hides the glossary projection without an RPC", async () => {
+    // Arrange
+    const harness = await readyHarness({ glossary: [{ term: "agent", definition: "Prompt file." }] })
+    await harness.controller.openGlossary()
+    const queryCount = harness.calls.query.length
+
+    // Act
+    const state = harness.controller.closeGlossary()
+
+    // Assert
+    assert.equal(state.glossary.open, false)
+    assert.equal(harness.calls.query.length, queryCount)
+})
+
+test("refresh keeps an open glossary in step with the board", async () => {
+    // Arrange
+    const harness = await readyHarness({ glossary: [] })
+    await harness.controller.openGlossary()
+    harness.config.glossary = [{ term: "board", definition: "Local task store." }]
+    harness.calls.query.length = 0
+
+    // Act
+    const state = await harness.controller.refresh("/repo")
+
+    // Assert
+    assert.equal(state.glossary.open, true)
+    assert.equal(state.glossary.terms[0]?.term, "board")
+    assert.deepEqual(
+        harness.calls.query.map((call) => call.method),
+        ["board_tasks", "status", "glossary"],
+    )
+})
+
+test("backgroundRefresh reloads an open glossary through query ports without commands", async () => {
+    // Arrange
+    const harness = await readyHarness({ glossary: [{ term: "agent", definition: "Prompt file." }] })
+    await harness.controller.openGlossary()
+    harness.calls.ensure.length = 0
+    harness.calls.command.length = 0
+    harness.calls.query.length = 0
+
+    // Act
+    const state = await backgroundRefresh(harness.controller)
+
+    // Assert
+    assert.equal(state.glossary.open, true)
+    assert.equal(state.glossary.terms[0]?.term, "agent")
+    assert.deepEqual(harness.calls.ensure, [])
+    assert.deepEqual(harness.calls.command, [])
+    assert.deepEqual(
+        harness.calls.query.map((call) => call.method),
+        ["board_tasks", "status", "glossary"],
+    )
+})
+
+test("openRules closes an open glossary", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        rules: [{ id: "R-0001", title: "Rule one" }],
+        glossary: [{ term: "agent", definition: "Prompt file." }],
+    })
+    await harness.controller.openGlossary()
+
+    // Act
+    const state = await harness.controller.openRules()
+
+    // Assert
+    assert.equal(state.glossary.open, false)
+    assert.equal(state.rules.open, true)
+})
+
+test("openTask closes an open glossary", async () => {
+    // Arrange
+    const harness = await readyHarness({ glossary: [{ term: "agent", definition: "Prompt file." }] })
+    await harness.controller.openGlossary()
+
+    // Act
+    const state = await harness.controller.openTask("T-0001")
+
+    // Assert
+    assert.equal(state.glossary.open, false)
+    assert.equal(state.detail.id, "T-0001")
 })
 
 test("addRule requires a workspace", async () => {
@@ -2260,6 +2505,49 @@ test("fleetActions returns when the action selection is cancelled", async () => 
     // Assert
     assert.equal(harness.calls.selects.length, 1)
     assert.equal(state.rules.open, false)
+})
+
+test("fleetActions appends Open glossary after the existing actions", async () => {
+    // Arrange
+    const harness = await readyHarness({ selects: [null] })
+
+    // Act
+    await harness.controller.fleetActions()
+
+    // Assert
+    assert.deepEqual(harness.calls.selects[0], {
+        title: "Fleet actions",
+        options: [
+            { value: "context", label: "Repository context" },
+            { value: "loop", label: "Open loop" },
+            { value: "coordinator", label: "Coordinator" },
+            { value: "task", label: "Task actions" },
+            { value: "open_rules", label: "Open rules panel" },
+            { value: "rules", label: "Project rules" },
+            { value: "maintenance", label: "Maintenance" },
+            { value: "sync", label: "Board sync" },
+            { value: "open_glossary", label: "Open glossary" },
+        ],
+    })
+})
+
+test("fleetActions opens the glossary panel through the query port only", async () => {
+    // Arrange
+    const harness = await readyHarness({
+        selects: ["open_glossary"],
+        glossary: [{ term: "agent", definition: "Prompt file." }],
+    })
+    harness.calls.query.length = 0
+    harness.calls.command.length = 0
+
+    // Act
+    const state = await harness.controller.fleetActions()
+
+    // Assert
+    assert.equal(state.glossary.open, true)
+    assert.equal(state.glossary.terms[0]?.term, "agent")
+    assert.deepEqual(harness.calls.query, [{ root: "/repo", method: "glossary", params: {} }])
+    assert.deepEqual(harness.calls.command, [])
 })
 
 test("fleetActions opens repository context", async () => {

@@ -918,6 +918,13 @@ public sealed partial class FleetBoard
                     "invalid_state");
             }
 
+            var priority = PriorityScale.Clamp(entity.Priority);
+            entity.Priority = priority;
+            if (entity.Status != TaskStatus.Ready && PriorityScale.IsHighPriority(priority))
+            {
+                RescaleActivePriorities(database, taskId, priority);
+            }
+
             entity.Attempts = 0;
             entity.Status = TaskStatus.Ready;
             entity.BlockedReason = null;
@@ -1138,11 +1145,14 @@ public sealed partial class FleetBoard
                 // Promotion changes board state only; task content is never
                 // rewritten. The log makes the automatic status change
                 // visible to the operator.
+                var priority = PriorityScale.Clamp(entity.Priority);
+                entity.Priority = priority;
+                RescaleActivePriorities(database, taskId, priority);
                 database.LogEvent(_clock,
                     taskId,
                     "promoted",
                     owner,
-                    new { from = "backlog", priority = task.Priority });
+                    new { from = "backlog", priority });
             }
 
             entity.Status = TaskStatus.Doing;
